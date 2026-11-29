@@ -160,7 +160,7 @@ describe("agents", () => {
           selection: { modelSettings: { reasoningEffort: null } },
         })
         await h.turnsEnded(id, 3)
-        expect(h.model.last().reasoning).toEqual({ summary: "auto" })
+        expect(h.model.last().reasoning).toEqual({ effort: "low", summary: "auto" })
 
         h.model.next(say("four"))
         h.hub.input(id, "four", "steer", h.sender, {
@@ -174,7 +174,14 @@ describe("agents", () => {
           selection: { modelSettings: { modelId: deep.id } },
         })
         await h.turnsEnded(id, 5)
-        expect(h.model.last().reasoning).toEqual({ summary: "auto" })
+        expect(h.model.last().reasoning).toEqual({ effort: "low", summary: "auto" })
+
+        h.model.next(say("six"))
+        h.hub.input(id, "six", "steer", h.sender, {
+          selection: { agentTitle: "untitled", modelSettings: { modelId: deep.id } },
+        })
+        await h.turnsEnded(id, 6)
+        expect(h.model.last().reasoning).toEqual({ effort: "medium", summary: "auto" })
       },
       undefined,
       {

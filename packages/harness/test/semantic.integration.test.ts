@@ -132,6 +132,10 @@ describe("semantic history migrations", () => {
         "0036_harness_identity.sql",
         "0037_semantic_entry_kinds.sql",
         "0038_model_call_usage_details.sql",
+        "0039_session_titles.sql",
+        "0040_subscription_bundled_cursor.sql",
+        "0041_coalesced_input_receipts.sql",
+        "0042_retry_turn_cause.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -210,6 +214,10 @@ describe("semantic history migrations", () => {
         "0036_harness_identity.sql",
         "0037_semantic_entry_kinds.sql",
         "0038_model_call_usage_details.sql",
+        "0039_session_titles.sql",
+        "0040_subscription_bundled_cursor.sql",
+        "0041_coalesced_input_receipts.sql",
+        "0042_retry_turn_cause.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -727,7 +735,12 @@ describe("model request boundaries on real persistence", () => {
       h.input(id, "one")
       await waitFor("the held model call", () => h.model.calls.length === 1 ? true : undefined)
       h.input(id, "two", "steer")
-      h.input(id, "three", "steer")
+      h.hub.input(id, "three", "steer", {
+        kind: "session",
+        sessionId: "peer-session",
+        agentTitle: "untitled",
+        modelId: "test/alpha",
+      })
       first.open()
       await h.turnsEnded(id, 2)
       const turn = h.hub.store.turns(id).at(-1)!

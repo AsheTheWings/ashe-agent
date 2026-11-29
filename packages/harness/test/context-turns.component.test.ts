@@ -268,10 +268,11 @@ describe("context turns", () => {
           await fill(h, id)
           failure.arrange(aux)
           const writeResearch = () => writeFileSync(join(h.sessionDir(id), "research", "notes.md"), "---\ndescription: Notes\n---\nA finding.\n")
+          let heldId = ""
           h.model.next(
             doing(writeResearch, blob(5_000)),
             doing(() => {
-              h.input(id, "held")
+              heldId = h.hub.input(id, "held", "steer", h.sender).inputId
               failure.during()
             }, say("in order")),
             // The window is still full, so the held input's turn is a context turn too.
@@ -279,6 +280,9 @@ describe("context turns", () => {
             say("continued"),
           )
           h.input(id, "second")
+          await waitFor("context turn error", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
+          expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
+          h.hub.sendNowWaitingInput(id, heldId)
           await h.turnsEnded(id, 4)
           expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: failure.code }])
           expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "user" && event.runId !== runIds(h, id)[0])).toBe(true)
@@ -323,10 +327,11 @@ describe("context turns", () => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
       const draft = join(h.sessionDir(id), "memory-draft")
+      let heldId = ""
       h.model.next(
         blob(5_000),
         doing(() => {
-          h.input(id, "held")
+          heldId = h.hub.input(id, "held", "steer", h.sender).inputId
           writeFileSync(join(draft, "notes.md"), "---\ndescription: Notes\n---\n")
         }, hold(new Promise(() => {}))),
       )
@@ -335,6 +340,8 @@ describe("context turns", () => {
       // The window is still full, so the held input's turn is a context turn too.
       h.model.next(say("in order"), say("continued"))
       await h.restart()
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
+      h.hub.sendNowWaitingInput(id, heldId)
       // The interrupted turn ends with neither a finished nor an error event.
       await h.turnsEnded(id, 3)
       expect(ofType(h, id, "RUN_INTERRUPTED")).toHaveLength(1)
@@ -494,10 +501,15 @@ describe("validation", () => {
         h.model.next(blob(5_000), doing(work, hold(new Promise(() => {}))))
         h.input(id, "second")
         await h.calls(4)
-        h.input(id, "held")
-        // The held message starts a turn as queued input does; the window is still full, so it is a context turn too.
+        const heldInput = h.hub.input(id, "held", "steer", h.sender)
+        // After cancel pauses waiting inputs, sendNow starts the held message; the window is still full, so it is a context turn too.
         h.model.next(say("in order"), say("continued"))
         h.hub.cancel(id)
+        await waitFor("context cancel", () =>
+          ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
+        )
+        expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
+        h.hub.sendNowWaitingInput(id, heldInput.inputId)
         await h.turnsEnded(id, 4)
         expect(ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
         expect(memoryFiles(h, id)).toEqual(valid ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
@@ -521,15 +533,17 @@ describe("validation", () => {
       h.input(id, "second")
       // The idle after "in order" waits for the held open-boundary call.
       await waitFor("the idle", () => (ofType(h, id, "TEXT_MESSAGE_END").length >= 2 ? true : undefined))
-      h.input(id, "held")
+      const heldInput = h.hub.input(id, "held", "steer", h.sender)
       h.model.next(say("in order"), say("continued"))
       await waitFor("the context turn", () => (h.hub.isRunning(id) ? true : undefined))
       h.hub.cancel(id)
       await waitFor("the cancel", () =>
-        ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") ? true : undefined,
+        ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
       )
       expect(ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
       slow.open()
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
+      h.hub.sendNowWaitingInput(id, heldInput.inputId)
       await h.turnsEnded(id, 4)
       const canceledRun = ofType(h, id, "RUN_FINISHED").find((event) => event.outcome.type === "cancelled").runId
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)).not.toContain(canceledRun)
@@ -737,15 +751,21 @@ describe("the context limit", () => {
       await withContext(async (h, aux) => {
         const id = h.create({ model: mid.id })
         aux.next("handoff", handoff)
+        let heldId = ""
         h.model.next(
           blob(50_000),
           blob(70_000),
-          doing(() => h.input(id, "held"), overflow()),
+          doing(() => {
+            heldId = h.hub.input(id, "held", "steer", h.sender).inputId
+          }, overflow()),
           overflow(),
           overflow(),
           say("after the failure"),
         )
         h.input(id, "go")
+        await waitFor("handoff failure", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
+        expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
+        h.hub.sendNowWaitingInput(id, heldId)
         await h.turnsEnded(id, 2)
         expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "handoff_failed" }])
         expect(ofType(h, id, "RUN_ERROR")[0].message).toBe(
@@ -948,7 +968,7 @@ describe("history changes", () => {
       await h.turnsEnded(id, 3)
       const continuation = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
       expect(continuation).toMatchObject({ cause: "continuation" })
-      expect(continuation.userMessageIds).toHaveLength(2)
+      expect(continuation.userMessageIds).toHaveLength(1)
       h.model.next(say("rerun reply"))
       h.hub.rewind(id, continuation.runId, undefined, h.sender)
       await h.turnsEnded(id, 3)
@@ -958,9 +978,9 @@ describe("history changes", () => {
       const types = h.types(id)
       const rewound = types.lastIndexOf("SESSION_REWOUND")
       const waiting = bodies(h.events(id)).slice(rewound).filter((event) => event.type === "INPUT_WAITING")
-      expect(waiting.map((event) => event.text)).toEqual(["held one", "held two"])
+      expect(waiting.map((event) => event.text)).toEqual(["held one\n\nheld two"])
       expect(rerunStart.userMessageIds).toEqual(waiting.map((event) => event.inputId))
-      expectInOrder(callText(h.model.last()), ["# Session Checkpoint", "# Continuation", "# Rewind", "<user>\nheld one\n</user>", "<user>\nheld two\n</user>"])
+      expectInOrder(callText(h.model.last()), ["# Session Checkpoint", "# Continuation", "# Rewind", "<user>\nheld one\n\nheld two\n</user>"])
 
       h.model.next(say("edited reply"))
       h.hub.rewind(id, rerunStart.runId, "edited", h.sender)
@@ -1070,12 +1090,20 @@ describe("developer messages", () => {
         await eventually(h, id, "VALIDATION_FAILED")
         await h.calls(5)
         expect(headingsOf(h, id)).toEqual([["Context Turn"], ["Context Check Failed", "User Instructions Changed"]])
-        h.model.next(say("in order again"), say("continued"))
+        h.model.next(say("retried"), say("in order again"), say("continued"))
         h.hub.cancel(id)
-        await h.turnsEnded(id, 4)
+        await waitFor("context cancel", () =>
+          ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
+        )
+        expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
+        h.hub.retry(id)
+        await waitFor("held notification admitted", () =>
+          ofType(h, id, "RUN_STARTED").some((event) => headingsOf(h, id, event.runId).flat().includes("held_note")) ? true : undefined,
+        )
+        await waitFor("session idle", () => !h.hub.isRunning(id) ? true : undefined)
         const held = ofType(h, id, "RUN_STARTED").find((event) => headingsOf(h, id, event.runId).flat().includes("held_note"))!
-        expect(held).toMatchObject({ cause: "notification", userMessageIds: [] })
-        expect(headingsOf(h, id, held.runId)[0]).toEqual(["held_note"])
+        expect(held).toMatchObject({ cause: "continuation", userMessageIds: [] })
+        expect(headingsOf(h, id, held.runId)[0]).toEqual(["Continuation", "held_note"])
       },
       { setup },
     )

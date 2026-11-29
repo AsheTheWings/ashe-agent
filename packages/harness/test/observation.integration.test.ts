@@ -112,7 +112,7 @@ describe("harness identity and owner observation", () => {
       ])
       expect(queuedSent.error).toBeUndefined()
       for (const snapshot of concurrent) {
-        expect(snapshot.result.execution).toMatchObject({ activity: "working", canResume: false })
+        expect(snapshot.result.execution).toMatchObject({ activity: "working", canRetry: false, retryReason: null })
         expect(snapshot.result.execution.activeTurnId).toBeString()
       }
       const observed = await client.request("session.observe", { sessionId })
@@ -141,12 +141,28 @@ describe("harness identity and owner observation", () => {
       await client.request("session.observe", { sessionId })
       expect((await server.hub()).store.lastEventSeq(sessionId)).toBe(idle.result.cursor)
 
-      const developerSession = await createSession(client)
-      const beforeResume = (await client.request("session.observe", { sessionId: developerSession })).result.cursor
-      await client.request("session.resume", { sessionId: developerSession })
-      const developerEvents = (await server.hub()).store.eventsAfter(developerSession, beforeResume)
-      expect(developerEvents.some((event) => event.event.type === "OBSERVATION_CHANGED")).toBe(true)
-      expect(developerEvents.some((event) => event.event.type === "RUN_STARTED")).toBe(true)
+      const retrySession = await createSession(client)
+      const emptyRetry = await client.request("session.retry", { sessionId: retrySession })
+      expect(emptyRetry.error).toMatchObject({ code: -32005 })
+      await client.request("session.input", {
+        sessionId: retrySession,
+        text: "bad model",
+        selection: { modelSettings: { modelId: "test/missing" } },
+      })
+      await waitFor("failed turn eligible for retry", async () => {
+        const snap = await client.request("session.observe", { sessionId: retrySession })
+        return snap.result.execution.canRetry ? snap : undefined
+      })
+      const beforeRetryObs = (await client.request("session.observe", { sessionId: retrySession })).result
+      await client.request("session.retry", {
+        sessionId: retrySession,
+        selection: { modelSettings: { modelId: "test/first" } },
+      })
+      const retryEvents = (await server.hub()).store.eventsAfter(retrySession, beforeRetryObs.cursor)
+      expect(retryEvents.some((event) => event.event.type === "RUN_STARTED" && event.event.cause === "retry")).toBe(true)
+      const afterRetryObs = (await client.request("session.observe", { sessionId: retrySession })).result
+      expect(afterRetryObs.revision).not.toBe(beforeRetryObs.revision)
+      expect(afterRetryObs.execution).toMatchObject({ canRetry: false, retryReason: null })
       server.script.release("")
 
       const restoreSession = await createSession(client)
@@ -163,7 +179,8 @@ describe("harness identity and owner observation", () => {
       const pendingRestore = await client.request("session.observe", { sessionId: restoreSession })
       expect(pendingRestore.result.execution).toMatchObject({
         restorePending: true,
-        canResume: false,
+        canRetry: false,
+        retryReason: null,
         canRewind: false,
         canFork: false,
       })

@@ -28,6 +28,8 @@ mkdirSync(state, { recursive: true, mode: 0o700 })
 const summary = {
   id: "session-artifact",
   sessionDir: "/tmp/session-artifact",
+  title: null,
+  titleSource: "auto",
   identity: { sessionId: "session-artifact", agentTitle: "untitled", modelId: null },
   selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
   activeSelection: null,
@@ -165,7 +167,7 @@ beforeAll(async () => {
           selection: summary.selection,
           activeSelection: null,
           pending: [],
-          execution: { activeTurnId: null, activity: "idle", canResume: false, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
+          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
           userTurnIds: [],
           latestModelCallContextId: null,
           attention: [],
@@ -305,7 +307,7 @@ describe("the exact web artifact", () => {
     const asset = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
     expect(asset).toBeDefined()
     const js = await (await fetch(`http://127.0.0.1:${webPort}${asset}`)).text()
-    expect(js).toContain("Checkpoint window")
+    expect(js).toContain("Model context")
     expect(js).toContain("Send")
     expect(js).not.toContain("assistant-ui")
     expect((await fetch(`http://127.0.0.1:${webPort}/web.sqlite`)).status).toBe(404)
@@ -317,7 +319,7 @@ describe("the exact web artifact", () => {
       await socket.snapshot()
       await waitFor("observer discovery", async () => observerMethods.includes("session.subscribe") && observerMethods.includes("session.observe") ? true : undefined)
       expect(observerMethods).not.toContain("session.input")
-      expect(observerMethods).not.toContain("session.resume")
+      expect(observerMethods).not.toContain("session.retry")
       socket.send({ type: "web.command", command: { kind: "organization.set", operationId: "artifact-pin", sessionId: summary.id, patch: { pinned: true } } })
       const receipt = await waitFor("the web receipt", async () => socket.messages.find((message) => message.type === "web.receipt" && message.operationId === "artifact-pin"))
       expect(receipt.outcome).toBe("confirmed")
@@ -371,8 +373,8 @@ describe("the exact web artifact", () => {
         await page.request("Input.dispatchKeyEvent", { type: "keyDown", key, code, modifiers, ...(text === undefined ? {} : { text }) })
         await page.request("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers })
       }
-      await key("Control", "ControlLeft", 2)
-      await key("i", "KeyI", 2)
+      await key("Alt", "AltLeft", 1)
+      await key("i", "KeyI", 1)
       await waitFor("Session view", async () => await page.evaluate<string | null>(`document.querySelector('[data-view]')?.getAttribute('data-view')`) === "session" ? true : undefined)
       expect(await page.evaluate<boolean>(`document.activeElement?.getAttribute('aria-label') === 'Message' && document.querySelector('[aria-label=Message]')?.value === 'kept draft'`)).toBe(true)
       await key("Escape", "Escape")

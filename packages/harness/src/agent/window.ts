@@ -4,7 +4,7 @@ import { developerBlock, systemBlock } from "../context/components.ts"
 import type { Item } from "../sessions/conversation.ts"
 import type { ProjectedAttachment } from "../content/media.ts"
 import { measureCall } from "./measurement.ts"
-import { block, escapeTags, userBlock } from "./blocks.ts"
+import { agentBlock, block, escapeTags, userBlock } from "./blocks.ts"
 import type { ToolSpec } from "./model.ts"
 
 export type ToolContentPart =
@@ -61,6 +61,9 @@ export const toolContentText = (content: ToolContent): string =>
         part.type === "text" ? part.text : part.type === "image" ? `[image: ${part.path}]` : `[pdf: ${part.filename}]`,
       ).join("\n")
 
+const userItemBlock = (item: Extract<Item, { kind: "user" }>, text: string) =>
+  item.sender.kind === "session" ? agentBlock(text, item.sender) : userBlock(text)
+
 const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
 
 /**
@@ -85,7 +88,7 @@ export const renderTranscript = (
             available
               ? `[Attachment ${attachment.name} (${attachment.mediaType}) is retained and follows this transcript.]`
               : `[Attachment ${attachment.name} (${attachment.mediaType}) is retained but unavailable to this model in the transcript.]`)
-          return [userBlock([item.text, ...retained].join("\n\n"))]
+          return [userItemBlock(item, [item.text, ...retained].join("\n\n"))]
         }
         case "component":
           return [block("developer", escapeTags(item.component.text))]
@@ -554,14 +557,14 @@ export const renderWindow = (
           attachments: userAttachmentsProjection(item, projected),
         })
         if (projected === undefined || projected.parts.length === 0) {
-          const rendered = userBlock(item.text)
+          const rendered = userItemBlock(item, item.text)
           blocks.push(rendered)
           blockEvidence.push({ sourceEntryIds: [item.entryId], rendered })
           observe?.([item.entryId], rendered)
           break
         }
         flush()
-        const content: Array<Record<string, unknown>> = [{ type: "text", text: userBlock(item.text) }]
+        const content: Array<Record<string, unknown>> = [{ type: "text", text: userItemBlock(item, item.text) }]
         const renderedParts: Array<string> = []
         for (const part of projected.parts) {
           if (part.type === "text") {
@@ -586,7 +589,7 @@ export const renderWindow = (
           }
         }
         messages.push(new HumanMessage({ content: content as never }))
-        const rendered = [userBlock(item.text), ...renderedParts].join("\n")
+        const rendered = [userItemBlock(item, item.text), ...renderedParts].join("\n")
         observe?.([item.entryId], rendered)
         observeMessage?.([item.entryId], rendered)
         break

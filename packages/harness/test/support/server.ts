@@ -184,6 +184,7 @@ export class TestServer {
           sessionsDir: this.sessionsDir,
           memoryDir: this.memoryDir,
           scratchRoot: this.scratchRoot,
+          autoTitle: false,
         }),
       ),
       Layer.provideMerge(Store.layer(this.databasePath)),

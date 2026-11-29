@@ -280,6 +280,7 @@ describe("the agent loop", () => {
         "CHECKPOINT_WINDOW_SEEDED",
         "INPUT_WAITING",
         "INPUT_RECEIVED",
+        "SESSION_TITLE_UPDATED",
         "RUN_STARTED",
         "MODEL_CALL_STARTED",
         "TOOL_CALL_START",
@@ -316,6 +317,7 @@ describe("the agent loop", () => {
         "session_subscription",
         "session_wait",
         "session_list",
+        "session_set_title",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
@@ -619,15 +621,14 @@ describe("input during turns", () => {
         await h.turnsEnded(id, 2)
         const second = h.model.calls[1]!.call
         expect(responsesInput(second).map((item) => item.type)).toEqual(["message", "function_call", "function_call_output", "message"])
-        expect(texts(second).at(-1)).toContain("<user>\nsteer one\n</user>")
-        expect(texts(second).at(-1)).toContain("<user>\nlate\n</user>")
+        expect(texts(second).at(-1)).toContain("<user>\nsteer one\n\nlate\n</user>")
         const types = h.types(id)
         const steered = h.events(id).findIndex(({ event }) => event.type === "INPUT_WAITING" && event.text === "steer one")
         expect(steered).toBeLessThan(types.indexOf("TOOL_CALL_RESULT"))
         expect(types.indexOf("INPUT_RECEIVED", types.indexOf("TOOL_CALL_RESULT"))).toBeGreaterThan(0)
         // A steered message joining a running turn makes no rewind point.
-        expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 2])
-        expect(inputs(h, id)).toEqual(["start", "steer one", "late"])
+        expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 1])
+        expect(inputs(h, id)).toEqual(["start", "steer one\n\nlate"])
         expect(runIds(h, id)).toHaveLength(2)
       },
       {
@@ -650,19 +651,19 @@ describe("input during turns", () => {
       h.input(id, "queued one", "queue")
       h.input(id, "queued two", "queue")
       open.open()
-      await h.turnsEnded(id, 2)
+      await h.turnsEnded(id, 3)
       expect(inputs(h, id)).toEqual(["first", "queued one", "queued two"])
 
       h.model.next(hold(new Promise(() => {})))
       h.input(id, "cancel me")
-      await h.calls(3)
-      const { signal } = h.model.calls[2]!
+      await h.calls(4)
+      const { signal } = h.model.calls[3]!
       h.hub.cancel(id)
-      await h.turnsEnded(id, 3)
+      await h.turnsEnded(id, 4)
       expect(signal.aborted).toBe(true)
       expect(ofType(h.events(id), "RUN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
       expect(h.hub.store.turns(id).at(-1)!.status).toBe("cancelled")
-      expect(h.model.calls).toHaveLength(3)
+      expect(h.model.calls).toHaveLength(4)
     })
   })
 
@@ -732,7 +733,7 @@ describe("input during turns", () => {
     })
   })
 
-  test("input waiting at a server stop starts turns in arrival order once recovery ends", async () => {
+  test("input waiting at a server stop stays frozen until retry finishes, then drains in arrival order", async () => {
     await withHarness(async (h) => {
       const id = h.create()
       h.model.next(hold(new Promise(() => {})))
@@ -741,12 +742,16 @@ describe("input during turns", () => {
       h.input(id, "queued one", "queue")
       h.input(id, "queued two", "queue")
       await h.hub.stop()
-      h.model.next(say("one"), say("two"))
+      h.model.next(say("retried first"), say("one"), say("two"))
       await h.restart()
-      await h.turnsEnded(id, 1)
-      expect(inputs(h, id)).toEqual(["first", "queued one", "queued two"])
       expect(ofType(h.events(id), "RUN_INTERRUPTED")).toHaveLength(1)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
+      expect(h.hub.store.conversation.waiting(id)).toHaveLength(2)
+      h.hub.retry(id)
+      await h.turnsEnded(id, 3)
+      expect(inputs(h, id)).toEqual(["first", "queued one", "queued two"])
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: false, retryReason: null })
     })
   })
 })

@@ -73,18 +73,31 @@ describe("cross-session input through a context workflow restart", () => {
       )
       expect(routed.calls("compaction").some((call) => call.messages.map(messageText).join("\n").includes("peer held")))
         .toBe(false)
-      main.next(say("in order"), say("continued"))
+      main.next(say("retried"), say("in order"), say("continued"))
       client.close()
       await server.restart()
-      const restored = await SessionView.open(server.url, token, source)
-      await waitFor("the restored peer input", () =>
-        restored.events.some(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held")
-          ? true
-          : undefined,
-      )
-      expect(restored.events.filter(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held"))
-        .toHaveLength(1)
-      expect(existsSync(join(server.sessionsDir, source, "memory-draft"))).toBe(false)
+      const afterRestart = await Client.connect(server.url)
+      try {
+        expect((await afterRestart.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+        const restored = await SessionView.open(server.url, token, source)
+        const observed = await afterRestart.request("session.observe", { sessionId: source })
+        expect(observed.error).toBeUndefined()
+        expect(observed.result.execution.canRetry).toBe(true)
+        expect(observed.result.execution.retryReason).toBe("interrupted")
+        expect(observed.result.pending.some((item: { text: string }) => item.text === "peer held")).toBe(true)
+        const retried = await afterRestart.request("session.retry", { sessionId: source })
+        expect(retried.error).toBeUndefined()
+        await waitFor("the restored peer input", () =>
+          restored.events.some(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held")
+            ? true
+            : undefined,
+        )
+        expect(restored.events.filter(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held"))
+          .toHaveLength(1)
+        expect(existsSync(join(server.sessionsDir, source, "memory-draft"))).toBe(false)
+      } finally {
+        afterRestart.close()
+      }
     } finally {
       await server.cleanup()
     }

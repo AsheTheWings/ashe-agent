@@ -41,6 +41,8 @@ describe("web observer", () => {
             sessions: [{
               id: "s1",
               sessionDir: "/tmp/s1",
+              title: null,
+              titleSource: "auto",
               identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
               selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
               activeSelection: null,
@@ -54,6 +56,8 @@ describe("web observer", () => {
               session: {
                 id: "s1",
                 sessionDir: "/tmp/s1",
+                title: null,
+                titleSource: "auto",
                 identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
                 selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
                 activeSelection: null,
@@ -75,7 +79,7 @@ describe("web observer", () => {
               selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
               activeSelection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
               pending: [],
-              execution: { activeTurnId: "r1", activity: "working", canResume: false, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
+              execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
               userTurnIds: ["r1"],
               latestModelCallContextId: null,
               attention: [],
@@ -101,7 +105,7 @@ describe("web observer", () => {
       expect(methods.map((entry) => entry.method)).toContain("session.subscribe")
       expect(methods.map((entry) => entry.method)).toContain("session.observe")
       expect(methods.map((entry) => entry.method)).not.toContain("session.input")
-      expect(methods.map((entry) => entry.method)).not.toContain("session.resume")
+      expect(methods.map((entry) => entry.method)).not.toContain("session.retry")
       expect(methods.map((entry) => entry.method)).not.toContain("action.complete")
       expect(store.cursorFor("s1")).toBe(2)
       expect(store.freshness(Date.now())).toBe(true)

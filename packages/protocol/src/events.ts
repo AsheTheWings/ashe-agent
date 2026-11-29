@@ -8,8 +8,10 @@ import {
   PermissionAnswer,
   Sender,
   Seq,
+  SessionTitleSource,
   Timestamp,
 } from "./shared.ts"
+import { RetainedAttachmentRef } from "./owner.ts"
 
 /*
  * Session events. Events for text, reasoning, tool calls, and run lifecycle
@@ -21,8 +23,8 @@ import {
 const event = <const T extends string, F extends Schema.Struct.Fields>(type: T, fields: F) =>
   Schema.Struct({ type: Schema.Literal(type), ...fields })
 
-/** What started a turn: an input holding a user message, a continuation, or another notification component. */
-export const TurnCause = Schema.Literals(["user", "continuation", "notification"])
+/** What started a turn: a user message, a post-context continuation, a notification, or a retry of an abnormal stop. */
+export const TurnCause = Schema.Literals(["user", "continuation", "notification", "retry"])
 
 /**
  * One content identity admitted in a UserTurn, in render order. The system
@@ -194,6 +196,21 @@ export const InputWaiting = event("INPUT_WAITING", {
   text: Schema.String,
   mode: InputMode,
   sender: MessageSender,
+  attachments: Schema.optionalKey(Schema.Array(RetainedAttachmentRef)),
+})
+
+/** A waiting user input was updated in place (either coalesced steer or edited). */
+export const InputWaitingUpdated = event("INPUT_WAITING_UPDATED", {
+  inputId: Id,
+  submissionId: Schema.optionalKey(Id),
+  text: Schema.String,
+  mode: InputMode,
+  attachments: Schema.optionalKey(Schema.Array(RetainedAttachmentRef)),
+})
+
+/** A waiting user input was explicitly removed before admission. */
+export const InputWaitingRemoved = event("INPUT_WAITING_REMOVED", {
+  inputId: Id,
 })
 
 /** A user message entering an admitted UserTurn. Inputs of each mode enter in arrival order. */
@@ -394,6 +411,12 @@ export const ActionAttention = event("ACTION_ATTENTION", {
 /** Pending input, history or execution eligibility changed; reread owner observation. */
 export const ObservationChanged = event("OBSERVATION_CHANGED", { revision: Id })
 
+/** A session's display title or ownership changed. */
+export const SessionTitleUpdated = event("SESSION_TITLE_UPDATED", {
+  title: Schema.NullOr(Schema.String),
+  source: SessionTitleSource,
+})
+
 export const SessionEventBody = Schema.Union([
   RunStarted,
   RunFinished,
@@ -418,6 +441,8 @@ export const SessionEventBody = Schema.Union([
   ProgramCallFinished,
   SessionCreated,
   InputWaiting,
+  InputWaitingUpdated,
+  InputWaitingRemoved,
   InputReceived,
   SelectionChanged,
   SessionRewound,
@@ -439,6 +464,7 @@ export const SessionEventBody = Schema.Union([
   ActionSettled,
   ActionAttention,
   ObservationChanged,
+  SessionTitleUpdated,
 ])
 
 export type SessionEventBody = typeof SessionEventBody.Type

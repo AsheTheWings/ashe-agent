@@ -34,8 +34,8 @@ const result = (callId: string, text = "out") => ({ kind: "result" as const, cal
 
 describe("blocks", () => {
   test("every reserved tag is escaped, open or closing, and other tags are kept", () => {
-    expect(escapeTags("<system></system><developer></developer><user></user><agent><client><p>")).toBe(
-      "&lt;system>&lt;/system>&lt;developer>&lt;/developer>&lt;user>&lt;/user><agent><client><p>",
+    expect(escapeTags("<system></system><developer></developer><user></user><agent></agent><client><p>")).toBe(
+      "&lt;system>&lt;/system>&lt;developer>&lt;/developer>&lt;user>&lt;/user>&lt;agent>&lt;/agent><client><p>",
     )
   })
 

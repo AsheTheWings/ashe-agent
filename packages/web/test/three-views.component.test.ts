@@ -8,27 +8,34 @@ import {
   ActivityPreview,
   App,
   applyLocalReadCommand,
-  Chat,
-  Checkpoint,
-  CheckpointInsightsPanel,
-  CheckpointStatsBar,
+  autoClearReadKey,
+  ChatView,
   evaluateAutoClearRead,
-  hasResumableStoppedTurn,
+  findParentMessageChatAnchor,
+  findParentMessageSemanticEntry,
+  hasUnknownWebSession,
+  InputComposer,
+  InputComposerBanner,
+  isEmptyChatStage,
+  ModelContextInsightsPanel,
+  ModelContextStatsBar,
+  ModelContextView,
+  NotificationBar,
+  PendingInputQueue,
   SessionInsightsPanel,
-  SessionNotebook,
-  SessionNotifications,
   SessionStatsBar,
+  SessionView,
 } from "../src/client/App.tsx"
-import { Composer, composerPrimaryAction } from "../src/client/Composer.tsx"
-import { WorkspaceHeader, type SessionNotificationEntry } from "../src/client/Header.tsx"
+import { composerPrimaryAction, isActionableSubmissionState } from "../src/client/InputComposer.tsx"
+import { findLastMeaningfulContent, WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
 import { isDegradedWebState, type WebStateView } from "../src/client/web-state-client.ts"
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import type { Draft } from "../src/client/drafts.ts"
-import { computeCheckpointStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
+import { computeModelContextStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import { formatAgentLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
-import type { SessionView } from "../src/session/projection.ts"
+import { applyEvents, emptyProjection, type SessionProjection } from "../src/session/projection.ts"
 
 const fakeClient = () =>
   new SessionClient({
@@ -44,12 +51,12 @@ const fakeClient = () =>
 
 const render = (node: ReactNode) => renderToStaticMarkup(createElement(ClientProvider, { client: fakeClient(), children: node }))
 
-const view: SessionView = {
+const projection: SessionProjection = {
   sessionId: "s1",
   lastSeq: 4,
   events: [],
   sessionDir: "/tmp/s1",
-  agent: "untitled",
+  agentTitle: "untitled",
   model: "model-a",
   reasoningEffort: null,
   forkedFrom: null,
@@ -59,7 +66,7 @@ const view: SessionView = {
     { kind: "user", id: "r1", seq: 1, runId: "r1", messages: [{ id: "i1", text: "hello there", mode: "steer", sender: { kind: "login", loginId: "alice" } }] },
     { kind: "developer", id: "d1", seq: 2, runId: "r1", components: [{ type: "notification", heading: "Developer secret", text: "peer details stay in Session" }] },
     {
-      kind: "assistant",
+      kind: "agent",
       id: "r1:1",
       seq: 3,
       runId: "r1",
@@ -68,7 +75,7 @@ const view: SessionView = {
       parts: [
         { type: "reasoning", id: "th1", modelCallId: "m1", text: "thinking about the task" },
         { type: "tool", id: "t1", modelCallId: "m1", name: "file_patch", argsText: "{\"path\":\"a.ts\"}", started: true, result: { content: "+ added line", outcome: "success" }, programCalls: [] },
-        { type: "text", id: "x1", modelCallId: "m1", text: "**assistant** reply with `inline` code" },
+        { type: "text", id: "x1", modelCallId: "m1", text: "**agent** reply with `inline` code" },
       ],
     },
   ],
@@ -84,9 +91,9 @@ const observation: SessionObservation = {
   revision: "rev-1",
   cursor: 4,
   selection: { agentTitle: "untitled", modelSettings: { modelId: "model-a", reasoningEffort: null } },
-  activeSelection: view.activeSelection,
+  activeSelection: projection.activeSelection,
   pending: [],
-  execution: { activeTurnId: "r1", activity: "working", canResume: false, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
+  execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
   userTurnIds: ["r1"],
   latestModelCallContextId: null,
   attention: [],
@@ -173,10 +180,10 @@ const sampleEntries: ReadonlyArray<SemanticPageEntry> = [
 ]
 
 describe("owned three-view rendering", () => {
-  test("Chat groups admitted user messages, renders safe markdown, and keeps thoughts, tools, and developer content out", () => {
-    const html = render(createElement(Chat, { view, observation, onRewind: () => {}, onFork: () => {} }))
+  test("ChatView groups admitted user messages, renders safe markdown, and keeps thoughts, tools, developer content, marks, entries, notices, and answered questions out", () => {
+    const html = render(createElement(ChatView, { projection, observation, onRewind: () => {}, onFork: () => {} }))
     expect(html).toContain("hello there")
-    expect(html).toContain("<strong>assistant</strong>")
+    expect(html).toContain("<strong>agent</strong>")
     expect(html).toContain("<code")
     expect(html).not.toContain("thinking about the task")
     expect(html).not.toContain("+ added line")
@@ -186,6 +193,51 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("Fork")
     expect(html).toContain("Copy")
     expect(html).toContain('data-slot="chat-extra-space"')
+    expect(html).toContain('data-slot="agent-message-actions"')
+
+    const strictProjection: SessionProjection = {
+      ...projection,
+      items: [
+        ...projection.items,
+        { kind: "mark", id: "mk1", seq: 5, runId: "r1", mark: "continuation" },
+        { kind: "mark", id: "mk2", seq: 6, runId: "r1", mark: "context_turn", trigger: "threshold" },
+        { kind: "notice", id: "nt1", seq: 7, text: "internal notice" },
+        { kind: "entry", id: "en1", seq: 8, runId: "r1", entry: { number: 1, kind: "open", fields: { Text: "timeline item" }, resolves: [] }, resolvedBy: null },
+        {
+          kind: "questions",
+          id: "qs-closed",
+          seq: 9,
+          runId: "r1",
+          toolCallId: "tq-closed",
+          feedback: null,
+          questions: [{ id: "q1", header: "Closed", question: "Already answered?", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }],
+          open: false,
+          answers: [{ id: "q1", selection: "Yes" }],
+        },
+        {
+          kind: "questions",
+          id: "qs-open",
+          seq: 10,
+          runId: "r1",
+          toolCallId: "tq-open",
+          feedback: null,
+          questions: [{ id: "q2", header: "Open", question: "Still open?", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }],
+          open: true,
+          answers: null,
+        },
+      ],
+    }
+    const strictHtml = render(createElement(ChatView, { projection: strictProjection, observation, onRewind: () => {}, onFork: () => {} }))
+    expect(strictHtml).not.toContain("continuation")
+    expect(strictHtml).not.toContain("context turn")
+    expect(strictHtml).not.toContain("internal notice")
+    expect(strictHtml).not.toContain("timeline item")
+    expect(strictHtml).not.toContain("Already answered?")
+    expect(strictHtml).toContain("Still open?")
+
+    const loadingHtml = render(createElement(ChatView, { projection: { ...projection, items: [] }, observation: undefined, onRewind: () => {}, onFork: () => {} }))
+    expect(loadingHtml).not.toContain("Start a conversation")
+    expect(loadingHtml).not.toContain("Send a message below")
   })
 
   test("Session stacks expanded blocks with role-appropriate headers, colored tool JSON, and header stats", () => {
@@ -261,7 +313,7 @@ describe("owned three-view rendering", () => {
         },
       },
     }
-    const html = render(createElement(SessionNotebook, { entries: [...sampleEntries, peerEntry, omittedEntry, thoughtEntry, customToolEntry] }))
+    const html = render(createElement(SessionView, { entries: [...sampleEntries, peerEntry, omittedEntry, thoughtEntry, customToolEntry] }))
     expect(html).toContain("DEVELOPER-MESSAGE")
     expect(html).toContain("USER-MESSAGE")
     expect(html).toContain("AGENT-TOOL")
@@ -270,9 +322,11 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("peer details stay in Session")
     expect(html).toContain("inherited from source")
     expect(html).toContain("hello there")
-    expect(html).toContain("+ added line")
-    expect(html).toContain("FilePatch · a.ts")
-    expect(html).toContain("*** Update File: a.ts")
+    expect(html).toContain('data-slot="codex-file-patch"')
+    expect(html).toContain("Edited")
+    expect(html).toContain("+1")
+    expect(html).toContain("-1")
+    expect(html).toContain('aria-label="Tool view: Rendered. Click to switch."')
     expect(html).toContain("custom_tool")
     expect(html).toContain('data-tool-id="call-file-patch-1"')
     expect(html).toContain('data-tool-id="call-custom-1"')
@@ -286,15 +340,15 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("Loading content")
     expect(html.indexOf("peer details stay in Session")).toBeLessThan(html.indexOf("hello there"))
 
-    // DEVELOPER-MESSAGE and human USER-MESSAGE omit agent/model identity; agent blocks label "untitled" as "Default agent".
-    expect(html).toContain("Default agent")
-    expect(html).not.toContain(">untitled<")
-    const devOnly = render(createElement(SessionNotebook, { entries: [sampleEntries[0]!] }))
+    // DEVELOPER-MESSAGE and human USER-MESSAGE omit agent/model identity; agent blocks display "Untitled" verbatim.
+    expect(html).toContain(">Untitled<")
+    expect(html).not.toContain("Default agent")
+    const devOnly = render(createElement(SessionView, { entries: [sampleEntries[0]!] }))
     expect(devOnly).not.toContain("untitled")
-    expect(devOnly).not.toContain("Default agent")
-    const humanUserOnly = render(createElement(SessionNotebook, { entries: [sampleEntries[1]!] }))
+    expect(devOnly).not.toContain("Untitled")
+    const humanUserOnly = render(createElement(SessionView, { entries: [sampleEntries[1]!] }))
     expect(humanUserOnly).not.toContain("untitled")
-    expect(humanUserOnly).not.toContain("Default agent")
+    expect(humanUserOnly).not.toContain("Untitled")
 
     const insightsOneThought = render(createElement(SessionInsightsPanel, { entries: [...sampleEntries, thoughtEntry] }))
     expect(insightsOneThought).toContain("1 thought")
@@ -316,7 +370,7 @@ describe("owned three-view rendering", () => {
         parts: [{ kind: "text", text: "   " }],
       },
     }
-    const emptyAgentHtml = render(createElement(SessionNotebook, { entries: [emptyAgentEntry] }))
+    const emptyAgentHtml = render(createElement(SessionView, { entries: [emptyAgentEntry] }))
     expect(emptyAgentHtml).not.toContain("AGENT-MESSAGE")
     expect(emptyAgentHtml).toContain("No canonical history yet")
     expect(computeSessionStats([...sampleEntries, emptyAgentEntry]).agentMessages).toBe(1)
@@ -347,7 +401,7 @@ describe("owned three-view rendering", () => {
     expect(barHtml).toContain("file_patch")
   })
 
-  test("Checkpoint renders semantic context items, transcripts, cleared tool results, and 3-group stacked stats", () => {
+  test("ModelContextView renders semantic context items, transcripts, cleared tool results, and 3-group stacked stats", () => {
     const context: ModelCallContext = {
       id: "ctx1",
       modelCallId: "m2",
@@ -387,7 +441,7 @@ describe("owned three-view rendering", () => {
         content: { id: "e0-sys", kind: "text", text: "Harness rules for the session" },
       },
     }
-    const html = render(createElement(Checkpoint, { context, entries: [systemEntry, ...sampleEntries] }))
+    const html = render(createElement(ModelContextView, { context, entries: [systemEntry, ...sampleEntries] }))
     expect(html).not.toContain("INSTRUCTION")
     expect(html).not.toContain("PROVIDER-MESSAGE")
     expect(html).toContain("TOOL-DEFINITIONS")
@@ -411,7 +465,7 @@ describe("owned three-view rendering", () => {
       { modelCallId: "m1", providerUsage: { inputTokens: 200, outputTokens: 525, totalTokens: 725, reasoningTokens: 500, cachedTokens: null } },
       { modelCallId: "m2", providerUsage: { inputTokens: 720, outputTokens: 30, totalTokens: 750, reasoningTokens: null, cachedTokens: null } },
     ]
-    const stats = computeCheckpointStats(context, [systemEntry, ...sampleEntries], usage)
+    const stats = computeModelContextStats(context, [systemEntry, ...sampleEntries], usage)
     expect(stats).not.toBeNull()
     expect(stats?.windowTokens).toBe(720)
     expect(stats?.windowTokensSource).toBe("provider")
@@ -428,7 +482,7 @@ describe("owned three-view rendering", () => {
     expect(stats?.providerInputTokens).toBe(720)
     expect(stats?.providerOutputTokens).toBe(30)
 
-    const barHtml = render(createElement(CheckpointStatsBar, { context, entries: [systemEntry, ...sampleEntries], usage }))
+    const barHtml = render(createElement(ModelContextStatsBar, { context, entries: [systemEntry, ...sampleEntries], usage }))
     expect(barHtml).toContain("720")
     expect(barHtml).not.toContain("tokens")
     expect(barHtml).not.toContain("30 out")
@@ -447,14 +501,14 @@ describe("owned three-view rendering", () => {
   })
 
   test("external image destinations render as inert consent placeholders and raw HTML is never evaluated", () => {
-    const mediaView: SessionView = {
-      ...view,
+    const mediaProjection: SessionProjection = {
+      ...projection,
       items: [
-        ...view.items.slice(0, 1),
-        { kind: "assistant", id: "r1:2", seq: 4, runId: "r1", status: "running", error: null, parts: [{ type: "text", id: "x2", modelCallId: "m1", text: "look ![chart](https://example.test/chart.png) <script>alert(1)</script> [bad](javascript:alert(1))" }] },
+        ...projection.items.slice(0, 1),
+        { kind: "agent", id: "r1:2", seq: 4, runId: "r1", status: "running", error: null, parts: [{ type: "text", id: "x2", modelCallId: "m1", text: "look ![chart](https://example.test/chart.png) <script>alert(1)</script> [bad](javascript:alert(1))" }] },
       ],
     }
-    const html = render(createElement(Chat, { view: mediaView, observation, onRewind: () => {}, onFork: () => {} }))
+    const html = render(createElement(ChatView, { projection: mediaProjection, observation, onRewind: () => {}, onFork: () => {} }))
     expect(html).toContain("External image: chart")
     expect(html).toContain("https://example.test/chart.png")
     expect(html).toContain("Load")
@@ -463,49 +517,94 @@ describe("owned three-view rendering", () => {
     expect(html).not.toContain("javascript:alert")
   })
 
-  test("Checkpoint has an explicit empty state and the activity preview persists when idle", () => {
-    expect(render(createElement(Checkpoint, { context: null }))).toContain("No successful model request is retained")
-    const activeHtml = render(createElement(ActivityPreview, { view, onReveal: () => {} }))
+  test("ModelContextView has an explicit empty state and ActivityPreview persists when idle", () => {
+    expect(render(createElement(ModelContextView, { context: null }))).toContain("No successful model request is retained")
+    const activeHtml = render(createElement(ActivityPreview, { projection, onReveal: () => {} }))
     expect(activeHtml).toContain("thinking about the task")
     expect(activeHtml).toContain("file_patch")
     expect(activeHtml).toContain("a.ts")
 
-    const idleView: SessionView = { ...view, runId: null }
-    const idleHtml = render(createElement(ActivityPreview, { view: idleView, onReveal: () => {} }))
+    const idleProjection: SessionProjection = { ...projection, runId: null }
+    const idleHtml = render(createElement(ActivityPreview, { projection: idleProjection, onReveal: () => {} }))
     expect(idleHtml).toContain("thinking about the task")
     expect(idleHtml).toContain("file_patch")
 
-    const emptyHtml = render(createElement(ActivityPreview, { view: { ...idleView, items: [] }, onReveal: () => {} }))
+    const emptyHtml = render(createElement(ActivityPreview, { projection: { ...idleProjection, items: [] }, onReveal: () => {} }))
     expect(emptyHtml).toContain("No agent activity yet")
+    expect(emptyHtml).not.toContain("Working…")
+
+    // Active empty projection never renders a Working… placeholder.
+    const activeEmptyHtml = render(createElement(ActivityPreview, { projection: { ...projection, items: [] }, onReveal: () => {} }))
+    expect(activeEmptyHtml).toContain("No agent activity yet")
+    expect(activeEmptyHtml).not.toContain("Working…")
+
+    // A newer thought after a tool call hides the older tool and takes the full bar.
+    const thoughtAfterToolProjection: SessionProjection = {
+      ...projection,
+      items: [
+        projection.items[0]!,
+        {
+          kind: "agent",
+          id: "r1:1",
+          seq: 3,
+          runId: "r1",
+          status: "running",
+          error: null,
+          parts: [
+            { type: "reasoning", id: "th1", modelCallId: "m1", text: "first thought" },
+            { type: "tool", id: "t1", modelCallId: "m1", name: "file_patch", argsText: "{\"path\":\"a.ts\"}", started: true, result: { content: "+ added", outcome: "success" }, programCalls: [] },
+            { type: "reasoning", id: "th2", modelCallId: "m2", text: "newer thought takes full bar" },
+          ],
+        },
+      ],
+    }
+    expect(findLastMeaningfulContent(thoughtAfterToolProjection)).toEqual({
+      thought: { type: "reasoning", id: "th2", modelCallId: "m2", text: "newer thought takes full bar" },
+      tool: null,
+    })
+    const thoughtFullHtml = render(createElement(ActivityPreview, { projection: thoughtAfterToolProjection, onReveal: () => {} }))
+    expect(thoughtFullHtml).toContain("newer thought takes full bar")
+    expect(thoughtFullHtml).not.toContain("file_patch")
+    expect(thoughtFullHtml).not.toContain("basis-1/2")
   })
 
-  test("SessionNotifications collapses to the latest entry and expands a 5-row scrollable viewport with ActivityPreview as an entry", () => {
-    const entries: ReadonlyArray<SessionNotificationEntry> = [
-      { id: "n6", kind: "notice", tone: "destructive", timestamp: 600, message: "Latest alert on top", actionLabel: "Retry", onAction: () => {} },
-      { id: "n5", kind: "notice", tone: "warning", timestamp: 500, message: "Fifth entry" },
-      { id: "n4", kind: "notice", tone: "info", timestamp: 400, message: "Fourth entry" },
-      { id: "n3", kind: "notice", tone: "info", timestamp: 300, message: "Third entry" },
-      { id: "n2", kind: "notice", tone: "info", timestamp: 200, message: "Second entry" },
-      { id: "activity", kind: "activity", timestamp: 100, view, onReveal: () => {} },
+  test("NotificationBar aligns its primary action and trailing slots with WorkspaceHeader and expands a 5-row scrollable list", () => {
+    const entries: ReadonlyArray<NotificationEntry> = [
+      { id: "n6", kind: "notice", tone: "destructive", timestamp: 600, message: "Latest alert on top", actionLabel: "Retry", onAction: () => {}, onDismiss: () => {} },
+      { id: "n5", kind: "notice", tone: "warning", timestamp: 500, message: "Fifth entry", actionLabel: "Resume", onAction: () => {}, secondaryActionLabel: "Open", onSecondaryAction: () => {}, onDismiss: () => {} },
+      { id: "n4", kind: "notice", tone: "info", timestamp: 400, message: "Fourth entry", onDismiss: () => {} },
+      { id: "n3", kind: "notice", tone: "info", timestamp: 300, message: "Third entry", onDismiss: () => {} },
+      { id: "n2", kind: "notice", tone: "info", timestamp: 200, message: "Second entry", onDismiss: () => {} },
+      { id: "n1", kind: "notice", tone: "info", timestamp: 100, message: "First entry", onDismiss: () => {} },
     ]
 
-    const collapsedHtml = render(createElement(SessionNotifications, { entries }))
+    const collapsedHtml = render(createElement(NotificationBar, { entries }))
     expect(collapsedHtml).toContain("Latest alert on top")
     expect(collapsedHtml).not.toContain("Fifth entry")
-    expect(collapsedHtml).not.toContain('data-slot="session-notifications-list"')
+    expect(collapsedHtml).not.toContain('data-slot="notification-bar-list"')
     expect(collapsedHtml).toContain(">6</span>")
+    // Full collapsed bar carries the destructive tint seamlessly across the non-button bell indicator.
+    expect(collapsedHtml).toMatch(/data-slot="notification-bar"[^>]*bg-destructive\/5/)
+    expect(collapsedHtml).toContain('<span data-slot="notification-bar-indicator"')
+    // Primary action slot and trailing slot share the fixed alignment widths (w-28 and w-12).
+    expect(collapsedHtml).toMatch(/data-slot="notification-primary-action-slot"[^>]*w-28/)
+    expect(collapsedHtml).toMatch(/data-slot="notification-trailing-slot"[^>]*w-12/)
+    // Dismiss button sits immediately to the right of the primary action button.
+    expect(collapsedHtml.indexOf(">Retry</button>")).toBeLessThan(collapsedHtml.indexOf('aria-label="Dismiss notification"'))
 
-    const expandedHtml = render(createElement(SessionNotifications, { entries, defaultExpanded: true }))
-    expect(expandedHtml).toContain('data-slot="session-notifications-list"')
+    const expandedHtml = render(createElement(NotificationBar, { entries, defaultExpanded: true }))
+    expect(expandedHtml).toContain('data-slot="notification-bar-list"')
     expect(expandedHtml).toContain("Latest alert on top")
     expect(expandedHtml).toContain("Fifth entry")
-    expect(expandedHtml).toContain("thinking about the task")
-    expect(expandedHtml).toContain("file_patch")
+    expect(expandedHtml).toContain(">Open</button>")
+    expect(expandedHtml).toContain(">Resume</button>")
     expect(expandedHtml.indexOf("Latest alert on top")).toBeLessThan(expandedHtml.indexOf("Fifth entry"))
-    expect(expandedHtml.indexOf("Fifth entry")).toBeLessThan(expandedHtml.indexOf("thinking about the task"))
+    expect(expandedHtml.match(/aria-label="Dismiss notification"/g)).toHaveLength(6)
+    expect(expandedHtml.match(/data-slot="notification-primary-action-slot"/g)).toHaveLength(6)
+    expect(expandedHtml.match(/data-slot="notification-trailing-slot"/g)).toHaveLength(6)
   })
 
-  test("WorkspaceHeader omits any Working badge near the session title while keeping Needs you", () => {
+  test("WorkspaceHeader omits any Working badge near the session title while keeping Needs you and aligned right-hand slots", () => {
     const idleHeader = render(
       createElement(WorkspaceHeader, {
         title: "Active run",
@@ -513,21 +612,24 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: [],
-        checkpointContext: null,
-        checkpointUsage: [],
+        modelContext: null,
+        modelContextUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
         needsHuman: false,
-        shortcuts: { viewModifier: "ctrl", typeToFocus: true },
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
     expect(idleHeader).toContain("Active run")
     expect(idleHeader).not.toContain("Working")
     expect(idleHeader).not.toContain("Needs you")
-    expect(idleHeader).toContain('data-slot="secondary-window-toggle-slot"')
+    expect(idleHeader).toContain('aria-label="View"')
+    expect(idleHeader).toMatch(/aria-label="View"[^>]*w-28/)
+    expect(idleHeader).not.toContain("lucide-chevron-down")
+    expect(idleHeader).toMatch(/data-slot="secondary-window-toggle-slot"[^>]*w-12/)
     expect(idleHeader).not.toContain('data-slot="secondary-window-toggle"')
-    expect(idleHeader).not.toContain('data-slot="session-notifications"')
+    expect(idleHeader).not.toContain('data-slot="notification-bar"')
 
     const withNoticeHeader = render(
       createElement(WorkspaceHeader, {
@@ -536,16 +638,16 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [{ id: "err-1", kind: "notice", tone: "destructive", timestamp: 1, message: "Connection failed" }],
         semanticEntries: [],
-        checkpointContext: null,
-        checkpointUsage: [],
+        modelContext: null,
+        modelContextUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
         needsHuman: false,
-        shortcuts: { viewModifier: "ctrl", typeToFocus: true },
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
-    expect(withNoticeHeader).toContain('data-slot="session-notifications"')
+    expect(withNoticeHeader).toContain('data-slot="notification-bar"')
     expect(withNoticeHeader).toContain("Connection failed")
 
     const sessionHeader = render(
@@ -555,13 +657,13 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: sampleEntries,
-        checkpointContext: null,
-        checkpointUsage: [],
+        modelContext: null,
+        modelContextUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
         needsHuman: false,
-        shortcuts: { viewModifier: "ctrl", typeToFocus: true },
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
         hasSecondaryContent: true,
         secondaryWindowOpen: false,
         onToggleSecondaryWindow: () => {},
@@ -577,20 +679,20 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: [],
-        checkpointContext: null,
-        checkpointUsage: [],
+        modelContext: null,
+        modelContextUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 1,
         needsHuman: true,
-        shortcuts: { viewModifier: "ctrl", typeToFocus: true },
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
     expect(attentionHeader).toContain("Needs you")
     expect(attentionHeader).not.toContain("Working")
   })
 
-  test("Composer swaps Stop and Send in a single action slot while a turn runs", () => {
+  test("InputComposer swaps Stop and Send, shows concrete effort and Untitled without an agent icon, and moves status notices to InputComposerBanner", () => {
     expect(composerPrimaryAction({ isRunning: false, stopping: false, canSend: false })).toBe("send")
     expect(composerPrimaryAction({ isRunning: false, stopping: false, canSend: true })).toBe("send")
     expect(composerPrimaryAction({ isRunning: true, stopping: false, canSend: false })).toBe("stop")
@@ -611,49 +713,91 @@ describe("owned three-view rendering", () => {
       source: null,
     }
 
-    const emptyRunningHtml = render(
-      createElement(Composer, {
+    const clientWithCatalog = fakeClient()
+    clientWithCatalog.store.setState({
+      models: [
+        {
+          id: "model-a",
+          name: "Model A",
+          contextLimit: 200_000,
+          imageInput: false,
+          pdfInput: false,
+          reasoningEfforts: ["low", "medium", "high"],
+          reasoningEffort: "high",
+        },
+      ],
+      agents: [
+        {
+          key: "untitled",
+          title: "Untitled",
+          description: null,
+          model: null,
+          reasoningEfforts: {},
+          titleFile: { state: "absent" },
+        },
+      ],
+      defaultModel: "model-a",
+      defaultAgent: "untitled",
+    })
+    clientWithCatalog.store.getInitialState = clientWithCatalog.store.getState
+    const renderWithCatalog = (node: ReactNode) =>
+      renderToStaticMarkup(createElement(ClientProvider, { client: clientWithCatalog, children: node }))
+
+    const emptyRunningHtml = renderWithCatalog(
+      createElement(InputComposer, {
         sessionId: "s1",
         draftStore: null,
         authority: null,
         draft: baseDraft,
         onDraft: () => {},
-        view,
+        projection,
         observation,
         pending: [],
       }),
     )
     expect(emptyRunningHtml).toContain('aria-label="Stop"')
     expect(emptyRunningHtml).not.toContain(">Send<")
+    // Concrete resolved thinking effort ("High") is shown, never "Default".
+    expect(emptyRunningHtml).toContain('aria-label="Model: Model A High"')
+    expect(emptyRunningHtml).toContain(">High<")
+    expect(emptyRunningHtml).not.toContain(">Default<")
+    // Agent picker shows "Untitled" verbatim with no agent icon.
+    expect(emptyRunningHtml).toContain(">Untitled<")
+    expect(emptyRunningHtml).not.toContain("Default agent")
+    expect(emptyRunningHtml).not.toContain("lucide-bot")
 
     const idleObservation: SessionObservation = {
       ...observation,
       execution: { ...observation.execution, activeTurnId: null, activity: "idle" },
     }
-    const idleHtml = render(
-      createElement(Composer, {
+    const idleHtml = renderWithCatalog(
+      createElement(InputComposer, {
         sessionId: "s1",
         draftStore: null,
         authority: null,
-        draft: baseDraft,
+        draft: { ...baseDraft, selection: { modelSettings: { modelId: "model-a", reasoningEffort: "low" } } },
         onDraft: () => {},
-        view: { ...view, runId: null },
+        projection: { ...projection, runId: null },
         observation: idleObservation,
         pending: [],
       }),
     )
     expect(idleHtml).toContain(">Send<")
     expect(idleHtml).not.toContain('aria-label="Stop"')
+    expect(idleHtml).toContain('data-slot="input-composer-banner"')
+    expect(idleHtml).toContain("Applies next turn")
+    expect(idleHtml).toContain(">Reset<")
+    expect(idleHtml).not.toContain("Applies on send")
 
-    const centeredHtml = render(
-      createElement(Composer, {
+    const centeredHtml = renderWithCatalog(
+      createElement(InputComposer, {
         variant: "centered",
         sessionId: "s1",
         draftStore: null,
         authority: null,
         draft: baseDraft,
         onDraft: () => {},
-        view: { ...view, runId: null, items: [] },
+        projection: { ...projection, runId: null, items: [] },
         observation: idleObservation,
         pending: [],
       }),
@@ -661,94 +805,74 @@ describe("owned three-view rendering", () => {
     expect(centeredHtml).toContain('data-slot="composer-centered-host"')
     expect(centeredHtml).toContain('data-variant="centered"')
     expect(centeredHtml).toContain('aria-label="Agent"')
-    expect(centeredHtml).toContain('aria-label="Model: model-a"')
+    expect(centeredHtml).toContain('aria-label="Model: Model A High"')
     expect(centeredHtml).toContain(">Send<")
 
-    const baseRouteHtml = render(
-      createElement(Composer, {
+    const baseRouteHtml = renderWithCatalog(
+      createElement(InputComposer, {
         variant: "centered",
         sessionId: null,
         draftStore: null,
         authority: null,
         draft: baseDraft,
         onDraft: () => {},
-        view: undefined,
+        projection: undefined,
         observation: undefined,
         pending: [],
       }),
     )
     expect(baseRouteHtml).toContain('data-slot="composer-centered-host"')
     expect(baseRouteHtml).toContain('data-variant="centered"')
-    expect(baseRouteHtml).not.toContain("Applies on send")
+    expect(baseRouteHtml).not.toContain("Applies next turn")
     expect(baseRouteHtml).toContain(">Send<")
   })
 
-  test("gates resumable-turn notices to unrecovered abnormal stops and formats sub-minute times and default agent labels cleanly", () => {
+  test("formats sub-minute times, Untitled labels, and 2D Checkpoint Window tabs in ModelContextInsightsPanel", () => {
     const now = 1_700_000_000_000
     expect(formatFriendlyRelativeTime(now - 55_000, now)).toBe("Just now")
     expect(formatRelativeTime(now - 55_000, now)).toBe("Just now")
     expect(formatFriendlyRelativeTime(now - 60_000, now)).toBe("1 min ago")
     expect(formatRelativeTime(now - 60_000, now)).toBe("1m ago")
 
-    expect(formatAgentLabel("untitled")).toBe("Default agent")
-    expect(formatAgentLabel(null)).toBe("Default agent")
+    expect(formatAgentLabel("untitled")).toBe("Untitled")
+    expect(formatAgentLabel(null)).toBe("Untitled")
     expect(formatAgentLabel("reviewer")).toBe("reviewer")
 
-    const finishedView: SessionView = {
-      ...view,
-      runId: null,
-      items: [
-        view.items[0]!,
-        { kind: "assistant", id: "r1:1", seq: 2, runId: "r1", status: "finished", error: null, parts: [] },
-      ],
-    }
-    expect(hasResumableStoppedTurn(undefined, true)).toBe(false)
-    expect(hasResumableStoppedTurn({ ...finishedView, items: [] }, true)).toBe(false)
-    expect(hasResumableStoppedTurn(finishedView, true)).toBe(false)
-
-    const failedView: SessionView = {
-      ...finishedView,
-      items: [
-        view.items[0]!,
-        { kind: "assistant", id: "r1:1", seq: 2, runId: "r1", status: "failed", error: "provider error", parts: [] },
-      ],
-    }
-    expect(hasResumableStoppedTurn(failedView, true)).toBe(true)
-    expect(hasResumableStoppedTurn(failedView, false)).toBe(false)
-
-    const recoveredView: SessionView = {
-      ...failedView,
-      items: [
-        ...failedView.items,
-        { kind: "assistant", id: "r2:1", seq: 3, runId: "r2", status: "finished", error: null, parts: [] },
-      ],
-    }
-    expect(hasResumableStoppedTurn(recoveredView, true)).toBe(false)
-
-    const unansweredUserView: SessionView = {
-      ...finishedView,
-      items: [view.items[0]!],
-    }
-    expect(hasResumableStoppedTurn(unansweredUserView, true)).toBe(true)
-
     const insightsPanelHtml = render(
-      createElement(CheckpointInsightsPanel, {
+      createElement(ModelContextInsightsPanel, {
         context: {
-          id: "ctx1",
-          modelCallId: "m1",
-          turnId: "r1",
-          windowPosition: 1,
-          committedAt: 1,
+          id: "ctx2",
+          modelCallId: "m2",
+          turnId: "r2",
+          windowPosition: 2,
+          committedAt: 2,
           tools: [{ name: "file_patch", description: "Patch", parameters: { type: "object" } }],
           items: [{ kind: "user-message", sourceEntryId: "e2", byteLength: 20, attachments: [] }],
           measurement: { method: "ashe-agent-estimator", methodVersion: 1, purpose: "analysis", coverage: "complete", knownSubtotal: 50, contributions: [], unavailable: [] },
         },
+        contexts: [
+          { id: "ctx1", modelCallId: "m1", turnId: "r1", windowPosition: 1, committedAt: 1, itemCount: 3, toolCount: 1, body: { contentId: "c-ctx1", referenceId: "ctx1", byteLength: 120 } },
+          { id: "ctx2", modelCallId: "m2", turnId: "r2", windowPosition: 2, committedAt: 2, itemCount: 1, toolCount: 1, body: { contentId: "c-ctx2", referenceId: "ctx2", byteLength: 200 } },
+        ],
+        latestContextId: "ctx2",
+        onSelectContext: () => {},
         entries: sampleEntries,
         usage: [],
       }),
     )
+    expect(insightsPanelHtml).toContain('data-slot="model-context-insights-panel"')
+    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-tabs"')
+    expect(insightsPanelHtml).toContain("Checkpoint windows")
+    expect(insightsPanelHtml).toContain("Window 2")
+    expect(insightsPanelHtml).toContain("Window 1")
+    expect(insightsPanelHtml).toContain('data-slot="model-context-snapshots"')
+    expect(insightsPanelHtml).toContain("System message")
     expect(insightsPanelHtml).toContain("Tool definitions")
     expect(insightsPanelHtml).toContain(">1 offered tool<")
+    expect(insightsPanelHtml).toContain("Developer messages")
+    expect(insightsPanelHtml).toContain("Tool results")
+    expect(insightsPanelHtml).toContain("Agent output")
+    expect(insightsPanelHtml).toContain("User messages")
     expect(insightsPanelHtml).toContain("~4 chars/token")
   })
 
@@ -776,11 +900,11 @@ describe("owned three-view rendering", () => {
     })
     expect(afterTurn.shouldClearRead).toBe(true)
 
-    // Checkpoint view and hidden tabs do not auto-clear unread.
+    // Model context view and hidden tabs do not auto-clear unread.
     expect(
       evaluateAutoClearRead({
         activeSessionId: "s1",
-        currentView: "checkpoint",
+        currentView: "model-context",
         webLive: true,
         pageVisible: true,
         sessionState: { unread: true, readGeneration: 2 },
@@ -888,6 +1012,11 @@ describe("owned three-view rendering", () => {
     expect(
       applyLocalReadCommand(activeSuppressed, "s1", { sessionId: "s1", unread: false, generation: 3 }, 3),
     ).toBeNull()
+
+    // In-flight auto-clear dedup keys depend only on (sessionId, readGeneration), not observer revision bumps.
+    expect(autoClearReadKey("s1", 2)).toBe(autoClearReadKey("s1", 2))
+    expect(autoClearReadKey("s1", 2)).not.toBe(autoClearReadKey("s1", 3))
+    expect(autoClearReadKey("s1", 2)).not.toBe(autoClearReadKey("s2", 2))
   })
 
   test("App holds a neutral boot surface while restoring and Sidebar omits stale banners while gating refresh to degraded state", () => {
@@ -951,5 +1080,320 @@ describe("owned three-view rendering", () => {
     expect(incompatibleSidebar).not.toContain("sidebar-stale-banner")
     expect(incompatibleSidebar).not.toContain("Reload to update it.")
     expect(incompatibleSidebar).toContain('aria-label="Refresh sessions"')
+
+    expect(isActionableSubmissionState("sending")).toBe(false)
+    expect(isActionableSubmissionState("accepted")).toBe(false)
+    expect(isActionableSubmissionState("rejected")).toBe(true)
+    expect(isActionableSubmissionState("unknown")).toBe(true)
+
+    expect(
+      isEmptyChatStage({
+        activeSessionId: "s-new",
+        currentView: "chat",
+        viewCaughtUp: true,
+        projection: { ...projection, runId: null, items: [], pending: [], permissions: [] },
+        observation: undefined,
+        pendingFirstMessageSessionId: "s-new",
+      }),
+    ).toBe(false)
+    expect(
+      isEmptyChatStage({
+        activeSessionId: "s-new",
+        currentView: "chat",
+        viewCaughtUp: true,
+        projection: { ...projection, runId: null, items: [], pending: [], permissions: [] },
+        observation: undefined,
+        pendingFirstMessageSessionId: null,
+      }),
+    ).toBe(true)
+
+    // Peer-agent user messages render on a distinct secondary surface with sender agent title header.
+    const peerChatProjection: SessionProjection = {
+      ...projection,
+      sessionId: "child-1",
+      items: [
+        {
+          kind: "user",
+          id: "r-peer",
+          seq: 1,
+          runId: "r-peer",
+          messages: [
+            {
+              id: "inp-peer-1",
+              text: "please check the diff",
+              mode: "steer",
+              sender: { kind: "session", sessionId: "parent-1", agentTitle: "reviewer", modelId: "model-a" },
+            },
+          ],
+        },
+      ],
+    }
+    const peerChatHtml = render(
+      createElement(ChatView, { projection: peerChatProjection, observation, onRewind: () => {}, onFork: () => {} }),
+    )
+    expect(peerChatHtml).toContain('data-sender-kind="session"')
+    expect(peerChatHtml).toContain('data-sender-session-id="parent-1"')
+    expect(peerChatHtml).toContain('data-slot="user-message-sender-header"')
+    expect(peerChatHtml).toContain("bg-secondary-accent-surface")
+    expect(peerChatHtml).toContain(">reviewer<")
+
+    const humanChatHtml = render(createElement(ChatView, { projection, observation, onRewind: () => {}, onFork: () => {} }))
+    expect(humanChatHtml).toContain('data-sender-kind="human"')
+    expect(humanChatHtml).toContain("bg-tint")
+    expect(humanChatHtml).not.toContain('data-slot="user-message-sender-header"')
+
+    // Parent-session navigation helpers resolve nearest upward user anchor in Chat and exact tool block in Session/Model context.
+    const parentProjection: SessionProjection = {
+      ...projection,
+      sessionId: "parent-1",
+      items: [
+        { kind: "user", id: "r1", seq: 1, runId: "r1", messages: [{ id: "u1", text: "first", mode: "steer", sender: { kind: "login", loginId: "alice" } }] },
+        { kind: "agent", id: "r1:1", seq: 2, runId: "r1", status: "finished", error: null, parts: [{ type: "text", id: "x1", modelCallId: "m1", text: "ok" }] },
+        { kind: "user", id: "r2", seq: 3, runId: "r2", messages: [{ id: "u2", text: "delegate", mode: "steer", sender: { kind: "login", loginId: "alice" } }] },
+        {
+          kind: "agent",
+          id: "r2:1",
+          seq: 4,
+          runId: "r2",
+          status: "finished",
+          error: null,
+          parts: [
+            {
+              type: "tool",
+              id: "t-msg",
+              modelCallId: "m2",
+              name: "session_message",
+              argsText: '{"text":"please check the diff"}',
+              started: true,
+              result: { content: JSON.stringify({ sessionId: "child-1", inputId: "inp-peer-1", created: true }), outcome: "success" },
+              programCalls: [],
+            },
+          ],
+        },
+      ],
+    }
+    expect(findParentMessageChatAnchor(parentProjection, "child-1", "inp-peer-1")).toBe("r2")
+    expect(findParentMessageChatAnchor(parentProjection, "child-1", "missing")).toBeNull()
+
+    const parentSendEntry: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-send-1",
+        contentId: "c-send-1",
+        position: 5,
+        turnId: "r2",
+        kind: "agent-tool",
+        authorship: { sessionId: "parent-1", agentTitle: "reviewer", modelId: "model-a" },
+        ownership: { kind: "local" },
+        createdAt: 5,
+        tool: {
+          id: "t-msg",
+          kind: "agent-tool",
+          modelCallId: "m2",
+          providerCallId: "call-msg-1",
+          parentInvocationId: null,
+          name: "session_message",
+          arguments: { id: "a-msg", kind: "structured", value: { text: "please check the diff" } },
+          startedAt: 4,
+          settledAt: 5,
+          outcome: "success",
+          result: {
+            structured: null,
+            content: [{ id: "tc-msg", kind: "text", text: JSON.stringify({ sessionId: "child-1", inputId: "inp-peer-1", created: true }) }],
+          },
+          captures: [],
+        },
+      },
+    }
+    expect(findParentMessageSemanticEntry([...sampleEntries, parentSendEntry], "child-1", "inp-peer-1")?.entry.id).toBe("e-send-1")
+    expect(findParentMessageSemanticEntry(sampleEntries, "child-1", "inp-peer-1")).toBeNull()
+
+    const parentSessionHtml = render(createElement(SessionView, { entries: [parentSendEntry] }))
+    expect(parentSessionHtml).toContain('data-entry-id="e-send-1"')
+
+    const parentModelContextHtml = render(
+      createElement(ModelContextView, {
+        context: {
+          id: "ctx-parent",
+          modelCallId: "m3",
+          turnId: "r2",
+          windowPosition: 1,
+          committedAt: 6,
+          tools: [],
+          items: [
+            { kind: "agent-tool", sourceEntryId: "e-send-1", modelCallId: "m2", resultCleared: false, inputByteLength: 40, resultByteLength: 60, resultMedia: [] },
+          ],
+          measurement: { method: "ashe-agent-estimator", methodVersion: 1, purpose: "analysis", coverage: "complete", knownSubtotal: 50, contributions: [], unavailable: [] },
+        },
+        entries: [parentSendEntry],
+      }),
+    )
+    expect(parentModelContextHtml).toContain('data-source-entry-id="e-send-1"')
+
+    expect(hasUnknownWebSession([{ id: "s1" }], { s1: {} })).toBe(false)
+    expect(hasUnknownWebSession([{ id: "s1" }], { s1: {}, s2: {} })).toBe(true)
+  })
+
+  test("PendingInputQueue and InputComposerBanner render paused/send-now states, steer ordering, and stacked session notices", () => {
+    const sender = { kind: "login" as const, loginId: "owner" }
+    const projected = applyEvents(emptyProjection("s-q"), [
+      { sessionId: "s-q", seq: 1, timestamp: 1, event: { type: "INPUT_WAITING", inputId: "q1", text: "first queued", mode: "queue", sender } },
+      { sessionId: "s-q", seq: 2, timestamp: 2, event: { type: "INPUT_WAITING", inputId: "q2", text: "second queued", mode: "queue", sender } },
+      { sessionId: "s-q", seq: 3, timestamp: 3, event: { type: "INPUT_WAITING", inputId: "st1", text: "urgent steer", mode: "steer", sender } },
+      { sessionId: "s-q", seq: 4, timestamp: 4, event: { type: "INPUT_WAITING_UPDATED", inputId: "st1", text: "urgent steer\n\nmore steer", mode: "steer" } },
+      { sessionId: "s-q", seq: 5, timestamp: 5, event: { type: "INPUT_WAITING_REMOVED", inputId: "q2" } },
+    ])
+    expect(projected.pending.map((entry) => [entry.inputId, entry.mode, entry.text])).toEqual([
+      ["st1", "steer", "urgent steer\n\nmore steer"],
+      ["q1", "queue", "first queued"],
+    ])
+
+    // While running with a steer input on top, Send now is not shown because steer is already prioritized.
+    const collapsedRunningSteer = render(
+      createElement(PendingInputQueue, {
+        inputs: projected.pending,
+        editingInputId: null,
+        busyInputId: null,
+        isRunning: true,
+        paused: false,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+      }),
+    )
+    expect(collapsedRunningSteer).toContain('data-slot="pending-input-queue"')
+    expect(collapsedRunningSteer).toContain('data-expanded="false"')
+    expect(collapsedRunningSteer).toContain("Steer")
+    expect(collapsedRunningSteer).toContain("urgent steer more steer")
+    expect(collapsedRunningSteer).toContain(">2<")
+    expect(collapsedRunningSteer).not.toContain("first queued")
+    expect(collapsedRunningSteer).not.toContain('aria-label="Send now"')
+
+    // While running with a queue input on top, Send now is offered to promote it to steer.
+    const runningQueueHtml = render(
+      createElement(PendingInputQueue, {
+        inputs: [projected.pending[1]!],
+        editingInputId: null,
+        busyInputId: null,
+        isRunning: true,
+        paused: false,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+      }),
+    )
+    expect(runningQueueHtml).toContain('aria-label="Send now"')
+
+    const expanded = render(
+      createElement(PendingInputQueue, {
+        inputs: projected.pending,
+        editingInputId: "q1",
+        busyInputId: null,
+        paused: true,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        defaultExpanded: true,
+      }),
+    )
+    expect(expanded).toContain('data-slot="pending-input-queue-list"')
+    expect(expanded).toContain("max-h-[185px]")
+    expect(expanded).toContain("Paused")
+    expect(expanded).toContain("Steer")
+    expect(expanded).toContain("Queue")
+    expect(expanded).toContain("first queued")
+    expect(expanded).toContain("Editing")
+    expect(expanded).toContain('aria-label="Send now"')
+    expect(expanded).toContain('aria-label="Edit steer input"')
+    expect(expanded).toContain('aria-label="Delete queue input"')
+
+    // InputComposerBanner stacks paused PendingInputQueue above the Retry notice on failed turns.
+    const failedBanner = render(
+      createElement(InputComposerBanner, {
+        inputs: projected.pending,
+        editingInputId: null,
+        busyInputId: null,
+        isRunning: false,
+        canRetry: true,
+        retryReason: "failed",
+        pendingSelectionSummary: "Model B",
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        onRetry: () => {},
+        onResetSelection: () => {},
+      }),
+    )
+    expect(failedBanner).toContain('data-slot="input-composer-banner"')
+    expect(failedBanner).toContain('data-slot="pending-input-queue"')
+    expect(failedBanner).toContain('data-paused="true"')
+    expect(failedBanner).toContain("Paused")
+    expect(failedBanner).toContain('aria-label="Send now"')
+    expect(failedBanner).toContain('data-slot="input-composer-session-notice"')
+    expect(failedBanner).toContain("Last turn failed")
+    expect(failedBanner).toContain("Next turn: Model B")
+    expect(failedBanner).toContain(">Retry<")
+    expect(failedBanner).toContain(">Reset<")
+
+    const cancelledBanner = render(
+      createElement(InputComposerBanner, {
+        inputs: [],
+        editingInputId: null,
+        busyInputId: null,
+        isRunning: false,
+        canRetry: true,
+        retryReason: "cancelled",
+        pendingSelectionSummary: null,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        onRetry: () => {},
+      }),
+    )
+    expect(cancelledBanner).toContain("Last turn cancelled")
+    expect(cancelledBanner).toContain(">Resume<")
+  })
+
+  test("ChatView omits run errors and session errors from the chat transcript", () => {
+    const errorProjection: SessionProjection = {
+      ...emptyProjection("s-err"),
+      items: [
+        {
+          kind: "user",
+          id: "r1",
+          seq: 1,
+          runId: "r1",
+          messages: [{ id: "u1", text: "hi there", mode: "steer", sender: { kind: "login", loginId: "owner" } }],
+        },
+        {
+          kind: "agent",
+          id: "r1:1",
+          seq: 2,
+          runId: "r1",
+          status: "failed",
+          error: "the model call failed: 400 You have insufficient credits",
+          parts: [],
+        },
+        {
+          kind: "error",
+          id: "error:3",
+          seq: 3,
+          code: "turn_start_failed",
+          text: "the turn could not start",
+        },
+      ],
+    }
+    const html = render(
+      createElement(ChatView, {
+        projection: errorProjection,
+        observation: undefined,
+        onRewind: () => {},
+        onFork: () => {},
+      }),
+    )
+    expect(html).toContain("hi there")
+    expect(html).not.toContain("insufficient credits")
+    expect(html).not.toContain("the turn could not start")
+    expect(html).not.toContain('role="alert"')
   })
 })

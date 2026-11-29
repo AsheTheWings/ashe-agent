@@ -1026,9 +1026,9 @@ export class Conversation {
       additional_kwargs: message.additional_kwargs,
       response_metadata: message.response_metadata,
     }
-    const entry = this.appendEntry(sessionId, window, owner, "agent-message", content, { format: ASSISTANT_FORMAT, modelCallId })
     const thought = reasoningText(message)
     if (thought !== "") this.appendEntry(sessionId, window, owner, "agent-thought", { kind: "thought", text: thought }, { modelCallId })
+    const entry = this.appendEntry(sessionId, window, owner, "agent-message", content, { format: ASSISTANT_FORMAT, modelCallId })
     const toolInvocationIds: Array<string> = []
     for (const call of message.tool_calls ?? []) {
       const tool = this.appendEntry(sessionId, window, owner, "agent-tool", { kind: "tool", arguments: call.args }, { modelCallId })
@@ -1563,6 +1563,38 @@ export class Conversation {
 
   removeWaiting(sessionId: string, position: number) {
     this.db.query("DELETE FROM waiting_input WHERE session_id = ? AND position = ?").run(sessionId, position)
+  }
+
+  /** Updates a waiting user entry in place, preserving its position and input id. */
+  updateWaiting(sessionId: string, entry: Extract<WaitingEntry, { kind: "user" }>) {
+    const { position, kind: _, selection, ...body } = entry
+    this.db
+      .query(
+        `UPDATE waiting_input
+          SET body = ?, agent_title_change = ?, model_settings_change = ?, delivery_metadata = ?
+          WHERE session_id = ? AND position = ? AND input_id = ?`,
+      )
+      .run(
+        JSON.stringify(body),
+        selection?.agentTitle ?? null,
+        selection?.modelSettings === undefined ? null : JSON.stringify(selection.modelSettings),
+        JSON.stringify({ mode: entry.mode }),
+        sessionId,
+        position,
+        entry.inputId,
+      )
+  }
+
+  /** Removes a waiting entry by input id along with its input-scoped attachment references. */
+  removeWaitingByInputId(sessionId: string, inputId: string): boolean {
+    const result = this.db
+      .query("DELETE FROM waiting_input WHERE session_id = ? AND input_id = ?")
+      .run(sessionId, inputId)
+    if (result.changes === 0) return false
+    this.db
+      .query("DELETE FROM attachment_references WHERE session_id = ? AND reference_id = ?")
+      .run(sessionId, inputId)
+    return true
   }
 
   clearWaiting(sessionId: string): ReadonlyArray<string> {

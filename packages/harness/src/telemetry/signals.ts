@@ -79,7 +79,7 @@ export const ATTRIBUTES = {
   "ashe_agent.turn.status": { type: "string", values: TURN_STATUSES, description: "How a turn ended." },
   "ashe_agent.turn.cause": {
     type: "string",
-    values: ["user", "notification", "continuation"] as const,
+    values: ["user", "notification", "continuation", "retry"] as const,
     description: "What input admitted a turn.",
   },
   "ashe_agent.tool": { type: "string", description: "A tool's registered name: a built-in tool's or a configured MCP server's." },
@@ -150,12 +150,12 @@ export const ATTRIBUTES = {
   },
   "ashe_agent.communication.action": {
     type: "string",
-    values: ["message", "subscribe", "unsubscribe", "fork", "wait", "list"] as const,
+    values: ["message", "subscribe", "unsubscribe", "fork", "wait", "list", "set_title"] as const,
     description: "The session communication operation.",
   },
   "web.operation": { type: "string", description: "A built-in web operation: sync, renew, command, snapshot, read, or filing." },
   "web.outcome": { type: "string", description: "The bounded outcome class of a built-in web operation." },
-  "web.view": { type: "string", values: ["chat", "session", "checkpoint"] as const, description: "The selected built-in web view." },
+  "web.view": { type: "string", values: ["chat", "session", "model-context"] as const, description: "The selected built-in web view." },
   "web.error_type": { type: "string", description: "A bounded renderer or content failure class." },
   "web.revision_gap": { type: "boolean", description: "Whether a web-state update required snapshot reconciliation." },
   "web.queue_depth": { type: "int", description: "The bounded number of queued browser diagnostics." },

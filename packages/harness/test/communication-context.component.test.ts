@@ -58,9 +58,15 @@ describe("cross-session input through context workflows", () => {
       )
       const contextAuxiliary = aux.calls("compaction").map((call) => call.messages.map(messageText).join("\n"))
       expect(contextAuxiliary.some((text) => text.includes("peer held"))).toBe(false)
-      h.model.next(say("in order"), say("continued"))
+      h.model.next(say("retried"), say("in order"), say("continued"))
       await h.restart()
-      await h.turnsEnded(id, 3)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
+      expect(h.hub.store.conversation.waiting(id).some((entry) => entry.kind === "user" && entry.text === "peer held")).toBe(true)
+      h.hub.retry(id)
+      await waitFor("peer held admitted", () =>
+        ofType(h, id, "INPUT_RECEIVED").some((event) => event.text === "peer held") ? true : undefined,
+      )
+      await waitFor("session idle", () => !h.hub.isRunning(id) ? true : undefined)
       expect(ofType(h, id, "INPUT_RECEIVED").filter((event) => event.text === "peer held")).toHaveLength(1)
       expect(h.model.calls.some(({ call }) => call.messages.map(messageText).join("\n").includes("peer held"))).toBe(true)
       expect(ofType(h, id, "RUN_INTERRUPTED")).toHaveLength(1)
@@ -81,7 +87,7 @@ describe("cross-session input through context workflows", () => {
       h.hub.communication.subscribe(
         observer,
         source,
-        ["agent_intermediate", "agent_final"],
+        true,
         observer,
         h.hub.store.turns(observer)[0]!.runId,
         Date.now(),

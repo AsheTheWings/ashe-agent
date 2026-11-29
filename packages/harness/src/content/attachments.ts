@@ -269,6 +269,67 @@ export class AttachmentStore {
   }
 
   /**
+   * Synchronizes the retained attachment references of a waiting input:
+   * preserves attachments already retained on `(sessionId, inputId)`, claims
+   * newly added attachments owned by `ownerId`, and removes references dropped
+   * from `refs`.
+   */
+  syncWaitingReferences(
+    ownerId: string,
+    sessionId: string,
+    inputId: string,
+    refs: ReadonlyArray<RetainedAttachmentRef>,
+    now: number,
+  ) {
+    if (refs.length > this.limits.maxAttachments) {
+      throw new AttachmentError("invalid", `the input has ${refs.length} attachments, over ${this.limits.maxAttachments}`)
+    }
+    let bytes = 0
+    this.expire(now)
+    const existingIds = new Set(
+      this.db
+        .query<{ attachment_id: string }, [string, string]>(
+          "SELECT attachment_id FROM attachment_references WHERE session_id = ? AND reference_id = ?",
+        )
+        .all(sessionId, inputId)
+        .map((row) => row.attachment_id),
+    )
+    for (const ref of refs) {
+      const attachment = this.db
+        .query<{ id: string; content_sha256: string; size: number; owner_id: string }, [string]>(
+          "SELECT id, content_sha256, size, owner_id FROM attachments WHERE id = ?",
+        )
+        .get(ref.attachmentId)
+      if (attachment === null || (!existingIds.has(ref.attachmentId) && attachment.owner_id !== ownerId)) {
+        throw new AttachmentError("not_found", `no attachment ${ref.attachmentId}`)
+      }
+      if (attachment.content_sha256 !== ref.contentId || ref.representationId !== ref.contentId) {
+        throw new AttachmentError("invalid", `attachment ${ref.attachmentId} does not match its retained content`)
+      }
+      if (attachment.content_sha256 !== ref.digest.toLowerCase().replace(/^sha256:/, "")) {
+        throw new AttachmentError("invalid", `attachment ${ref.attachmentId} does not match its digest`)
+      }
+      bytes += attachment.size
+    }
+    if (bytes > this.limits.maxSubmissionBytes) {
+      throw new AttachmentError("invalid", `the input's ${bytes} bytes are over ${this.limits.maxSubmissionBytes}`)
+    }
+    const insert = this.db.query(
+      `INSERT INTO attachment_references (attachment_id, session_id, kind, reference_id, created_at)
+        VALUES (?, ?, 'input', ?, ?) ON CONFLICT DO NOTHING`,
+    )
+    for (const ref of refs) insert.run(ref.attachmentId, sessionId, inputId, now)
+    const keep = new Set(refs.map((ref) => ref.attachmentId))
+    for (const existingId of existingIds) {
+      if (!keep.has(existingId)) {
+        this.db
+          .query("DELETE FROM attachment_references WHERE session_id = ? AND reference_id = ? AND attachment_id = ?")
+          .run(sessionId, inputId, existingId)
+      }
+    }
+  }
+
+  /**
    * Claims attachments already accepted by `sourceSessionId` for a peer
    * message. Ownership is the source session's retained reference, so a
    * peer cannot name another owner's staging upload.

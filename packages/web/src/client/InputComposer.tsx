@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangleIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CornerDownLeftIcon,
   ImageIcon,
   Loader2Icon,
+  PaperclipIcon,
+  PencilIcon,
+  RotateCcwIcon,
+  XCircleIcon,
   XIcon,
 } from "lucide-react"
-import type { SessionObservation } from "@ashe-agent/protocol"
+import { ErrorCode, type Agent, type InputMode, type Model, type RetryReason, type SessionObservation } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
-import { Badge } from "@/components/ui/badge.tsx"
-import { Checkbox } from "@/components/ui/checkbox.tsx"
+import { Button } from "@/components/ui/button.tsx"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,13 +30,22 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { ProtocolError } from "@/session/connection.ts"
-import type { PendingInput, SessionView } from "@/session/projection.ts"
+import { agentNamed, defaultEffort } from "@/session/efforts.ts"
+import type { PendingInput, SessionProjection } from "@/session/projection.ts"
 import { reportDraftFailure } from "./blocks.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
-import { PREFS_KEY, formatBytes, randomId } from "./types.ts"
+import {
+  PREFS_KEY,
+  formatAgentLabel,
+  formatBytes,
+  formatPrimaryClickModifier,
+  isApplePlatform,
+  randomId,
+  type ShortcutPreferences,
+} from "./types.ts"
 
-export type ComposerNotificationReport = {
+export type InputComposerNotificationReport = {
   readonly statusText: string | null
   readonly statusTimestamp: number
   readonly storageError: string | null
@@ -51,8 +66,8 @@ type AttachmentPreviewMeta = {
   readonly lineCount?: number
 }
 
-const formatEffortLabel = (value: string | null): string => {
-  if (value === null || value === "") return "Default"
+const formatEffortLabel = (value: string | null): string | null => {
+  if (value === null || value === "") return null
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
@@ -268,18 +283,15 @@ const AttachmentsStrip = ({
 
 const ModelAndEffortPicker = ({
   models,
+  selectedAgent,
   model,
   effort,
   onSelectModel,
   onSelectEffort,
   side = "top",
 }: {
-  readonly models: ReadonlyArray<{
-    readonly id: string
-    readonly name: string
-    readonly provider?: string
-    readonly reasoningEfforts: ReadonlyArray<string>
-  }>
+  readonly models: ReadonlyArray<Model>
+  readonly selectedAgent: Agent | undefined
   readonly model: string | null
   readonly effort: string | null
   readonly onSelectModel: (modelId: string | null) => void
@@ -288,8 +300,10 @@ const ModelAndEffortPicker = ({
 }) => {
   const selected = models.find((candidate) => candidate.id === model)
   const efforts = selected?.reasoningEfforts ?? []
+  const inheritedEffort = selected !== undefined ? defaultEffort(selected, selectedAgent) : null
+  const effectiveEffort = effort ?? inheritedEffort
   const displayName = selected?.name ?? model ?? "No model"
-  const displayEffort = efforts.length > 0 ? formatEffortLabel(effort) : null
+  const displayEffort = efforts.length > 0 ? formatEffortLabel(effectiveEffort) : null
 
   return (
     <DropdownMenu>
@@ -340,29 +354,31 @@ const ModelAndEffortPicker = ({
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="rounded-lg px-2.5 py-2 text-[13px]">
                 <span className="font-medium text-foreground">Effort</span>
-                <span className="text-muted-foreground ml-auto pr-1 text-xs">{formatEffortLabel(effort)}</span>
+                {displayEffort !== null && (
+                  <span className="text-muted-foreground ml-auto pr-1 text-xs">{displayEffort}</span>
+                )}
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent side="left" sideOffset={6} className="w-56 rounded-xl p-1.5 shadow-lg">
                 <p className="text-muted-foreground px-2.5 pt-1.5 pb-2 text-xs leading-snug">
                   Higher effort means more thorough responses, but takes longer.
                 </p>
-                <DropdownMenuItem
-                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px]"
-                  onClick={() => onSelectEffort(null)}
-                >
-                  <span>Default</span>
-                  {effort === null && <CheckIcon className="text-ring size-4 shrink-0" />}
-                </DropdownMenuItem>
-                {efforts.map((choice) => (
-                  <DropdownMenuItem
-                    key={choice}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px]"
-                    onClick={() => onSelectEffort(choice)}
-                  >
-                    <span>{formatEffortLabel(choice)}</span>
-                    {effort === choice && <CheckIcon className="text-ring size-4 shrink-0" />}
-                  </DropdownMenuItem>
-                ))}
+                {efforts.map((choice) => {
+                  const isInherited = choice === inheritedEffort
+                  const isActive = effectiveEffort === choice
+                  return (
+                    <DropdownMenuItem
+                      key={choice}
+                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px]"
+                      onClick={() => onSelectEffort(isInherited ? null : choice)}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span>{formatEffortLabel(choice)}</span>
+                        {isInherited && <span className="text-muted-foreground text-[11px]">default</span>}
+                      </span>
+                      {isActive && <CheckIcon className="text-ring size-4 shrink-0" />}
+                    </DropdownMenuItem>
+                  )
+                })}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           </>
@@ -373,27 +389,460 @@ const ModelAndEffortPicker = ({
 }
 
 /** Chooses the single right-hand composer action: Stop while a turn runs unless a ready submission replaces it. */
+/** Returns true only for submission states that require user attention or recovery. */
+export const isActionableSubmissionState = (state: Submission["state"]): boolean =>
+  state === "rejected" || state === "unknown"
+
 export const composerPrimaryAction = ({
   isRunning,
   stopping,
   canSend,
+  editing = false,
 }: {
   readonly isRunning: boolean
   readonly stopping: boolean
   readonly canSend: boolean
-}): "stop" | "send" => (isRunning && (stopping || !canSend) ? "stop" : "send")
+  readonly editing?: boolean
+}): "stop" | "send" => (!editing && isRunning && (stopping || !canSend) ? "stop" : "send")
 
-export const Composer = ({
+const QueueModeTag = ({ mode }: { readonly mode: InputMode }) => (
+  <span
+    className={cn(
+      "inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+      mode === "steer" ? "bg-primary/12 text-primary" : "bg-muted text-muted-foreground",
+    )}
+  >
+    {mode === "steer" ? "Steer" : "Queue"}
+  </span>
+)
+
+const previewQueueText = (entry: PendingInput): string => {
+  const collapsed = entry.text.replace(/\s+/g, " ").trim()
+  if (collapsed !== "") return collapsed
+  const count = entry.attachments?.length ?? 0
+  return count > 0 ? `${count} attachment${count === 1 ? "" : "s"}` : "(empty)"
+}
+
+/** Harness-backed pending steer/queue strip rendered inside InputComposerBanner (or standalone). */
+export const PendingInputQueue = ({
+  inputs,
+  editingInputId,
+  busyInputId,
+  paused = false,
+  isRunning = false,
+  embedded = false,
+  onSendNow,
+  onEdit,
+  onDelete,
+  defaultExpanded = false,
+}: {
+  readonly inputs: ReadonlyArray<PendingInput>
+  readonly editingInputId: string | null
+  readonly busyInputId: string | null
+  readonly paused?: boolean
+  readonly isRunning?: boolean
+  readonly embedded?: boolean
+  readonly onSendNow?: ((entry: PendingInput) => void) | undefined
+  readonly onEdit: (entry: PendingInput) => void
+  readonly onDelete: (entry: PendingInput) => void
+  readonly defaultExpanded?: boolean
+}) => {
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (inputs.length === 0 && expanded) setExpanded(false)
+  }, [inputs.length, expanded])
+
+  useEffect(() => {
+    if (!expanded) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (containerRef.current !== null && !containerRef.current.contains(event.target as Node)) {
+        setExpanded(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation()
+        setExpanded(false)
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown)
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown)
+      document.removeEventListener("keydown", onKeyDown)
+    }
+  }, [expanded])
+
+  if (inputs.length === 0) return null
+  const top = inputs[0]!
+  const topAttachments = top.attachments?.length ?? 0
+  const canSendNowTop = onSendNow !== undefined && (paused || (isRunning && top.mode === "queue"))
+
+  const renderRowActions = (entry: PendingInput, isTop: boolean) => {
+    const busy = busyInputId === entry.inputId
+    const showSendNow = isTop && canSendNowTop
+    return (
+      <div className="flex shrink-0 items-center gap-0.5">
+        {showSendNow && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            aria-label="Send now"
+            className="me-1 h-6 gap-1 px-2 text-[11px]"
+            onClick={(event) => {
+              event.stopPropagation()
+              setExpanded(false)
+              onSendNow?.(entry)
+            }}
+          >
+            {busy ? <Loader2Icon className="size-3 animate-spin" /> : <CornerDownLeftIcon className="size-3" />}
+            <span>Send now</span>
+          </Button>
+        )}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={`Edit ${entry.mode} input`}
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setExpanded(false)
+                  onEdit(entry)
+                }}
+                className="text-muted-foreground hover:bg-accent/70 hover:text-foreground inline-flex size-6 items-center justify-center rounded-md transition-colors disabled:opacity-40"
+              />
+            }
+          >
+            <PencilIcon className="size-3" />
+          </TooltipTrigger>
+          <TooltipContent>Edit input</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={`Delete ${entry.mode} input`}
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onDelete(entry)
+                }}
+                className="text-muted-foreground hover:bg-destructive/12 hover:text-destructive inline-flex size-6 items-center justify-center rounded-md transition-colors disabled:opacity-40"
+              />
+            }
+          >
+            {busy ? <Loader2Icon className="size-3 animate-spin" /> : <XIcon className="size-3.5" />}
+          </TooltipTrigger>
+          <TooltipContent>Remove from queue</TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-slot="pending-input-queue"
+      data-expanded={expanded ? "true" : "false"}
+      data-paused={paused ? "true" : "false"}
+      className={cn(
+        "relative text-xs",
+        !embedded && "bg-popover/95 text-popover-foreground border-border/80 rounded-[12px] border shadow-xs",
+      )}
+    >
+      {!expanded ? (
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={false}
+          aria-label={`Pending input queue (${inputs.length})`}
+          onClick={(event) => {
+            const target = event.target as HTMLElement | null
+            if (target?.closest("button")) return
+            setExpanded(true)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault()
+              setExpanded(true)
+            }
+          }}
+          className={cn(
+            "hover:bg-accent/40 flex h-9 cursor-pointer items-center gap-2 px-2.5 transition-colors select-none",
+            !embedded && "rounded-[12px]",
+          )}
+        >
+          <QueueModeTag mode={top.mode} />
+          {paused && (
+            <span className="bg-warning/15 text-warning inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium">
+              Paused
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate text-foreground/90" title={top.text}>
+            {previewQueueText(top)}
+          </span>
+          {topAttachments > 0 && (
+            <span className="text-muted-foreground inline-flex shrink-0 items-center gap-0.5 tabular-nums text-[11px]">
+              <PaperclipIcon className="size-3" />
+              {topAttachments}
+            </span>
+          )}
+          {editingInputId === top.inputId && (
+            <span className="text-primary shrink-0 text-[10px] font-medium">Editing</span>
+          )}
+          {inputs.length === 1 ? (
+            <div className="flex shrink-0 items-center gap-1">
+              {renderRowActions(top, true)}
+              <span className="text-muted-foreground px-1 text-[11px] font-medium tabular-nums">1</span>
+            </div>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1">
+              {canSendNowTop && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busyInputId === top.inputId}
+                  aria-label="Send now"
+                  className="h-6 gap-1 px-2 text-[11px]"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onSendNow?.(top)
+                  }}
+                >
+                  {busyInputId === top.inputId ? (
+                    <Loader2Icon className="size-3 animate-spin" />
+                  ) : (
+                    <CornerDownLeftIcon className="size-3" />
+                  )}
+                  <span>Send now</span>
+                </Button>
+              )}
+              <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums">
+                <span>{inputs.length}</span>
+                <ChevronUpIcon className="size-3.5" />
+              </span>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col">
+          <button
+            type="button"
+            aria-expanded={true}
+            onClick={() => setExpanded(false)}
+            className="hover:bg-accent/40 flex h-8 w-full cursor-pointer items-center justify-between gap-2 border-b border-border/60 px-2.5 text-left transition-colors select-none"
+          >
+            <span className="text-muted-foreground flex items-center gap-1.5 font-medium">
+              <span>Pending inputs</span>
+              <span className="tabular-nums">({inputs.length})</span>
+              {paused && (
+                <span className="bg-warning/15 text-warning inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium">
+                  Paused
+                </span>
+              )}
+            </span>
+            <ChevronDownIcon className="text-muted-foreground size-3.5 shrink-0" />
+          </button>
+          <div
+            role="list"
+            aria-label="Pending inputs"
+            data-slot="pending-input-queue-list"
+            className="scrollbar-compact max-h-[185px] overflow-y-auto divide-y divide-border/60"
+          >
+            {inputs.map((entry, index) => {
+              const attachmentCount = entry.attachments?.length ?? 0
+              const isEditing = editingInputId === entry.inputId
+              return (
+                <div
+                  key={entry.inputId}
+                  role="listitem"
+                  data-slot="pending-input-queue-row"
+                  data-mode={entry.mode}
+                  className={cn(
+                    "hover:bg-accent/35 flex min-h-9 items-center gap-2 px-2.5 py-1.5 transition-colors",
+                    isEditing && "bg-accent/45",
+                  )}
+                >
+                  <QueueModeTag mode={entry.mode} />
+                  <span className="min-w-0 flex-1 truncate text-foreground/90" title={entry.text}>
+                    {previewQueueText(entry)}
+                  </span>
+                  {attachmentCount > 0 && (
+                    <span className="text-muted-foreground inline-flex shrink-0 items-center gap-0.5 tabular-nums text-[11px]">
+                      <PaperclipIcon className="size-3" />
+                      {attachmentCount}
+                    </span>
+                  )}
+                  {isEditing && <span className="text-primary shrink-0 text-[10px] font-medium">Editing</span>}
+                  {renderRowActions(entry, index === 0)}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Unified docked banner directly above InputComposer combining PendingInputQueue and session notices. */
+export const InputComposerBanner = ({
+  inputs,
+  editingInputId,
+  busyInputId,
+  isRunning,
+  canRetry,
+  retryReason,
+  retrying = false,
+  pendingSelectionSummary,
+  onSendNow,
+  onEdit,
+  onDelete,
+  onRetry,
+  onResetSelection,
+}: {
+  readonly inputs: ReadonlyArray<PendingInput>
+  readonly editingInputId: string | null
+  readonly busyInputId: string | null
+  readonly isRunning: boolean
+  readonly canRetry: boolean
+  readonly retryReason: RetryReason | null
+  readonly retrying?: boolean
+  readonly pendingSelectionSummary: string | null
+  readonly onSendNow: (entry: PendingInput) => void
+  readonly onEdit: (entry: PendingInput) => void
+  readonly onDelete: (entry: PendingInput) => void
+  readonly onRetry?: (() => void) | undefined
+  readonly onResetSelection?: (() => void) | undefined
+}) => {
+  const showQueue = inputs.length > 0
+  const showRetry = canRetry && retryReason !== null && onRetry !== undefined
+  const showSelectionOnly = !showRetry && pendingSelectionSummary !== null
+  if (!showQueue && !showRetry && !showSelectionOnly) return null
+
+  const retryLabel = retryReason === "failed" ? "Retry" : "Resume"
+  const retryText =
+    retryReason === "failed"
+      ? "Last turn failed"
+      : retryReason === "cancelled"
+        ? "Last turn cancelled"
+        : "Last turn interrupted"
+
+  return (
+    <div
+      data-slot="input-composer-banner"
+      className="bg-popover/95 text-popover-foreground border-border/80 overflow-hidden rounded-[12px] border text-xs shadow-xs divide-y divide-border/60"
+    >
+      {showQueue && (
+        <PendingInputQueue
+          embedded
+          inputs={inputs}
+          editingInputId={editingInputId}
+          busyInputId={busyInputId}
+          paused={canRetry}
+          isRunning={isRunning}
+          onSendNow={onSendNow}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      )}
+
+      {showRetry && (
+        <div
+          data-slot="input-composer-session-notice"
+          data-reason={retryReason}
+          className={cn(
+            "flex min-h-9 items-center gap-2 px-2.5 py-1.5",
+            retryReason === "failed" && "bg-destructive/5",
+          )}
+        >
+          {retryReason === "failed" ? (
+            <XCircleIcon className="text-destructive size-3.5 shrink-0" />
+          ) : (
+            <AlertTriangleIcon className="text-warning size-3.5 shrink-0" />
+          )}
+          <span className="min-w-0 flex-1 truncate">
+            <span className={cn("font-medium", retryReason === "failed" ? "text-destructive" : "text-foreground")}>
+              {retryText}
+            </span>
+            {pendingSelectionSummary !== null && (
+              <span className="text-muted-foreground font-normal"> · Next turn: {pendingSelectionSummary}</span>
+            )}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            {pendingSelectionSummary !== null && onResetSelection !== undefined && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="h-6 px-2 text-[11px]"
+                onClick={onResetSelection}
+              >
+                Reset
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={retrying}
+              className="h-6 gap-1 px-2.5 text-[11px]"
+              onClick={onRetry}
+            >
+              {retrying ? <Loader2Icon className="size-3 animate-spin" /> : <RotateCcwIcon className="size-3" />}
+              <span>{retryLabel}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {showSelectionOnly && (
+        <div
+          data-slot="input-composer-selection-notice"
+          className="flex min-h-8 items-center justify-between gap-2 px-2.5 py-1 text-[11px]"
+        >
+          <span className="text-muted-foreground min-w-0 flex-1 truncate">
+            Applies next turn · <span className="text-foreground/90">{pendingSelectionSummary}</span>
+          </span>
+          {onResetSelection !== undefined && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-5 px-2 text-[11px]"
+              onClick={onResetSelection}
+            >
+              Reset
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export const InputComposer = ({
   sessionId,
   draftStore,
   authority,
   draft,
   onDraft,
-  view,
+  projection,
   observation,
   pending,
+  shortcuts,
   onNotificationsChange,
   onMessageSent,
+  onRetry,
+  retrying = false,
   onCreateSession,
   onCreateSessionError,
   variant = "docked",
@@ -403,11 +852,14 @@ export const Composer = ({
   readonly authority: string | null
   readonly draft: Draft | null
   readonly onDraft: (draft: Draft | null) => void
-  readonly view: SessionView | undefined
+  readonly projection: SessionProjection | undefined
   readonly observation: SessionObservation | undefined
   readonly pending: ReadonlyArray<PendingInput>
-  readonly onNotificationsChange?: (report: ComposerNotificationReport) => void
+  readonly shortcuts?: ShortcutPreferences
+  readonly onNotificationsChange?: (report: InputComposerNotificationReport) => void
   readonly onMessageSent?: () => void
+  readonly onRetry?: (() => void) | undefined
+  readonly retrying?: boolean
   readonly onCreateSession?: (options: {
     readonly agent?: string
     readonly model?: string | null
@@ -418,11 +870,21 @@ export const Composer = ({
 }) => {
   const client = useClient()
   const models = useClientState((state) => state.models)
+  const defaultModel = useClientState((state) => state.defaultModel)
   const agents = useClientState((state) => state.agents)
+  const defaultAgent = useClientState((state) => state.defaultAgent)
   const status = useClientState((state) => state.status)
   const [statusNotice, setStatusNotice] = useState<{ readonly text: string | null; readonly at: number }>({ text: null, at: 0 })
   const [stopping, setStopping] = useState<string | null>(null)
   const [creatingSession, setCreatingSession] = useState(false)
+  const [editingEntry, setEditingEntry] = useState<PendingInput | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [busyQueueInputId, setBusyQueueInputId] = useState<string | null>(null)
+  const stashedDraftRef = useRef<{
+    readonly text: string
+    readonly attachments: ReadonlyArray<DraftAttachment>
+    readonly selection: Draft["selection"]
+  } | null>(null)
   const [storageNotice, setStorageNotice] = useState<{ readonly text: string | null; readonly at: number }>({ text: null, at: 0 })
   const [record, setRecord] = useState<DraftRecord | null>(null)
   const [draggingFiles, setDraggingFiles] = useState(false)
@@ -463,17 +925,54 @@ export const Composer = ({
 
   const connected = status === "connected"
   const isRunning = observation?.execution.activeTurnId != null
+  const sendWhileRunning = shortcuts?.sendWhileRunning ?? "steer-on-enter"
+  const primaryRunningMode: InputMode = sendWhileRunning === "queue-on-enter" ? "queue" : "steer"
+  const secondaryRunningMode: InputMode = primaryRunningMode === "steer" ? "queue" : "steer"
+  const userPending = useMemo(() => {
+    const items = pending.filter((entry) => entry.sender.kind !== "session")
+    return [...items].sort((a, b) => {
+      if (a.mode !== b.mode) return a.mode === "steer" ? -1 : 1
+      return a.seq - b.seq
+    })
+  }, [pending])
   const ready = draft?.attachments.filter((attachment) => attachment.state === "ready") ?? []
   const blocked = draft?.attachments.some((attachment) => attachment.state !== "ready") ?? false
-  const canSend = connected && !creatingSession && draft !== null && (draft.text.trim() !== "" || ready.length > 0) && !blocked
-  const appliedAgent = view?.agent ?? "untitled"
-  const appliedModel = sessionId === null ? (models[0]?.id ?? null) : (view?.model ?? null)
-  const appliedEffort = view?.reasoningEffort ?? null
+  const canSend =
+    connected &&
+    !creatingSession &&
+    !savingEdit &&
+    draft !== null &&
+    (draft.text.trim() !== "" || ready.length > 0) &&
+    !blocked
+  const appliedAgent = sessionId === null ? (defaultAgent ?? "untitled") : (projection?.agentTitle ?? "untitled")
+  const appliedModel = sessionId === null ? (defaultModel ?? models[0]?.id ?? null) : (projection?.model ?? null)
+  const appliedEffort = projection?.reasoningEffort ?? null
   const requested = draft?.selection ?? {}
   const agent = requested.agentTitle ?? appliedAgent
   const model = requested.modelSettings?.modelId === undefined ? appliedModel : requested.modelSettings.modelId
   const effort = requested.modelSettings?.reasoningEffort === undefined ? appliedEffort : requested.modelSettings.reasoningEffort
-  const hasPendingSelectionChange = sessionId !== null && (agent !== appliedAgent || model !== appliedModel || effort !== appliedEffort)
+  const selectedAgent = agentNamed(agents, agent)
+  const appliedAgentObj = agentNamed(agents, appliedAgent)
+  const selectedModelObj = models.find((candidate) => candidate.id === model)
+  const appliedModelObj = models.find((candidate) => candidate.id === appliedModel)
+  const effectiveEffort = effort ?? (selectedModelObj !== undefined ? defaultEffort(selectedModelObj, selectedAgent) : null)
+  const effectiveAppliedEffort =
+    appliedEffort ?? (appliedModelObj !== undefined ? defaultEffort(appliedModelObj, appliedAgentObj) : null)
+  const hasPendingSelectionChange =
+    sessionId !== null && (agent !== appliedAgent || model !== appliedModel || effectiveEffort !== effectiveAppliedEffort)
+  const pendingSelectionSummary = useMemo(() => {
+    if (!hasPendingSelectionChange) return null
+    const parts: Array<string> = []
+    if (agent !== appliedAgent) parts.push(formatAgentLabel(agent, agents))
+    if (model !== appliedModel) parts.push(selectedModelObj?.name ?? model ?? "No model")
+    if (effectiveEffort !== effectiveAppliedEffort) {
+      const label = formatEffortLabel(effectiveEffort)
+      if (label !== null) parts.push(`${label} effort`)
+    }
+    return parts.length > 0 ? parts.join(" · ") : null
+  }, [agent, agents, appliedAgent, appliedModel, effectiveAppliedEffort, effectiveEffort, hasPendingSelectionChange, model, selectedModelObj?.name])
+  const canRetry = observation?.execution.canRetry === true
+  const retryReason = observation?.execution.retryReason ?? null
 
   const centered = variant === "centered"
   const hasAttachments = (draft?.attachments.length ?? 0) > 0
@@ -496,13 +995,6 @@ export const Composer = ({
       setWrappedMultiline(true)
     }
   }, [centered, draft?.text, isMultiline, wrappedMultiline])
-
-  // Auto-clear transient "Sent." feedback.
-  useEffect(() => {
-    if (statusNotice.text !== "Sent.") return
-    const timer = window.setTimeout(() => setStatusText(null), 2500)
-    return () => window.clearTimeout(timer)
-  }, [setStatusText, statusNotice.text])
 
   const save = (change: Partial<Draft>) => {
     const current = draftRef.current
@@ -557,13 +1049,16 @@ export const Composer = ({
     .flatMap((input) => (input.submissionId === undefined ? [] : [input.submissionId]))
     .join(",")
 
-  // Report all composer alerts/status/recovery records up to SessionNotifications (zero alerts above composer).
+  // Report all composer alerts/status/recovery records up to NotificationBar (zero alerts above composer).
   useEffect(() => {
     const report = onNotificationsChangeRef.current
     if (report === undefined) return
     const pendingSet = new Set(pendingIdsKey === "" ? [] : pendingIdsKey.split(","))
     const unaccepted = (record?.submissions ?? [])
-      .filter((submission) => submission.state !== "accepted" && !pendingSet.has(submission.submissionId))
+      .filter(
+        (submission) =>
+          isActionableSubmissionState(submission.state) && !pendingSet.has(submission.submissionId),
+      )
       .map((submission) => ({
         submission,
         onRestore: () => {
@@ -720,10 +1215,11 @@ export const Composer = ({
     })
   }
 
-  const send = async () => {
+  const send = async (overrideMode?: InputMode) => {
     if (draft === null || !canSend) return
     const isNewSession = sessionId === null
     if (!isNewSession && (draftStore === null || authority === null)) return
+    const effectiveMode: InputMode = overrideMode ?? (isRunning ? primaryRunningMode : "steer")
     let targetSessionId = sessionId
     if (targetSessionId === null) {
       if (onCreateSession === undefined) return
@@ -745,7 +1241,7 @@ export const Composer = ({
     const snapshot = {
       submissionId,
       text: draft.text,
-      mode: draft.mode,
+      mode: effectiveMode,
       selection: isNewSession ? {} : draft.selection,
       attachments: draft.attachments,
     }
@@ -763,9 +1259,9 @@ export const Composer = ({
     previewUrlsRef.current.clear()
     setPreviews(new Map())
     setWrappedMultiline(false)
-    onDraft({ ...draft, text: "", attachments: [], updatedAt: Date.now() })
+    onDraft({ ...draft, text: "", attachments: [], selection: {}, updatedAt: Date.now() })
     onMessageSent?.()
-    setStatusText("Sending…")
+    setStatusText(null)
     try {
       const receipt = await client.submit(targetSessionId, {
         text: snapshot.text,
@@ -780,7 +1276,7 @@ export const Composer = ({
         })
         if (!isNewSession) setRecord(draftStore.load(authority, targetSessionId))
       }
-      setStatusText(receipt.disposition === "pending" ? "Accepted; waiting for admission." : "Sent.")
+      setStatusText(null)
     } catch (failure) {
       const rejected = failure instanceof ProtocolError
       if (draftStore !== null && authority !== null) {
@@ -814,7 +1310,7 @@ export const Composer = ({
   }
 
   const stop = async () => {
-    const turnId = observation?.execution.activeTurnId ?? view?.runId ?? null
+    const turnId = observation?.execution.activeTurnId ?? projection?.runId ?? null
     if (turnId === null) return
     setStopping(turnId)
     try {
@@ -823,6 +1319,165 @@ export const Composer = ({
     } catch (failure) {
       setStatusText(failure instanceof Error ? failure.message : "Stop failed; retry.")
       setStopping(null)
+    }
+  }
+
+  useEffect(() => {
+    setEditingEntry(null)
+    stashedDraftRef.current = null
+    setSavingEdit(false)
+    setBusyQueueInputId(null)
+  }, [sessionId])
+
+  useEffect(() => {
+    if (editingEntry === null) return
+    const stillWaiting = userPending.some((entry) => entry.inputId === editingEntry.inputId)
+    if (!stillWaiting) {
+      setEditingEntry(null)
+      stashedDraftRef.current = null
+      setStatusText("That queued message was already sent — your draft is kept here.")
+    }
+  }, [editingEntry, setStatusText, userPending])
+
+  const beginEditQueueEntry = (entry: PendingInput) => {
+    const current = draftRef.current
+    if (current === null) return
+    if (editingEntry === null) {
+      stashedDraftRef.current = {
+        text: current.text,
+        attachments: current.attachments,
+        selection: current.selection,
+      }
+    }
+    const restoredAttachments: ReadonlyArray<DraftAttachment> = (entry.attachments ?? []).map((attachment) => ({
+      uploadId: attachment.attachmentId,
+      name: attachment.name,
+      mediaType: attachment.mediaType,
+      size: 0,
+      sha256: attachment.digest,
+      state: "ready",
+      attachment,
+    }))
+    setEditingEntry(entry)
+    setStatusText(null)
+    save({ text: entry.text, attachments: restoredAttachments })
+    requestAnimationFrame(() => {
+      const el = textarea.current
+      if (el !== null) {
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      }
+    })
+  }
+
+  const cancelEditQueueEntry = () => {
+    const stashed = stashedDraftRef.current
+    stashedDraftRef.current = null
+    setEditingEntry(null)
+    if (stashed !== null) {
+      save({ text: stashed.text, attachments: stashed.attachments, selection: stashed.selection })
+    } else {
+      save({ text: "", attachments: [] })
+    }
+  }
+
+  const saveEditQueueEntry = async () => {
+    if (editingEntry === null || sessionId === null || draft === null || !canSend) return
+    setSavingEdit(true)
+    setStatusText(null)
+    try {
+      await client.updatePendingInput(sessionId, editingEntry.inputId, {
+        text: draft.text,
+        attachments: ready.map((attachment) => attachment.attachment!),
+        ...(Object.keys(draft.selection).length === 0 ? {} : { selection: draft.selection }),
+      })
+      const stashed = stashedDraftRef.current
+      stashedDraftRef.current = null
+      setEditingEntry(null)
+      setWrappedMultiline(false)
+      if (stashed !== null) {
+        save({ text: stashed.text, attachments: stashed.attachments, selection: stashed.selection })
+      } else {
+        save({ text: "", attachments: [] })
+      }
+    } catch (failure) {
+      if (failure instanceof ProtocolError && failure.code === ErrorCode.notFound) {
+        stashedDraftRef.current = null
+        setEditingEntry(null)
+        setStatusText("That queued message was already sent — your draft is kept here.")
+      } else {
+        setStatusText(failure instanceof Error ? failure.message : "Could not update queued message.")
+      }
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  const sendNowQueueEntry = async (entry: PendingInput) => {
+    if (sessionId === null) return
+    setBusyQueueInputId(entry.inputId)
+    try {
+      await client.sendNowPendingInput(sessionId, entry.inputId)
+      if (editingEntry?.inputId === entry.inputId) {
+        cancelEditQueueEntry()
+      }
+      onMessageSent?.()
+    } catch (failure) {
+      if (failure instanceof ProtocolError && failure.code === ErrorCode.notFound) {
+        if (editingEntry?.inputId === entry.inputId) {
+          stashedDraftRef.current = null
+          setEditingEntry(null)
+        }
+      } else {
+        setStatusText(failure instanceof Error ? failure.message : "Could not send pending input now.")
+      }
+    } finally {
+      setBusyQueueInputId((current) => (current === entry.inputId ? null : current))
+    }
+  }
+
+  const deleteQueueEntry = async (entry: PendingInput) => {
+    if (sessionId === null) return
+    setBusyQueueInputId(entry.inputId)
+    try {
+      await client.deletePendingInput(sessionId, entry.inputId)
+      if (editingEntry?.inputId === entry.inputId) {
+        cancelEditQueueEntry()
+      }
+    } catch (failure) {
+      if (failure instanceof ProtocolError && failure.code === ErrorCode.notFound) {
+        if (editingEntry?.inputId === entry.inputId) {
+          stashedDraftRef.current = null
+          setEditingEntry(null)
+        }
+      } else {
+        setStatusText(failure instanceof Error ? failure.message : "Could not remove queued message.")
+      }
+    } finally {
+      setBusyQueueInputId((current) => (current === entry.inputId ? null : current))
+    }
+  }
+
+  const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape" && editingEntry !== null) {
+      event.preventDefault()
+      event.stopPropagation()
+      cancelEditQueueEntry()
+      return
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+      event.preventDefault()
+      if (!canSend) return
+      if (editingEntry !== null) {
+        void saveEditQueueEntry()
+        return
+      }
+      if (isRunning) {
+        const secondaryPressed = isApplePlatform() ? event.metaKey || event.ctrlKey : event.ctrlKey
+        void send(secondaryPressed ? secondaryRunningMode : primaryRunningMode)
+        return
+      }
+      void send("steer")
     }
   }
 
@@ -852,8 +1507,40 @@ export const Composer = ({
     </Tooltip>
   )
 
-  const showStop = composerPrimaryAction({ isRunning, stopping: stopping !== null, canSend }) === "stop"
+  const showStop = composerPrimaryAction({
+    isRunning,
+    stopping: stopping !== null,
+    canSend,
+    editing: editingEntry !== null,
+  }) === "stop"
+  const clickMod = formatPrimaryClickModifier()
+  const sendTooltip = !canSend
+    ? connected
+      ? "Write a message to send"
+      : "Reconnect to send"
+    : editingEntry !== null
+      ? "Save edit (Enter)"
+      : isRunning
+        ? primaryRunningMode === "steer"
+          ? `Steer (Enter) · Queue (${clickMod}+Enter)`
+          : `Queue (Enter) · Steer (${clickMod}+Enter)`
+        : "Send message"
   const dropdownSide = centered ? "bottom" : "top"
+
+  const agentChoices: ReadonlyArray<Agent> =
+    agents.length > 0
+      ? agents
+      : [
+          {
+            key: "untitled",
+            title: "Untitled",
+            description: null,
+            model: null,
+            reasoningEfforts: {},
+            titleFile: { state: "absent" },
+          },
+        ]
+  const effectiveDefaultAgent = defaultAgent ?? "untitled"
 
   const agentPicker = (
     <Select
@@ -870,13 +1557,17 @@ export const Composer = ({
           centered ? "h-7 rounded-[8px]" : "h-6",
         )}
       >
-        <SelectValue>{agent === "untitled" ? "Default agent" : agent}</SelectValue>
+        <SelectValue>{formatAgentLabel(agent, agentChoices)}</SelectValue>
       </SelectTrigger>
       <SelectContent align="start" side={dropdownSide}>
-        <SelectItem value="untitled">Default agent</SelectItem>
-        {agents.map((candidate) => (
+        {agentChoices.map((candidate) => (
           <SelectItem key={candidate.key} value={candidate.key}>
-            {candidate.title}
+            <span className="flex items-center gap-1.5">
+              <span>{candidate.title}</span>
+              {candidate.key === effectiveDefaultAgent && (
+                <span className="text-muted-foreground text-[11px]">default</span>
+              )}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -886,6 +1577,7 @@ export const Composer = ({
   const modelPicker = (
     <ModelAndEffortPicker
       models={models}
+      selectedAgent={selectedAgent}
       model={model}
       effort={effort}
       side={dropdownSide}
@@ -930,14 +1622,25 @@ export const Composer = ({
                       ? "bg-transparent text-foreground hover:bg-foreground/[0.08] active:bg-foreground/[0.12]"
                       : "bg-transparent text-foreground/30",
                 )}
-                onClick={() => void send()}
+                onClick={() => {
+                  if (editingEntry !== null) void saveEditQueueEntry()
+                  else void send()
+                }}
               />
             }
           >
-            {centered ? <ClaudeArrowUpIcon className="size-4" /> : <ClaudeSendIcon className="size-5" />}
-            <span className="sr-only">Send</span>
+            {savingEdit ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : editingEntry !== null ? (
+              <CheckIcon className="size-4" />
+            ) : centered ? (
+              <ClaudeArrowUpIcon className="size-4" />
+            ) : (
+              <ClaudeSendIcon className="size-5" />
+            )}
+            <span className="sr-only">{editingEntry !== null ? "Save edit" : "Send"}</span>
           </TooltipTrigger>
-          <TooltipContent>{canSend ? "Send message" : connected ? "Write a message to send" : "Reconnect to send"}</TooltipContent>
+          <TooltipContent>{sendTooltip}</TooltipContent>
         </Tooltip>
       )}
     </div>
@@ -990,9 +1693,28 @@ export const Composer = ({
     },
   }
 
+  const bannerEl = (
+    <InputComposerBanner
+      inputs={userPending}
+      editingInputId={editingEntry?.inputId ?? null}
+      busyInputId={busyQueueInputId}
+      isRunning={isRunning}
+      canRetry={canRetry}
+      retryReason={retryReason}
+      retrying={retrying}
+      pendingSelectionSummary={pendingSelectionSummary}
+      onSendNow={(entry) => void sendNowQueueEntry(entry)}
+      onEdit={beginEditQueueEntry}
+      onDelete={(entry) => void deleteQueueEntry(entry)}
+      onRetry={onRetry}
+      onResetSelection={() => save({ selection: {} })}
+    />
+  )
+
   if (centered) {
     return (
-      <div data-slot="composer-centered-host" className="w-full max-w-[42rem]">
+      <div data-slot="composer-centered-host" className="flex w-full max-w-[42rem] flex-col gap-1.5">
+        {bannerEl}
         <div
           data-slot="composer-card"
           data-variant="centered"
@@ -1032,18 +1754,6 @@ export const Composer = ({
             </div>
           </div>
         </div>
-        {hasPendingSelectionChange && (
-          <div className="mt-2 flex justify-center">
-            <Tooltip>
-              <TooltipTrigger
-                render={<Badge variant="outline" className="cursor-default text-[10px] font-normal">Applies on send</Badge>}
-              />
-              <TooltipContent>
-                Currently applied: {appliedAgent} · {appliedModel ?? "no model"}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        )}
       </div>
     )
   }
@@ -1051,6 +1761,8 @@ export const Composer = ({
   return (
     <div className="composer-dock-host pointer-events-auto px-4 pb-2.5">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
+        {bannerEl}
+
         <div
           data-slot="composer-card"
           data-variant="docked"
@@ -1063,6 +1775,21 @@ export const Composer = ({
           )}
         >
           {fileInputEl}
+          {editingEntry !== null && (
+            <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px]">
+              <span className="text-muted-foreground flex items-center gap-1.5">
+                <PencilIcon className="size-3 shrink-0" />
+                <span>Editing {editingEntry.mode === "steer" ? "steer" : "queued"} input</span>
+              </span>
+              <button
+                type="button"
+                onClick={cancelEditQueueEntry}
+                className="text-muted-foreground hover:text-foreground cursor-pointer font-medium transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
           {attachmentsEl}
 
           {isMultiline ? (
@@ -1075,12 +1802,7 @@ export const Composer = ({
                 placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
                 value={draft.text}
                 onChange={(event) => save({ text: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault()
-                    if (canSend) void send()
-                  }
-                }}
+                onKeyDown={handleComposerKeyDown}
               />
               <div className="flex h-7 items-center justify-between gap-2">
                 {attachButton}
@@ -1098,12 +1820,7 @@ export const Composer = ({
                 placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
                 value={draft.text}
                 onChange={(event) => save({ text: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault()
-                    if (canSend) void send()
-                  }
-                }}
+                onKeyDown={handleComposerKeyDown}
               />
               {rightActions}
             </div>
@@ -1113,27 +1830,6 @@ export const Composer = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex flex-wrap items-center gap-1.5">
             {agentPicker}
-
-            {isRunning && (
-              <label className="text-muted-foreground hover:text-foreground flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs select-none">
-                <Checkbox
-                  checked={draft.mode === "queue"}
-                  onCheckedChange={(checked) => save({ mode: checked === true ? "queue" : "steer" })}
-                />
-                <span>Queue</span>
-              </label>
-            )}
-
-            {hasPendingSelectionChange && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={<Badge variant="outline" className="cursor-default text-[10px] font-normal">Applies on send</Badge>}
-                />
-                <TooltipContent>
-                  Currently applied: {appliedAgent} · {appliedModel ?? "no model"}
-                </TooltipContent>
-              </Tooltip>
-            )}
           </div>
 
           <div className="ml-auto flex items-center">

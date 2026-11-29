@@ -280,6 +280,11 @@ describe("the bundle", () => {
       async fetch(request) {
         const body = (await request.json()) as Record<string, any>
         bodies.push(body)
+        if (!Array.isArray(body.tools) || body.tools.length === 0) {
+          return new Response(sse(textReply(String(++response), "Peer qualification")), {
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
         const input = body.input as ReadonlyArray<Record<string, any>>
         const toolOutputs = input
           .filter((item) => item.type === "function_call_output")
@@ -292,7 +297,7 @@ describe("the bundle", () => {
               ? textReply(String(++response), "peer answer")
               : callReply(String(++response), "session_message", JSON.stringify({
                   text: "peer work",
-                  subscribe: { messages: ["agent_final"] },
+                  subscribe: {},
                 }))
         return new Response(sse(reply), { headers: { "content-type": "text/event-stream" } })
       },
@@ -373,7 +378,13 @@ describe("the bundle", () => {
     const api = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => {
+      async fetch(request) {
+        const body = (await request.json()) as Record<string, any>
+        if (!Array.isArray(body.tools) || body.tools.length === 0) {
+          return new Response(sse(textReply("title", "Qualification session")), {
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
         const reply = replies.shift()
         if (reply === undefined) return new Response("no reply scripted", { status: 500 })
         return new Response(sse(reply), { headers: { "content-type": "text/event-stream" } })

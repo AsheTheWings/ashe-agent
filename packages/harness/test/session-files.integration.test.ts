@@ -317,7 +317,7 @@ describe("snapshots and restores", () => {
       let seen: Record<string, string> = {}
       h.model.next(doing(() => (seen = readResearch(h, id)), "rerun"), say("meanwhile"), say("later"))
       h.input(id, "later", "queue")
-      await h.turnsEnded(id, 3)
+      await h.turnsEnded(id, 4)
       expect(seen).toEqual({ "a.md": "A1" })
       expect(ofType(h.events(id), "INPUT_RECEIVED").map((event) => event.text)).toEqual(["t1", "t2 edited", "meanwhile", "later"])
     })
@@ -394,13 +394,19 @@ describe("snapshots and restores", () => {
       writeFileSync(join(generation, "stray.md"), "stray")
       chmodSync(generation, 0o555)
 
-      // The held input's turn is a context turn too, since the window is still full; its continuation follows.
-      h.model.next(say("rerun"), say("after"), say("restored"), say("continued"))
+      // The interrupted turn pauses automatic draining; sendNow runs the queued input as a context turn and continuation.
+      h.model.next(say("rerun"), say("restored"), say("after"), say("continued"))
       await h.restart()
       expect(readFileSync(join(h.sessionDir(running), "memory", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
       await h.turnsEnded(restoring, 2)
-      await h.turnsEnded(running, 3)
       await h.turnsEnded(mismatched, 2)
+      const frozen = h.hub.observe(running)
+      expect(frozen.execution.canRetry).toBe(true)
+      expect(frozen.execution.retryReason).toBe("interrupted")
+      const heldInput = frozen.pending.find((item) => item.kind === "user" && item.text === "after restart")!
+      expect(heldInput).toBeDefined()
+      h.hub.sendNowWaitingInput(running, heldInput.inputId)
+      await h.turnsEnded(running, 3)
       const types = h.types(running)
       expect(types.indexOf("RUN_STARTED", types.indexOf("RUN_INTERRUPTED"))).toBeGreaterThan(types.indexOf("RUN_INTERRUPTED"))
       expect(h.hub.store.files.pendingRestore(restoring)).toBeNull()

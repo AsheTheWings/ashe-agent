@@ -489,6 +489,66 @@
             "method": {
               "type": "string",
               "enum": [
+                "session.setTitle"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "sessionId",
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "session.subscribe"
               ]
             },
@@ -785,6 +845,247 @@
             "method": {
               "type": "string",
               "enum": [
+                "session.input.update"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "text": {
+                  "type": "string"
+                },
+                "attachments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "attachmentId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "contentId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "representationId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "mediaType": {
+                        "type": "string"
+                      },
+                      "digest": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "attachmentId",
+                      "contentId",
+                      "representationId",
+                      "name",
+                      "mediaType",
+                      "digest"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "selection": {
+                  "type": "object",
+                  "properties": {
+                    "agentTitle": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "modelSettings": {
+                      "type": "object",
+                      "properties": {
+                        "modelId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "sessionId",
+                "inputId",
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.input.delete"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId",
+                "inputId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.input.sendNow"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId",
+                "inputId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "session.observe"
               ]
             },
@@ -943,7 +1244,7 @@
             "method": {
               "type": "string",
               "enum": [
-                "session.resume"
+                "session.retry"
               ]
             },
             "params": {
@@ -952,6 +1253,43 @@
                 "sessionId": {
                   "type": "string",
                   "minLength": 1
+                },
+                "selection": {
+                  "type": "object",
+                  "properties": {
+                    "agentTitle": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "modelSettings": {
+                      "type": "object",
+                      "properties": {
+                        "modelId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -2281,7 +2619,8 @@
                           "enum": [
                             "user",
                             "continuation",
-                            "notification"
+                            "notification",
+                            "retry"
                           ]
                         },
                         "userMessageIds": {
@@ -3229,6 +3568,44 @@
                               "additionalProperties": false
                             }
                           ]
+                        },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "attachmentId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "contentId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "representationId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "mediaType": {
+                                "type": "string"
+                              },
+                              "digest": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "attachmentId",
+                              "contentId",
+                              "representationId",
+                              "name",
+                              "mediaType",
+                              "digest"
+                            ],
+                            "additionalProperties": false
+                          }
                         }
                       },
                       "required": [
@@ -3237,6 +3614,100 @@
                         "text",
                         "mode",
                         "sender"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "INPUT_WAITING_UPDATED"
+                          ]
+                        },
+                        "inputId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "submissionId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "steer",
+                            "queue"
+                          ]
+                        },
+                        "attachments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "attachmentId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "contentId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "representationId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "mediaType": {
+                                "type": "string"
+                              },
+                              "digest": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "attachmentId",
+                              "contentId",
+                              "representationId",
+                              "name",
+                              "mediaType",
+                              "digest"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "inputId",
+                        "text",
+                        "mode"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "INPUT_WAITING_REMOVED"
+                          ]
+                        },
+                        "inputId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "inputId"
                       ],
                       "additionalProperties": false
                     },
@@ -4306,6 +4777,41 @@
                         "revision"
                       ],
                       "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "SESSION_TITLE_UPDATED"
+                          ]
+                        },
+                        "title": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "auto",
+                            "user",
+                            "agent"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "title",
+                        "source"
+                      ],
+                      "additionalProperties": false
                     }
                   ]
                 }
@@ -4503,7 +5009,8 @@
               "enum": [
                 "user",
                 "continuation",
-                "notification"
+                "notification",
+                "retry"
               ]
             },
             "userMessageIds": {
@@ -5451,6 +5958,44 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "attachmentId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contentId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "representationId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "mediaType": {
+                    "type": "string"
+                  },
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "attachmentId",
+                  "contentId",
+                  "representationId",
+                  "name",
+                  "mediaType",
+                  "digest"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -5459,6 +6004,100 @@
             "text",
             "mode",
             "sender"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "INPUT_WAITING_UPDATED"
+              ]
+            },
+            "inputId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "submissionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "steer",
+                "queue"
+              ]
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "attachmentId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contentId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "representationId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "mediaType": {
+                    "type": "string"
+                  },
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "attachmentId",
+                  "contentId",
+                  "representationId",
+                  "name",
+                  "mediaType",
+                  "digest"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "type",
+            "inputId",
+            "text",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "INPUT_WAITING_REMOVED"
+              ]
+            },
+            "inputId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "inputId"
           ],
           "additionalProperties": false
         },
@@ -6528,6 +7167,41 @@
             "revision"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "SESSION_TITLE_UPDATED"
+              ]
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "user",
+                "agent"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "title",
+            "source"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -7074,6 +7748,24 @@
               "sessionDir": {
                 "type": "string"
               },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "titleSource": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "user",
+                  "agent"
+                ]
+              },
               "identity": {
                 "type": "object",
                 "properties": {
@@ -7222,6 +7914,8 @@
             "required": [
               "id",
               "sessionDir",
+              "title",
+              "titleSource",
               "identity",
               "selection",
               "activeSelection",
@@ -7297,6 +7991,24 @@
             "sessionDir": {
               "type": "string"
             },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "titleSource": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "user",
+                "agent"
+              ]
+            },
             "identity": {
               "type": "object",
               "properties": {
@@ -7445,6 +8157,228 @@
           "required": [
             "id",
             "sessionDir",
+            "title",
+            "titleSource",
+            "identity",
+            "selection",
+            "activeSelection",
+            "activity",
+            "createdAt",
+            "lastSeq"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "additionalProperties": false
+    },
+    "session.setTitle.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "session.setTitle.result": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionDir": {
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "titleSource": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "user",
+                "agent"
+              ]
+            },
+            "identity": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "agentTitle": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "modelId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "sessionId",
+                "agentTitle",
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "agentTitle": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "modelSettings": {
+                  "type": "object",
+                  "properties": {
+                    "modelId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoningEffort": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "modelId",
+                    "reasoningEffort"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "agentTitle",
+                "modelSettings"
+              ],
+              "additionalProperties": false
+            },
+            "activeSelection": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "agentTitle": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "modelSettings": {
+                      "type": "object",
+                      "properties": {
+                        "modelId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "modelId",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "agentTitle",
+                    "modelSettings"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activity": {
+              "type": "string",
+              "enum": [
+                "working",
+                "idle"
+              ]
+            },
+            "createdAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "lastSeq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "sessionDir",
+            "title",
+            "titleSource",
             "identity",
             "selection",
             "activeSelection",
@@ -7491,6 +8425,24 @@
             "sessionDir": {
               "type": "string"
             },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "titleSource": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "user",
+                "agent"
+              ]
+            },
             "identity": {
               "type": "object",
               "properties": {
@@ -7639,6 +8591,8 @@
           "required": [
             "id",
             "sessionDir",
+            "title",
+            "titleSource",
             "identity",
             "selection",
             "activeSelection",
@@ -7915,6 +8869,188 @@
           "additionalProperties": false
         }
       ]
+    },
+    "session.input.update.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "attachmentId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contentId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "representationId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "attachmentId",
+              "contentId",
+              "representationId",
+              "name",
+              "mediaType",
+              "digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "agentTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "modelSettings": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reasoningEffort": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionId",
+        "inputId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "session.input.update.result": {
+      "type": "object",
+      "properties": {
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "inputId"
+      ],
+      "additionalProperties": false
+    },
+    "session.input.delete.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "inputId"
+      ],
+      "additionalProperties": false
+    },
+    "session.input.delete.result": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean",
+          "enum": [
+            true
+          ]
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "additionalProperties": false
+    },
+    "session.input.sendNow.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "inputId"
+      ],
+      "additionalProperties": false
+    },
+    "session.input.sendNow.result": {
+      "type": "object",
+      "properties": {
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "disposition": {
+          "type": "string",
+          "enum": [
+            "started",
+            "promoted"
+          ]
+        }
+      },
+      "required": [
+        "inputId",
+        "disposition"
+      ],
+      "additionalProperties": false
     },
     "session.observe.params": {
       "type": "object",
@@ -8333,8 +9469,23 @@
                 "idle"
               ]
             },
-            "canResume": {
+            "canRetry": {
               "type": "boolean"
+            },
+            "retryReason": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "failed",
+                    "cancelled",
+                    "interrupted"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "canRewind": {
               "type": "boolean"
@@ -8352,7 +9503,8 @@
           "required": [
             "activeTurnId",
             "activity",
-            "canResume",
+            "canRetry",
+            "retryReason",
             "canRewind",
             "canFork",
             "contextWorkflowActive",
@@ -8476,12 +9628,49 @@
     "action.reportInteraction.result": {
       "type": "object"
     },
-    "session.resume.params": {
+    "session.retry.params": {
       "type": "object",
       "properties": {
         "sessionId": {
           "type": "string",
           "minLength": 1
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "agentTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "modelSettings": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reasoningEffort": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [
@@ -8489,7 +9678,7 @@
       ],
       "additionalProperties": false
     },
-    "session.resume.result": {
+    "session.retry.result": {
       "type": "object"
     },
     "session.cancel.params": {
@@ -14995,6 +16184,24 @@
             "sessionDir": {
               "type": "string"
             },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "titleSource": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "user",
+                "agent"
+              ]
+            },
             "identity": {
               "type": "object",
               "properties": {
@@ -15143,6 +16350,8 @@
           "required": [
             "id",
             "sessionDir",
+            "title",
+            "titleSource",
             "identity",
             "selection",
             "activeSelection",

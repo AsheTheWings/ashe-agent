@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { join } from "node:path"
-import type { AgentProfile, ApprovalGrant, SessionEvent, SessionEventBody, SessionSummary, TurnInput } from "@ashe-agent/protocol"
+import type { AgentProfile, ApprovalGrant, SessionEvent, SessionEventBody, SessionSummary, SessionTitleSource, TurnInput } from "@ashe-agent/protocol"
 import { UNTITLED_AGENT_TITLE } from "@ashe-agent/protocol"
 import type { ModelOverrides, Permission } from "../inputs/shapes.ts"
 import { Conversation } from "./conversation.ts"
@@ -37,6 +37,12 @@ export interface SessionRecord {
   readonly id: string
   /** The session's own directory under the sessions directory, its starting working directory. */
   readonly sessionDir: string
+  /** The session's display title, or null before any title has been derived or set. */
+  readonly title: string | null
+  /** Who owns the current title: automatic derivation/generation, the user, or an agent. */
+  readonly titleSource: SessionTitleSource
+  /** Completed turn count at which the automatic title was last evaluated. */
+  readonly titleUpdatedTurn: number
   /** The title of the session's agent, or null for the implicit agent. */
   readonly agent: string | null
   readonly model: string | null
@@ -52,8 +58,8 @@ export interface SessionRecord {
   readonly settingsRevision: string
 }
 
-/** What started a turn: an input holding a user message, a continuation, or another notification component. */
-export type TurnCause = "user" | "continuation" | "notification"
+/** What started a turn: a user message, a post-context continuation, a notification, or a retry of an abnormal stop. */
+export type TurnCause = "user" | "continuation" | "notification" | "retry"
 
 export interface TurnRecord {
   readonly runId: string
@@ -99,6 +105,9 @@ export interface ContextWorkflowRecord {
 
 interface SessionRow {
   id: string
+  title: string | null
+  title_source: SessionTitleSource
+  title_updated_turn: number
   current_settings_revision: string
   agent_title: string
   model_id: string | null
@@ -112,6 +121,9 @@ interface SessionRow {
 const toSession = (row: SessionRow, sessionsDir: string): SessionRecord => ({
   id: row.id,
   sessionDir: join(sessionsDir, row.id),
+  title: row.title,
+  titleSource: row.title_source,
+  titleUpdatedTurn: row.title_updated_turn,
   agent: row.agent_title === UNTITLED_AGENT_TITLE ? null : row.agent_title,
   model: row.model_id,
   reasoningEffort: row.reasoning_effort,
@@ -206,7 +218,7 @@ const turnColumns =
 const turnTables = "turns t JOIN session_settings s ON s.session_id = t.session_id AND s.revision = t.settings_revision"
 
 const sessionColumns =
-  "s.id, s.current_settings_revision, s.model_overrides, s.permission, s.forked_from_session, s.forked_from_run, " +
+  "s.id, s.title, s.title_source, s.title_updated_turn, s.current_settings_revision, s.model_overrides, s.permission, s.forked_from_session, s.forked_from_run, " +
   "s.created_at, s.next_seq, s.memory_generation, s.scratch_generation, s.memory_restore_generation, s.fork_skipped, " +
   "ss.agent_title, ss.model_id, ss.reasoning_effort"
 const sessionTables = "sessions s JOIN session_settings ss ON ss.session_id = s.id AND ss.revision = s.current_settings_revision"
@@ -259,6 +271,8 @@ export class SessionStore {
     return {
       id: session.id,
       sessionDir: session.sessionDir,
+      title: session.title,
+      titleSource: session.titleSource,
       identity: {
         sessionId: session.id,
         agentTitle: session.agent ?? UNTITLED_AGENT_TITLE,
@@ -291,7 +305,7 @@ export class SessionStore {
 
   /** Creates a session with its `SESSION_CREATED` event as event 1. */
   createSession(
-    session: Omit<SessionRecord, "sessionDir" | "nextSeq" | "settingsRevision">,
+    session: Omit<SessionRecord, "sessionDir" | "nextSeq" | "settingsRevision" | "title" | "titleSource" | "titleUpdatedTurn">,
     forkedFrom: { sessionId: string; runId: string | null } | null,
   ) {
     this.db.transaction(() => {
@@ -331,6 +345,9 @@ export class SessionStore {
           selection: profile({
             ...session,
             sessionDir: this.sessionDir(session.id),
+            title: null,
+            titleSource: "auto",
+            titleUpdatedTurn: 0,
             nextSeq: 1,
             settingsRevision: "settings:1",
           }),
@@ -339,6 +356,19 @@ export class SessionStore {
         session.createdAt,
       )
     })()
+  }
+
+  /** Updates a session's stored title, ownership source, and optional last evaluated turn count. */
+  setSessionTitle(sessionId: string, title: string | null, source: SessionTitleSource, updatedTurn?: number): void {
+    if (updatedTurn === undefined) {
+      this.db
+        .query("UPDATE sessions SET title = ?, title_source = ? WHERE id = ?")
+        .run(title, source, sessionId)
+    } else {
+      this.db
+        .query("UPDATE sessions SET title = ?, title_source = ?, title_updated_turn = ? WHERE id = ?")
+        .run(title, source, updatedTurn, sessionId)
+    }
   }
 
   /** Applies a changed title/model/effort selection as one immutable revision and returns it. */

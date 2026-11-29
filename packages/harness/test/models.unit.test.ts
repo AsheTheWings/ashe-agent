@@ -118,17 +118,19 @@ describe("settings and capabilities", () => {
     expect(problems(withSampler(-0.1))).toHaveLength(1)
   })
 
-  test("the reasoning effort resolves from the turn's selection to the model entry", () => {
+  test("the reasoning effort resolves from selection, agent override, model entry, to highest listed effort", () => {
     expect(callSettings(thinker, { reasoningEffort: "high" }, "low").reasoning).toEqual({ effort: "low", summary: "auto" })
-    expect(callSettings(thinker, { reasoningEffort: "high" }, null).reasoning).toEqual({ effort: "medium", summary: "auto" })
+    expect(callSettings(thinker, { reasoningEffort: "high" }, null).reasoning).toEqual({ effort: "high", summary: "auto" })
     expect(callSettings(thinker, undefined, null).reasoning).toEqual({ effort: "medium", summary: "auto" })
     // A selection the model no longer lists falls through to the next source.
     expect(callSettings(thinker, undefined, "extreme").reasoning).toEqual({ effort: "medium", summary: "auto" })
   })
 
-  test("the reasoning field carries the summary with and without an effort and is omitted without efforts", () => {
+  test("a reasoning model without a configured default falls back to its highest listed effort, and non-reasoning omits reasoning", () => {
     const bare: ConfiguredModel = { ...thinker, settings: {} }
-    expect(callSettings(bare, undefined, null)).toEqual({ reasoning: { summary: "auto" } })
+    expect(callSettings(bare, undefined, null)).toEqual({ reasoning: { effort: "high", summary: "auto" } })
+    const reversed: ConfiguredModel = { ...thinker, efforts: ["high", "medium", "low"], settings: {} }
+    expect(callSettings(reversed, undefined, null)).toEqual({ reasoning: { effort: "high", summary: "auto" } })
     expect(callSettings(sampler, { reasoningEffort: "low" }, "high")).toEqual({ temperature: 0.7 })
   })
 

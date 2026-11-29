@@ -39,7 +39,7 @@ import { Schema } from "effect"
 import { createStore, type StoreApi } from "zustand/vanilla"
 import { Connection, ConnectionClosed, ProtocolError } from "./connection.ts"
 import type { SessionClientPorts } from "./ports.ts"
-import { applyEvent, emptyView, type SessionView } from "./projection.ts"
+import { applyEvent, emptyProjection, type SessionProjection } from "./projection.ts"
 
 export type ConnectionStatus = "signedOut" | "connecting" | "connected" | "reconnecting"
 
@@ -53,13 +53,15 @@ export type ClientState = {
   /** The last failure to show the user, cleared by the next success. */
   readonly error: string | null
   readonly models: ReadonlyArray<Model>
+  readonly defaultModel: string | null
   readonly agents: ReadonlyArray<Agent>
+  readonly defaultAgent: string | null
   readonly sessions: ReadonlyArray<SessionSummary>
   readonly sessionsLoaded: boolean
   readonly activeSessionId: string | null
-  /** Selection changes this client will submit with the next input or rewind. */
+  /** Selection changes this client will submit with the next input, retry, or rewind. */
   readonly requestedSelections: Readonly<Record<string, SelectionPatch>>
-  readonly views: Readonly<Record<string, SessionView>>
+  readonly projections: Readonly<Record<string, SessionProjection>>
   readonly observations: Readonly<Record<string, SessionObservation>>
   readonly semantic: Readonly<
     Record<
@@ -165,12 +167,14 @@ export class SessionClient {
       principal: null,
       error: null,
       models: [],
+      defaultModel: null,
       agents: [],
+      defaultAgent: null,
       sessions: [],
       sessionsLoaded: false,
       activeSessionId: null,
       requestedSelections: {},
-      views: {},
+      projections: {},
       observations: {},
       semantic: {},
       owned: { questions: [], permissions: [] },
@@ -332,7 +336,7 @@ export class SessionClient {
       restoring: false,
       principal: null,
       activeSessionId: null,
-      views: {},
+      projections: {},
       observations: {},
       semantic: {},
       sessions: [],
@@ -495,12 +499,12 @@ export class SessionClient {
 
   /** Loads the lists and resubscribes the open session after its last seen event. */
   private async load(connection: Connection) {
-    const [{ models }, { agents }, { sessions }] = await Promise.all([
+    const [{ models, defaultModel }, { agents, defaultAgent }, { sessions }] = await Promise.all([
       connection.request("models.list", {}),
       connection.request("agents.list", {}),
       connection.request("session.list", {}),
     ])
-    this.set({ models, agents, sessions, sessionsLoaded: true })
+    this.set({ models, defaultModel, agents, defaultAgent, sessions, sessionsLoaded: true })
     const { actions } = await connection.request("actions.list", {})
     const supported = actions
       .map((action) => action.name)
@@ -521,8 +525,8 @@ export class SessionClient {
   }
 
   private async subscribe(connection: Connection, sessionId: string) {
-    const view = this.state.views[sessionId]
-    const params = view === undefined || view.lastSeq === 0 ? { sessionId } : { sessionId, afterSeq: view.lastSeq }
+    const projection = this.state.projections[sessionId]
+    const params = projection === undefined || projection.lastSeq === 0 ? { sessionId } : { sessionId, afterSeq: projection.lastSeq }
     const { session } = await connection.request("session.subscribe", params)
     this.upsert(session)
     setTimeout(() => {
@@ -537,16 +541,37 @@ export class SessionClient {
   }
 
   private apply(event: SessionEvent) {
-    const views = this.state.views
-    const view = views[event.sessionId] ?? emptyView(event.sessionId)
-    const next = applyEvent(view, event)
-    if (next !== view) this.set({ views: { ...views, [event.sessionId]: next } })
+    const projections = this.state.projections
+    const projection = projections[event.sessionId] ?? emptyProjection(event.sessionId)
+    const next = applyEvent(projection, event)
+    if (next !== projection) this.set({ projections: { ...projections, [event.sessionId]: next } })
+    if (event.event.type === "SESSION_TITLE_UPDATED") {
+      const { title, source } = event.event
+      const existing = this.state.sessions.find((candidate) => candidate.id === event.sessionId)
+      if (existing !== undefined && (existing.title !== title || existing.titleSource !== source)) {
+        this.upsert({ ...existing, title, titleSource: source })
+      }
+    }
     if (
-      ["OBSERVATION_CHANGED", "INPUT_WAITING", "INPUT_RECEIVED", "SELECTION_CHANGED", "SESSION_REWOUND", "RUN_STARTED", "RUN_FINISHED", "ACTION_ATTENTION", "ACTION_SETTLED"].includes(event.event.type)
+      [
+        "OBSERVATION_CHANGED",
+        "INPUT_WAITING",
+        "INPUT_WAITING_UPDATED",
+        "INPUT_WAITING_REMOVED",
+        "INPUT_RECEIVED",
+        "SELECTION_CHANGED",
+        "SESSION_REWOUND",
+        "RUN_STARTED",
+        "RUN_FINISHED",
+        "RUN_ERROR",
+        "RUN_INTERRUPTED",
+        "ACTION_ATTENTION",
+        "ACTION_SETTLED",
+      ].includes(event.event.type)
     ) {
       void this.observe(event.sessionId).catch(() => {})
     }
-    if (["SESSION_REWOUND", "MODEL_CALL_COMMITTED", "RUN_FINISHED", "RUN_ERROR"].includes(event.event.type)) {
+    if (["SESSION_REWOUND", "MODEL_CALL_COMMITTED", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED"].includes(event.event.type)) {
       void this.reloadSemantic(event.sessionId).catch(() => {})
     }
   }
@@ -615,6 +640,12 @@ export class SessionClient {
   async refreshSessions() {
     const { sessions } = await this.call("session.list", {})
     this.set({ sessions })
+  }
+
+  async setTitle(sessionId: string, title: string | null) {
+    const { session } = await this.call("session.setTitle", { sessionId, title })
+    this.upsert(session)
+    return session
   }
 
   /** Opens a session: unsubscribes the one open before and subscribes after its last seen event. */
@@ -724,16 +755,61 @@ export class SessionClient {
     return result.receipt
   }
 
+  /** Updates a still-waiting user input in place on the harness. */
+  async updatePendingInput(
+    sessionId: string,
+    inputId: string,
+    update: {
+      readonly text: string
+      readonly attachments?: ReadonlyArray<RetainedAttachmentRef>
+      readonly selection?: SelectionPatch
+    },
+  ): Promise<{ readonly inputId: string }> {
+    return this.call("session.input.update", {
+      sessionId,
+      inputId,
+      text: update.text,
+      ...(update.attachments === undefined ? {} : { attachments: update.attachments }),
+      ...(update.selection === undefined ? {} : { selection: update.selection }),
+    })
+  }
+
+  /** Deletes a still-waiting user input before admission. */
+  async deletePendingInput(sessionId: string, inputId: string): Promise<{ readonly deleted: true }> {
+    return this.call("session.input.delete", { sessionId, inputId })
+  }
+
+  /** Starts a frozen waiting human input immediately, or promotes a queued input to steer while running. */
+  async sendNowPendingInput(
+    sessionId: string,
+    inputId: string,
+  ): Promise<{ readonly inputId: string; readonly disposition: "started" | "promoted" }> {
+    return this.call("session.input.sendNow", { sessionId, inputId })
+  }
+
   async cancel(expected?: string) {
     const sessionId = this.activeId()
-    const expectedTurnId = expected ?? this.state.views[sessionId]?.runId
+    const expectedTurnId = expected ?? this.state.projections[sessionId]?.runId
     if (expectedTurnId === null || expectedTurnId === undefined) return
     return this.call("session.cancel", { sessionId, expectedTurnId })
   }
 
-  /** Resumes the open session with continuation content; the server refuses while it is active. */
-  async resumeSession() {
-    await this.call("session.resume", { sessionId: this.activeId() })
+  /** Retries an idle session whose last turn ended abnormally, applying an optional selection patch. */
+  async retrySession(sessionId?: string, selection?: SelectionPatch) {
+    const targetSessionId = sessionId ?? this.activeId()
+    const effectiveSelection = selection ?? this.state.requestedSelections[targetSessionId]
+    await this.call("session.retry", {
+      sessionId: targetSessionId,
+      ...(effectiveSelection === undefined || Object.keys(effectiveSelection).length === 0
+        ? {}
+        : { selection: effectiveSelection }),
+    })
+    if (effectiveSelection !== undefined && this.state.requestedSelections[targetSessionId] === effectiveSelection) {
+      const next = { ...this.state.requestedSelections }
+      delete next[targetSessionId]
+      this.set({ requestedSelections: next })
+    }
+    void this.observe(targetSessionId).catch(() => {})
   }
 
   /** Accumulates a local selection change until the next message or rewind submission. */

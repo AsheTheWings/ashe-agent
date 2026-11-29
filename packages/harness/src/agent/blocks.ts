@@ -1,11 +1,11 @@
 /** The tags only the server opens and closes in the model's context. */
-const reservedTag = /<(\/?)(system|developer|user)>/g
+const reservedTag = /<(\/?)(system|developer|user|agent)(?=[\s>])/g
 
 /**
- * Escapes every literal `<system>`, `<developer>`, and `<user>` tag, open
+ * Escapes every literal `<system>`, `<developer>`, `<user>`, and `<agent>` tag, open
  * or closing, as `&lt;…>`, so text placed in a block cannot open or close one.
  */
-export const escapeTags = (text: string) => text.replace(reservedTag, "&lt;$1$2>")
+export const escapeTags = (text: string) => text.replace(reservedTag, "&lt;$1$2")
 
 /** `text` as a block of `tag`, which the caller has escaped. */
 export const block = (tag: string, text: string, attributes = "") => `<${tag}${attributes}>\n${text}\n</${tag}>`
@@ -55,8 +55,21 @@ export const lowerHeadings = (markdown: string): string => {
   return out.join("\n")
 }
 
+const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+
 /** A user message as a `<user>` block. */
 export const userBlock = (text: string) => block("user", escapeTags(text))
+
+/** A peer agent session's message as an `<agent>` block with sender metadata. */
+export const agentBlock = (
+  text: string,
+  sender: { readonly sessionId: string; readonly agentTitle: string; readonly modelId: string | null },
+) =>
+  block(
+    "agent",
+    escapeTags(text),
+    ` session_id="${attribute(sender.sessionId)}" agent_title="${attribute(sender.agentTitle)}" model="${attribute(sender.modelId ?? "none")}"`,
+  )
 
 /** The fixed `instructions` of every model call, so no provider substitutes its own. */
 export const REQUEST_INSTRUCTIONS = "You're a helpful assistant."

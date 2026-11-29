@@ -59,12 +59,21 @@ browser Back/Forward history (with the backend serving the revalidated SPA
 shell for `/` and valid `/sessions/<sessionId>` paths while returning `404`
 for unknown paths).
 
-Chat is the first-open view for a session with no saved choice. When a session
+Chat is the default view when opening a session from the sidebar or with
+no saved choice; direct URL navigation and cross-session links restore the
+session's saved view. When a session
 has no messages yet, Chat centers a tall starter composer card with the attach,
 agent, model/effort, and send controls inside its bottom toolbar. Once messages
 exist, Chat shows user messages in bubbles, grouping messages admitted by one
-turn, and assistant output inline with safe GitHub Flavored Markdown rendering,
-keeping thoughts, tools, and developer blocks out of the conversation stream.
+turn (with peer-agent messages styled on a distinct secondary-accent surface
+with the `AA` mark, sending session ID, and agent title header, showing a
+pointer cursor while `Ctrl` (or `Cmd` on macOS) is held and navigating to the
+sending session on `Ctrl+click`/`Cmd+click`, scrolled to the nearest upward
+user message in Chat or the exact tool block in Session and Model context),
+and agent output inline with safe GitHub Flavored Markdown
+rendering, keeping thoughts, tools, developer blocks, continuation marks,
+timeline entries, errors, and answered question cards out of the
+conversation stream.
 Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
 `2 hours ago`, `Yesterday`) on hover/focus with exact date/time tooltips.
 Session displays full-width, horizontally padded, always-expanded canonical
@@ -78,54 +87,61 @@ agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
 equal-height scrollable panes with formatted syntax-colored JSON (expanding
 slightly when a payload nearly fits to avoid tiny scrollbars) and semantic
 outcome badges, and automatically hydrating large retained bodies as they enter
-the viewport. Checkpoint window displays the selected `ModelCallContext`
+the viewport. Model context displays the selected `ModelCallContext`
 request-input snapshot with the same padded layout, grouped inline headers
 (without per-block timestamps), a single collapsible `TOOL-DEFINITIONS` block
 first (collapsed by default), formatted payloads, and automatic hydration.
 
 Switching from Chat to Session anchors Session's scroll position instantly to
 the focused user message in Chat without moving Chat's saved scroll position on
-return. Selection-safe `Shift+click` on an agent message in Chat or an agent
-message, thought, or tool block in Session opens the Checkpoint window snapshot
-that generated it.
+return. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an agent message
+in Chat or an agent message, thought, or tool block in Session opens the Model
+context snapshot that generated it.
 
 Every open session uses a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title, a
 centered inset `ViewPanel` owned by the active view, the view selector dropdown
-(`Chat`, `Session`, `Checkpoint window`), and a reserved right-hand slot for
+(`Chat` and `Session`, displaying `Model context` as the active trigger label
+when inspecting a snapshot), and a reserved right-hand slot for
 the Secondary Window toggle button so adjacent controls never shift. On narrow
 mobile viewports (`< 48rem`), `ViewPanel` drops to a `36px` strip beneath the
-primary bar. Whenever actionable alerts, errors, or waiting-input notices exist
-across sessions (including connection/app errors, resumable turns, waiting
-inputs, execution failures, recoverable/unsupported drafts, and composer
-status), `SessionNotifications` renders as a conditional `36px` secondary bar
-directly below the primary bar (and inside a `44px` primary-styled bar beside
-the sidebar toggle on the home screen), showing the latest entry when collapsed
-and expanding to a five-entry scrollable list on click. App errors appear in
-`SessionNotifications` and never overlay the page.
+primary bar. Whenever actionable alerts, errors, or retryable stops exist
+across sessions (including connection/app errors, active and cross-session
+abnormal turn stops, execution failures, recoverable/unsupported drafts, and
+composer status), `NotificationBar` renders as a conditional `36px` secondary
+bar directly below the primary bar (and inside a `44px` primary-styled bar
+beside the sidebar toggle on the home screen), aligning its primary action
+column and dismiss/bell trailing slot vertically with the header's view
+selector and Secondary Window toggle slot. Clicking anywhere on the bar except
+its action or dismiss buttons expands a five-entry scrollable list. App errors
+appear in `NotificationBar` and never overlay the page.
 
 `ViewPanel` adapts to the active view:
 
 - **Chat:** renders `ActivityPreview`, showing the latest thought summary and
-  latest tool call with status even when idle; clicking a preview switches to
-  Session and scrolls its matching block.
+  the latest tool call only when that tool call is newer than the latest
+  thought (a new thought takes the full bar, and no `"Working…"` placeholder is
+  shown); clicking a preview switches to Session and scrolls its matching block.
 - **Session:** summarizes high-value session insights—total, user, and agent
   message counts, tool call count and most-used tool, and compact estimated
   token total (`754`, `4.7K`, `1.2M` with exact tooltips); clicking toggles the
   **Session insights** Secondary Window.
-- **Checkpoint window:** summarizes the selected snapshot's input token total,
+- **Model context:** summarizes the selected snapshot's input token total,
   coverage, a stacked horizontal distribution bar grouped into **Harness**
   (System message, Tool definitions, Developer messages, Tool results),
   **Agent output**, and **User messages**, and the snapshot label
   `Window <N> · <time>` (plus a `Latest` reset control when viewing a historical
-  snapshot); clicking toggles the **Checkpoint window** Secondary Window showing
-  **Context breakdown** and the timestamped snapshot switcher.
+  snapshot); clicking toggles the **Model context** Secondary Window showing
+  **Context breakdown**, **Checkpoint windows** tabs (when multiple windows
+  exist), and the timestamped **Snapshots** switcher within the selected window.
 
-`Ctrl+I` cycles views even when the composer has focus (`Alt+I` and
-type-to-compose are configurable in Settings), and `Ctrl+.` toggles the
-Secondary Window when the active view provides secondary content. Each session
-remembers its last view and each view its scroll position in browser storage;
-ordinary incoming content does not change a retained reading position.
+`Alt+I` toggles between Chat and Session (or returns from Model context to the
+last non-context view) even when the composer has focus, `Alt+.` toggles the
+Secondary Window when the active view provides secondary content, `Alt+S`
+toggles Settings, `Alt+N` opens a new session, and `Escape` closes dialogs, the
+Secondary Window, or returns to Chat. Each session remembers its last view and
+each view its scroll position in browser storage; ordinary incoming content
+does not change a retained reading position.
 
 The desktop workspace splits into a resizable sidebar (`264px` default,
 clamped `220px`–`420px`, persisted in browser storage, toggling between docked
@@ -133,7 +149,7 @@ and hover-floating modes), a **Primary Window**, and an optional right-hand
 **Secondary Window** (`36%` default, clamped `24%`–`60%`, persisted in browser
 storage, drag-resized with a vertical handle). Mobile uses slide-over drawers
 for both the sidebar and the Secondary Window. Non-empty recoverable drafts
-from other tabs appear as entries in `SessionNotifications`.
+from other tabs appear as entries in `NotificationBar`.
 
 ## Settings and themes
 
@@ -150,8 +166,9 @@ configuration into tabs:
   cancel. Theme choices live only in the browser: blocked storage keeps
   the stock palette for the page, a malformed stored library reads as
   empty, and a missing selected theme falls back to stock.
-- **Shortcuts & Input:** View-cycle modifier (`Ctrl+I` or `Alt+I`) and
-  the type-to-compose switch.
+- **Shortcuts & Input:** While-running `Enter` / `Ctrl+Enter` delivery mapping
+  (`Steer` on `Enter` with `Queue` on `Ctrl+Enter`, or swapped), the
+  type-to-compose switch, and the fixed workspace keyboard shortcut reference.
 - **Session:** Active session metadata (copyable session
   ID, applied agent and model, workspace path, fork provenance) and
   title-scoped permission grants, defaulting to the current agent and
@@ -159,26 +176,37 @@ configuration into tabs:
 
 ## Composer and recovery
 
-One sticky composer overlays the bottom of every view over a soft top fade,
-with no banners or alerts above it. It keeps text, attachments (rendered as
-square thumbnail and document cards in a horizontally scrollable strip),
-agent profile, model, reasoning effort, and delivery mode while views
-change. Send is always Send; while a turn runs, Stop occupies the right-hand action
+One sticky `InputComposer` overlays the bottom of every view over a soft top
+fade, keeping text, attachments (rendered as square thumbnail and document
+cards in a horizontally scrollable strip), agent profile (rendered with its
+configured title, e.g. `Untitled`, without an agent icon), model, concrete
+resolved reasoning effort (with a subtle `default` tag on the inherited effort
+in the Effort submenu), and delivery mode while views change. Send is always Send; while a turn runs, Stop occupies the right-hand action
 slot targeting the observed turn identity when the draft is empty, Send
-replaces it once a submission is ready, and a Queue toggle selects Queue or
-Steer for the next submission. When owner observation says resume is eligible
-and the session has an unrecovered stopped turn, a Continue entry appears in
-`SessionNotifications`.
+replaces it once a submission is ready, and `Enter` vs `Ctrl+Enter` selects
+Steer or Queue according to the **Shortcuts & Input** preference (with a
+split-button delivery selector beside Send when a submission is ready).
 
-Requests for agent, model, or effort stay local until Send or a
+An attached `InputComposerBanner` docks directly above `InputComposer` when
+pending human inputs or session notices exist, keeping the row below
+`InputComposer` free of badges:
+- `PendingInputQueue` lists harness-backed waiting human inputs (with `Steer`
+  pinned above `Queue`, inline edit/delete controls, a `Paused` indicator when
+  the queue is frozen after an abnormal stop, and a `Send now` action on the
+  top entry when paused or when a `Queue` input waits while a turn runs).
+- When owner observation reports `canRetry`, the banner shows the abnormal
+  stop (`Last turn failed` with `Retry`, or `Last turn cancelled` /
+  `Last turn interrupted` with `Resume`), which calls `session.retry` with any
+  pending draft selection. When idle with pending draft selection changes, the
+  banner shows `Applies next turn` with a `Reset` button.
+
+Requests for agent, model, or effort stay local until Send, Retry, or a
 confirmed rewind. An omitted field inherits the applied selection; an
-explicit null model and null effort remain distinct. When draft choices
-differ from the applied selection, the composer flags that they apply on
-the next send.
+explicit null model and null effort remain distinct.
 
 Send detaches an immutable snapshot and its submission identity before the
 network call. The next draft is committed in the same browser storage
-write. Unknown acceptance remains visible in `SessionNotifications` and is
+write. Unknown acceptance remains visible in `NotificationBar` and is
 reconciled through the harness receipt under the same identity; it is never
 replayed as a new submission. A definitely rejected submission can be
 restored without overwriting newer active text. Offline Send is disabled,
@@ -186,14 +214,15 @@ and the client never builds a durable offline submission queue.
 
 Drafts are partitioned by verified `harnessId`, principal, session, and a
 fresh page-load writer identity. Another tab's saved record is an explicit
-recovery candidate in `SessionNotifications`, never a shared writer slot.
+recovery candidate in `NotificationBar`, never a shared writer slot.
 Unsupported saved formats remain in storage and can be exported; no record
 is silently deleted. Blocked storage leaves the current in-memory draft
-editable with a persistent Not saved locally notice in `SessionNotifications`.
+editable with a persistent Not saved locally notice in `NotificationBar`.
 
-Waiting inputs appear as entries in `SessionNotifications`. Submitted user
-entries are labelled with their mode and link to Session. Pending developer
-work shows only an attributed count; full developer content stays in Session.
+Abnormal stops (`failed`, `cancelled`, `interrupted`) also surface in
+`NotificationBar` with direct `Retry`/`Resume` actions (and `Open` for other
+sessions), alongside pending developer work counts when present. Full
+developer content stays in Session.
 
 ## History and questions
 

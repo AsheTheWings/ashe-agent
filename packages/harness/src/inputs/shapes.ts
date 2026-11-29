@@ -202,6 +202,7 @@ export const AuxiliaryModels = Schema.Struct({
   handoff: Schema.optionalKey(ModelId),
   compaction: Schema.optionalKey(ModelId),
   research: Schema.optionalKey(ModelId),
+  title: Schema.optionalKey(ModelId),
 })
 
 export type AuxiliaryModels = typeof AuxiliaryModels.Type

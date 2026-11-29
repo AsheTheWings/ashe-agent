@@ -7,33 +7,90 @@ import { endSpan, startSpan, type ErrorClass } from "../../telemetry/signals.ts"
 
 const Empty = Schema.Record(Schema.String, Schema.Never)
 const SessionId = Schema.NonEmptyString
-const MessageCategory = Schema.Literals(["user", "agent_intermediate", "agent_final"])
-const MessageCategories = Schema.NonEmptyArray(MessageCategory).check(Schema.isUnique())
 
 const MessageArgs = Schema.Struct({
-  sessionId: Schema.optionalKey(SessionId),
-  text: Schema.NonEmptyString,
-  attachments: Schema.optionalKey(Schema.Array(RetainedAttachmentRef)),
-  selection: Schema.optionalKey(Schema.Struct({
-    agentTitle: Schema.optionalKey(Schema.NonEmptyString),
-    modelSettings: Schema.optionalKey(Schema.Struct({
-      modelId: Schema.optionalKey(Schema.NullOr(SessionId)),
-      reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    })),
-  })),
-  subscribe: Schema.optionalKey(Schema.Struct({
-    messages: Schema.optionalKey(MessageCategories),
-  })),
+  sessionId: Schema.optionalKey(
+    SessionId.annotate({ description: "Target session id; omit to create a fresh session." }),
+  ),
+  text: Schema.NonEmptyString.annotate({ description: "Message text." }),
+  attachments: Schema.optionalKey(
+    Schema.Array(RetainedAttachmentRef).annotate({ description: "Attachments to forward." }),
+  ),
+  selection: Schema.optionalKey(
+    Schema.Struct({
+      agentTitle: Schema.optionalKey(Schema.NonEmptyString),
+      modelSettings: Schema.optionalKey(
+        Schema.Struct({
+          modelId: Schema.optionalKey(Schema.NullOr(SessionId)),
+          reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
+    }).annotate({ description: "Optional profile/model override." }),
+  ),
+  subscribe: Schema.optionalKey(
+    Schema.Struct({
+      intermediateMessages: Schema.optionalKey(
+        Schema.Boolean.annotate({ description: "Also receive intermediate progress updates in addition to final replies (default false)." }),
+      ),
+    }).annotate({ description: "Subscribe to replies; {} subscribes to final replies only." }),
+  ),
 })
 
 const SubscriptionArgs = Schema.Struct({
-  sourceSessionId: SessionId,
-  action: Schema.Literals(["subscribe", "unsubscribe"]),
-  messages: Schema.optionalKey(MessageCategories),
+  sourceSessionId: SessionId.annotate({ description: "Source session id." }),
+  action: Schema.Literals(["subscribe", "unsubscribe"]).annotate({ description: "Subscribe or unsubscribe." }),
+  intermediateMessages: Schema.optionalKey(
+    Schema.Boolean.annotate({ description: "Also receive intermediate updates in addition to final replies (default false)." }),
+  ),
 })
 
 const WaitArgs = Schema.Struct({
-  timeout_ms: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  timeout_ms: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "Max wait in ms." }),
+  ),
+})
+
+const SetTitleArgs = Schema.Struct({
+  sessionId: Schema.optionalKey(
+    SessionId.annotate({ description: "Target session id; omit for current session." }),
+  ),
+  title: Schema.NonEmptyString.annotate({ description: "New display title; locks automatic title updates." }),
+})
+
+const SetTitleOutput = Schema.Struct({
+  sessionId: SessionId,
+  title: Schema.String,
+})
+
+const MessageOutput = Schema.Struct({
+  sessionId: SessionId,
+  inputId: SessionId,
+  created: Schema.Boolean,
+})
+
+const ForkOutput = Schema.Struct({
+  sourceSessionId: SessionId,
+  sessionId: SessionId,
+  continued: Schema.Boolean,
+})
+
+const SubscriptionOutput = Schema.Struct({
+  sourceSessionId: SessionId,
+  subscribed: Schema.Boolean,
+  intermediateMessages: Schema.Boolean,
+})
+
+const WaitOutput = Schema.Struct({
+  outcome: Schema.Literals(["steering", "activity", "timeout", "cancelled"]),
+})
+
+const ListOutput = Schema.Struct({
+  sessions: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  database: Schema.Struct({
+    available: Schema.Boolean,
+    database: Schema.String,
+    queries: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
 })
 
 /** What the session tools need from the coordinator. */
@@ -49,13 +106,14 @@ export interface SessionToolHost {
   subscription(run: ToolRun, args: typeof SubscriptionArgs.Type): Promise<ToolResult>
   wait(run: ToolRun, args: typeof WaitArgs.Type): Promise<ToolResult>
   listSessions(run: ToolRun): ToolResult
+  setTitleTool(run: ToolRun, args: typeof SetTitleArgs.Type): ToolResult
 }
 
 const selectionSubjects = (selection: SelectionPatch | undefined) =>
   selection?.agentTitle === undefined ? [] : [selection.agentTitle]
 
 const observed = async (
-  action: "message" | "subscribe" | "unsubscribe" | "fork" | "wait" | "list",
+  action: "message" | "subscribe" | "unsubscribe" | "fork" | "wait" | "list" | "set_title",
   call: () => Promise<ToolResult>,
 ): Promise<ToolResult> => {
   const span = startSpan("ashe_agent.communication", { "ashe_agent.communication.action": action })
@@ -72,14 +130,15 @@ const observed = async (
   }
 }
 
-/** The five direct-only session tools. */
+/** The six direct-only session tools. */
 export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
   builtinTool({
     namespace: "session",
     name: "message",
     permission: "session",
-    description: "Message a session.",
+    description: "Message a session by sessionId, or omit sessionId to create a fresh session. Pass subscribe (e.g. {}) to receive replies.",
     args: MessageArgs,
+    output: MessageOutput,
     prepare: (args) => {
       const subjects = [args.sessionId ?? "new", ...selectionSubjects(args.selection)]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
@@ -91,8 +150,9 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     name: "fork",
     permission: "session",
     defer: "fork",
-    description: "Fork this session; first call wins.",
+    description: "Fork this session at the current turn; first call wins.",
     args: Empty,
+    output: ForkOutput,
     prepare: (_args, run) => {
       const subjects = [run.sessionId]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
@@ -103,8 +163,9 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     namespace: "session",
     name: "subscription",
     permission: "session",
-    description: "Change a session subscription.",
+    description: "Subscribe or unsubscribe to another session's messages.",
     args: SubscriptionArgs,
+    output: SubscriptionOutput,
     prepare: (args) => {
       const subjects = [args.sourceSessionId]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
@@ -115,8 +176,9 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     namespace: "session",
     name: "wait",
     permission: "session",
-    description: "Wait for activity.",
+    description: "Wait for incoming session activity or steering.",
     args: WaitArgs,
+    output: WaitOutput,
     prepare: (_args, run) => {
       const subjects = [run.sessionId]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
@@ -127,13 +189,27 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     namespace: "session",
     name: "list",
     permission: "session",
-    description: "List sessions and database queries.",
+    description: "List sessions and read-only SQLite query guidance.",
     args: Empty,
+    output: ListOutput,
     prepare: (_args, run) => {
       const subjects = [run.sessionId]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
     },
     run: (_args, run) => observed("list", () => Promise.resolve(host.listSessions(run))),
+  }),
+  builtinTool({
+    namespace: "session",
+    name: "set_title",
+    permission: "session",
+    description: "Set a session's display title and lock it against automatic title updates.",
+    args: SetTitleArgs,
+    output: SetTitleOutput,
+    prepare: (args, run) => {
+      const subjects = [args.sessionId ?? run.sessionId]
+      return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
+    },
+    run: (args, run) => observed("set_title", () => Promise.resolve(host.setTitleTool(run, args))),
   }),
 ]
 

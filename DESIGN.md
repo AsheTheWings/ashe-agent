@@ -97,33 +97,37 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   splits into a **Primary Window** (hosting the active session header, view, and
   composer) and an optional right-hand **Secondary Window** (`36%` default,
   clamped `24%`–`60%`, persisted in browser storage, separated by the same
-  vertical drag-resize handle). The mirrored right-rail toggle icon (`Ctrl+.`)
+  vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
   appears only when the active view provides secondary content (currently
-  Session insights and Checkpoint window context breakdown + snapshot switcher);
-  clicking the Session or Checkpoint `ViewPanel` toggles the Secondary Window.
-  When open on desktop, the toggle button moves into the Secondary Window's
-  `44px` header while the Primary Window header keeps a fixed `40px` slot
-  reserved so adjacent controls never shift horizontally.
+  Session insights and Model context breakdown + checkpoint window/snapshot
+  switcher); clicking the Session or Model context `ViewPanel` toggles the
+  Secondary Window. When open on desktop, the toggle button moves into the
+  Secondary Window's `44px` header while the Primary Window header keeps a
+  fixed slot reserved so adjacent controls never shift horizontally.
 - **Mobile (`< 48rem`):** The sidebar opens as a left `Sheet` drawer and the
   Secondary Window opens as a right `Sheet` drawer so the primary view uses the
   full viewport width.
 
-### Primary Workspace Header, `ViewPanel` & `SessionNotifications` Bar
+### Primary Workspace Header, `ViewPanel` & `NotificationBar`
 
 Every active session keeps a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title, a
 centered inset **`ViewPanel`** slot owned by the active view, the **View**
-selector dropdown (`Chat`, `Session`, `Checkpoint window` with keyboard hint),
-and the reserved Secondary Window toggle slot. On narrow mobile viewports
-(`< 48rem`), `ViewPanel` drops to a compact `36px` strip below the primary bar.
+selector dropdown (`Chat` and `Session`, displaying `Model context` as the
+active label when inspecting a snapshot), and the reserved Secondary Window
+toggle slot. On narrow mobile viewports (`< 48rem`), `ViewPanel` drops to a
+compact `36px` strip below the primary bar.
 
-- **`SessionNotifications` secondary bar:** Whenever actionable alerts, errors,
+- **`NotificationBar` secondary bar:** Whenever actionable alerts, errors,
   or user-action items exist across sessions (including connection/app errors,
-  resumable turns, pending permissions/questions, execution failures, and
-  recoverable/unsupported drafts), `SessionNotifications` renders as a `36px`
-  secondary bar directly below the primary bar showing the latest entry;
-  clicking it expands a 5-row scrollable list (`max-h-[185px]`) with per-entry
-  actions. App errors always appear in this bar and never overlay the page.
+  abnormal stops, pending permissions/questions, execution failures, and
+  recoverable/unsupported drafts), `NotificationBar` renders as a `36px`
+  secondary bar directly below the primary bar showing the latest entry,
+  aligning its primary action column and dismiss/bell trailing slot vertically
+  with the header's View selector and Secondary Window toggle slot; clicking
+  anywhere on the bar outside its action or dismiss buttons expands a 5-row
+  scrollable list (`max-h-[185px]`) with per-entry actions and dismiss (`X`)
+  controls. App errors always appear in this bar and never overlay the page.
   When no notifications are active, the bar is omitted.
 - **Token formatting & tooltips:** Token counts render as compact unitless
   numbers below `1,000` (`754`, `~120`) and `K`/`M` at or above `1,000` (`4.7K`,
@@ -131,62 +135,73 @@ and the reserved Secondary Window toggle slot. On narrow mobile viewports
   (`bg-popover`, `text-popover-foreground`, subtle hairline border, no arrow)
   giving exact counts and descriptions across the workspace.
 - **`ViewPanel` by view:**
-  - **Chat:** `ActivityPreview` (latest thought summary and latest tool call
-    with status, persistent when idle).
+  - **Chat:** `ActivityPreview` (latest thought summary, paired with the latest
+    tool call only when the tool call is newer than the latest thought; a new
+    thought takes the full bar, persistent when idle, with no `"Working…"`
+    placeholder).
   - **Session:** Compact session insights (total/user/agent messages, tool call
     count and most-used tool, compact estimated token count); clicking toggles
     the **Session insights** Secondary Window.
-  - **Checkpoint window:** Input-only compact token count, a stacked horizontal
+  - **Model context:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
     messages**, and the snapshot label `Window <N> · <time>` (plus a `Latest`
     reset control when viewing a historical snapshot); clicking toggles the
-    **Checkpoint window** Secondary Window showing **Context breakdown** (`est.
-    · ~4 chars/token`), the stacked horizontal bar and 3-group breakdown, and the
+    **Model context** Secondary Window showing **Context breakdown** (`est.
+    · ~4 chars/token`), **Checkpoint windows** tabs when multiple windows
+    exist, the stacked horizontal bar and 3-group breakdown, and the
     timestamped snapshot switcher.
 
 ### Inspection Views, Timestamps & Cross-View Navigation
 
-Session and Checkpoint window render full-width, horizontally padded blocks
+Session and Model context render full-width, horizontally padded blocks
 (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`, `USER-MESSAGE`, `AGENT-MESSAGE` with
 the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`) separated by
 horizontal hairline dividers (`divide-y`) without card backgrounds. Every block
 groups its header details together inline on the left (icon, kind label,
 tool/component metadata, author/model identity where applicable, and compact
 token estimate with exact tooltips) for single-glance lookup. Session blocks include a human-readable full
-date and time in the header; Checkpoint window blocks omit per-block timestamps
-(snapshot timing lives in the Checkpoint window header). Chat messages reveal
+date and time in the header; Model context blocks omit per-block timestamps
+(snapshot timing lives in the Model context header). Chat messages reveal
 friendly relative timestamps (`Just now`, `5 mins ago`, `2 hours ago`,
 `Yesterday`) on hover/focus alongside message actions, with full date/time on
 tooltip. Switching from Chat to Session anchors Session's scroll position
 instantly to the focused user message in Chat without moving Chat's saved scroll
-position on return. Selection-safe `Shift+click` on an agent message in Chat or
-an agent message, thought, or tool block in Session jumps directly to the
-Checkpoint window snapshot that generated it. In Checkpoint window,
-`TOOL-DEFINITIONS` is always the first block and the only collapsible block
-(collapsed by default via `Collapsible`); every other block stays expanded,
-maximizing scannable width for traces, developer components (including
-foreign-owner transcripts), diffs, and cleared tool results while omitting
-empty text-less agent carrier entries. `DEVELOPER-MESSAGE`, `SYSTEM-MESSAGE`, and human `USER-MESSAGE`
-headers omit agent/model identity; peer-agent `USER-MESSAGE` headers display
-the sending agent's identity and session link. `AGENT-TOOL` merges kind, tool
-name, colored outcome badge (`success`, `failed`, `running`), and
-right-aligned agent identity onto one header row above equal-height (`208px`
-baseline, expanding up to `288px` when content nearly fits to avoid tiny
-scrollbars) scrollable Input and Result panes with formatted, theme-tokenized
-JSON. Large page-omitted bodies hydrate automatically as they enter the
-viewport. Chat keeps a centered prose column (`max-w-3xl`) with right-aligned
-user bubbles and no inline thought blocks.
+position on return. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an
+agent message in Chat or an agent message, thought, or tool block in Session
+jumps directly to the Model context snapshot that generated it. In Model
+context, `TOOL-DEFINITIONS` is always the first block and the only collapsible
+block (collapsed by default via `Collapsible`); every other block stays
+expanded, maximizing scannable width for traces, developer components
+(including foreign-owner transcripts), diffs, and cleared tool results while
+omitting empty text-less agent carrier entries. `DEVELOPER-MESSAGE`,
+`SYSTEM-MESSAGE`, and human `USER-MESSAGE` headers omit agent/model identity;
+peer-agent `USER-MESSAGE` headers display the `AA` brand monogram, sending
+agent's identity, and session link. `AGENT-TOOL` merges kind, tool name,
+colored outcome badge (`success`, `failed`, `running`), and right-aligned agent
+identity onto one header row above Codex-style rendered tool views with a
+`Rendered` / `Raw` toggle (raw mode uses equal-height `208px` baseline panes,
+expanding up to `288px` when content nearly fits, with formatted
+theme-tokenized JSON). Large page-omitted bodies hydrate automatically as they
+enter the viewport. Chat keeps a centered prose column (`max-w-3xl`) with
+right-aligned user bubbles (using the secondary-accent surface with the `AA`
+mark, sending session ID, and agent title header for peer-agent messages;
+holding `Ctrl`/`Cmd` switches to a pointer cursor and `Ctrl+click`/`Cmd+click`
+navigates to the sending session, scrolling to the nearest upward user message
+in Chat or the exact tool block in Session and Model context) and no inline
+thought, tool, continuation, or error blocks.
 
 ### Settings Dialog
 
 All workspace configuration lives in one extensible **Settings** dialog opened
-from the sidebar footer:
+from the sidebar footer (`Alt+S`):
 
-- **Appearance:** Light/Dark/System mode, built-in and custom theme library,
-  light/dark half-mixing, import/export, and the live custom theme editor.
-- **Shortcuts & Input:** View-cycle shortcut (`Ctrl+I` / `Alt+I`) and
-  type-to-compose behavior.
+- **Appearance:** Light/Dark/System mode, built-in and custom theme library
+  (including `--brand` and `--secondary-accent` tokens), light/dark
+  half-mixing, import/export, and the live custom theme editor.
+- **Shortcuts & Input:** While-running `Enter` / `Ctrl+Enter` delivery mapping
+  (`Steer` vs `Queue`), type-to-compose behavior, and fixed workspace shortcut
+  reference (`Alt+I`, `Alt+.`, `Alt+S`, `Alt+N`, `Escape`).
 - **Session:** Active session metadata (copyable session ID, workspace path,
   applied profile/model) and title-scoped permission grants with `AlertDialog`
   confirmation before clearing.
@@ -226,12 +241,13 @@ incoming updates when the user has scrolled up.
 
 - Use clear, user-facing labels: **Agent** (for agent profile selection),
   **Model**, **Effort**, **File** / **Reopen** (for session filing), **Send**,
-  **Stop**, **Continue**.
+  **Stop**, **Retry** / **Resume**.
 - Show applied vs. requested selection differences only when the draft differs
   from the applied session state rather than printing raw internal IDs on every
   idle screen.
-- Clear transient `"Sent."` feedback automatically and place errors beside the
-  failed action with a recovery button where available.
+- Omit transient `"Sending…"` and `"Sent."` confirmations; surface only
+  actionable errors, rejections, or waiting follow-up inputs with a recovery
+  action where available.
 
 ## Components
 
@@ -251,26 +267,30 @@ incoming updates when the user has scrolled up.
   switches the user bubble into an in-place editor with `Cancel` and `Save`.
   On send, expand elastic bottom space so the sent user bubble pins near the
   top of the viewport while the assistant response streams.
-- **Composer:** On `/` (before any session exists; created on first send) and
-  on an empty session in Chat, a vertically centered starter card
-  (`16px` radius, spacious multi-line input, internal bottom toolbar with `+`
-  attach, agent selector, Model + Thinking Effort menu, and primary Send arrow)
-  sits beneath the `AA` mark and `"Start a conversation"` heading. Once
-  conversation history exists (or on Session and Checkpoint views), a sticky
-  bottom overlay card (`14px` radius, hairline ring and
-  soft shadow with hover/focus elevation) rests over a 40px eased page fade
-  with zero banners above it. It starts as a single `44px` row (`+` attach,
-  input, ghost return-arrow Send; while a turn runs, a borderless rounded-square
-  Stop occupies the action slot when empty and switches to Send when a
-  submission is ready) and transitions into a full-width scrollable
-  multi-line editor with a bottom action row when lines wrap or attachments
-  are added. Image and document attachments render as `120×120px` cards in a
-  horizontally scrollable strip with edge fades and hover remove buttons. A
-  quiet footer row below holds the agent title selector, contextual queue
-  toggle while running, and a combined Model + Thinking Effort menu that
+- **Composer (`InputComposer` & `InputComposerBanner`):** On `/` (before any
+  session exists; created on first send) and on an empty session in Chat, a
+  vertically centered starter card (`16px` radius, spacious multi-line input,
+  internal bottom toolbar with `+` attach, agent selector without an agent
+  icon, Model + concrete Thinking Effort menu, and primary Send arrow) sits
+  beneath the `AA` mark and `"Start a conversation"` heading. Once conversation
+  history exists (or on Session and Model context views), a sticky bottom
+  overlay card (`14px` radius, hairline ring and soft shadow with hover/focus
+  elevation) rests over a 40px eased page fade. When waiting human inputs or
+  session notices (`Retry`/`Resume` or idle `Applies next turn` + `Reset`)
+  exist, `InputComposerBanner` (hosting `PendingInputQueue` and the notice row)
+  docks directly above `InputComposer`, keeping the row below `InputComposer`
+  free of badges. `InputComposer` starts as a single `44px` row (`+` attach,
+  input, ghost return-arrow Send; while a turn runs, a borderless
+  rounded-square Stop occupies the action slot when empty and switches to a
+  Send split-button when a submission is ready) and transitions into a
+  full-width scrollable multi-line editor with a bottom action row when lines
+  wrap or attachments are added. Image and document attachments render as
+  `120×120px` cards in a horizontally scrollable strip with edge fades and
+  hover remove buttons. A quiet footer row below holds the agent title selector
+  (no icon) and a combined Model + concrete Thinking Effort menu that
   configures reasoning effort in a nested `Effort` submenu.
 - **Data visualization:** Use a segmented horizontal semantic distribution bar
-  (`--chart-1`–`--chart-5`, `--primary`) in the Checkpoint window `ViewPanel`
+  (`--chart-1`–`--chart-5`, `--primary`) in the Model context `ViewPanel`
   and Secondary Window to visualize token distribution across **Harness**,
   **Agent output**, and **User messages**, paired with compact unitless /
   `K` / `M` counters and exact tooltips throughout.

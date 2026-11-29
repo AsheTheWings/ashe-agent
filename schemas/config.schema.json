@@ -144,10 +144,13 @@
         },
         "research": {
           "type": "string"
+        },
+        "title": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
-      "description": "Optional <provider>/<model> ids for the handoff, compaction, and research tasks."
+      "description": "Optional <provider>/<model> ids for the handoff, compaction, research, and title tasks."
     },
     "origins": {
       "type": "array",

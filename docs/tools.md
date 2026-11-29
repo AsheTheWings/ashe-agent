@@ -22,6 +22,7 @@ without running.
 | `session_subscription` | `session` | the source session id |
 | `session_wait` | `session` | the calling session id |
 | `session_list` | `session` | the calling session id |
+| `session_set_title` | `session` | the target session id, or the calling session id |
 | `context_append` | none, never checked | none |
 | `context_get_open_items` | none, never checked | none |
 | `context_ask_question` | `context_ask_question` | `*` |
@@ -31,7 +32,7 @@ The `context` tools record and read the session's timelines and ask the
 user questions; [model context](model-context.md#timelines) explains
 them.
 
-The `session` tools message, fork, subscribe to, wait on, and list
+The `session` tools message, fork, subscribe to, wait on, list, and title
 sessions; [sessions](sessions.md#session-tools) explains their inputs,
 receipts, and lifecycle. Session and context tools are offered only
 directly to the model. They are omitted from code mode discovery, search,

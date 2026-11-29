@@ -139,11 +139,17 @@ export const PendingInputObservation = Schema.Union([
 
 export type PendingInputObservation = typeof PendingInputObservation.Type
 
+/** Why an idle session's latest turn is eligible for retry. */
+export const RetryReason = Schema.Literals(["failed", "cancelled", "interrupted"])
+
+export type RetryReason = typeof RetryReason.Type
+
 /** Coordinated execution and history eligibility, independent of presentation. */
 export const ExecutionEligibility = Schema.Struct({
   activeTurnId: Schema.NullOr(Id),
   activity: Schema.Literals(["working", "idle"]),
-  canResume: Schema.Boolean,
+  canRetry: Schema.Boolean,
+  retryReason: Schema.NullOr(RetryReason),
   canRewind: Schema.Boolean,
   canFork: Schema.Boolean,
   contextWorkflowActive: Schema.Boolean,
@@ -267,6 +273,14 @@ export const methods = {
     }),
     Schema.Struct({ session: SessionSummary }),
   ),
+  /** Sets or clears a session's title; non-empty titles lock automatic updates until cleared. */
+  "session.setTitle": method(
+    Schema.Struct({
+      sessionId: Id,
+      title: Schema.NullOr(Schema.String),
+    }),
+    Schema.Struct({ session: SessionSummary }),
+  ),
   /**
    * Streams the session's persisted events after `afterSeq`, or all of
    * them, as `session.event` notifications, then its live events.
@@ -295,6 +309,30 @@ export const methods = {
     Schema.Struct({ sessionId: Id, submissionId: Id }),
     InputReceiptLookup,
   ),
+  /** Updates a still-waiting user input in place, preserving its mode and queue position. */
+  "session.input.update": method(
+    Schema.Struct({
+      sessionId: Id,
+      inputId: Id,
+      text: Schema.String,
+      attachments: Schema.optionalKey(Schema.Array(RetainedAttachmentRef)),
+      selection: Schema.optionalKey(SelectionPatch),
+    }),
+    Schema.Struct({ inputId: Id }),
+  ),
+  /** Deletes a still-waiting user input before admission. */
+  "session.input.delete": method(
+    Schema.Struct({ sessionId: Id, inputId: Id }),
+    Schema.Struct({ deleted: Schema.Literal(true) }),
+  ),
+  /** Starts a frozen waiting human input immediately, or promotes a queued input to steer while running. */
+  "session.input.sendNow": method(
+    Schema.Struct({ sessionId: Id, inputId: Id }),
+    Schema.Struct({
+      inputId: Id,
+      disposition: Schema.Literals(["started", "promoted"]),
+    }),
+  ),
   /** A coherent owner snapshot of ordered pending input and coordinated eligibility. */
   "session.observe": method(Schema.Struct({ sessionId: Id }), SessionObservation),
   /** Completes the action assigned to this connection with its declared result. */
@@ -304,8 +342,14 @@ export const methods = {
     Schema.Struct({ actionId: Id, needsHumanInput: Schema.Boolean }),
     Empty,
   ),
-  /** Starts an idle session with continuation input, alone or joined to its next eligible batch. */
-  "session.resume": method(Schema.Struct({ sessionId: Id }), Empty),
+  /** Retries an idle session whose last turn ended abnormally, applying an optional selection patch without injecting continuation content. */
+  "session.retry": method(
+    Schema.Struct({
+      sessionId: Id,
+      selection: Schema.optionalKey(SelectionPatch),
+    }),
+    Empty,
+  ),
   "session.cancel": method(
     Schema.Struct({ sessionId: Id, expectedTurnId: Id }),
     Schema.Struct({

@@ -135,6 +135,7 @@ describe("MCP servers", () => {
           "session_fork",
           "session_list",
           "session_message",
+          "session_set_title",
           "session_subscription",
           "session_wait",
         ])
@@ -149,6 +150,7 @@ describe("MCP servers", () => {
           "session_subscription",
           "session_wait",
           "session_list",
+          "session_set_title",
           "context_append",
           "context_get_open_items",
           "context_ask_question",
@@ -273,6 +275,7 @@ describe("MCP servers", () => {
         "session_subscription",
         "session_wait",
         "session_list",
+        "session_set_title",
         "context_append",
         "context_get_open_items",
         "context_ask_question",

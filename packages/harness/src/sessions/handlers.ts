@@ -76,6 +76,9 @@ export const sessionHandlers = (hub: SessionHub) => {
           : { reasoningEffort: params.selection.modelSettings.reasoningEffort }),
       }),
     }),
+    "session.setTitle": async (params) => ({
+      session: hub.setTitle(params.sessionId, params.title, "user"),
+    }),
     "session.subscribe": async (params, context) => {
       const session = hub.summary(params.sessionId)
       const mine = of(context.connection)
@@ -123,8 +126,18 @@ export const sessionHandlers = (hub: SessionHub) => {
         ? { kind: "not_observed" as const, submissionId: params.submissionId }
         : { kind: "observed" as const, receipt }
     },
-    "session.resume": async (params) => {
-      hub.resume(params.sessionId)
+    "session.input.update": async (params, context) =>
+      upload(() =>
+        hub.updateWaitingInput(params.sessionId, params.inputId, context.principal, {
+          text: params.text,
+          ...(params.attachments === undefined ? {} : { attachments: params.attachments }),
+          ...(params.selection === undefined ? {} : { selection: params.selection }),
+        }),
+      ),
+    "session.input.delete": async (params) => hub.deleteWaitingInput(params.sessionId, params.inputId),
+    "session.input.sendNow": async (params) => hub.sendNowWaitingInput(params.sessionId, params.inputId),
+    "session.retry": async (params) => {
+      hub.retry(params.sessionId, params.selection)
       return {}
     },
     "action.complete": async (params, context) => {

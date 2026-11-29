@@ -142,7 +142,7 @@ export const catalog = {
     defaults: {},
   }),
   auxiliaryModels: configuration({
-    description: "Optional <provider>/<model> ids for the handoff, compaction, and research tasks.",
+    description: "Optional <provider>/<model> ids for the handoff, compaction, research, and title tasks.",
     env: "ASHE_AGENT_AUXILIARY_MODELS",
     codec: "json",
     schema: AuxiliaryModels,

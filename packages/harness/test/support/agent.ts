@@ -289,6 +289,8 @@ export class AgentHarness {
       readonly now?: () => number
       /** The model of each auxiliary task; the latest turn's model by default. */
       readonly auxiliaryModels?: AuxiliaryModels
+      /** Whether to run background auxiliary title calls; false by default in test harnesses. */
+      readonly autoTitle?: boolean
       readonly communicationWaitMinMs?: number
       readonly communicationWaitDefaultMs?: number
       readonly communicationWaitMaxMs?: number
@@ -335,6 +337,7 @@ export class AgentHarness {
       models,
       port: this.options.port ?? this.model,
       ...(this.options.auxiliaryModels === undefined ? {} : { auxiliaryModels: this.options.auxiliaryModels }),
+      autoTitle: this.options.autoTitle ?? false,
       defaultModel: models[0]!.id,
       setup: this.options.setup ?? noAgents,
       tools: typeof tools === "function" ? tools : () => tools,

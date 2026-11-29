@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { sessionPath } from "@/shared/routes.ts"
-import { BlockBoundary, PatchDiffPre, RetainedMedia } from "./blocks.tsx"
+import { BlockBoundary, RetainedMedia } from "./blocks.tsx"
 import {
   FormattedPayload,
   resolveScrollPaneHeight,
@@ -27,7 +27,17 @@ import {
 } from "./json-view.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
 import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSemanticContent } from "./stats.ts"
-import { decodeBase64, formatAgentLabel, formatBytes, formatFullTime, formatHumanDateTime } from "./types.ts"
+import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
+import {
+  decodeBase64,
+  formatAgentLabel,
+  formatBytes,
+  formatFullTime,
+  formatHumanDateTime,
+  formatPrimaryClickModifier,
+  isPrimaryModifierClick,
+  isPrimaryModifierKey,
+} from "./types.ts"
 
 type SemanticToolEntry = Extract<SemanticEntry, { kind: "agent-tool" }>
 
@@ -137,7 +147,7 @@ export const SEMANTIC_BLOCK_LABEL: Readonly<Record<SemanticEntry["kind"], string
 export const ToolOutcomeBadge = ({ outcome }: { readonly outcome: SemanticToolEntry["tool"]["outcome"] }) => {
   if (outcome === "success") {
     return (
-      <span className="bg-positive-background text-positive inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+      <span className="text-positive inline-flex items-center gap-1 text-[11px] font-medium">
         <CheckCircle2Icon className="size-3 shrink-0" />
         success
       </span>
@@ -145,14 +155,14 @@ export const ToolOutcomeBadge = ({ outcome }: { readonly outcome: SemanticToolEn
   }
   if (outcome === "failed" || outcome === "declined" || outcome === "canceled" || outcome === "interrupted") {
     return (
-      <span className="bg-destructive/12 text-destructive inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+      <span className="text-destructive inline-flex items-center gap-1 text-[11px] font-medium">
         <XCircleIcon className="size-3 shrink-0" />
         {outcome}
       </span>
     )
   }
   return (
-    <span className="bg-muted text-muted-foreground inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+    <span className="text-muted-foreground inline-flex items-center gap-1 text-[11px] font-medium">
       <Loader2Icon className="size-3 shrink-0 animate-spin" />
       running
     </span>
@@ -180,7 +190,7 @@ const AgentIdentityMeta = ({
             event.preventDefault()
             onOpenSession(sessionLink)
           }}
-          className="text-sidebar-primary hover:underline font-mono"
+          className="text-brand hover:underline font-mono"
         >
           from {sessionLink}
         </a>
@@ -197,24 +207,39 @@ const AgentIdentityMeta = ({
   </span>
 )
 
-const BlockKindIcon = ({ kind }: { readonly kind: SemanticEntry["kind"] }) => {
+const BrandMarkIcon = ({ className }: { readonly className: string }) => (
+  <span
+    className={cn(
+      "inline-flex h-3.5 shrink-0 items-center text-[12px] font-normal leading-none tracking-tight select-none",
+      className,
+    )}
+    style={{ fontFamily: "var(--font-brand)" }}
+    aria-hidden="true"
+  >
+    AA
+  </span>
+)
+
+const BlockKindIcon = ({
+  kind,
+  peerAgent = false,
+}: {
+  readonly kind: SemanticEntry["kind"]
+  readonly peerAgent?: boolean
+}) => {
   switch (kind) {
     case "system-message":
       return <TerminalIcon className="text-muted-foreground size-3.5 shrink-0" />
     case "developer-message":
       return <Code2Icon className="text-muted-foreground size-3.5 shrink-0" />
     case "user-message":
-      return <UserIcon className="text-sidebar-primary size-3.5 shrink-0" />
-    case "agent-message":
-      return (
-        <span
-          className="text-foreground inline-flex h-3.5 shrink-0 items-center text-[12px] font-normal leading-none tracking-tight select-none"
-          style={{ fontFamily: "var(--font-brand)" }}
-          aria-hidden="true"
-        >
-          AA
-        </span>
+      return peerAgent ? (
+        <BrandMarkIcon className="text-brand" />
+      ) : (
+        <UserIcon className="text-brand size-3.5 shrink-0" />
       )
+    case "agent-message":
+      return <BrandMarkIcon className="text-foreground" />
     case "agent-thought":
       return <BrainIcon className="text-muted-foreground size-3.5 shrink-0" />
     case "agent-tool":
@@ -225,7 +250,7 @@ const BlockKindIcon = ({ kind }: { readonly kind: SemanticEntry["kind"] }) => {
 const blockLabelClass = (kind: SemanticEntry["kind"]): string => {
   switch (kind) {
     case "user-message":
-      return "text-sidebar-primary"
+      return "text-brand"
     case "agent-message":
       return "text-foreground"
     default:
@@ -236,10 +261,14 @@ const blockLabelClass = (kind: SemanticEntry["kind"]): string => {
 export const SemanticBlockHeader = ({
   entry,
   onOpenSession,
+  toolViewMode,
+  onToggleToolViewMode,
   extraRight,
 }: {
   readonly entry: SemanticEntry
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly toolViewMode?: "rendered" | "raw" | undefined
+  readonly onToggleToolViewMode?: (() => void) | undefined
   readonly extraRight?: ReactNode
 }) => {
   const peerSender = entry.kind === "user-message" && entry.sender?.kind === "session" ? entry.sender : null
@@ -247,7 +276,7 @@ export const SemanticBlockHeader = ({
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
-      <BlockKindIcon kind={entry.kind} />
+      <BlockKindIcon kind={entry.kind} peerAgent={peerSender !== null} />
       <span className={cn("font-mono font-semibold tracking-wide", blockLabelClass(entry.kind))}>
         {SEMANTIC_BLOCK_LABEL[entry.kind]}
       </span>
@@ -262,6 +291,23 @@ export const SemanticBlockHeader = ({
           <span className="text-muted-foreground/50" aria-hidden="true">·</span>
           <span className="font-mono text-xs font-semibold text-foreground">{entry.tool.name}</span>
           <ToolOutcomeBadge outcome={entry.tool.outcome} />
+          {toolViewMode !== undefined && onToggleToolViewMode !== undefined && (
+            <>
+              <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+              <button
+                type="button"
+                aria-label={`Tool view: ${toolViewMode === "rendered" ? "Rendered" : "Raw"}. Click to switch.`}
+                title={toolViewMode === "rendered" ? "Switch to raw input/result" : "Switch to rendered view"}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onToggleToolViewMode()
+                }}
+                className="text-muted-foreground hover:text-foreground cursor-pointer font-mono text-[11px] underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground/60"
+              >
+                {toolViewMode === "rendered" ? "Rendered" : "Raw"}
+              </button>
+            </>
+          )}
         </>
       )}
       {entry.ownership.kind === "inherited" && (
@@ -299,37 +345,21 @@ export const SemanticBlockHeader = ({
   )
 }
 
-const semanticToolRenderers: Readonly<Record<string, (entry: SemanticToolEntry) => ReactNode>> = {
-  file_patch: (entry) => {
-    const value = entry.tool.arguments.value
-    const patch =
-      value !== null && typeof value === "object" && "patch" in value && typeof value.patch === "string"
-        ? value.patch
-        : null
-    const paths =
-      patch === null
-        ? []
-        : [...patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((match) => match[1]!)
-    const resultText =
-      entry.tool.result?.content
-        .map((part) => (part.kind === "text" ? part.text : `[${part.name} ${part.content.mediaType}]`))
-        .join("\n") ?? "No retained patch result yet."
-    return (
-      <section className="flex flex-col gap-2 pt-1" aria-label="File patch">
-        <div className="flex items-center gap-1.5 font-mono text-xs font-medium text-foreground">
-          <FileDiffIcon className="text-muted-foreground size-3.5 shrink-0" />
-          <span>FilePatch · {paths.length === 0 ? "patch" : paths.join(", ")}</span>
-        </div>
-        {patch !== null && <PatchDiffPre patch={patch} />}
-        <FormattedPayload value={resultText} className="max-h-52" />
-      </section>
-    )
-  },
-}
-
-export const SemanticToolBody = ({ entry }: { readonly entry: SemanticToolEntry }) => {
+export const SemanticToolBody = ({
+  entry,
+  onOpenSession,
+  plain = false,
+  viewMode: controlledViewMode,
+}: {
+  readonly entry: SemanticToolEntry
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly plain?: boolean
+  readonly viewMode?: "rendered" | "raw" | undefined
+}) => {
   const client = useClient()
   const sessionId = useClientState((state) => state.activeSessionId)
+  const hasSpecialized = !plain && hasSpecializedToolRenderer(entry.tool.name)
+  const viewMode = controlledViewMode ?? (hasSpecialized ? "rendered" : "raw")
   const [capture, setCapture] = useState<{ name: string; data: string; offset: number; byteLength: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [inputNeeded, setInputNeeded] = useState(0)
@@ -356,33 +386,35 @@ export const SemanticToolBody = ({ entry }: { readonly entry: SemanticToolEntry 
 
   return (
     <div className="flex flex-col gap-2.5" data-content-id={entry.contentId}>
-      <div className="grid gap-3 lg:grid-cols-2">
-        <div className="min-w-0">
-          <div className="text-muted-foreground mb-1 text-[10px] font-medium uppercase tracking-wider">Input</div>
-          <FormattedPayload
-            value={entry.tool.arguments.value}
-            className="h-52"
-            style={paneStyle}
-            onNeededHeightChange={handleInputHeight}
-          />
+      {hasSpecialized && viewMode === "rendered" ? (
+        <SpecializedToolView entry={entry} onOpenSession={onOpenSession} />
+      ) : (
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="min-w-0">
+            <div className="text-muted-foreground mb-1 text-[10px] font-medium uppercase tracking-wider">Input</div>
+            <FormattedPayload
+              value={entry.tool.arguments.value}
+              className="h-52"
+              style={paneStyle}
+              onNeededHeightChange={handleInputHeight}
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="text-muted-foreground mb-1 text-[10px] font-medium uppercase tracking-wider">Result</div>
+            <FormattedPayload
+              value={resultValue}
+              emptyText="No retained result."
+              className="h-52"
+              style={paneStyle}
+              onNeededHeightChange={handleResultHeight}
+            />
+          </div>
         </div>
-        <div className="min-w-0">
-          <div className="text-muted-foreground mb-1 text-[10px] font-medium uppercase tracking-wider">Result</div>
-          <FormattedPayload
-            value={resultValue}
-            emptyText="No retained result."
-            className="h-52"
-            style={paneStyle}
-            onNeededHeightChange={handleResultHeight}
-          />
-        </div>
-      </div>
+      )}
 
       {entry.tool.result?.content.map((part) =>
         part.kind === "media" ? <div key={part.id}><RetainedMedia entry={part} /></div> : null,
       )}
-
-      {semanticToolRenderers[entry.tool.name]?.(entry)}
 
       {entry.tool.captures.length > 0 && (
         <div className="flex flex-col gap-1.5 text-xs">
@@ -426,7 +458,17 @@ export const SemanticToolBody = ({ entry }: { readonly entry: SemanticToolEntry 
   )
 }
 
-export const SemanticEntryContent = ({ entry }: { readonly entry: SemanticEntry }) => {
+export const SemanticEntryContent = ({
+  entry,
+  onOpenSession,
+  plain = false,
+  toolViewMode,
+}: {
+  readonly entry: SemanticEntry
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly plain?: boolean
+  readonly toolViewMode?: "rendered" | "raw" | undefined
+}) => {
   if (entry.kind === "system-message") {
     return <PlainText text={entry.content.text} className="text-xs leading-relaxed text-foreground" />
   }
@@ -448,11 +490,16 @@ export const SemanticEntryContent = ({ entry }: { readonly entry: SemanticEntry 
     )
   }
   if (entry.kind === "user-message") {
+    const isPeerAgent = entry.sender?.kind === "session"
     return (
       <div className="flex flex-col gap-2">
         {entry.parts.map((part, index) =>
           part.kind === "text" ? (
-            <PlainText key={index} text={part.text} className="text-sm leading-6 text-foreground" />
+            isPeerAgent ? (
+              <MarkdownText key={index} text={part.text} />
+            ) : (
+              <PlainText key={index} text={part.text} className="text-sm leading-6 text-foreground" />
+            )
           ) : (
             <div key={index} className="flex flex-col gap-1">
               <span className="font-mono text-xs text-muted-foreground">{part.name}</span>
@@ -479,15 +526,17 @@ export const SemanticEntryContent = ({ entry }: { readonly entry: SemanticEntry 
   if (entry.kind === "agent-thought") {
     return <PlainText text={entry.text} className="text-xs leading-relaxed text-muted-foreground" />
   }
-  return <SemanticToolBody entry={entry} />
+  return <SemanticToolBody entry={entry} onOpenSession={onOpenSession} plain={plain} viewMode={toolViewMode} />
 }
 
 const SessionBlock = memo(({
   item,
+  modHeld,
   onOpenSession,
   onInspectModelCall,
 }: {
   readonly item: SemanticPageEntry
+  readonly modHeld: boolean
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
 }) => {
@@ -495,6 +544,8 @@ const SessionBlock = memo(({
   const { hostRef, hydrated, loading, error, retry } = useAutoHydrateSemanticBody(sessionId, item.entry.id, item.body)
   const entry = hydrated ?? item.entry
   const pendingBody = hydrated === null && item.body !== null
+  const hasSpecializedTool = entry.kind === "agent-tool" && hasSpecializedToolRenderer(entry.tool.name)
+  const [toolViewMode, setToolViewMode] = useState<"rendered" | "raw">("rendered")
 
   if (!pendingBody && !hasVisibleSemanticContent(entry)) return null
 
@@ -507,7 +558,7 @@ const SessionBlock = memo(({
         : null
 
   const handleBlockClick = (event: React.MouseEvent<HTMLElement>) => {
-    if (!event.shiftKey || inspectCallId === null || onInspectModelCall === undefined) return
+    if (!isPrimaryModifierClick(event) || inspectCallId === null || onInspectModelCall === undefined) return
     const selection = typeof window !== "undefined" ? window.getSelection() : null
     if (selection !== null && !selection.isCollapsed) return
     event.preventDefault()
@@ -520,7 +571,11 @@ const SessionBlock = memo(({
         hostRef.current = node
       }}
       onClick={handleBlockClick}
-      className="flex flex-col gap-2.5 py-5 [content-visibility:auto] [contain-intrinsic-size:auto_180px]"
+      className={cn(
+        "flex flex-col gap-2.5 py-5 [content-visibility:auto] [contain-intrinsic-size:auto_180px]",
+        inspectCallId !== null && onInspectModelCall !== undefined && modHeld && "cursor-pointer",
+      )}
+      data-entry-id={entry.id}
       data-content-id={entry.contentId}
       data-kind={entry.kind}
       data-user-anchor={entry.kind === "user-message" ? (entry.turnId ?? entry.id) : undefined}
@@ -531,6 +586,12 @@ const SessionBlock = memo(({
       <SemanticBlockHeader
         entry={entry}
         onOpenSession={onOpenSession}
+        toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
+        onToggleToolViewMode={
+          hasSpecializedTool
+            ? () => setToolViewMode((current) => (current === "rendered" ? "raw" : "rendered"))
+            : undefined
+        }
         extraRight={
           <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
             {entry.createdAt > 0 && (
@@ -547,7 +608,7 @@ const SessionBlock = memo(({
               </TooltipTrigger>
               <TooltipContent>
                 {formatTokensTooltip(tokenCount, true)}
-                {inspectCallId !== null ? " · Shift+click block to inspect checkpoint window" : ""}
+                {inspectCallId !== null ? ` · ${formatPrimaryClickModifier()}+click block to inspect model context` : ""}
               </TooltipContent>
             </Tooltip>
           </span>
@@ -571,13 +632,17 @@ const SessionBlock = memo(({
           )}
         </div>
       ) : (
-        <SemanticEntryContent entry={entry} />
+        <SemanticEntryContent
+          entry={entry}
+          onOpenSession={onOpenSession}
+          toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
+        />
       )}
     </article>
   )
 })
 
-export const SessionNotebook = ({
+export const SessionView = ({
   entries,
   onOpenSession,
   onInspectModelCall,
@@ -586,6 +651,26 @@ export const SessionNotebook = ({
   readonly onOpenSession?: (sessionId: string) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
 }) => {
+  const [modHeld, setModHeld] = useState(false)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isPrimaryModifierKey(event)) setModHeld(true)
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!isPrimaryModifierKey({ key: "", ctrlKey: event.ctrlKey, metaKey: event.metaKey })) setModHeld(false)
+    }
+    const onBlur = () => setModHeld(false)
+    window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("keyup", onKeyUp)
+    window.addEventListener("blur", onBlur)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keyup", onKeyUp)
+      window.removeEventListener("blur", onBlur)
+    }
+  }, [])
+
   const visibleEntries = entries.filter((item) => item.body !== null || hasVisibleSemanticContent(item.entry))
 
   return (
@@ -601,7 +686,7 @@ export const SessionNotebook = ({
               </pre>
             }
           >
-            <SessionBlock item={entry} onOpenSession={onOpenSession} onInspectModelCall={onInspectModelCall} />
+            <SessionBlock item={entry} modHeld={modHeld} onOpenSession={onOpenSession} onInspectModelCall={onInspectModelCall} />
           </BlockBoundary>
         ))}
       </div>

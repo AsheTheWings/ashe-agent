@@ -1,6 +1,6 @@
 import type { FileMetadata } from "../agents/titles.ts"
-import type { AgentIdentity, MessageCategory } from "@ashe-agent/protocol"
-import { block, escapeTags, lowerHeadings } from "../agent/blocks.ts"
+import type { AgentIdentity, MessageCategory, MessageSender } from "@ashe-agent/protocol"
+import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
 import harness from "./harness.md" with { type: "text" }
 
 /** How a developer component is injected: rendered at construction, riding on a delivery, or delivered into a UserTurn. */
@@ -13,8 +13,15 @@ export type SourceName =
   | "codeModeCatalog"
   | "identity"
   | "dates"
+  | "subscribers"
   | "scratchGeneration"
   | "memoryRestoreGeneration"
+
+/** One session currently subscribed to this session's replies. */
+export interface SubscriberState {
+  readonly sessionId: string
+  readonly intermediateMessages: boolean
+}
 
 /** The user instructions a checkpoint window knows: none, or a version of the title or global file. */
 export type InstructionsState =
@@ -38,6 +45,8 @@ export interface SourceStates {
   readonly codeModeCatalog?: { readonly text: string | null }
   readonly identity?: { readonly sessionId: string }
   readonly dates?: Dates
+  /** Sessions currently subscribed to this session's replies, sorted by session id. */
+  readonly subscribers?: ReadonlyArray<SubscriberState>
   /** How often the session's scratch target was found lost. */
   readonly scratchGeneration?: number
   /** How often the session's memory was republished after a mismatch. */
@@ -220,6 +229,32 @@ export const codeModeCatalogChanged = (catalog: string | null): Component =>
 export const datesChanged = (dates: Dates): Component =>
   component("state", "dates_changed", "Dates Changed", `The dates changed since this conversation last showed them.\n\n${dateLines(dates)}`, { dates })
 
+export const sameSubscribers = (
+  a: ReadonlyArray<SubscriberState>,
+  b: ReadonlyArray<SubscriberState>,
+): boolean =>
+  a.length === b.length &&
+  a.every((entry, index) => entry.sessionId === b[index]!.sessionId && entry.intermediateMessages === b[index]!.intermediateMessages)
+
+/** The reconciled state component listing sessions currently subscribed to this session's replies. */
+export const subscribersChanged = (subscribers: ReadonlyArray<SubscriberState>): Component =>
+  component(
+    "state",
+    "subscribers",
+    "Subscribers",
+    subscribers.length === 0
+      ? "No other sessions are currently subscribed to this session's replies."
+      : [
+          "The following sessions are subscribed to this session's replies. Your normal replies in this session are delivered to them automatically.",
+          "",
+          ...subscribers.map(
+            (subscriber) =>
+              `- Session \`${escapeTags(subscriber.sessionId)}\`: ${subscriber.intermediateMessages ? "intermediate and final replies" : "final replies"}`,
+          ),
+        ].join("\n"),
+    { subscribers },
+  )
+
 /** The fork state component, which reconciles the session identity; `skipped` counts the scratch entries the copy left out. */
 export const forkComponent = (source: string, target: string, skipped = 0): Component =>
   component(
@@ -230,13 +265,48 @@ export const forkComponent = (source: string, target: string, skipped = 0): Comp
     { identity: { sessionId: target } },
   )
 
-/** A subscription publication as an attributed developer transcript message. */
+export interface BundledIncomingMessage {
+  readonly sender: MessageSender
+  readonly text: string
+  readonly attachments: ReadonlyArray<{ readonly name: string }>
+}
+
+const formatBundledEntry = (entry: BundledIncomingMessage): string => {
+  const bodyParts: Array<string> = []
+  if (entry.text.trim() !== "") bodyParts.push(entry.text.trim())
+  if (entry.attachments.length > 0) {
+    bodyParts.push(`Attachments: ${entry.attachments.map((attachment) => `\`${attachment.name}\``).join(", ")}.`)
+  }
+  const body = bodyParts.join("\n\n")
+  return entry.sender.kind === "session" ? agentBlock(body, entry.sender) : userBlock(body)
+}
+
+const formatBundledMessages = (
+  bundled: ReadonlyArray<BundledIncomingMessage>,
+  sourceSessionId?: string,
+): ReadonlyArray<string> => {
+  if (bundled.length === 0) return []
+  const intro =
+    sourceSessionId === undefined
+      ? "Messages from the user or other agents received by that session before this event:"
+      : `Messages from the user or other agents received by session \`${escapeTags(sourceSessionId)}\` before this reply:`
+  return [
+    "## Preceding Messages",
+    "",
+    intro,
+    "",
+    ...bundled.flatMap((entry) => [formatBundledEntry(entry), ""]),
+  ]
+}
+
+/** A subscription publication as an attributed developer message. */
 export const sessionMessage = (
   author: AgentIdentity,
   category: MessageCategory,
   messageId: string,
   text: string,
   attachments: ReadonlyArray<{ readonly name: string }>,
+  bundled: ReadonlyArray<BundledIncomingMessage> = [],
 ): Component =>
   component(
     "notification",
@@ -245,20 +315,29 @@ export const sessionMessage = (
     [
       `A subscribed message from session \`${escapeTags(author.sessionId)}\` (title \`${escapeTags(author.agentTitle)}\`, model \`${escapeTags(author.modelId ?? "none")}\`, message \`${escapeTags(messageId)}\`, category \`${category}\`):`,
       "",
-      content(text),
+      ...(bundled.length === 0
+        ? [content(text)]
+        : [...formatBundledMessages(bundled, author.sessionId), "## Reply", "", content(text)]),
       ...(attachments.length === 0
         ? []
         : ["", `Attachments named by the source: ${attachments.map((attachment) => `\`${escapeTags(attachment.name)}\``).join(", ")}.`]),
     ].join("\n"),
   )
 
-/** An abnormal idle notice with no message content. */
-export const abnormalIdle = (outcome: "failed" | "cancelled" | "interrupted", reason: string | null): Component =>
+/** An abnormal idle notice with optional preceding incoming messages. */
+export const abnormalIdle = (
+  outcome: "failed" | "cancelled" | "interrupted",
+  reason: string | null,
+  bundled: ReadonlyArray<BundledIncomingMessage> = [],
+): Component =>
   component(
     "notification",
     "session_abnormal_idle",
     "Subscribed Session Stopped Abnormally",
-    `A subscribed source session reached idle after an abnormal outcome (\`${outcome}\`).${reason === null ? "" : ` ${escapeTags(reason)}`}`,
+    [
+      `A subscribed source session reached idle after an abnormal outcome (\`${outcome}\`).${reason === null ? "" : ` ${escapeTags(reason)}`}`,
+      ...(bundled.length === 0 ? [] : ["", ...formatBundledMessages(bundled)]),
+    ].join("\n"),
   )
 
 /** The rewind notification component. */
