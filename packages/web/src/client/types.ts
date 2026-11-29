@@ -251,13 +251,19 @@ export const randomId = (): `${string}-${string}-${string}-${string}-${string}` 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+const firstLinePreview = (text: string): string | null => {
+  const line = text.trim().split(/\r?\n/)[0]?.trim() ?? ""
+  if (line === "") return null
+  return line.length > 72 ? `${line.slice(0, 72)}…` : line
+}
+
 export const firstUserMessagePreview = (projection: SessionProjection | undefined): string | null => {
   if (projection === undefined) return null
   for (const item of projection.items) {
     if (item.kind !== "user") continue
     for (const message of item.messages) {
-      const line = message.text.trim().split(/\r?\n/)[0]?.trim() ?? ""
-      if (line !== "") return line.length > 72 ? `${line.slice(0, 72)}…` : line
+      const preview = firstLinePreview(message.text)
+      if (preview !== null) return preview
     }
   }
   return null
@@ -268,11 +274,14 @@ export const sessionDisplayTitle = (
   projection: SessionProjection | undefined,
   models: ReadonlyArray<{ readonly id: string; readonly name: string }>,
   fallbackId: string,
+  pendingMessageText?: string | null,
 ): string => {
   const storedTitle = session?.title?.trim() ?? ""
   if (storedTitle !== "") return storedTitle
   const firstMessage = firstUserMessagePreview(projection)
   if (firstMessage !== null) return firstMessage
+  const pendingPreview = pendingMessageText == null ? null : firstLinePreview(pendingMessageText)
+  if (pendingPreview !== null) return pendingPreview
   if (session !== undefined && session.identity.agentTitle !== "untitled") {
     return session.identity.agentTitle
   }

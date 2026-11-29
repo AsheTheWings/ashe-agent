@@ -136,8 +136,8 @@ const markdownComponents: Components = {
   h1: ({ children }) => <h1 className="mt-4 mb-2 text-lg font-semibold tracking-tight first:mt-0">{children}</h1>,
   h2: ({ children }) => <h2 className="mt-4 mb-2 text-base font-semibold tracking-tight first:mt-0">{children}</h2>,
   h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-sm font-semibold first:mt-0">{children}</h3>,
-  ul: ({ children }) => <ul className="mb-2.5 ml-5 list-disc space-y-1 last:mb-0">{children}</ul>,
-  ol: ({ children }) => <ol className="mb-2.5 ml-5 list-decimal space-y-1 last:mb-0">{children}</ol>,
+  ul: ({ children }) => <ul className="mb-2.5 pl-5 list-disc space-y-1 last:mb-0">{children}</ul>,
+  ol: ({ children }) => <ol className="mb-2.5 pl-9 list-decimal space-y-1 marker:tabular-nums last:mb-0">{children}</ol>,
   li: ({ children }) => <li className="leading-6">{children}</li>,
   blockquote: ({ children }) => (
     <blockquote className="border-primary/40 text-muted-foreground my-2.5 border-l-2 pl-3 italic">{children}</blockquote>

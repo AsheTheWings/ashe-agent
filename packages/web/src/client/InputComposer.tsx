@@ -864,6 +864,7 @@ export const InputComposer = ({
     readonly agent?: string
     readonly model?: string | null
     readonly reasoningEffort?: string | null
+    readonly initialText?: string
   }) => Promise<string>
   readonly onCreateSessionError?: (failure: unknown) => void
   readonly variant?: "docked" | "centered"
@@ -1229,6 +1230,7 @@ export const InputComposer = ({
           agent,
           model,
           reasoningEffort: effort,
+          initialText: draft.text,
         })
       } catch (failure) {
         setCreatingSession(false)

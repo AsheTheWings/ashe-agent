@@ -890,7 +890,7 @@ export const WorkspaceHeader = ({
           <TooltipContent>{sidebarPinned ? "Toggle sidebar" : "Dock sidebar (hover to preview)"}</TooltipContent>
         </Tooltip>
 
-        <div className="flex min-w-0 shrink items-center gap-2 md:max-w-[14rem] lg:max-w-[18rem]">
+        <div className="flex min-w-0 flex-1 items-center gap-2 md:w-[14rem] md:flex-none lg:w-[18rem]">
           {editingTitle && onRenameTitle !== undefined ? (
             <input
               ref={titleInputRef}
@@ -910,7 +910,7 @@ export const WorkspaceHeader = ({
                   setEditingTitle(false)
                 }
               }}
-              className="bg-muted/60 focus-visible:ring-ring/50 h-7 w-full min-w-32 rounded-md border border-border/80 px-2 text-sm font-medium text-foreground outline-none focus-visible:ring-2"
+              className="bg-muted/60 focus-visible:ring-ring/50 h-7 w-full min-w-0 rounded-md border border-border/80 px-2 text-sm font-medium text-foreground outline-none focus-visible:ring-2"
             />
           ) : onRenameTitle !== undefined ? (
             <button
