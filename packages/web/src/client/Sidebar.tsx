@@ -235,6 +235,7 @@ export const Sidebar = ({
   web,
   active,
   startingSessionId = null,
+  startingSessionTitleText = null,
   onOpen,
   onCommand,
   onNew,
@@ -249,6 +250,7 @@ export const Sidebar = ({
   readonly web: WebStateView
   readonly active: string | null
   readonly startingSessionId?: string | null
+  readonly startingSessionTitleText?: string | null
   readonly onOpen: (sessionId: string, attention: boolean) => void
   readonly onCommand: (command: Parameters<WebStateClient["command"]>[0]) => void
   readonly onNew: () => void
@@ -290,7 +292,13 @@ export const Sidebar = ({
       const attention = state?.needsHuman === true || (observation?.attention.length ?? 0) > 0
       return {
         sessionId: session.id,
-        title: sessionDisplayTitle(session, projections[session.id], models, session.id),
+        title: sessionDisplayTitle(
+          session,
+          projections[session.id],
+          models,
+          session.id,
+          session.id === startingSessionId ? startingSessionTitleText : null,
+        ),
         working,
         attention,
         filed: state?.filed === true,

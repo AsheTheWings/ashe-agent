@@ -359,7 +359,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const currentView = active === null ? "chat" : (views[active] ?? "chat")
   const [drafts, setDrafts] = useState<Record<string, Draft | null>>({})
   const [starterDraft, setStarterDraft] = useState<Draft>(createStarterDraft)
-  const [pendingFirstMessageSessionId, setPendingFirstMessageSessionId] = useState<string | null>(null)
+  const [pendingFirstMessage, setPendingFirstMessage] = useState<{
+    readonly sessionId: string
+    readonly text: string
+  } | null>(null)
+  const pendingFirstMessageSessionId = pendingFirstMessage?.sessionId ?? null
+  const pendingFirstMessageText = pendingFirstMessage?.text ?? null
   const [unsupportedDrafts, setUnsupportedDrafts] = useState<ReadonlyArray<{ readonly key: string; readonly raw: string }>>([])
   const [recoverables, setRecoverables] = useState<ReadonlyArray<Draft>>([])
   const [recoveryTick, setRecoveryTick] = useState(0)
@@ -1181,7 +1186,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const attentionCount = sessions.filter(
     (candidate) => web.sessions[candidate.id]?.needsHuman === true || (observations[candidate.id]?.attention.length ?? 0) > 0,
   ).length
-  const activeTitle = active === null ? "" : sessionDisplayTitle(session, projection, models, active)
+  const activeTitle =
+    active === null
+      ? ""
+      : sessionDisplayTitle(
+          session,
+          projection,
+          models,
+          active,
+          active === pendingFirstMessageSessionId ? pendingFirstMessageText : null,
+        )
   const viewCaughtUp = session !== undefined ? (projection?.lastSeq ?? 0) >= session.lastSeq : projection !== undefined
   const isEmptyChat = isEmptyChatStage({
     activeSessionId: active,
@@ -1292,7 +1306,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   useEffect(() => {
     if (pendingFirstMessageSessionId === null) return
     if (active !== pendingFirstMessageSessionId || (projection?.items.length ?? 0) > 0) {
-      setPendingFirstMessageSessionId(null)
+      setPendingFirstMessage(null)
     }
   }, [active, pendingFirstMessageSessionId, projection?.items.length])
 
@@ -1691,6 +1705,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 web={web}
                 active={active}
                 startingSessionId={pendingFirstMessageSessionId}
+                startingSessionTitleText={pendingFirstMessageText}
                 onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                 onCommand={onCommand}
                 onNew={onNew}
@@ -1729,6 +1744,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   web={web}
                   active={active}
                   startingSessionId={pendingFirstMessageSessionId}
+                startingSessionTitleText={pendingFirstMessageText}
                   onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                   onCommand={onCommand}
                   onNew={onNew}
@@ -1755,6 +1771,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
               web={web}
               active={active}
               startingSessionId={pendingFirstMessageSessionId}
+              startingSessionTitleText={pendingFirstMessageText}
               onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
               onCommand={onCommand}
               onNew={onNew}
@@ -1880,9 +1897,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 observation={undefined}
                 pending={[]}
                 shortcuts={shortcuts}
-                onCreateSession={async (selection) => {
+                onCreateSession={async ({ initialText, ...selection }) => {
                   const created = await client.createSession(selection)
-                  setPendingFirstMessageSessionId(created.id)
+                  setPendingFirstMessage({ sessionId: created.id, text: initialText ?? "" })
                   if (authority !== null && draftsStore !== null) {
                     const loaded = draftsStore.load(authority, created.id).active
                     setDrafts((current) => (current[created.id] === undefined ? { ...current, [created.id]: loaded } : current))
