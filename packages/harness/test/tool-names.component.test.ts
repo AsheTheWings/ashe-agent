@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os"
 import { describe, expect, test } from "bun:test"
 import { Redacted, Schema } from "effect"
-import { systemToolClock, type Tool, type ToolRun } from "../src/agent/tools.ts"
+import { appendReturnHint, formatReturnSchema, systemToolClock, type Tool, type ToolRun } from "../src/agent/tools.ts"
 import { McpServers } from "../src/inputs/shapes.ts"
 import { PermissionDenied, type PermissionCheck } from "../src/permissions/rules.ts"
 import type { RequestContext } from "../src/server/websocket.ts"
@@ -58,6 +58,7 @@ const sampleArgs: Record<string, unknown> = {
   session_subscription: { sourceSessionId: "other", action: "subscribe" },
   session_wait: {},
   session_list: {},
+  session_set_title: { title: "Demo title" },
 }
 
 const permissionOf = async (tool: Tool) => {
@@ -90,6 +91,7 @@ describe("tool names", () => {
         "session_subscription",
         "session_wait",
         "session_list",
+        "session_set_title",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
@@ -120,6 +122,7 @@ describe("tool names", () => {
         session_subscription: "session",
         session_wait: "session",
         session_list: "session",
+        session_set_title: "session",
       })
     } finally {
       shell.stopAll()
@@ -168,5 +171,58 @@ describe("tool names", () => {
       expect(decode({ [name]: { type: "stdio", command: "server" } })._tag).toBe("Failure")
     }
     expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")
+  })
+
+  test("built-in tools document every parameter and append deterministic return hints from output schemas", () => {
+    expect(
+      formatReturnSchema({
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          ok: { type: "boolean" },
+          tags: { type: "array", items: { type: "string" } },
+          mode: { enum: ["fast", "full"] },
+        },
+        required: ["id", "ok"],
+      }),
+    ).toBe('{ id: string, ok: boolean, tags?: string[], mode?: "fast" | "full" }')
+
+    expect(appendReturnHint("Do work.", { type: "object", properties: { id: { type: "string" } }, required: ["id"] })).toBe(
+      "Do work. Returns { id: string }.",
+    )
+    expect(appendReturnHint("Do work.", undefined)).toBe("Do work.")
+
+    const shell = processes()
+    try {
+      const tools = [...builtin(shell), executeTool(() => testTools(), {}), ...sessionTools({} as any)]
+      for (const tool of tools) {
+        expect(tool.spec.description.trim().length, tool.spec.name).toBeGreaterThan(0)
+        if (tool.namespace === "session") {
+          const properties = (tool.spec.parameters as { properties?: Record<string, { description?: string }> }).properties ?? {}
+          for (const [key, prop] of Object.entries(properties)) {
+            expect(prop.description?.trim().length ?? 0, `${tool.spec.name}.${key}`).toBeGreaterThan(0)
+          }
+        }
+      }
+
+      const byName = new Map(tools.map((tool) => [tool.spec.name, tool]))
+      expect(byName.get("session_message")?.spec.description).toContain(
+        "Returns { sessionId: string, inputId: string, created: boolean }.",
+      )
+      expect(byName.get("session_fork")?.spec.description).toContain(
+        "Returns { sourceSessionId: string, sessionId: string, continued: boolean }.",
+      )
+      expect(byName.get("session_subscription")?.spec.description).toContain(
+        "Returns { sourceSessionId: string, subscribed: boolean, intermediateMessages: boolean }.",
+      )
+      expect(byName.get("session_wait")?.spec.description).toContain(
+        'Returns { outcome: "steering" | "activity" | "timeout" | "cancelled" }.',
+      )
+      expect(byName.get("session_list")?.spec.description).toContain(
+        "Returns { sessions: Record<string, unknown>[], database: { available: boolean, database: string, queries: Record<string, unknown>[] } }.",
+      )
+    } finally {
+      shell.stopAll()
+    }
   })
 })

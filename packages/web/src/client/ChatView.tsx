@@ -5,40 +5,51 @@ import {
   ChevronUpIcon,
   GitForkIcon,
   Loader2Icon,
-  MessageSquareIcon,
   PencilIcon,
   RotateCcwIcon,
 } from "lucide-react"
 import type { SessionObservation } from "@ashe-agent/protocol"
 import { cn } from "cn"
-import { Alert, AlertDescription } from "@/components/ui/alert.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
-import type { AssistantItem, SessionView, UserItem } from "@/session/projection.ts"
-import { DisclosureCard, Permissions, Questions } from "./blocks.tsx"
+import type { AgentTurnItem, SessionProjection, UserItem } from "@/session/projection.ts"
+import { Permissions, Questions } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
-import { formatFriendlyRelativeTime, formatFullTime } from "./types.ts"
+import {
+  formatAgentLabel,
+  formatFriendlyRelativeTime,
+  formatFullTime,
+  isPrimaryModifierClick,
+  isPrimaryModifierKey,
+} from "./types.ts"
+
+export type ParentSessionNavigation = {
+  readonly sessionId: string
+  readonly targetSessionId: string
+  readonly inputId: string
+}
 
 const USER_MESSAGE_FOLD_PX = 300
 
 const ACTION_BTN_CLASS =
   "text-muted-foreground hover:text-foreground hover:bg-accent/70 focus-visible:ring-ring/60 inline-flex size-6 items-center justify-center rounded-md bg-transparent outline-none transition-colors disabled:pointer-events-none disabled:opacity-40 focus-visible:ring-2"
 
-const AssistantBlock = ({
+const AgentBlock = ({
   item,
   now,
+  modHeld,
   onInspectModelCall,
 }: {
-  readonly item: AssistantItem
+  readonly item: AgentTurnItem
   readonly now: number
+  readonly modHeld: boolean
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
   const visibleParts = item.parts.filter((part) => part.type === "text")
-  const hasError = item.error !== null || item.status === "cancelled" || item.status === "interrupted"
 
-  if (visibleParts.length === 0 && !hasError) return null
+  if (visibleParts.length === 0) return null
 
   const copyableText = visibleParts
     .map((part) => part.text)
@@ -46,7 +57,7 @@ const AssistantBlock = ({
     .trim()
 
   const handlePartClick = (event: React.MouseEvent, modelCallId: string) => {
-    if (!event.shiftKey || onInspectModelCall === undefined) return
+    if (!isPrimaryModifierClick(event) || onInspectModelCall === undefined) return
     const selection = typeof window !== "undefined" ? window.getSelection() : null
     if (selection !== null && !selection.isCollapsed) return
     event.preventDefault()
@@ -60,20 +71,15 @@ const AssistantBlock = ({
           key={part.id}
           data-model-call-id={part.modelCallId}
           onClick={(event) => handlePartClick(event, part.modelCallId)}
+          className={cn(onInspectModelCall !== undefined && modHeld && "cursor-pointer")}
         >
-          <MarkdownText text={part.text} className="text-[0.9375rem] text-foreground" />
+          <MarkdownText text={part.text} className="font-serif text-[15px] leading-[1.55] text-foreground" />
         </div>
       ))}
 
-      {hasError && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{item.error ?? `Execution ${item.status}`}</AlertDescription>
-        </Alert>
-      )}
-
       {(copyableText !== "" || item.timestamp !== undefined) && (
         <div
-          data-slot="assistant-message-actions"
+          data-slot="agent-message-actions"
           className="-ms-1 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
         >
           {copyableText !== "" && (
@@ -118,19 +124,25 @@ const AssistantBlock = ({
 }
 
 const UserBubble = ({
+  sessionId,
   item,
   now,
   observation,
+  modHeld,
   onRewind,
   onEdit,
   onFork,
+  onOpenParentSession,
 }: {
+  readonly sessionId: string
   readonly item: UserItem
   readonly now: number
   readonly observation: SessionObservation | undefined
+  readonly modHeld: boolean
   readonly onRewind: (item: UserItem) => void
   readonly onEdit?: ((item: UserItem, text: string) => Promise<boolean>) | undefined
   readonly onFork: (item: UserItem) => void
+  readonly onOpenParentSession?: ((target: ParentSessionNavigation) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
   const fullText = item.messages.map((message) => message.text).join("\n\n")
@@ -203,6 +215,9 @@ const UserBubble = ({
   const stableMessageId = item.messages[0]?.id ?? item.id
   const userAnchor = item.runId ?? stableMessageId
   const userTimestamp = item.timestamp ?? item.messages[0]?.timestamp
+  const peerMessage = item.messages.find((message) => message.sender.kind === "session")
+  const peerSender = peerMessage !== undefined && peerMessage.sender.kind === "session" ? peerMessage.sender : null
+  const canNavigateParent = peerSender !== null && peerMessage !== undefined && onOpenParentSession !== undefined
 
   if (editing) {
     return (
@@ -293,7 +308,55 @@ const UserBubble = ({
       className="group flex flex-col items-end gap-1.5"
       data-run-id={item.runId ?? undefined}
     >
-      <div className="bg-tint text-foreground border-border/70 flex max-w-[85%] flex-col rounded-[12px] border px-4 py-3 text-[15px] leading-[21px]">
+      <div
+        data-slot="user-message-bubble"
+        data-sender-kind={peerSender !== null ? "session" : "human"}
+        data-sender-session-id={peerSender?.sessionId}
+        onClick={
+          canNavigateParent
+            ? (event) => {
+                if (!isPrimaryModifierClick(event)) return
+                if ((event.target as HTMLElement | null)?.closest("button, a")) return
+                const selection = typeof window !== "undefined" ? window.getSelection() : null
+                if (selection !== null && !selection.isCollapsed) return
+                event.preventDefault()
+                onOpenParentSession({
+                  sessionId: peerSender.sessionId,
+                  targetSessionId: sessionId,
+                  inputId: peerMessage.id,
+                })
+              }
+            : undefined
+        }
+        className={cn(
+          "flex max-w-[85%] flex-col rounded-[12px] border px-4 py-3 font-sans text-[15px] leading-[21px] transition-colors",
+          peerSender !== null
+            ? "bg-secondary-accent-surface text-secondary-accent-surface-foreground border-secondary-accent/30"
+            : "bg-tint text-foreground border-border/70",
+          canNavigateParent && modHeld && "cursor-pointer hover:border-ring/60",
+        )}
+      >
+        {peerSender !== null && (
+          <div
+            data-slot="user-message-sender-header"
+            className="text-secondary-accent-surface-foreground/80 mb-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+          >
+            <span
+              className="text-secondary-accent inline-flex h-3.5 shrink-0 items-center text-[11px] font-normal leading-none tracking-tight select-none"
+              style={{ fontFamily: "var(--font-brand)" }}
+              aria-hidden="true"
+            >
+              AA
+            </span>
+            <span className="text-secondary-accent-surface-foreground/75 shrink-0 font-mono text-[10.5px]">
+              {peerSender.sessionId}
+            </span>
+            <span className="opacity-45" aria-hidden="true">·</span>
+            <span className="truncate text-secondary-accent-surface-foreground/95">
+              {formatAgentLabel(peerSender.agentTitle)}
+            </span>
+          </div>
+        )}
         <div
           ref={bodyRef}
           data-slot="user-message-body"
@@ -439,103 +502,85 @@ const UserBubble = ({
   )
 }
 
-export const Chat = ({
-  view,
+export const ChatView = ({
+  projection,
   observation,
   onRewind,
   onEdit,
   onFork,
   onInspectModelCall,
+  onOpenParentSession,
   elasticRoomPx = 0,
 }: {
-  readonly view: SessionView
+  readonly projection: SessionProjection
   readonly observation: SessionObservation | undefined
   readonly onRewind: (item: UserItem) => void
   readonly onEdit?: (item: UserItem, text: string) => Promise<boolean>
   readonly onFork: (item: UserItem) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
+  readonly onOpenParentSession?: (target: ParentSessionNavigation) => void
   readonly elasticRoomPx?: number
 }) => {
   const [now, setNow] = useState(() => Date.now())
+  const [modHeld, setModHeld] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isPrimaryModifierKey(event)) setModHeld(true)
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!isPrimaryModifierKey({ key: "", ctrlKey: event.ctrlKey, metaKey: event.metaKey })) setModHeld(false)
+    }
+    const onBlur = () => setModHeld(false)
+    window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("keyup", onKeyUp)
+    window.addEventListener("blur", onBlur)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keyup", onKeyUp)
+      window.removeEventListener("blur", onBlur)
+    }
+  }, [])
+
   return (
     <div data-slot="chat-transcript" className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-6 pb-8">
-      {view.items.map((item) => {
+      {projection.items.map((item) => {
         if (item.kind === "user") {
           return (
             <UserBubble
               key={item.id}
+              sessionId={projection.sessionId}
               item={item}
               now={now}
               observation={observation}
+              modHeld={modHeld}
               onRewind={onRewind}
               onEdit={onEdit}
               onFork={onFork}
+              onOpenParentSession={onOpenParentSession}
             />
           )
         }
-        if (item.kind === "assistant") {
-          return <AssistantBlock key={item.id} item={item} now={now} onInspectModelCall={onInspectModelCall} />
+        if (item.kind === "agent") {
+          return <AgentBlock key={item.id} item={item} now={now} modHeld={modHeld} onInspectModelCall={onInspectModelCall} />
         }
-      if (item.kind === "questions") {
-        return <Questions key={item.id} item={item} />
-      }
-      if (item.kind === "error") {
-        return (
-          <Alert key={item.id} variant="destructive" role="alert">
-            <AlertDescription>{item.text}</AlertDescription>
-          </Alert>
-        )
-      }
-      if (item.kind === "notice") {
-        return (
-          <p key={item.id} className="text-muted-foreground text-center text-xs">
-            {item.text}
-          </p>
-        )
-      }
-      if (item.kind === "mark") {
-        return (
-          <div key={item.id} className="flex items-center gap-3 py-1">
-            <span className="bg-border h-px flex-1" />
-            <span className="text-muted-foreground text-[11px] uppercase tracking-wider">
-              {item.mark.replaceAll("_", " ")}
-            </span>
-            <span className="bg-border h-px flex-1" />
-          </div>
-        )
-      }
-      if (item.kind === "developer") return null
-      if (item.kind === "entry") {
-        return (
-          <DisclosureCard key={item.id} summary={`${item.entry.kind} #${item.entry.number}`}>
-            <PlainText text={Object.values(item.entry.fields).join("\n\n")} className="text-xs" />
-          </DisclosureCard>
-        )
-      }
-      return null
-    })}
-    <Permissions />
-    {view.items.length === 0 && (
-      <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-center">
-        <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
-          <MessageSquareIcon className="size-5" />
-        </div>
-        <p className="text-sm font-medium text-foreground">Start a conversation</p>
-        <p className="max-w-xs text-xs">Send a message below to start this session.</p>
-      </div>
-    )}
-    <div
-      aria-hidden="true"
-      data-slot="chat-extra-space"
-      style={{ minHeight: `${elasticRoomPx}px` }}
-      className="shrink-0"
-    />
-  </div>
+        if (item.kind === "questions" && item.open) {
+          return <Questions key={item.id} item={item} />
+        }
+        return null
+      })}
+      <Permissions />
+      <div
+        aria-hidden="true"
+        data-slot="chat-extra-space"
+        style={elasticRoomPx !== undefined && elasticRoomPx > 0 ? { minHeight: `${elasticRoomPx}px` } : undefined}
+        className="shrink-0"
+      />
+    </div>
   )
 }

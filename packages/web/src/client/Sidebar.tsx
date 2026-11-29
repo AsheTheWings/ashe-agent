@@ -234,6 +234,7 @@ const SidebarRow = ({
 export const Sidebar = ({
   web,
   active,
+  startingSessionId = null,
   onOpen,
   onCommand,
   onNew,
@@ -247,6 +248,7 @@ export const Sidebar = ({
 }: {
   readonly web: WebStateView
   readonly active: string | null
+  readonly startingSessionId?: string | null
   readonly onOpen: (sessionId: string, attention: boolean) => void
   readonly onCommand: (command: Parameters<WebStateClient["command"]>[0]) => void
   readonly onNew: () => void
@@ -261,7 +263,7 @@ export const Sidebar = ({
   const client = useClient()
   const sessions = useClientState((state) => state.sessions)
   const observations = useClientState((state) => state.observations)
-  const views = useClientState((state) => state.views)
+  const projections = useClientState((state) => state.projections)
   const models = useClientState((state) => state.models)
   const [filedOpen, setFiledOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -281,13 +283,14 @@ export const Sidebar = ({
       const state = web.sessions[session.id]
       const observation = observations[session.id]
       const working =
+        session.id === startingSessionId ||
         state?.working === true ||
         observation?.execution.activity === "working" ||
-        (observation?.pending.length ?? 0) > 0
+        ((observation?.pending.length ?? 0) > 0 && observation?.execution.canRetry !== true)
       const attention = state?.needsHuman === true || (observation?.attention.length ?? 0) > 0
       return {
         sessionId: session.id,
-        title: sessionDisplayTitle(session, views[session.id], models, session.id),
+        title: sessionDisplayTitle(session, projections[session.id], models, session.id),
         working,
         attention,
         filed: state?.filed === true,

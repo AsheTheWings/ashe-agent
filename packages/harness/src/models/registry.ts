@@ -67,13 +67,46 @@ export interface CallSettings {
   readonly reasoning?: { readonly effort?: string; readonly summary: "auto" }
 }
 
+const EFFORT_RANK: Readonly<Record<string, number>> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+}
+
+/** The highest listed reasoning effort, ranked by standard intensity and falling back to the last entry. */
+export const highestEffort = (efforts: ReadonlyArray<string>): string | undefined => {
+  if (efforts.length === 0) return undefined
+  let best: string | undefined
+  let bestRank = -1
+  for (const effort of efforts) {
+    const rank = EFFORT_RANK[effort.toLowerCase()]
+    if (rank !== undefined && rank >= bestRank) {
+      best = effort
+      bestRank = rank
+    }
+  }
+  return best ?? efforts.at(-1)
+}
+
+/** A model's resolved default reasoning effort: its configured entry setting, else its highest listed effort, else null. */
+export const defaultReasoningEffort = (model: ConfiguredModel): string | null =>
+  model.efforts.length === 0
+    ? null
+    : model.settings.reasoningEffort !== undefined && model.efforts.includes(model.settings.reasoningEffort)
+      ? model.settings.reasoningEffort
+      : (highestEffort(model.efforts) ?? null)
+
 /**
  * The settings of a call to `model`. Its reasoning effort is `selection`,
  * the selection the turn recorded, when `model` is the turn's model and
  * lists it, else the agent's override, else the model entry's setting, else
- * none; a model listing efforts always gets a reasoning summary. Its
- * temperature is the agent's override, else the entry's setting, and only a
- * model that accepts one gets it.
+ * its highest listed effort; a model listing efforts always gets a reasoning
+ * summary. Its temperature is the agent's override, else the entry's setting,
+ * and only a model that accepts one gets it.
  */
 export const callSettings = (
   model: ConfiguredModel,
@@ -81,7 +114,11 @@ export const callSettings = (
   selection: string | null,
 ): CallSettings => {
   const listed = (effort: string | undefined) => (effort !== undefined && model.efforts.includes(effort) ? effort : undefined)
-  const effort = listed(selection ?? undefined) ?? listed(model.settings.reasoningEffort)
+  const effort =
+    listed(selection ?? undefined) ??
+    listed(overrides?.reasoningEffort) ??
+    listed(model.settings.reasoningEffort) ??
+    highestEffort(model.efforts)
   const temperature = overrides?.temperature ?? model.settings.temperature
   return {
     ...(model.temperatureCapable && temperature !== undefined ? { temperature } : {}),

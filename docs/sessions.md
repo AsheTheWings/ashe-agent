@@ -17,6 +17,23 @@ against it. `SessionSummary` and the `SESSION_CREATED` event give it as
 `sessionDir`. It holds `research/`, `memory`, and `scratch`, which
 [storage](storage.md#session-files) explains.
 
+## Session titles
+
+Each session carries a nullable display `title` and a `titleSource` of
+`auto`, `agent`, or `user`. New sessions start with `title: null` and
+`titleSource: "auto"`. When the first human user message is admitted and
+`title` is still null, the server derives an immediate fallback title from
+its first non-empty line (up to 60 characters). While `titleSource` stays
+`auto`, an auxiliary model call generates a concise title after turn 1 and
+reevaluates topic shifts on turns 4, 10, and every 10 turns thereafter,
+keeping the title when the auxiliary response answers `KEEP`.
+
+Setting a title through `session.setTitle` (source `user`) or the
+`session_set_title` tool (source `agent`) normalizes whitespace, bounds
+manual titles to 120 characters, emits `SESSION_TITLE_UPDATED`, and locks
+the title against automatic updates. Clearing a title to `null` or blank
+through `session.setTitle` returns `titleSource` to `auto`.
+
 ## History
 
 A session's history is a sequence of events numbered by a counter that
@@ -54,14 +71,23 @@ returns the message's id, so a client can show it as pending. Its optional
 selection patch carries requested title, model, and effort changes; its
 optional attachments claim retained originals for that input and remain on
 the admitted user entry and its request manifest. On an idle
-session, the message then starts a turn. While a turn runs, a message
-waits in the steering lane by default: it waits for the complete model
-response and every tool that response requested to settle, never entering
-between tools of that batch. All steering input present at that admission boundary becomes
-one new UserTurn, in arrival order; a later arrival waits for the next
-boundary. A message sent with mode `queue` waits until execution is idle
-and no steering input is waiting, then joins the other eligible queued
-messages as one UserTurn. Steering therefore precedes older queued input.
+session, the message then starts a turn. While a turn runs, a message waits in the steering lane by default: it
+waits for the complete model response and every tool that response
+requested to settle, never entering between tools of that batch. Multiple
+waiting human steering inputs coalesce in place into one waiting steering
+entry separated by blank lines, emitting `INPUT_WAITING_UPDATED` and
+recording the coalesced submission receipt against that entry. All
+steering input present at that admission boundary becomes one new
+UserTurn, in arrival order; a later arrival waits for the next boundary.
+A message sent with mode `queue` waits until execution is idle and no
+steering input is waiting; queued inputs drain one per turn in arrival
+order so each queued message gets its own UserTurn. Steering therefore
+precedes older queued input.
+
+Waiting human inputs can be edited in place with `session.input.update`
+(emitting `INPUT_WAITING_UPDATED`) or removed before admission with
+`session.input.delete` (emitting `INPUT_WAITING_REMOVED`, releasing their
+claimed attachments, and marking their receipts `removed`).
 
 A caller-owned `submissionId` makes input acceptance repeat-safe. The
 harness stores one receipt with the pending input and its attachment
@@ -74,26 +100,39 @@ as a definite rejection.
 
 `session.cancel` takes the observed `expectedTurnId`. A matching live turn
 is cancelled; a settled or replaced target reports no-longer-current and
-does not cancel the turn that is running now. Cancellation ends execution
-only, leaving pending input to follow its ordinary admission rules.
+does not cancel the turn that is running now. Whenever the latest turn ends
+abnormally (`failed`, `cancelled`, or `interrupted`), automatic draining of
+waiting inputs pauses so background peer messages or subscriptions do not
+start a turn behind the user's back; `session.retry`, a new human
+`session.input`, or `session.input.sendNow` unfreezes execution, and
+waiting inputs drain automatically again once a turn finishes normally.
 
 At admission, the batch's requested settings apply in arrival order. An
 immutable `session_settings` revision is written for each effective change,
-and the AgentTurn references the final revision established at its UserTurn
+and the AgentTurn references the final revision established at its turn
 boundary. Selecting a title resolves its default model, an explicit model
 takes precedence, its effort preset applies for that model, and an explicit
-effort applies last. A model change clears inherited effort the model does
-not list; an explicitly supplied unsupported effort reaches execution and
-fails the admitted turn. Its history entries retain that title and model,
-including when the turn later fails. A model or effort change, and a
-steering, context, or continuation handoff, affects the next AgentTurn.
-An unconfigured, unknown, or removed selection is admitted and then fails
-the turn explicitly. Its input stays part of that failed turn.
+effort applies last; when neither the selection nor the agent specifies an
+effort for a reasoning-capable model, the harness resolves the model's
+configured default effort or else its highest listed effort. A model change
+clears inherited effort the model does not list and applies any agent
+effort preset for the target model; an explicitly supplied unsupported
+effort reaches execution and fails the admitted turn. Its history entries
+retain that title and model, including when the turn later fails. A model
+or effort change, and a steering, context, or continuation handoff, affects
+the next AgentTurn. An unconfigured, unknown, or removed selection is
+admitted and then fails the turn explicitly. Its input stays part of that
+failed turn.
 
-`session.resume` requests a continuation on an idle session. It is refused
-while a turn or context workflow is active. The continuation joins one
-priority-selected steering batch, else one queued batch, else starts a
-developer-only turn.
+`session.retry` starts a `retry` turn on an idle session whose latest turn
+ended abnormally (`failed`, `cancelled`, or `interrupted`), optionally
+applying a `selection` patch at the new turn boundary. It is refused while
+a turn or context workflow is active or when the latest turn finished
+normally. The retry re-renders the current checkpoint window with the
+effective selection without injecting a continuation developer message.
+`session.input.sendNow` either starts a specific waiting human input
+immediately while the queue is paused or promotes a `queue` input to
+`steer` while a turn runs.
 
 A message's `INPUT_RECEIVED` event follows its `INPUT_WAITING` event when
 it enters an admitted UserTurn. A steering message admitted at the current
@@ -119,38 +158,41 @@ explains the components.
 During a context workflow, external user messages and unrelated
 notifications wait for its continuation turn, which takes eligible held
 steering input before held queued input; only memory restored components
-join the context turn itself. When a context turn ends without a
-continuation turn, the held input starts a turn as queued input does. A
-question and permission decision are client actions, not UserTurns;
+join the context turn itself. When a context turn ends abnormally without a
+continuation turn, held input stays paused until `session.retry`, a new human
+`session.input`, or `session.input.sendNow`. A question and permission decision
+are client actions, not UserTurns;
 [model context](model-context.md#questions) and
 [permissions](permissions.md) explain their domain behavior.
 
 ## Session tools
 
-An agent has five direct tools for working with sessions. They are
+An agent has six direct tools for working with sessions. They are
 withheld under the standard `session` permission and are not in the code
 mode inventory.
 
 - `session_message` takes `text`, optionally `sessionId`, retained
-  `attachments`, a `selection` patch, and an optional `subscribe`.
-  Omitting `sessionId` creates a session with the caller's effective title,
-  model, and effort, applies the supplied selection, and submits only the
-  supplied text to it. A named target receives the text as steered input,
-  and naming the caller's own session is rejected. A requested subscription
-  is committed with the pending submission before the target can execute
-  and publish a reply. The receipt gives the resolved `sessionId`, the
-  waiting `inputId`, and whether the session was created.
+  `attachments`, a `selection` patch, and an optional `subscribe` object
+  (`{ intermediateMessages?: boolean }`). Omitting `sessionId` creates a
+  session with the caller's effective title, model, and effort, applies
+  the supplied selection, and submits only the supplied text to it. A
+  named target receives the text as steered input, and naming the
+  caller's own session is rejected. A requested subscription is committed
+  with the pending submission before the target can execute and publish a
+  reply. The receipt gives the resolved `sessionId`, the waiting
+  `inputId`, and whether the session was created.
 - `session_fork` branches the calling session after the model response's
   other tools settle. The first accepted fork call in a response succeeds;
   later fork calls in that response fail without changing the first. An
   ordinary failed tool result does not suppress the fork. The response
   resumes the copied AgentTurn in the branch with no synthetic user input.
 - `session_subscription` takes a source `sessionId`, an `action` of
-  `subscribe` or `unsubscribe`, and optional message categories.
-  Categories are `user`, `agent_intermediate`, and `agent_final`;
-  omission selects only `agent_final`. Subscriptions start with later
-  messages, keep one filter per receiver/source pair, and reject a source
-  equal to the receiver.
+  `subscribe` or `unsubscribe`, and an optional `intermediateMessages`
+  boolean (defaulting to `false`). When `false`, subscriptions deliver
+  only final replies; when `true`, they also deliver intermediate agent
+  replies emitted alongside tool calls. Subscriptions start with later
+  messages, keep one configuration per receiver/source pair, and reject a
+  source equal to the receiver.
 - `session_wait` waits for activity without returning message content. Its
   optional `timeout_ms` defaults to 30,000 ms, is raised to a configured
   minimum of 10,000 ms, and is rejected above a configured maximum of
@@ -158,27 +200,37 @@ mode inventory.
 - `session_list` returns every session's selected and active settings and
   its current working or idle activity, together with the database
   discovery guide described below.
+- `session_set_title` sets the display title of the calling session or a
+  named `sessionId` with `titleSource: "agent"` and locks it against
+  automatic title updates.
 
 A peer message records the sender's session id, effective title, and
-effective model from the executing tool turn. The recipient never trusts
+effective model from the executing tool turn and reaches the recipient's
+model context as a top-level `<agent>` block. The recipient never trusts
 an origin supplied in the message body. Retained attachments become
 recipient-owned references when the input is accepted and remain readable
 when the sender later rewinds or no longer references them.
 
 ## Publications and subscriptions
 
-A subscription delivers durable developer notifications. User messages are
-published only after admission, in their original order. Assistant text is
+A subscription delivers durable developer notifications. Assistant text is
 published after its model call commits: text committed with tool calls is
 an intermediate message, and text from a reply with no tool calls is final
 only when no eligible input continues the turn. Silent successful
-completion publishes nothing. Context-turn output is excluded. A receipt
-retains the source session id, title, model, and message identity at
-publication time, so later selection changes do not rewrite it.
+completion publishes nothing. Context-turn output is excluded. When a
+subscribed source publishes an agent message or an abnormal idle notice,
+any user-role messages admitted in that source since that subscriber's
+last bundled cursor are bundled into the same delivery in arrival order,
+excluding messages authored by the subscriber session itself. Each
+delivery retains the source session id, title, model, and message identity
+at publication time, so later selection changes do not rewrite it. A
+source session with active subscribers receives a `Subscribers` developer
+state component listing its current subscribers so the agent knows which
+sessions receive its published output.
 
 An abnormal idle settles a failed, cancelled, or restart-interrupted turn
 only when no eligible input continues the session, and publishes a notice
-that no message-category filter can exclude. Automatic notices carry each
+that no subscription filter can exclude. Automatic notices carry each
 failure root independently. The notice records the root's visited sessions
 and suppresses a delivery that would re-enter one, reporting `reentry`
 through the subscription suppression log without including message
@@ -323,7 +375,7 @@ stops that turn, so its cancellation path cannot admit the queued input
 that preceded the rewind. The rewind transaction removes pending input and
 turn ownership that preceded it, reconstructs the selected UserTurn, and
 starts no execution until the file restoration is complete. While a history
-operation holds that control, `session.input` and `session.resume` return a
+operation holds that control, `session.input` and `session.retry` return a
 conflict without accepting new work.
 
 ## Restart
@@ -334,8 +386,9 @@ context turn a stop left running, then
 ends each turn a stopped server left running: it withdraws the turn's
 unanswered permission requests with `PERMISSION_WITHDRAWN` events, gives
 each of its tool calls without a result an `interrupted` result saying
-whether it had started, then emits `RUN_INTERRUPTED`. Once every such
-turn has ended, input left waiting goes through ordinary lane selection
-again, and the session accepts new input. Recovery creates no
-continuation and replays no tool call or client action; a session with no
-eligible pending input stays idle.
+whether it had started, then emits `RUN_INTERRUPTED`. Because the latest
+turn ended abnormally, automatic draining of waiting input pauses until
+`session.retry`, a new human `session.input`, or `session.input.sendNow`.
+Recovery creates no continuation and replays no tool call or client action;
+a session whose latest turn was already finished resumes ordinary lane
+selection for any waiting input.

@@ -54,6 +54,8 @@ describe("selection contracts", () => {
     const summary = {
       id: "s1",
       sessionDir: "/sessions/s1",
+      title: null,
+      titleSource: "auto" as const,
       identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
       selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
       activeSelection: null,

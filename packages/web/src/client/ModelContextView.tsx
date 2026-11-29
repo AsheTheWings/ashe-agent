@@ -156,7 +156,7 @@ const ContextItemRow = memo(({
     return (
       <li className="flex flex-col gap-2.5 py-5 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_180px]">
         <SemanticBlockHeader entry={transcriptEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
-        <SemanticEntryContent entry={transcriptEntry} />
+        <SemanticEntryContent entry={transcriptEntry} plain />
       </li>
     )
   }
@@ -234,6 +234,9 @@ const ContextItemRow = memo(({
       ref={(node) => {
         hostRef.current = node
       }}
+      data-source-entry-id={resolvedEntry.id}
+      data-content-id={resolvedEntry.contentId}
+      data-tool-id={resolvedEntry.kind === "agent-tool" ? (resolvedEntry.tool.providerCallId ?? resolvedEntry.tool.id) : undefined}
       className="flex flex-col gap-2.5 py-5 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_180px]"
     >
       <SemanticBlockHeader entry={displayEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
@@ -255,7 +258,7 @@ const ContextItemRow = memo(({
         </div>
       ) : (
         <>
-          <SemanticEntryContent entry={displayEntry} />
+          <SemanticEntryContent entry={displayEntry} plain />
           {item.kind === "user-message" && item.attachments.length > 0 && (
             <MediaProjectionList items={item.attachments} />
           )}
@@ -337,7 +340,7 @@ const ToolDefinitionsBlock = memo(({ tools }: { readonly tools: ReadonlyArray<Of
   )
 })
 
-export const Checkpoint = ({
+export const ModelContextView = ({
   context,
   entries = [],
   onOpenSession,
@@ -357,7 +360,7 @@ export const Checkpoint = ({
         <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
           <LayersIcon className="size-5" />
         </div>
-        <p className="text-sm font-medium text-foreground">No checkpoint window yet</p>
+        <p className="text-sm font-medium text-foreground">No model context yet</p>
         <p className="max-w-sm text-xs">No successful model request is retained for this session yet.</p>
       </div>
     )

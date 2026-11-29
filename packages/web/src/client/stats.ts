@@ -170,11 +170,11 @@ export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): 
   }
 }
 
-export type CheckpointGroupId = "harness" | "agent-output" | "user-messages"
+export type ModelContextGroupId = "harness" | "agent-output" | "user-messages"
 
-export type CheckpointSegment = {
+export type ModelContextSegment = {
   readonly id: string
-  readonly groupId: CheckpointGroupId
+  readonly groupId: ModelContextGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
@@ -182,14 +182,14 @@ export type CheckpointSegment = {
   readonly colorToken: string
 }
 
-export type CheckpointGroup = {
-  readonly id: CheckpointGroupId
+export type ModelContextGroup = {
+  readonly id: ModelContextGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
   readonly share: number
   readonly colorToken: string
-  readonly subgroups: ReadonlyArray<CheckpointSegment>
+  readonly subgroups: ReadonlyArray<ModelContextSegment>
 }
 
 export type ProviderUsageEntry = {
@@ -197,7 +197,7 @@ export type ProviderUsageEntry = {
   readonly metrics: ReadonlyArray<{ readonly key: string; readonly value: string; readonly numeric: number | null }>
 }
 
-export type CheckpointStats = {
+export type ModelContextStats = {
   readonly contextId: string
   readonly windowPosition: number
   readonly committedAt: number
@@ -208,8 +208,8 @@ export type CheckpointStats = {
   readonly knownSubtotal: number
   readonly coverage: "complete" | "partial"
   readonly unavailableCount: number
-  readonly groups: ReadonlyArray<CheckpointGroup>
-  readonly segments: ReadonlyArray<CheckpointSegment>
+  readonly groups: ReadonlyArray<ModelContextGroup>
+  readonly segments: ReadonlyArray<ModelContextSegment>
   readonly providerInputTokens: number | null
   readonly providerOutputTokens: number | null
   readonly providerTotalTokens: number | null
@@ -310,14 +310,14 @@ export const estimateContextItemTokens = (item: ModelCallContextItem): number =>
 }
 
 /**
- * Computes Checkpoint window size (provider-reported when available) and the
+ * Computes model call context size (provider-reported when available) and the
  * estimated 3-group semantic distribution (`Harness`, `Agent output`, `User messages`).
  */
-export const computeCheckpointStats = (
+export const computeModelContextStats = (
   context: ModelCallContext | null,
   semanticEntries: ReadonlyArray<SemanticPageEntry>,
   usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>,
-): CheckpointStats | null => {
+): ModelContextStats | null => {
   if (context === null) return null
 
   const entryById = new Map<string, SemanticEntry>(semanticEntries.map((item) => [item.entry.id, item.entry]))
@@ -427,49 +427,41 @@ export const computeCheckpointStats = (
       ? `${developerSummary} +${developerLabels.size - 3}`
       : developerSummary || undefined
 
-  const harnessSubgroups: Array<CheckpointSegment> = [
-    ...(systemTokens > 0
-      ? [{
-          id: "harness:system",
-          groupId: "harness" as const,
-          label: "System message",
-          tokens: systemTokens,
-          share: shareOf(systemTokens),
-          colorToken: COLORS.system,
-        }]
-      : []),
-    ...(toolDefTokens > 0
-      ? [{
-          id: "harness:tool-definitions",
-          groupId: "harness" as const,
-          label: "Tool definitions",
-          detail: `${context.tools.length} offered tool${context.tools.length === 1 ? "" : "s"}`,
-          tokens: toolDefTokens,
-          share: shareOf(toolDefTokens),
-          colorToken: COLORS.toolDefinitions,
-        }]
-      : []),
-    ...(developerTokens > 0
-      ? [{
-          id: "harness:developer",
-          groupId: "harness" as const,
-          label: "Developer messages",
-          ...(developerDetail === undefined ? {} : { detail: developerDetail }),
-          tokens: developerTokens,
-          share: shareOf(developerTokens),
-          colorToken: COLORS.developer,
-        }]
-      : []),
-    ...(toolResultTokens > 0
-      ? [{
-          id: "harness:tool-results",
-          groupId: "harness" as const,
-          label: "Tool results",
-          tokens: toolResultTokens,
-          share: shareOf(toolResultTokens),
-          colorToken: COLORS.toolResults,
-        }]
-      : []),
+  const harnessSubgroups: Array<ModelContextSegment> = [
+    {
+      id: "harness:system",
+      groupId: "harness" as const,
+      label: "System message",
+      tokens: systemTokens,
+      share: shareOf(systemTokens),
+      colorToken: COLORS.system,
+    },
+    {
+      id: "harness:tool-definitions",
+      groupId: "harness" as const,
+      label: "Tool definitions",
+      detail: `${context.tools.length} offered tool${context.tools.length === 1 ? "" : "s"}`,
+      tokens: toolDefTokens,
+      share: shareOf(toolDefTokens),
+      colorToken: COLORS.toolDefinitions,
+    },
+    {
+      id: "harness:developer",
+      groupId: "harness" as const,
+      label: "Developer messages",
+      detail: developerDetail ?? "None",
+      tokens: developerTokens,
+      share: shareOf(developerTokens),
+      colorToken: COLORS.developer,
+    },
+    {
+      id: "harness:tool-results",
+      groupId: "harness" as const,
+      label: "Tool results",
+      tokens: toolResultTokens,
+      share: shareOf(toolResultTokens),
+      colorToken: COLORS.toolResults,
+    },
   ]
 
   const agentDetail =
@@ -479,42 +471,36 @@ export const computeCheckpointStats = (
         ? "opaque reasoning unmeasured"
         : undefined
 
-  const groups: Array<CheckpointGroup> = [
-    ...(harnessTokens > 0
-      ? [{
-          id: "harness" as const,
-          label: "Harness",
-          tokens: harnessTokens,
-          share: shareOf(harnessTokens),
-          colorToken: COLORS.toolDefinitions,
-          subgroups: harnessSubgroups,
-        }]
-      : []),
-    ...(agentOutputTokens > 0 || hasOpaqueReplay
-      ? [{
-          id: "agent-output" as const,
-          label: "Agent output",
-          ...(agentDetail === undefined ? {} : { detail: agentDetail }),
-          tokens: agentOutputTokens,
-          share: shareOf(agentOutputTokens),
-          colorToken: COLORS.agentOutput,
-          subgroups: [],
-        }]
-      : []),
-    ...(userTokens > 0
-      ? [{
-          id: "user-messages" as const,
-          label: "User messages",
-          tokens: userTokens,
-          share: shareOf(userTokens),
-          colorToken: COLORS.userMessages,
-          subgroups: [],
-        }]
-      : []),
+  const groups: Array<ModelContextGroup> = [
+    {
+      id: "harness" as const,
+      label: "Harness",
+      tokens: harnessTokens,
+      share: shareOf(harnessTokens),
+      colorToken: COLORS.toolDefinitions,
+      subgroups: harnessSubgroups,
+    },
+    {
+      id: "agent-output" as const,
+      label: "Agent output",
+      ...(agentDetail === undefined ? {} : { detail: agentDetail }),
+      tokens: agentOutputTokens,
+      share: shareOf(agentOutputTokens),
+      colorToken: COLORS.agentOutput,
+      subgroups: [],
+    },
+    {
+      id: "user-messages" as const,
+      label: "User messages",
+      tokens: userTokens,
+      share: shareOf(userTokens),
+      colorToken: COLORS.userMessages,
+      subgroups: [],
+    },
   ]
 
-  const segments: Array<CheckpointSegment> = [
-    ...harnessSubgroups,
+  const segments: Array<ModelContextSegment> = [
+    ...harnessSubgroups.filter((segment) => segment.tokens > 0),
     ...(agentOutputTokens > 0
       ? [{
           id: "agent-output",

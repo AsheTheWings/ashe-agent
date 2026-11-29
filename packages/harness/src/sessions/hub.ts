@@ -24,6 +24,7 @@ import {
   type SessionEvent,
   type SessionEventBody,
   type SessionSummary,
+  type SessionTitleSource,
   type TurnInput,
   UNTITLED_AGENT_TITLE,
 } from "@ashe-agent/protocol"
@@ -34,7 +35,8 @@ import type { ConversionPort } from "../content/conversion.ts"
 import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type ProjectedPart } from "../content/media.ts"
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
-import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
+import { messageText, toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
+import { auxiliaryCall as runAuxiliaryCall } from "../context/auxiliary.ts"
 import type { SessionAgent } from "../agents/agents.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
 import { InstructionsUnreadable, type KnownInstructions } from "../agents/setup.ts"
@@ -42,7 +44,6 @@ import { displayTitle, type FileMetadata } from "../agents/titles.ts"
 import {
   currentDates,
   abnormalIdle,
-  continuationComponent,
   datesChanged,
   forkComponent,
   harnessInstructions,
@@ -51,6 +52,8 @@ import {
   sessionMessage,
   scratchLost,
   sameDates,
+  sameSubscribers,
+  subscribersChanged,
   type Component,
   type SourceStates,
 } from "../context/components.ts"
@@ -59,7 +62,7 @@ import { allowanceMessage, catalogChanges, instructionsChange, renderSeed, seedT
 import { projectedItemMedia } from "../context/sizes.ts"
 import { CONTEXT_TURN_TOOLS, UNCHECKED_CONTEXT_TOOLS } from "../context/tools.ts"
 import type { AuxiliaryModels, Permission } from "../inputs/shapes.ts"
-import { checkpointWindowSize, type ConfiguredModel } from "../models/registry.ts"
+import { callSettings, checkpointWindowSize, defaultReasoningEffort, type ConfiguredModel } from "../models/registry.ts"
 import {
   compileRules,
   decide,
@@ -81,6 +84,17 @@ import type { Item, NewWaitingEntry, WaitingEntry } from "./conversation.ts"
 import type { FileRef } from "./file-state.ts"
 import { SessionFiles, type StoredFile } from "./files.ts"
 import { SessionStore, type Catalogs, type SessionRecord, type TurnRecord } from "./store.ts"
+import {
+  buildTitleInput,
+  deriveBaseSessionTitle,
+  normalizeManualTitle,
+  parseGeneratedTitle,
+  SESSION_TITLE_MAX_OUTPUT_TOKENS,
+  shouldGenerateSessionTitle,
+  TITLE_INITIAL_PROMPT,
+  TITLE_UPDATE_PROMPT,
+  type TitleExchange,
+} from "./titles.ts"
 
 export type { Catalogs } from "./store.ts"
 
@@ -262,6 +276,8 @@ export interface HubOptions {
   readonly port: ModelPort
   /** The model of each auxiliary task; a task without one uses the model of the session's latest turn. */
   readonly auxiliaryModels?: AuxiliaryModels
+  /** Whether to generate and refresh automatic session titles via auxiliary model calls; true by default. */
+  readonly autoTitle?: boolean
   /** The model sessions start with when neither the request nor the agent names one. */
   readonly defaultModel: string
   readonly runner: TurnRunner
@@ -500,6 +516,8 @@ export class SessionHub {
   private starting = true
   private readonly context: ContextTurns
   private readonly activityWaiters = new Map<string, Set<() => void>>()
+  private readonly titleAbort = new AbortController()
+  private readonly titleGenerations = new Map<string, Promise<void>>()
 
   constructor(
     readonly store: SessionStore,
@@ -1203,6 +1221,8 @@ export class SessionHub {
         const signaled = appended.some((event) =>
           [
             "INPUT_WAITING",
+            "INPUT_WAITING_UPDATED",
+            "INPUT_WAITING_REMOVED",
             "INPUT_RECEIVED",
             "SESSION_REWOUND",
             "SELECTION_CHANGED",
@@ -1246,7 +1266,7 @@ export class SessionHub {
         imageInput: model.imageInput,
         pdfInput: model.pdfInput,
         reasoningEfforts: [...model.efforts],
-        reasoningEffort: model.settings.reasoningEffort ?? null,
+        reasoningEffort: defaultReasoningEffort(model),
       })),
       defaultModel: this.options.defaultModel,
     }
@@ -1561,6 +1581,13 @@ export class SessionHub {
     const active = this.state(sessionId).live
     const contextWorkflow = this.store.contextWorkflow(sessionId)
     const restorePending = this.fileState.pendingRestore(sessionId) !== null
+    const rawRetryReason = this.retryReasonOf(sessionId)
+    const canRetry =
+      active === null &&
+      !this.state(sessionId).controlled &&
+      contextWorkflow === null &&
+      !restorePending &&
+      rawRetryReason !== null
     return {
       sessionId,
       revision: this.observationRevision(sessionId),
@@ -1591,12 +1618,8 @@ export class SessionHub {
       execution: {
         activeTurnId: active?.turn.runId ?? null,
         activity: active === null ? ("idle" as const) : ("working" as const),
-        canResume:
-          active === null &&
-          !this.state(sessionId).controlled &&
-          contextWorkflow === null &&
-          !restorePending &&
-          !waiting.some(isContinuation),
+        canRetry,
+        retryReason: canRetry ? rawRetryReason : null,
         canRewind: !restorePending && turns.some((turn) => turn.userMessageIds.length > 0),
         canFork: !restorePending && turns.some((turn) => turn.userMessageIds.length > 0 && turn.status !== "running"),
         contextWorkflowActive: contextWorkflow !== null,
@@ -1724,7 +1747,13 @@ export class SessionHub {
     }
     if (patch.modelSettings?.modelId !== undefined && patch.agentTitle === undefined) {
       modelId = patch.modelSettings.modelId
-      effort = this.compatibleEffort(effort, modelId)
+      const listing =
+        title === UNTITLED_AGENT_TITLE
+          ? undefined
+          : this.options.setup.agents().agents.find((agent) => agent.key === title)
+      effort =
+        (modelId === null ? undefined : listing?.reasoningEfforts[modelId]) ??
+        this.compatibleEffort(effort, modelId)
     }
     if (patch.modelSettings?.reasoningEffort !== undefined) effort = patch.modelSettings.reasoningEffort
     return { agentTitle: title, modelSettings: { modelId, reasoningEffort: effort } }
@@ -1924,7 +1953,7 @@ export class SessionHub {
       readonly actorSessionId?: string
       /** The sender's turn that owns an optional atomic subscription operation. */
       readonly actorRunId?: string
-      readonly subscribeTo?: ReadonlyArray<MessageCategory>
+      readonly subscribeTo?: { readonly intermediateMessages: boolean }
       /** Leaves activity notification and turn start to the caller after an enclosing transaction commits. */
       readonly deferStart?: boolean
     } = {},
@@ -1957,8 +1986,8 @@ export class SessionHub {
       ...(options.selection === undefined ? {} : { selection: options.selection }),
       ...(options.attachments === undefined || options.attachments.length === 0 ? {} : { attachments: options.attachments }),
     }
+    let acceptedInputId: string = inputId
     this.commit(sessionId, (append) => {
-      this.store.acceptInput(sessionId, submissionId, inputId, fingerprint, this.now())
       if (options.subscribeTo !== undefined) {
         if (
           options.fromSessionId === undefined ||
@@ -1970,12 +1999,81 @@ export class SessionHub {
         this.communication.subscribe(
           options.actorSessionId,
           sessionId,
-          options.subscribeTo,
+          options.subscribeTo.intermediateMessages,
           options.actorSessionId,
           options.actorRunId,
           this.now(),
+          this.conversation.lastItemPosition(sessionId),
         )
       }
+      const existingSteer =
+        entry.mode === "steer" && sender.kind !== "session" && !this.isPendingFrozen(sessionId)
+          ? this.conversation
+              .waiting(sessionId)
+              .find(
+                (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+                  candidate.kind === "user" && candidate.mode === "steer" && candidate.sender.kind !== "session",
+              )
+          : undefined
+      if (existingSteer !== undefined && sender.kind !== "session") {
+        const mergedText =
+          existingSteer.text.trim() === ""
+            ? text
+            : text.trim() === ""
+              ? existingSteer.text
+              : `${existingSteer.text}\n\n${text}`
+        if (options.attachments !== undefined && options.attachments.length > 0) {
+          this.attachments.claim(senderOwner(sender), sessionId, existingSteer.inputId, options.attachments, this.now())
+        }
+        const seen = new Set((existingSteer.attachments ?? []).map((attachment) => attachment.attachmentId))
+        const mergedAttachments = [
+          ...(existingSteer.attachments ?? []),
+          ...(options.attachments ?? []).filter((attachment) => !seen.has(attachment.attachmentId)),
+        ]
+        const mergedSelection =
+          existingSteer.selection === undefined && options.selection === undefined
+            ? undefined
+            : {
+                ...(existingSteer.selection ?? {}),
+                ...(options.selection ?? {}),
+                ...(existingSteer.selection?.modelSettings === undefined && options.selection?.modelSettings === undefined
+                  ? {}
+                  : {
+                      modelSettings: {
+                        ...(existingSteer.selection?.modelSettings ?? {}),
+                        ...(options.selection?.modelSettings ?? {}),
+                      },
+                    }),
+              }
+        if (mergedAttachments.length > 0) {
+          this.attachments.syncWaitingReferences(
+            senderOwner(sender),
+            sessionId,
+            existingSteer.inputId,
+            mergedAttachments,
+            this.now(),
+          )
+        }
+        this.store.acceptInput(sessionId, submissionId, existingSteer.inputId, fingerprint, this.now())
+        const { attachments: _prevAttachments, selection: _prevSelection, ...steerBase } = existingSteer
+        this.conversation.updateWaiting(sessionId, {
+          ...steerBase,
+          text: mergedText,
+          ...(mergedAttachments.length === 0 ? {} : { attachments: mergedAttachments }),
+          ...(mergedSelection === undefined ? {} : { selection: mergedSelection }),
+        })
+        append({
+          type: "INPUT_WAITING_UPDATED",
+          inputId: existingSteer.inputId,
+          submissionId,
+          text: mergedText,
+          mode: "steer",
+          ...(mergedAttachments.length === 0 ? {} : { attachments: mergedAttachments }),
+        })
+        acceptedInputId = existingSteer.inputId
+        return
+      }
+      this.store.acceptInput(sessionId, submissionId, inputId, fingerprint, this.now())
       if (options.attachments !== undefined && options.attachments.length > 0) {
         if (sender.kind === "session") {
           this.attachments.claimFromSession(sender.sessionId, sessionId, inputId, options.attachments, this.now())
@@ -1984,13 +2082,139 @@ export class SessionHub {
         }
       }
       this.conversation.addWaiting(sessionId, entry, this.now())
-      append({ type: "INPUT_WAITING", inputId, submissionId, text, mode: entry.mode, sender })
+      append({
+        type: "INPUT_WAITING",
+        inputId,
+        submissionId,
+        text,
+        mode: entry.mode,
+        sender,
+        ...(entry.attachments === undefined ? {} : { attachments: entry.attachments }),
+      })
     })
     if (options.deferStart !== true) {
       this.notifyActivity(sessionId)
-      this.startNext(sessionId)
+      if (
+        sender.kind !== "session" &&
+        this.state(sessionId).live === null &&
+        this.isPendingFrozen(sessionId) &&
+        this.context.activeWorkflow(sessionId) === null
+      ) {
+        this.startSpecificWaiting(sessionId, acceptedInputId)
+      } else {
+        this.startNext(sessionId)
+      }
     }
-    return { inputId, submissionId }
+    return { inputId: acceptedInputId, submissionId }
+  }
+
+  /** Updates a still-waiting human user input in place, preserving its mode and queue position. */
+  updateWaitingInput(
+    sessionId: string,
+    inputId: string,
+    owner: Sender,
+    update: {
+      readonly text: string
+      readonly attachments?: ReadonlyArray<RetainedAttachmentRef>
+      readonly selection?: SelectionPatch
+    },
+  ): { readonly inputId: string } {
+    this.session(sessionId)
+    if (this.stopping) throw conflict("the server is stopping")
+    if (this.state(sessionId).controlled) throw conflict("the session's history is being changed")
+    const nextAttachments = update.attachments ?? []
+    if (update.text.trim() === "" && nextAttachments.length === 0) {
+      throw invalid("a waiting input must have text or attachments")
+    }
+    this.commit(sessionId, (append) => {
+      const existing = this.conversation
+        .waiting(sessionId)
+        .find(
+          (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+            candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
+        )
+      if (existing === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
+      this.attachments.syncWaitingReferences(senderOwner(owner), sessionId, inputId, nextAttachments, this.now())
+      const nextSelection = update.selection === undefined ? existing.selection : update.selection
+      const { attachments: _prevAttachments, selection: _prevSelection, ...existingBase } = existing
+      this.conversation.updateWaiting(sessionId, {
+        ...existingBase,
+        text: update.text,
+        ...(nextAttachments.length === 0 ? {} : { attachments: nextAttachments }),
+        ...(nextSelection === undefined ? {} : { selection: nextSelection }),
+      })
+      append({
+        type: "INPUT_WAITING_UPDATED",
+        inputId,
+        text: update.text,
+        mode: existing.mode,
+        ...(nextAttachments.length === 0 ? {} : { attachments: nextAttachments }),
+      })
+    })
+    return { inputId }
+  }
+
+  /** Deletes a still-waiting human user input before admission. */
+  deleteWaitingInput(sessionId: string, inputId: string): { readonly deleted: true } {
+    this.session(sessionId)
+    if (this.stopping) throw conflict("the server is stopping")
+    if (this.state(sessionId).controlled) throw conflict("the session's history is being changed")
+    this.commit(sessionId, (append) => {
+      const existing = this.conversation
+        .waiting(sessionId)
+        .find(
+          (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+            candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
+        )
+      if (existing === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
+      this.conversation.removeWaitingByInputId(sessionId, inputId)
+      append({ type: "INPUT_WAITING_REMOVED", inputId })
+    })
+    return { deleted: true }
+  }
+
+  /**
+   * Starts a waiting human input immediately when idle/frozen, or promotes a
+   * queued input to steer when a turn is running.
+   */
+  sendNowWaitingInput(sessionId: string, inputId: string): { readonly inputId: string; readonly disposition: "started" | "promoted" } {
+    this.session(sessionId)
+    if (this.stopping) throw conflict("the server is stopping")
+    const state = this.state(sessionId)
+    if (state.controlled) throw conflict("the session's history is being changed")
+    if (this.context.activeWorkflow(sessionId) !== null) throw conflict("the session's context workflow is active")
+    if (this.fileState.pendingRestore(sessionId) !== null) throw conflict("a session restore is pending")
+    const existing = this.conversation
+      .waiting(sessionId)
+      .find(
+        (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+          candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
+      )
+    if (existing === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
+    if (state.live !== null) {
+      if (existing.mode === "steer") throw conflict("the waiting input is already scheduled to steer")
+      this.commit(sessionId, (append) => {
+        const current = this.conversation
+          .waiting(sessionId)
+          .find(
+            (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+              candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
+          )
+        if (current === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
+        this.conversation.updateWaiting(sessionId, { ...current, mode: "steer" })
+        append({
+          type: "INPUT_WAITING_UPDATED",
+          inputId,
+          text: current.text,
+          mode: "steer",
+          ...(current.attachments === undefined || current.attachments.length === 0 ? {} : { attachments: current.attachments }),
+        })
+      })
+      this.notifyActivity(sessionId)
+      return { inputId, disposition: "promoted" }
+    }
+    this.startSpecificWaiting(sessionId, inputId)
+    return { inputId, disposition: "started" }
   }
 
   private notifyActivity(sessionId: string) {
@@ -2049,6 +2273,29 @@ export class SessionHub {
     })
   }
 
+  private unbundledIncomingMessages(sourceSessionId: string, afterPosition: number, receiverSessionId: string) {
+    const items = this.conversation.itemsFrom(sourceSessionId, afterPosition + 1)
+    const entries: Array<{
+      readonly sender: MessageSender
+      readonly text: string
+      readonly attachments: ReadonlyArray<RetainedAttachmentRef>
+      readonly position: number
+    }> = []
+    let maxPosition = afterPosition
+    for (const item of items) {
+      maxPosition = Math.max(maxPosition, item.position)
+      if (item.kind !== "user") continue
+      if (item.sender.kind === "session" && item.sender.sessionId === receiverSessionId) continue
+      entries.push({
+        sender: item.sender,
+        text: item.text,
+        attachments: item.attachments ?? [],
+        position: item.position,
+      })
+    }
+    return { entries, maxPosition }
+  }
+
   /**
    * Records one publication and queues each selected recipient delivery as
    * a developer notification. The caller's surrounding transaction makes
@@ -2059,12 +2306,32 @@ export class SessionHub {
   ): ReadonlyArray<string> {
     const deliveries = this.communication.publish({ ...publication, publicationId: crypto.randomUUID() })
     for (const delivery of deliveries) {
-      if (delivery.publication.attachments.length > 0) {
+      const afterPosition = this.communication.bundledPosition(
+        delivery.receiverSessionId,
+        delivery.publication.sourceSessionId,
+      )
+      const { entries: bundled, maxPosition } = this.unbundledIncomingMessages(
+        delivery.publication.sourceSessionId,
+        afterPosition,
+        delivery.receiverSessionId,
+      )
+      if (maxPosition > afterPosition) {
+        this.communication.advanceBundledPosition(
+          delivery.receiverSessionId,
+          delivery.publication.sourceSessionId,
+          maxPosition,
+        )
+      }
+      const allAttachments = [
+        ...bundled.flatMap((entry) => entry.attachments),
+        ...delivery.publication.attachments,
+      ]
+      if (allAttachments.length > 0) {
         this.attachments.claimFromSession(
           delivery.publication.author.sessionId,
           delivery.receiverSessionId,
           delivery.inputId,
-          delivery.publication.attachments,
+          allAttachments,
           this.now(),
         )
       }
@@ -2073,6 +2340,7 @@ export class SessionHub {
           ? abnormalIdle(
               delivery.publication.text.split("\n", 1)[0] as "failed" | "cancelled" | "interrupted",
               delivery.publication.text.split("\n").slice(1).join("\n") || null,
+              bundled,
             )
           : sessionMessage(
               delivery.publication.author,
@@ -2080,6 +2348,7 @@ export class SessionHub {
               delivery.publication.sourceMessageId ?? delivery.publication.publicationId,
               delivery.publication.text,
               delivery.publication.attachments,
+              bundled,
             )
       const reaction: Reaction | undefined =
         delivery.rootId === null
@@ -2110,20 +2379,6 @@ export class SessionHub {
       this.notifyActivity(receiver)
       if (!this.stopping) this.startNext(receiver)
     }
-  }
-
-  private publishUser(sessionId: string, turn: TurnRecord, input: { inputId: string; text: string; attachments?: ReadonlyArray<RetainedAttachmentRef> }) {
-    return this.publishToSubscribers({
-      sourceSessionId: sessionId,
-      sourceMessageId: input.inputId,
-      category: "user",
-      author: { sessionId, agentTitle: turn.agentTitle, modelId: turn.model },
-      text: input.text,
-      attachments: input.attachments ?? [],
-      rootId: null,
-      rootVisited: [],
-      createdAt: this.now(),
-    })
   }
 
   private publishAssistant(sessionId: string, turn: TurnRecord, entryId: string, text: string, category: "agent_intermediate" | "agent_final") {
@@ -2170,7 +2425,7 @@ export class SessionHub {
     text: string
     attachments?: ReadonlyArray<RetainedAttachmentRef>
     selection?: SelectionPatch
-    subscribe?: { messages?: ReadonlyArray<MessageCategory> }
+    subscribe?: { intermediateMessages?: boolean }
   }): Promise<ToolResult> {
     if (args.sessionId === run.sessionId) throw invalid("a session cannot message itself")
     if (this.stopping) throw conflict("the server is stopping")
@@ -2207,7 +2462,7 @@ export class SessionHub {
             deferStart: true,
             ...(args.subscribe === undefined
               ? {}
-              : { subscribeTo: args.subscribe.messages ?? (["agent_final"] as const) }),
+              : { subscribeTo: { intermediateMessages: args.subscribe.intermediateMessages === true } }),
           }).inputId
         })()
       } catch (error) {
@@ -2232,6 +2487,11 @@ export class SessionHub {
       })
     } else {
       this.session(recipient)
+      if (this.communication.filter(recipient, run.sessionId) !== null) {
+        throw invalid(
+          `session ${recipient} is already subscribed to this session; reply normally in this turn instead of calling session_message`,
+        )
+      }
     }
     const sender: AgentSender = {
       kind: "session",
@@ -2247,7 +2507,7 @@ export class SessionHub {
       actorRunId: run.runId,
       ...(args.subscribe === undefined
         ? {}
-        : { subscribeTo: args.subscribe.messages ?? (["agent_final"] as const) }),
+        : { subscribeTo: { intermediateMessages: args.subscribe.intermediateMessages === true } }),
     }).inputId
     return Promise.resolve({
       outcome: "success",
@@ -2258,29 +2518,30 @@ export class SessionHub {
   subscription(run: ToolRun, args: {
     sourceSessionId: string
     action: "subscribe" | "unsubscribe"
-    messages?: ReadonlyArray<MessageCategory>
+    intermediateMessages?: boolean
   }): Promise<ToolResult> {
     if (args.sourceSessionId === run.sessionId) throw invalid("a session cannot subscribe to itself")
     this.session(args.sourceSessionId)
+    const intermediateMessages = args.action === "subscribe" ? args.intermediateMessages === true : false
     this.commit(run.sessionId, () => {
       const now = this.now()
       if (args.action === "subscribe") {
         this.communication.subscribe(
           run.sessionId,
           args.sourceSessionId,
-          args.messages ?? ["agent_final"],
+          intermediateMessages,
           run.sessionId,
           run.runId,
           now,
+          this.conversation.lastItemPosition(args.sourceSessionId),
         )
       } else {
         this.communication.unsubscribe(run.sessionId, args.sourceSessionId, run.sessionId, run.runId, now)
       }
     })
-    const messages = args.action === "subscribe" ? (args.messages ?? ["agent_final"]) : []
     return Promise.resolve({
       outcome: "success",
-      content: JSON.stringify({ sourceSessionId: args.sourceSessionId, subscribed: args.action === "subscribe", messages }),
+      content: JSON.stringify({ sourceSessionId: args.sourceSessionId, subscribed: args.action === "subscribe", intermediateMessages }),
     })
   }
 
@@ -2302,6 +2563,138 @@ export class SessionHub {
         database: databaseGuide(this.sqlite3Path, this.databasePath),
       }),
     }
+  }
+
+  /** Sets or clears a session's display title, recording its owner (`user` or `agent`). */
+  setTitle(sessionId: string, rawTitle: string | null, source: Exclude<SessionTitleSource, "auto">): SessionSummary {
+    const session = this.session(sessionId)
+    const normalized = normalizeManualTitle(rawTitle)
+    if (normalized === null) {
+      if (source === "agent") throw invalid("title must not be empty")
+      const fallback = this.firstUserTitle(sessionId)
+      this.commit(sessionId, (append) => {
+        this.store.setSessionTitle(sessionId, fallback, "auto", 0)
+        append({ type: "SESSION_TITLE_UPDATED", title: fallback, source: "auto" })
+      })
+      return this.summary(sessionId)
+    }
+    if (session.title === normalized && session.titleSource === source) {
+      return this.summary(sessionId)
+    }
+    this.commit(sessionId, (append) => {
+      this.store.setSessionTitle(sessionId, normalized, source)
+      append({ type: "SESSION_TITLE_UPDATED", title: normalized, source })
+    })
+    return this.summary(sessionId)
+  }
+
+  setTitleTool(run: ToolRun, args: { readonly sessionId?: string; readonly title: string }): ToolResult {
+    const targetId = args.sessionId ?? run.sessionId
+    const updated = this.setTitle(targetId, args.title, "agent")
+    return {
+      outcome: "success",
+      content: JSON.stringify({
+        sessionId: targetId,
+        title: updated.title ?? args.title,
+      }),
+    }
+  }
+
+  private firstUserTitle(sessionId: string): string | null {
+    const window = this.conversation.currentWindow(sessionId)
+    if (window === null) return null
+    for (const item of this.conversation.items(sessionId, window.position)) {
+      if (item.kind === "user") {
+        const derived = deriveBaseSessionTitle(item.text)
+        if (derived !== null) return derived
+      }
+    }
+    return null
+  }
+
+  private recentTitleExchanges(sessionId: string, limit: number): ReadonlyArray<TitleExchange> {
+    const window = this.conversation.currentWindow(sessionId)
+    if (window === null) return []
+    const items = this.conversation.items(sessionId, window.position)
+    const exchanges: Array<TitleExchange> = []
+    let currentUser: Array<string> = []
+    let currentAssistant: Array<string> = []
+    const flush = () => {
+      const user = currentUser.join("\n").trim()
+      const assistant = currentAssistant.join("\n").trim()
+      if (user !== "" || assistant !== "") {
+        exchanges.push({ user, assistant })
+      }
+      currentUser = []
+      currentAssistant = []
+    }
+    for (const item of items) {
+      if (item.kind === "user") {
+        if (currentAssistant.length > 0) flush()
+        if (item.text.trim() !== "") currentUser.push(item.text)
+      } else if (item.kind === "assistant") {
+        const text = messageText(item.message).trim()
+        if (text !== "") currentAssistant.push(text)
+      }
+    }
+    flush()
+    return exchanges.slice(-limit)
+  }
+
+  private scheduleTitleUpdate(sessionId: string): void {
+    if (this.stopping || this.options.autoTitle === false || this.titleGenerations.has(sessionId)) return
+    const session = this.store.getSession(sessionId)
+    if (session === null || session.titleSource !== "auto") return
+    const completedTurns = this.store.turns(sessionId).filter((turn) => turn.status === "finished").length
+    if (!shouldGenerateSessionTitle(completedTurns, session.titleSource, session.titleUpdatedTurn)) return
+
+    const task = (async () => {
+      try {
+        const current = this.store.getSession(sessionId)
+        if (current === null || current.titleSource !== "auto") return
+        const latest = this.store.turns(sessionId).at(-1)
+        const modelId =
+          this.options.auxiliaryModels?.title ??
+          this.options.auxiliaryModels?.compaction ??
+          latest?.model ??
+          current.model
+        if (modelId === null) return
+        const model = this.options.models.find((candidate) => candidate.id === modelId)
+        if (model === undefined) return
+        const isInitial = current.titleUpdatedTurn === 0
+        const exchanges = this.recentTitleExchanges(sessionId, isInitial ? 1 : 3)
+        if (exchanges.length === 0) return
+        const prompt = isInitial ? TITLE_INITIAL_PROMPT : TITLE_UPDATE_PROMPT
+        const input = buildTitleInput(isInitial ? null : current.title, exchanges)
+        const settings = callSettings(model, current.modelOverrides[model.id], null)
+        const output = await runAuxiliaryCall(
+          this.options.port,
+          { model: model.id, settings, prompt, input, maxOutputTokens: SESSION_TITLE_MAX_OUTPUT_TOKENS },
+          this.titleAbort.signal,
+        )
+        if (this.stopping || this.titleAbort.signal.aborted) return
+        const fresh = this.store.getSession(sessionId)
+        if (fresh === null || fresh.titleSource !== "auto") return
+        const parsed = parseGeneratedTitle(output.text)
+        if (parsed.kind === "keep") {
+          this.store.setSessionTitle(sessionId, fresh.title, "auto", completedTurns)
+          return
+        }
+        if (parsed.kind === "title") {
+          this.commit(sessionId, (append) => {
+            this.store.setSessionTitle(sessionId, parsed.title, "auto", completedTurns)
+            if (parsed.title !== fresh.title) {
+              append({ type: "SESSION_TITLE_UPDATED", title: parsed.title, source: "auto" })
+            }
+          })
+        }
+      } catch {
+        // Title generation is best-effort and never interrupts session execution.
+      }
+    })().finally(() => {
+      this.titleGenerations.delete(sessionId)
+    })
+    this.titleGenerations.set(sessionId, task)
   }
 
   async forkSession(run: ToolRun): Promise<ToolResult> {
@@ -2528,15 +2921,143 @@ export class SessionHub {
     return { outcome: "cancelled" as const, currentTurnId: live.turn.runId }
   }
 
-  /** Starts an idle session with continuation content, which joins its next eligible batch. */
-  resume(sessionId: string) {
+  /** Why an idle session's latest turn is eligible for retry, or null when healthy/empty. */
+  private retryReasonOf(sessionId: string): "failed" | "cancelled" | "interrupted" | null {
+    const lastTurn = this.store.turns(sessionId).at(-1)
+    if (lastTurn === undefined) return null
+    return lastTurn.status === "failed" || lastTurn.status === "cancelled" || lastTurn.status === "interrupted"
+      ? lastTurn.status
+      : null
+  }
+
+  /** Whether automatic waiting-input draining is paused after an abnormal turn stop. */
+  private isPendingFrozen(sessionId: string): boolean {
+    return this.retryReasonOf(sessionId) !== null
+  }
+
+  /** Retries an idle session whose last turn ended abnormally, applying an optional selection patch without injecting continuation content. */
+  retry(sessionId: string, selection?: SelectionPatch) {
     this.session(sessionId)
+    if (this.stopping) throw conflict("the server is stopping")
     if (this.state(sessionId).controlled) throw conflict("the session's history is being changed")
     if (this.state(sessionId).live !== null) throw conflict("the session is already running")
     if (this.context.activeWorkflow(sessionId) !== null) throw conflict("the session's context workflow is active")
-    if (this.conversation.waiting(sessionId).some(isContinuation)) throw conflict("a continuation is already pending")
-    this.commit(sessionId, () => this.queue(sessionId, continuationComponent({}), "continuation"))
-    this.startNext(sessionId)
+    if (this.fileState.pendingRestore(sessionId) !== null) throw conflict("a session restore is pending")
+    if (this.retryReasonOf(sessionId) === null) throw conflict("the session has no failed, cancelled, or interrupted turn to retry")
+    this.startRetryTurn(sessionId, selection)
+  }
+
+  /** Starts one specific waiting human input immediately, leaving other frozen waiting inputs untouched. */
+  private startSpecificWaiting(sessionId: string, inputId: string) {
+    const state = this.state(sessionId)
+    if (this.starting || this.stopping || state.controlled || state.live !== null) return
+    if (!this.restoreIfPending(sessionId)) return
+    try {
+      this.checkScratch(sessionId)
+      this.checkMemory(sessionId)
+      const waiting = this.conversation.waiting(sessionId)
+      const target = waiting.find((entry) => entry.kind === "user" && entry.inputId === inputId)
+      if (target === undefined) return
+      const taken = waiting.filter((entry) => entry === target || isForkAttach(entry))
+      this.startTurn(sessionId, taken, this.currentFiles(sessionId))
+    } catch (error) {
+      const message = `the turn could not start, and its input stays waiting: ${error instanceof Error ? error.message : String(error)}`
+      try {
+        this.commit(sessionId, (append) => append({ type: "SESSION_ERROR", code: "turn_start_failed", message }))
+      } catch {
+        // The input stays waiting either way; the next input or server start tries again.
+      }
+    }
+  }
+
+  /** Starts a retry turn directly from the current window tail without consuming waiting inputs or injecting continuation content. */
+  private startRetryTurn(sessionId: string, selection?: SelectionPatch) {
+    const admission = startSpan("ashe_agent.turn_admission", { "ashe_agent.turn.cause": "retry" })
+    let started = false
+    try {
+      otelContext.with(withSpan(admission), () => {
+        this.checkScratch(sessionId)
+        this.checkMemory(sessionId)
+        const snapshot = this.currentFiles(sessionId)
+        const runId = crypto.randomUUID()
+        const current = this.session(sessionId)
+        const before: AgentProfile = {
+          agentTitle: current.agent ?? UNTITLED_AGENT_TITLE,
+          modelSettings: { modelId: current.model, reasoningEffort: current.reasoningEffort },
+        }
+        const profile = selection === undefined ? before : this.nextAdmissionProfile(before, selection)
+        const agent = this.configuredAgent(profile.agentTitle)
+        const effective: SessionRecord = {
+          ...current,
+          agent: profile.agentTitle === UNTITLED_AGENT_TITLE ? null : profile.agentTitle,
+          model: profile.modelSettings.modelId,
+          reasoningEffort: profile.modelSettings.reasoningEffort,
+          modelOverrides: agent?.overrides ?? {},
+          permission: agent?.permission ?? null,
+        }
+        const { delivered, membership, errors } = this.assembleDelivery(sessionId, [], effective)
+        const published: Array<string> = []
+        const { session, turn } = this.commit(sessionId, (append) => {
+          if (
+            before.agentTitle !== profile.agentTitle ||
+            before.modelSettings.modelId !== profile.modelSettings.modelId ||
+            before.modelSettings.reasoningEffort !== profile.modelSettings.reasoningEffort
+          ) {
+            this.store.setSettings(sessionId, profile)
+          }
+          const admitted = this.session(sessionId)
+          const turn = this.store.insertTurn(
+            sessionId,
+            {
+              runId,
+              cause: "retry",
+              membership,
+              userMessageIds: [],
+              settingsRevision: admitted.settingsRevision,
+              firstSeq: admitted.nextSeq,
+              contextWorkflowId: null,
+              contextStartItem: null,
+            },
+            this.now(),
+          )
+          this.fileState.putFiles(snapshot.research)
+          this.fileState.recordSnapshot(sessionId, turn.runId, snapshot.refs)
+          this.deliverInto(sessionId, turn, delivered, errors, [], append, published)
+          append({
+            type: "RUN_STARTED",
+            threadId: sessionId,
+            runId: turn.runId,
+            selection: effectiveSelection(turn.agentTitle, turn.model, turn.reasoningEffort),
+            settingsRevision: turn.settingsRevision,
+            cause: "retry",
+            userMessageIds: [],
+            membership,
+          })
+          this.context.turnStarted(turn)
+          return {
+            session: { ...effective, settingsRevision: admitted.settingsRevision, nextSeq: admitted.nextSeq },
+            turn,
+          }
+        })
+        this.wakePublished(published)
+        const readiness = this.selectionFailure(turn)
+        if (readiness !== undefined) {
+          this.failBeforeRun(sessionId, turn.runId, readiness.message, readiness.code)
+          return
+        }
+        try {
+          this.context.afterItems(sessionId, turn)
+        } catch (error) {
+          const message = `the turn could not start its context work: ${error instanceof Error ? error.message : String(error)}`
+          this.failBeforeRun(sessionId, turn.runId, message, "turn_start_failed")
+          return
+        }
+        this.launchTurn(sessionId, session, turn)
+      })
+      started = true
+    } finally {
+      endSpan(admission, {}, started ? undefined : "turn_failed")
+    }
   }
 
 
@@ -2544,23 +3065,25 @@ export class SessionHub {
    * Starts a turn on an idle session with one finite batch from the eligible
    * lane: steering and independently triggering notifications, in arrival
    * order, otherwise queued input. A continuation joins that batch, or is
-   * admitted alone. Fork reconciliation is attach-only. A pending restore is
-   * completed first, and a session whose restore fails starts no turn. The
-   * turn start checks scratch and memory, which may queue notifications, and
-   * snapshots the research and memory files. When the turn cannot start, its
-   * input stays waiting for the next start, and a session error event says
-   * why.
+   * admitted alone. Fork reconciliation is attach-only. Automatic draining
+   * pauses while the last turn ended abnormally unless overridden by rewind.
+   * A pending restore is completed first, and a session whose restore fails
+   * starts no turn. The turn start checks scratch and memory, which may queue
+   * notifications, and snapshots the research and memory files. When the turn
+   * cannot start, its input stays waiting for the next start, and a session
+   * error event says why.
    */
-  private startNext(sessionId: string) {
+  private startNext(sessionId: string, options: { readonly ignoreFrozen?: boolean } = {}) {
     const state = this.state(sessionId)
     if (this.starting || this.stopping || state.controlled || state.live !== null) return
     if (this.conversation.waiting(sessionId).length === 0) return
     if (!this.restoreIfPending(sessionId)) return
+    const workflow = this.context.activeWorkflow(sessionId)
+    if (workflow === null && options.ignoreFrozen !== true && this.isPendingFrozen(sessionId)) return
     try {
       this.checkScratch(sessionId)
       this.checkMemory(sessionId)
       const waiting = this.conversation.waiting(sessionId)
-      const workflow = this.context.activeWorkflow(sessionId)
       if (workflow !== null) {
         const own = waiting.filter(
           (entry) => entry.kind === "notification" && entry.trigger === "context" && entry.workflowId === workflow.id,
@@ -2576,7 +3099,7 @@ export class SessionHub {
       const continuation = waiting.find(isContinuation)
       const steering = waiting.filter(isIndependent)
       const queued = waiting.filter((entry) => entry.kind === "user" && entry.mode === "queue")
-      const selected = steering.length > 0 ? steering : queued
+      const selected = steering.length > 0 ? steering : queued.slice(0, 1)
       const context = waiting.filter(isContextInput)
       const base = selected.length > 0 ? selected : context
       if (base.length === 0 && continuation === undefined) return
@@ -2608,6 +3131,7 @@ export class SessionHub {
           (entry.kind === "notification" && entry.component.name === "memory_restored"),
       )
     }
+    if (this.isPendingFrozen(sessionId)) return false
     return waiting.some(
       (entry) =>
         isContinuation(entry) ||
@@ -2663,6 +3187,8 @@ export class SessionHub {
     }
     const dates = this.dates()
     if (known.dates === undefined || !sameDates(known.dates, dates)) components.push(datesChanged(dates))
+    const subscribers = this.communication.subscribers(session.id)
+    if (!sameSubscribers(known.subscribers ?? [], subscribers)) components.push(subscribersChanged(subscribers))
     if (known.identity?.sessionId !== session.id) {
       components.push(forkComponent(known.identity?.sessionId ?? session.id, session.id, this.fileState.generations(session.id).forkSkipped))
     }
@@ -2756,13 +3282,14 @@ export class SessionHub {
         mode: entry.entry.mode,
         sender: entry.entry.sender,
       })
-      published.push(
-        ...this.publishUser(sessionId, turn, {
-          inputId: entry.entry.inputId,
-          text: entry.entry.text,
-          ...(entry.entry.attachments === undefined ? {} : { attachments: entry.entry.attachments }),
-        }),
-      )
+      const currentSession = this.store.getSession(sessionId)
+      if (currentSession !== null && currentSession.title === null && currentSession.titleSource === "auto") {
+        const baseTitle = deriveBaseSessionTitle(entry.entry.text)
+        if (baseTitle !== null) {
+          this.store.setSessionTitle(sessionId, baseTitle, "auto", 0)
+          append({ type: "SESSION_TITLE_UPDATED", title: baseTitle, source: "auto" })
+        }
+      }
     }
     closeMessage()
     for (const entry of taken) {
@@ -3190,6 +3717,9 @@ export class SessionHub {
           // The persisted workflow remains active; the next turn or restart settles it.
         }
       }
+      if (status === "finished") {
+        this.scheduleTitleUpdate(sessionId)
+      }
       if (status !== "finished" && !this.hasEligiblePending(sessionId)) {
         try {
           let receivers: ReadonlyArray<string> = []
@@ -3413,9 +3943,20 @@ export class SessionHub {
           }
         }
         this.store.removeFrom(sessionId, turn)
+        this.communication.clampBundledPositions(sessionId, this.conversation.lastItemPosition(sessionId))
         const cleared = this.conversation.clearWaiting(sessionId)
         this.communication.removeCleared(sessionId, [...cleared])
         append({ type: "SESSION_REWOUND", runId: turn.runId, firstRemovedSeq: turn.firstSeq, clearedInputIds: [...cleared] })
+        const rewoundSession = this.store.getSession(sessionId)
+        if (
+          rewoundSession !== null &&
+          rewoundSession.titleSource === "auto" &&
+          rewoundSession.title !== null &&
+          this.store.turns(sessionId).length === 0
+        ) {
+          this.store.setSessionTitle(sessionId, null, "auto", 0)
+          append({ type: "SESSION_TITLE_UPDATED", title: null, source: "auto" })
+        }
         if (continuation?.kind === "component") this.queue(sessionId, continuation.component, "continuation")
         this.queue(sessionId, rewindComponent())
         this.queueReconciledNotifications(sessionId)
@@ -3448,12 +3989,13 @@ export class SessionHub {
       if (failed) this.startNext(sessionId)
     }
     if (fencing) this.store.completeHistoryOperation(sessionId, options.operationId!, { runId: turn.runId }, this.now())
-    if (this.restoreIfPending(sessionId)) this.startNext(sessionId)
+    if (this.restoreIfPending(sessionId)) this.startNext(sessionId, { ignoreFrozen: true })
   }
 
   /** Stops taking input and interrupts every running turn; their turns stay running for `recover`. */
   async stop() {
     this.stopping = true
+    this.titleAbort.abort()
     this.context.stop()
     const fibers = [...this.states.values()].flatMap((state) => (state.live === null ? [] : [state.live.fiber]))
     await Effect.runPromise(Fiber.interruptAll(fibers))

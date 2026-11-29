@@ -77,7 +77,7 @@ stdin is read.
   organization, survives replacement, and publishes a consistent dump. The
   web artifact qualification also drives its served browser through a
   run-owned Caddy edge and fake harness: GitHub callback, session selection,
-  Ctrl+I view cycling, Escape, and type-to-focus. It needs `caddy` and
+  Alt+I view cycling, Escape, and type-to-focus. It needs `caddy` and
   `google-chrome` on `PATH`. The web image qualification runs the exact
   container against a run-owned fake harness.
 

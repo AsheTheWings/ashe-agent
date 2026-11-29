@@ -238,7 +238,21 @@ export class WebObserver {
     })
     if (changed.length > 0) this.options.onChange(changed)
     if (
-      ["OBSERVATION_CHANGED", "INPUT_WAITING", "INPUT_RECEIVED", "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR", "ACTION_ATTENTION", "ACTION_SETTLED", "SESSION_REWOUND", "SELECTION_CHANGED"].includes(type) &&
+      [
+        "OBSERVATION_CHANGED",
+        "INPUT_WAITING",
+        "INPUT_WAITING_UPDATED",
+        "INPUT_WAITING_REMOVED",
+        "INPUT_RECEIVED",
+        "RUN_STARTED",
+        "RUN_FINISHED",
+        "RUN_ERROR",
+        "RUN_INTERRUPTED",
+        "ACTION_ATTENTION",
+        "ACTION_SETTLED",
+        "SESSION_REWOUND",
+        "SELECTION_CHANGED",
+      ].includes(type) &&
       this.connection !== null
     ) {
       await this.observe(this.connection, sessionId).catch(() => {})

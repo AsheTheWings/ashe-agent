@@ -159,12 +159,12 @@ describe("conversation state rows on a real SQLite database", () => {
       const types = h.types(id)
       const rewound = types.indexOf("SESSION_REWOUND")
       const after = bodies(h.events(id)).slice(rewound).filter((event) => event.type === "INPUT_WAITING")
-      expect(after.map((event) => event.text)).toEqual(["held one", "held two"])
-      expect(waitingTexts()).toEqual(["first", "second", "held one", "held two"])
+      expect(after.map((event) => event.text)).toEqual(["held one\n\nheld two"])
+      expect(waitingTexts()).toEqual(["first", "second", "held one\n\nheld two"])
       expect(after.map((event) => event.inputId)).not.toEqual(held.map((event) => event.inputId))
       const rerun = ofType(h, id, "RUN_STARTED").filter((event) => event.cause === "continuation").at(-1)!
       expect(rerun.userMessageIds).toEqual(after.map((event) => event.inputId))
-      expect(ofType(h, id, "INPUT_RECEIVED").slice(-2).map((event) => event.inputId)).toEqual(after.map((event) => event.inputId))
+      expect(ofType(h, id, "INPUT_RECEIVED").slice(-1).map((event) => event.inputId)).toEqual(after.map((event) => event.inputId))
 
       h.model.next(say("edited reply"))
       h.hub.rewind(id, rerun.runId, "edited", h.sender)

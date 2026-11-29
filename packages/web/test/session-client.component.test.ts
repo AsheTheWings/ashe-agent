@@ -4,7 +4,7 @@ import type { Model, SessionEvent, SessionEventBody } from "@ashe-agent/protocol
 import { ErrorCode } from "@ashe-agent/protocol"
 import { REFRESH_MARGIN_MS, SessionClient, storageKeys } from "../src/session/client.ts"
 import type { KeyValueStorage, SessionClientPorts, SocketHandlers } from "../src/session/ports.ts"
-import type { SessionView } from "../src/session/projection.ts"
+import type { SessionProjection } from "../src/session/projection.ts"
 import { splitPending } from "../src/chat/pending-permissions.ts"
 import { SelectionReadouts } from "../src/app/selection-readout.ts"
 import {
@@ -29,6 +29,8 @@ const selection = { agentTitle: "untitled", modelSettings: { modelId: "alpha", r
 const summary = {
   id: SESSION,
   sessionDir: "/state/sessions/s1",
+  title: null,
+  titleSource: "auto" as const,
   identity: { sessionId: SESSION, agentTitle: "untitled", modelId: "alpha" },
   selection,
   activeSelection: null,
@@ -173,9 +175,11 @@ class FakeServer {
             },
           }
         }
-      case "session.resume":
+      case "session.retry":
       case "session.rewind":
         return { result: {} }
+      case "session.input.sendNow":
+        return { result: { inputId: request.params.inputId, disposition: "promoted" } }
       case "session.fork":
         return { result: { session: { ...summary, id: "forked" } } }
       case "session.answerQuestion":
@@ -261,7 +265,7 @@ const signedIn = async () => {
   return { server, client, storage, fire, timers }
 }
 
-const view = (client: SessionClient): SessionView => client.store.getState().views[SESSION]!
+const projection = (client: SessionClient): SessionProjection => client.store.getState().projections[SESSION]!
 
 const created: SessionEventBody = {
   type: "SESSION_CREATED",
@@ -290,13 +294,13 @@ const permission: SessionEventBody = {
   patterns: ["ls *"],
 }
 
-const texts = (current: SessionView) =>
+const texts = (current: SessionProjection) =>
   current.items.map((item) => {
     switch (item.kind) {
       case "user":
         return `user:${item.messages.map((message) => message.text).join("|")}`
-      case "assistant":
-        return `assistant:${item.parts.map((part) => (part.type === "tool" ? part.name : part.text)).join("|")}:${item.status}`
+      case "agent":
+        return `agent:${item.parts.map((part) => (part.type === "tool" ? part.name : part.text)).join("|")}:${item.status}`
       case "notice":
       case "error":
         return `${item.kind}:${item.text}`
@@ -312,11 +316,13 @@ const texts = (current: SessionView) =>
   })
 
 describe("session client", () => {
-  test("sign-in keeps the endpoint-bound refresh token and takes model choices from models.list", async () => {
+  test("sign-in keeps the endpoint-bound refresh token and takes model choices and defaults from list RPCs", async () => {
     const { server, client, storage } = await signedIn()
     const state = client.store.getState()
     expect(state.status).toBe("connected")
     expect(state.models.map((model) => model.id)).toEqual(["alpha", "beta"])
+    expect(state.defaultModel).toBe("alpha")
+    expect(state.defaultAgent).toBeNull()
     expect(state.serverUrl).toBe(SERVER_URL)
     expect(storage.entries.get(storageKeys.refreshToken(SERVER_URL))).toBe("refresh-1")
     expect([...storage.entries.values()]).not.toContain("access-1")
@@ -336,21 +342,21 @@ describe("session client", () => {
     const socket = server.last()
     expect(socket.requests.at(-1)).toMatchObject({ method: "session.subscribe", params: { sessionId: SESSION } })
     for (const [seq, event] of firstTurn) socket.push(seq, event)
-    expect(texts(view(client))).toEqual(["user:greet me", "assistant:Hello:running"])
-    expect(view(client).runId).toBe("r1")
+    expect(texts(projection(client))).toEqual(["user:greet me", "agent:Hello:running"])
+    expect(projection(client).runId).toBe("r1")
 
     // A replayed range overlapping what was applied changes nothing.
     for (const [seq, event] of firstTurn.slice(3)) socket.push(seq, event)
-    expect(texts(view(client))).toEqual(["user:greet me", "assistant:Hello:running"])
-    expect(view(client).lastSeq).toBe(6)
+    expect(texts(projection(client))).toEqual(["user:greet me", "agent:Hello:running"])
+    expect(projection(client).lastSeq).toBe(6)
 
     socket.push(7, permission)
-    expect(view(client).permissions.map((request) => request.requestId)).toEqual(["p1"])
+    expect(projection(client).permissions.map((request) => request.requestId)).toEqual(["p1"])
     socket.push(8, { type: "PERMISSION_RESOLVED", requestId: "p1", answer: "once", sender })
-    expect(view(client).permissions).toEqual([])
+    expect(projection(client).permissions).toEqual([])
     socket.push(9, { type: "RUN_FINISHED", threadId: SESSION, runId: "r1", outcome: { type: "success" } })
-    expect(texts(view(client)).at(1)).toBe("assistant:Hello:finished")
-    expect(view(client).runId).toBeNull()
+    expect(texts(projection(client)).at(1)).toBe("agent:Hello:finished")
+    expect(projection(client).runId).toBeNull()
   })
 
   test("two concurrent asks of one tool call both show until each is answered", async () => {
@@ -360,15 +366,15 @@ describe("session client", () => {
     for (const [seq, event] of firstTurn) socket.push(seq, event)
     socket.push(7, permission)
     socket.push(8, { ...permission, requestId: "p2", subjects: ["pwd"], patterns: ["pwd *"] })
-    const shown = (current: SessionView) => {
+    const shown = (current: SessionProjection) => {
       const { byToolCall, queued } = splitPending(current.permissions)
       return { approvals: [...byToolCall.values()].map((request) => request.requestId), queued: queued.map((request) => request.requestId) }
     }
-    expect(shown(view(client))).toEqual({ approvals: ["p1"], queued: ["p2"] })
+    expect(shown(projection(client))).toEqual({ approvals: ["p1"], queued: ["p2"] })
     socket.push(9, { type: "PERMISSION_RESOLVED", requestId: "p1", answer: "once", sender })
-    expect(shown(view(client))).toEqual({ approvals: ["p2"], queued: [] })
+    expect(shown(projection(client))).toEqual({ approvals: ["p2"], queued: [] })
     socket.push(10, { type: "PERMISSION_WITHDRAWN", requestId: "p2", reason: "canceled" })
-    expect(shown(view(client))).toEqual({ approvals: [], queued: [] })
+    expect(shown(projection(client))).toEqual({ approvals: [], queued: [] })
   })
 
   test("directed actions are owned only by this connection and explicit controls use their protocol methods", async () => {
@@ -404,8 +410,30 @@ describe("session client", () => {
     expect(socket.requests.at(-1)).toMatchObject({ method: "action.complete", params: { actionId: "a-q" } })
     expect(client.store.getState().owned.questions).toEqual([])
 
-    await client.resumeSession()
-    expect(socket.requests.at(-1)).toMatchObject({ method: "session.resume", params: { sessionId: SESSION } })
+    await client.setModel("beta", "high")
+    await client.retrySession()
+    expect(socket.requests.some((request) =>
+      request.method === "session.retry" &&
+      request.params.sessionId === SESSION &&
+      JSON.stringify(request.params.selection) === JSON.stringify({ modelSettings: { modelId: "beta", reasoningEffort: "high" } }),
+    )).toBe(true)
+    expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
+
+    await client.retrySession("other-session")
+    expect(socket.requests.some((request) =>
+      request.method === "session.retry" &&
+      request.params.sessionId === "other-session" &&
+      request.params.selection === undefined,
+    )).toBe(true)
+
+    const sendNowResult = await client.sendNowPendingInput(SESSION, "q1")
+    expect(sendNowResult).toEqual({ inputId: "q1", disposition: "promoted" })
+    expect(socket.requests.some((request) =>
+      request.method === "session.input.sendNow" &&
+      request.params.sessionId === SESSION &&
+      request.params.inputId === "q1",
+    )).toBe(true)
+
     await client.rewind("r1")
     expect(socket.requests.at(-1)).toMatchObject({ method: "session.rewind", params: { sessionId: SESSION, runId: "r1" } })
   })
@@ -445,8 +473,8 @@ describe("session client", () => {
       userMessageIds: [],
       membership: [],
     })
-    expect(view(client).model).toBe("beta")
-    expect(view(client).activeSelection).toEqual(applied)
+    expect(projection(client).model).toBe("beta")
+    expect(projection(client).activeSelection).toEqual(applied)
 
     await client.setModel("alpha")
     await client.rewind("r1")
@@ -510,7 +538,7 @@ describe("session client", () => {
     ]
     expect(titleOptions(agents)).toEqual([
       { value: "code-reviewer", label: "Code Reviewer" },
-      { value: "untitled", label: "untitled" },
+      { value: "untitled", label: "Untitled" },
     ])
     expect(titleControlValue(undefined, "code-reviewer")).toBe("code-reviewer")
     const active = { agentTitle: "untitled", modelSettings: { modelId: "alpha", reasoningEffort: null } }
@@ -569,7 +597,7 @@ describe("session client", () => {
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "discard", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "discard", delta: "discard" })
     socket.push(10, { type: "MODEL_CALL_DISCARDED", runId: "r1", modelCallId: "mc2", reason: "failed" })
-    expect(texts(view(client))).toEqual(["assistant:kept:running"])
+    expect(texts(projection(client))).toEqual(["agent:kept:running"])
   })
 
   test("a repeated provider tool id is scoped to its model call when discarded", async () => {
@@ -605,8 +633,8 @@ describe("session client", () => {
     socket.push(10, { type: "TOOL_CALL_START", modelCallId: "mc2", toolCallId: "call_1", toolCallName: "echo" })
     socket.push(11, { type: "TOOL_CALL_ARGS", modelCallId: "mc2", toolCallId: "call_1", delta: '{"text":"discard"}' })
     socket.push(12, { type: "MODEL_CALL_DISCARDED", runId: "r1", modelCallId: "mc2", reason: "failed" })
-    const tools = view(client).items.flatMap((item) =>
-      item.kind === "assistant" ? item.parts.filter((part) => part.type === "tool") : [],
+    const tools = projection(client).items.flatMap((item) =>
+      item.kind === "agent" ? item.parts.filter((part) => part.type === "tool") : [],
     )
     expect(tools).toEqual([
       expect.objectContaining({ id: "call_1", modelCallId: "mc1", result: { content: "kept result", outcome: "success" } }),
@@ -636,7 +664,7 @@ describe("session client", () => {
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
     socket.push(10, { type: "RUN_INTERRUPTED", threadId: SESSION, runId: "r1" })
-    expect(texts(view(client))).toEqual(["assistant:kept:interrupted"])
+    expect(texts(projection(client))).toEqual(["agent:kept:interrupted"])
   })
 
   test("a failed run discards provisional parts while retaining an earlier committed response", async () => {
@@ -662,7 +690,8 @@ describe("session client", () => {
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
     socket.push(10, { type: "RUN_ERROR", runId: "r1", code: "state_integrity_failed", message: "commit failed" })
-    expect(texts(view(client))).toEqual(["assistant:kept:failed"])
+    expect(texts(projection(client))).toEqual(["agent:kept:failed"])
+    expect(projection(client).activeSelection).toBeNull()
   })
 
   test("a cancelled run discards provisional parts while retaining committed output", async () => {
@@ -679,7 +708,7 @@ describe("session client", () => {
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
     socket.push(10, { type: "RUN_FINISHED", threadId: SESSION, runId: "r1", outcome: { type: "cancelled" } })
-    expect(texts(view(client))).toEqual(["assistant:kept:cancelled"])
+    expect(texts(projection(client))).toEqual(["agent:kept:cancelled"])
   })
 
   test("queued and failed sends leave questions open, reconnect clears ownership, and fork uses its adapter", async () => {
@@ -750,14 +779,14 @@ describe("session client", () => {
     for (const [seq, event] of firstTurn) socket.push(seq, event)
     socket.push(7, permission)
     socket.push(8, { type: "SESSION_REWOUND", runId: "r1", firstRemovedSeq: 2, clearedInputIds: [] })
-    expect(texts(view(client))).toEqual([])
-    expect(view(client).permissions).toEqual([])
-    expect(view(client).runId).toBeNull()
-    expect(view(client).lastSeq).toBe(8)
+    expect(texts(projection(client))).toEqual([])
+    expect(projection(client).permissions).toEqual([])
+    expect(projection(client).runId).toBeNull()
+    expect(projection(client).lastSeq).toBe(8)
     socket.push(9, { type: "INPUT_RECEIVED", inputId: "i2", text: "greet me again", mode: "steer", sender })
     socket.push(10, { type: "RUN_STARTED", threadId: SESSION, runId: "r2", selection, settingsRevision: "s2", cause: "user", userMessageIds: ["i2"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i2" }] })
-    expect(texts(view(client))).toEqual(["user:greet me again"])
-    expect(view(client).items[0]).toMatchObject({ kind: "user", runId: "r2" })
+    expect(texts(projection(client))).toEqual(["user:greet me again"])
+    expect(projection(client).items[0]).toMatchObject({ kind: "user", runId: "r2" })
   })
 
   test("a replay that crosses a rewind ends where the live session does", async () => {
@@ -784,8 +813,8 @@ describe("session client", () => {
     for (const [seq, event] of firstTurn.slice(4)) second.push(seq, event)
     second.push(7, { type: "SESSION_REWOUND", runId: "r1", firstRemovedSeq: 2, clearedInputIds: [] })
     second.push(8, { type: "INPUT_RECEIVED", inputId: "i2", text: "greet me again", mode: "steer", sender })
-    expect(texts(view(client))).toEqual(["user:greet me again"])
-    expect(view(client).lastSeq).toBe(8)
+    expect(texts(projection(client))).toEqual(["user:greet me again"])
+    expect(projection(client).lastSeq).toBe(8)
     expect(client.store.getState().status).toBe("connected")
   })
 
@@ -835,7 +864,7 @@ describe("session client", () => {
       entry: { number, kind, fields, resolves },
     })
     const question = { id: "q1", header: "Store", question: "Where?", options: [{ label: "SQLite", description: "a file" }, { label: "Files", description: "plain" }] }
-    const pending = () => view(client).pending.map((input) => input.text)
+    const pending = () => projection(client).pending.map((input) => input.text)
     const events: Array<SessionEventBody> = [
       created,
       { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, window: 1, components: [] },
@@ -849,9 +878,9 @@ describe("session client", () => {
     ]
     events.forEach((event, index) => socket.push(index + 1, event))
     socket.pushAction("a-q", SESSION, "questions.answer", { questionSetId: "qs1", feedback: "Noted.", questions: [question] })
-    expect(texts(view(client))).toEqual(["user:start", "entry:#1 open", "entry:#2 compaction", "assistant:context_ask_question:running", "questions:open"])
-    expect(view(client).items.find((item) => item.kind === "entry" && item.entry.number === 2)).toMatchObject({ entry: { fields: { Text: "Requests:\n- new" } } })
-    expect(view(client).items.at(-1)).toMatchObject({ kind: "questions", feedback: "Noted.", questions: [question] })
+    expect(texts(projection(client))).toEqual(["user:start", "entry:#1 open", "entry:#2 compaction", "agent:context_ask_question:running", "questions:open"])
+    expect(projection(client).items.find((item) => item.kind === "entry" && item.entry.number === 2)).toMatchObject({ entry: { fields: { Text: "Requests:\n- new" } } })
+    expect(projection(client).items.at(-1)).toMatchObject({ kind: "questions", feedback: "Noted.", questions: [question] })
 
     await client.answerQuestion("qs1", [{ id: "q1", selection: "SQLite", note: "Keep it local." }])
     expect(socket.requests.at(-1)).toMatchObject({
@@ -875,13 +904,13 @@ describe("session client", () => {
       { type: "INPUT_WAITING", inputId: "i3", text: "held two", mode: "steer", sender },
     ]
     later.forEach((event, index) => socket.push(events.length + index + 1, event))
-    expect(view(client).items.find((item) => item.kind === "questions")).toMatchObject({ open: false, answers: [{ id: "q1", selection: "SQLite" }] })
+    expect(projection(client).items.find((item) => item.kind === "questions")).toMatchObject({ open: false, answers: [{ id: "q1", selection: "SQLite" }] })
     expect(pending()).toEqual(["held one", "held two"])
-    expect(texts(view(client))).toEqual([
+    expect(texts(projection(client))).toEqual([
       "user:start",
       "entry:#1 open resolved by #4",
       "entry:#2 compaction",
-      "assistant:context_ask_question:running",
+      "agent:context_ask_question:running",
       "questions:answered",
       "entry:#3 answer",
       "entry:#4 done",
@@ -909,16 +938,16 @@ describe("session client", () => {
       { type: "RUN_FINISHED", threadId: SESSION, runId: "r2", outcome: { type: "success" } },
     )
     expect(pending()).toEqual([])
-    expect(texts(view(client)).slice(11)).toEqual(["mark:window", "developer:Continuation", "user:held one|held two", "mark:continuation"])
+    expect(texts(projection(client)).slice(11)).toEqual(["mark:window", "developer:Continuation", "user:held one|held two", "mark:continuation"])
 
     // A rerun without an edit holds both messages again, under new ids, until both are received.
     push({ type: "SESSION_REWOUND", runId: "r2", firstRemovedSeq: continuationStart, clearedInputIds: [] })
     push({ type: "INPUT_WAITING", inputId: "i4", text: "held one", mode: "steer", sender }, { type: "INPUT_WAITING", inputId: "i5", text: "held two", mode: "steer", sender })
-    expect(view(client).pending.map((input) => input.inputId)).toEqual(["i4", "i5"])
-    expect(texts(view(client)).slice(11)).toEqual(["mark:window"])
+    expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i4", "i5"])
+    expect(texts(projection(client)).slice(11)).toEqual(["mark:window"])
     const rerunStart = seq + 1
     push({ type: "INPUT_RECEIVED", inputId: "i4", text: "held one", mode: "steer", sender })
-    expect(view(client).pending.map((input) => input.inputId)).toEqual(["i5"])
+    expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i5"])
     push(
       { type: "INPUT_RECEIVED", inputId: "i5", text: "held two", mode: "steer", sender },
       { type: "RUN_STARTED", threadId: SESSION, runId: "r3", selection, settingsRevision: "s3", cause: "continuation", userMessageIds: ["i4", "i5"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i4" }, { kind: "user", inputId: "i5" }] },
@@ -929,8 +958,26 @@ describe("session client", () => {
     // An edit at the continuation turn leaves only the edit pending, and no message an earlier rewind removed returns.
     push({ type: "SESSION_REWOUND", runId: "r3", firstRemovedSeq: rerunStart, clearedInputIds: [] })
     push({ type: "INPUT_WAITING", inputId: "i6", text: "edited", mode: "steer", sender })
-    expect(view(client).pending.map((input) => input.inputId)).toEqual(["i6"])
-    expect(texts(view(client)).slice(0, 11).at(-1)).toBe("mark:clearing")
+    expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i6"])
+    expect(texts(projection(client)).slice(0, 11).at(-1)).toBe("mark:clearing")
+  })
+
+  test("INPUT_WAITING_UPDATED promoting a queue entry to steer moves it ahead of remaining queue entries", async () => {
+    const { server, client } = await signedIn()
+    await client.open(SESSION)
+    const socket = server.last()
+    socket.push(1, created)
+    socket.push(2, { type: "INPUT_WAITING", inputId: "q1", text: "first queued", mode: "queue", sender })
+    socket.push(3, { type: "INPUT_WAITING", inputId: "q2", text: "second queued", mode: "queue", sender })
+    expect(projection(client).pending.map((entry) => [entry.inputId, entry.mode])).toEqual([
+      ["q1", "queue"],
+      ["q2", "queue"],
+    ])
+    socket.push(4, { type: "INPUT_WAITING_UPDATED", inputId: "q2", text: "second queued", mode: "steer" })
+    expect(projection(client).pending.map((entry) => [entry.inputId, entry.mode])).toEqual([
+      ["q2", "steer"],
+      ["q1", "queue"],
+    ])
   })
 
   test("reloadSemantic restarts from the current revision on stale-revision conflict without setting client error", async () => {
@@ -1074,5 +1121,27 @@ describe("GitHub browser sign-in", () => {
     expect(client.store.getState().error).toBe("invalid sign-in code")
     expect(h.pending.entries.size).toBe(0)
     expect(h.storage.getItem(storageKeys.refreshToken(SERVER_URL))).toBeNull()
+  })
+
+  test("RUN_ERROR and RUN_INTERRUPTED refresh session observation so active state clears", async () => {
+    const server = new FakeServer()
+    const h = fakePorts(server)
+    h.storage.setItem(storageKeys.refreshToken(SERVER_URL), "refresh-0")
+    const client = new SessionClient(h.ports)
+    client.resume()
+    await until("connected", () => client.store.getState().status === "connected")
+    await client.open(SESSION)
+    const socket = server.last()
+    const beforeError = socket.methods().filter((method) => method === "session.observe").length
+    socket.push(1, { type: "RUN_ERROR", runId: "r1", message: "insufficient credits", code: "model_failed" })
+    await until("observe after RUN_ERROR", () =>
+      socket.methods().filter((method) => method === "session.observe").length > beforeError,
+    )
+    const beforeInterrupted = socket.methods().filter((method) => method === "session.observe").length
+    socket.push(2, { type: "RUN_INTERRUPTED", threadId: SESSION, runId: "r2" })
+    await until("observe after RUN_INTERRUPTED", () =>
+      socket.methods().filter((method) => method === "session.observe").length > beforeInterrupted,
+    )
+    client.signOut()
   })
 })

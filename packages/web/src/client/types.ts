@@ -1,13 +1,47 @@
-import type { SessionSummary } from "@ashe-agent/protocol"
-import type { SessionView } from "../session/projection.ts"
+import type { Agent, SessionSummary } from "@ashe-agent/protocol"
+import type { SessionProjection } from "../session/projection.ts"
 
-export type ViewName = "chat" | "session" | "checkpoint"
+export type ViewName = "chat" | "session" | "model-context"
 
 export const VIEWS: ReadonlyArray<{ readonly value: ViewName; readonly label: string; readonly description: string }> = [
   { value: "chat", label: "Chat", description: "Conversation with inline questions and approvals" },
   { value: "session", label: "Session", description: "Canonical timeline with tools, thoughts, and provenance" },
-  { value: "checkpoint", label: "Checkpoint window", description: "Latest model-input boundary, token breakdown, and usage" },
+  { value: "model-context", label: "Model context", description: "Model call context snapshot, token breakdown, and usage" },
 ]
+
+export const DROPDOWN_VIEWS: ReadonlyArray<{ readonly value: "chat" | "session"; readonly label: string; readonly description: string }> = [
+  { value: "chat", label: "Chat", description: "Conversation with inline questions and approvals" },
+  { value: "session", label: "Session", description: "Canonical timeline with tools, thoughts, and provenance" },
+]
+
+export const isApplePlatform = (): boolean => {
+  if (typeof navigator === "undefined") return false
+  const platform =
+    (navigator as Navigator & { readonly userAgentData?: { readonly platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    navigator.userAgent
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+export const formatAltShortcut = (key: string): string => (isApplePlatform() ? `⌥${key}` : `Alt+${key}`)
+
+export const formatPrimaryClickModifier = (): string => (isApplePlatform() ? "Cmd" : "Ctrl")
+
+export const isPrimaryModifierClick = (event: {
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  readonly altKey: boolean
+  readonly shiftKey: boolean
+}): boolean => {
+  if (event.altKey || event.shiftKey) return false
+  return isApplePlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+export const isPrimaryModifierKey = (event: {
+  readonly key: string
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+}): boolean => (isApplePlatform() ? event.key === "Meta" || event.metaKey : event.key === "Control" || event.ctrlKey)
 
 const VIEW_KEY = "ashe-agent.web.views.v1"
 export const PREFS_KEY = "ashe-agent.web.new-session.v1"
@@ -84,20 +118,22 @@ export const saveSidebarPinned = (pinned: boolean): void => {
   }
 }
 
+export type SendWhileRunningMode = "steer-on-enter" | "queue-on-enter"
+
 export type ShortcutPreferences = {
-  readonly viewModifier: "ctrl" | "alt"
   readonly typeToFocus: boolean
+  readonly sendWhileRunning: SendWhileRunningMode
 }
 
 export const loadShortcutPreferences = (): ShortcutPreferences => {
   try {
     const value = JSON.parse(window.localStorage.getItem(SHORTCUTS_KEY) ?? "null") as Partial<ShortcutPreferences> | null
     return {
-      viewModifier: value?.viewModifier === "alt" ? "alt" : "ctrl",
       typeToFocus: value?.typeToFocus !== false,
+      sendWhileRunning: value?.sendWhileRunning === "queue-on-enter" ? "queue-on-enter" : "steer-on-enter",
     }
   } catch {
-    return { viewModifier: "ctrl", typeToFocus: true }
+    return { typeToFocus: true, sendWhileRunning: "steer-on-enter" }
   }
 }
 
@@ -111,7 +147,12 @@ export const saveShortcutPreferences = (prefs: ShortcutPreferences): void => {
 
 export const savedViews = (): Record<string, ViewName> => {
   try {
-    return JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? "{}") as Record<string, ViewName>
+    const raw = JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? "{}") as Record<string, string>
+    const result: Record<string, ViewName> = {}
+    for (const [id, value] of Object.entries(raw)) {
+      if (value === "chat" || value === "session" || value === "model-context") result[id] = value
+    }
+    return result
   } catch {
     return {}
   }
@@ -151,9 +192,15 @@ export const formatCompactTime = (value: number, now = Date.now()): string => {
   return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 }
 
-/** Display label for an agent title, rendering the unnamed default profile as `Default agent`. */
-export const formatAgentLabel = (title: string | null | undefined): string =>
-  !title || title === "untitled" ? "Default agent" : title
+/** Display title for an agent key, using the harness listing when provided and `Untitled` for the untitled agent. */
+export const formatAgentLabel = (
+  title: string | null | undefined,
+  agents?: ReadonlyArray<Agent>,
+): string => {
+  if (!title || title === "untitled") return "Untitled"
+  const listed = agents?.find((candidate) => candidate.key === title || candidate.title === title)
+  return listed?.title ?? title
+}
 
 /** Friendly relative time awareness hint for Chat messages (e.g. `Just now`, `5 mins ago`, `2 hours ago`, `Yesterday`). */
 export const formatFriendlyRelativeTime = (value: number, now = Date.now()): string => {
@@ -204,9 +251,9 @@ export const randomId = (): `${string}-${string}-${string}-${string}-${string}` 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-export const firstUserMessagePreview = (view: SessionView | undefined): string | null => {
-  if (view === undefined) return null
-  for (const item of view.items) {
+export const firstUserMessagePreview = (projection: SessionProjection | undefined): string | null => {
+  if (projection === undefined) return null
+  for (const item of projection.items) {
     if (item.kind !== "user") continue
     for (const message of item.messages) {
       const line = message.text.trim().split(/\r?\n/)[0]?.trim() ?? ""
@@ -218,16 +265,18 @@ export const firstUserMessagePreview = (view: SessionView | undefined): string |
 
 export const sessionDisplayTitle = (
   session: SessionSummary | undefined,
-  view: SessionView | undefined,
+  projection: SessionProjection | undefined,
   models: ReadonlyArray<{ readonly id: string; readonly name: string }>,
   fallbackId: string,
 ): string => {
-  const firstMessage = firstUserMessagePreview(view)
+  const storedTitle = session?.title?.trim() ?? ""
+  if (storedTitle !== "") return storedTitle
+  const firstMessage = firstUserMessagePreview(projection)
   if (firstMessage !== null) return firstMessage
   if (session !== undefined && session.identity.agentTitle !== "untitled") {
     return session.identity.agentTitle
   }
-  const modelId = session?.selection.modelSettings.modelId ?? view?.model ?? null
+  const modelId = session?.selection.modelSettings.modelId ?? projection?.model ?? null
   if (modelId !== null) {
     const known = models.find((candidate) => candidate.id === modelId)
     if (known !== undefined) return known.name

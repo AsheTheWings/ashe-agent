@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { implicitAgent } from "../src/agents/agents.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
-import { AgentHarness, agentModels, configuredModel, failWith, gate, hold, messageText, say } from "./support/agent.ts"
+import { AgentHarness, agentModels, callTools, configuredModel, failWith, gate, hold, messageText, say } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const ofType = <T extends SessionEvent["event"]["type"]>(h: AgentHarness, id: string, type: T) =>
@@ -106,42 +106,95 @@ describe("turn admission ownership", () => {
     }
   })
 
-  test("steering outranks queued input, and each finite batch becomes one immutable membership", async () => {
+  test("steering coalesces human input ahead of FIFO one-per-turn queued input", async () => {
     const h = new AgentHarness()
     try {
       const id = h.create()
       const first = gate()
       const steered = gate()
-      const queued = gate()
-      h.model.next(hold(first.promise), hold(steered.promise), hold(queued.promise), say("done"))
+      const queuedOne = gate()
+      const queuedTwo = gate()
+      h.model.next(hold(first.promise), hold(steered.promise), hold(queuedOne.promise), hold(queuedTwo.promise))
       h.input(id, "first")
       await h.calls(1)
       h.input(id, "queued one", "queue")
       h.input(id, "queued two", "queue")
-      h.input(id, "steer one")
-      h.input(id, "steer two")
+      const steerOne = h.hub.input(id, "steer one", "steer", h.sender)
+      const steerTwo = h.hub.input(id, "steer two", "steer", h.sender)
+      expect(steerTwo.inputId).toBe(steerOne.inputId)
+      expect(ofType(h, id, "INPUT_WAITING_UPDATED")).toMatchObject([
+        { inputId: steerOne.inputId, text: "steer one\n\nsteer two", mode: "steer" },
+      ])
       first.open()
       await h.calls(2)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(2)
+      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toEqual([steerOne.inputId])
       steered.open()
       await h.calls(3)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(2)
-      queued.open()
-      await h.turnsEnded(id, 3)
-      expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 2, 2])
+      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
+      queuedOne.open()
+      await h.calls(4)
+      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
+      queuedTwo.open()
+      await h.turnsEnded(id, 4)
+      expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 1, 1, 1])
       expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
         "first",
-        "steer one",
-        "steer two",
+        "steer one\n\nsteer two",
         "queued one",
         "queued two",
       ])
       expect(h.hub.store.turns(id).map((turn) => turn.membership.map((input) => input.kind))).toEqual([
         ["system", "user"],
-        ["system", "user", "user"],
-        ["system", "user", "user"],
+        ["system", "user"],
+        ["system", "user"],
+        ["system", "user"],
       ])
     } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("waiting inputs can be updated and deleted in place while peer steers stay separate", async () => {
+    const h = new AgentHarness()
+    const first = gate()
+    try {
+      const id = h.create()
+      const peer = h.create()
+      h.model.next(hold(first.promise), say("steered"), say("queued edited"))
+      h.input(id, "first")
+      await h.calls(1)
+      const q1 = h.hub.input(id, "queue drop", "queue", h.sender)
+      const q2 = h.hub.input(id, "queue edit", "queue", h.sender)
+      const humanSteer = h.hub.input(id, "human steer", "steer", h.sender)
+      h.hub.input(id, "peer steer", "steer", {
+        kind: "session",
+        sessionId: peer,
+        agentTitle: "untitled",
+        modelId: "test/alpha",
+      })
+      h.hub.updateWaitingInput(id, q2.inputId, h.sender, { text: "queue updated" })
+      h.hub.deleteWaitingInput(id, q1.inputId)
+      expect(h.hub.store.conversation.waiting(id).map((entry) => (entry.kind === "user" ? entry.text : ""))).toEqual([
+        "queue updated",
+        "human steer",
+        "peer steer",
+      ])
+      expect(ofType(h, id, "INPUT_WAITING_REMOVED")).toMatchObject([{ inputId: q1.inputId }])
+      expect(ofType(h, id, "INPUT_WAITING_UPDATED")).toMatchObject([
+        { inputId: q2.inputId, text: "queue updated", mode: "queue" },
+      ])
+      first.open()
+      await h.turnsEnded(id, 3)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+        "first",
+        "human steer",
+        "peer steer",
+        "queue updated",
+      ])
+      expect(() => h.hub.updateWaitingInput(id, humanSteer.inputId, h.sender, { text: "too late" })).toThrow("no longer pending")
+      expect(() => h.hub.deleteWaitingInput(id, q2.inputId)).toThrow("no longer pending")
+    } finally {
+      first.open()
       await h.cleanup()
     }
   })
@@ -214,13 +267,13 @@ describe("turn admission ownership", () => {
     }
   })
 
-  test("an invalid steering turn resumes a valid queued turn after early readiness fails", async () => {
+  test("an invalid steering turn freezes queued input until retry with a valid selection finishes", async () => {
     const [alpha] = agentModels
     const h = new AgentHarness()
     const first = gate()
     try {
       const id = h.create({ model: alpha!.id })
-      h.model.next(hold(first.promise), say("queued"))
+      h.model.next(hold(first.promise), say("retried invalid"), say("queued"))
       h.input(id, "first")
       await h.calls(1)
       h.hub.input(id, "queued", "queue", h.sender, {
@@ -230,10 +283,16 @@ describe("turn admission ownership", () => {
         selection: { modelSettings: { modelId: "test/missing" } },
       })
       first.open()
-      await h.turnsEnded(id, 3)
+      await h.turnsEnded(id, 2)
       expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
-      expect(h.model.calls).toHaveLength(2)
-      expect(messageText(h.model.calls[1]!.call.messages.at(-1)!)).toContain("queued")
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
+      expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
+      expect(h.hub.summary(id).activity).toBe("idle")
+
+      h.hub.retry(id, { modelSettings: { modelId: alpha!.id } })
+      await h.turnsEnded(id, 4)
+      expect(h.model.calls).toHaveLength(3)
+      expect(messageText(h.model.calls[2]!.call.messages.at(-1)!)).toContain("queued")
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
       expect(h.hub.summary(id).activity).toBe("idle")
     } finally {
@@ -242,7 +301,7 @@ describe("turn admission ownership", () => {
     }
   })
 
-  test("a context settlement failure during early readiness still resumes valid queued input", async () => {
+  test("a context settlement failure during early readiness keeps queued input frozen until retry finishes", async () => {
     const [alpha] = agentModels
     const h = new AgentHarness()
     const first = gate()
@@ -258,7 +317,7 @@ describe("turn admission ownership", () => {
     }
     try {
       const id = h.create({ model: alpha!.id })
-      h.model.next(hold(first.promise), say("queued"))
+      h.model.next(hold(first.promise), say("retried"), say("queued"))
       h.input(id, "first")
       await h.calls(1)
       h.hub.input(id, "queued", "queue", h.sender, {
@@ -268,11 +327,16 @@ describe("turn admission ownership", () => {
         selection: { modelSettings: { modelId: "test/missing" } },
       })
       first.open()
-      await h.turnsEnded(id, 3)
+      await h.turnsEnded(id, 2)
       expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(ofType(h, id, "SESSION_ERROR")).toMatchObject([{ code: "context_workflow_failed" }])
-      expect(h.model.calls).toHaveLength(2)
-      expect(messageText(h.model.calls[1]!.call.messages.at(-1)!)).toContain("queued")
+      expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
+
+      h.hub.retry(id, { modelSettings: { modelId: alpha!.id } })
+      await h.turnsEnded(id, 4)
+      expect(h.model.calls).toHaveLength(3)
+      expect(messageText(h.model.calls[2]!.call.messages.at(-1)!)).toContain("queued")
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
       expect(h.hub.summary(id).activity).toBe("idle")
     } finally {
@@ -282,7 +346,7 @@ describe("turn admission ownership", () => {
     }
   })
 
-  test("a batch applies requested settings in arrival order and admits one turn with the final profile", async () => {
+  test("coalesced steer inputs merge requested settings with latest winning, and queued inputs run one per turn", async () => {
     const [alpha, beta] = agentModels
     const h = new AgentHarness()
     const first = gate()
@@ -291,10 +355,10 @@ describe("turn admission ownership", () => {
       h.model.next(hold(first.promise), say("batch"))
       h.input(id, "first")
       await h.calls(1)
-      h.hub.input(id, "one", "queue", h.sender, {
+      h.hub.input(id, "one", "steer", h.sender, {
         selection: { modelSettings: { modelId: beta!.id, reasoningEffort: "unsupported" } },
       })
-      h.hub.input(id, "two", "queue", h.sender, {
+      h.hub.input(id, "two", "steer", h.sender, {
         selection: { modelSettings: { modelId: alpha!.id, reasoningEffort: null } },
       })
       first.open()
@@ -302,12 +366,8 @@ describe("turn admission ownership", () => {
       const turns = h.hub.store.turns(id)
       expect(turns).toHaveLength(2)
       expect(turns[1]).toMatchObject({ model: alpha!.id })
-      expect(turns[1]!.userMessageIds).toHaveLength(2)
+      expect(turns[1]!.userMessageIds).toHaveLength(1)
       expect(ofType(h, id, "RUN_STARTED").at(-1)!.selection).toMatchObject({ modelSettings: { modelId: alpha!.id } })
-      const revisions = h.hub.store.db
-        .query<{ model_id: string | null }, [string]>("SELECT model_id FROM session_settings WHERE session_id = ? ORDER BY rowid")
-        .all(id)
-      expect(revisions.map((row) => row.model_id)).toEqual([alpha!.id, beta!.id, alpha!.id])
 
       h.hub.input(id, "three", "steer", h.sender, {
         selection: { modelSettings: { modelId: alpha!.id, reasoningEffort: "unsupported" } },
@@ -360,109 +420,122 @@ describe("turn admission ownership", () => {
       await h.turnsEnded(id, 2)
       expect(ofType(h, id, "RUN_STARTED")).toHaveLength(2)
       expect(ofType(h, id, "RUN_FINISHED")).toHaveLength(2)
-      expect(h.hub.store.turns(id)[1]!.userMessageIds).toHaveLength(2)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["before", "after", "retry"])
+      expect(h.hub.store.turns(id)[1]!.userMessageIds).toHaveLength(1)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["before", "after\n\nretry"])
     } finally {
       await h.cleanup()
     }
   })
 
-  test("explicit resume rejects active execution and joins exactly one steering batch, leaving queued input for idle", async () => {
+  test("retry rejects active or healthy sessions and retries abnormal stops without injecting continuation components", async () => {
+    const [alpha, beta] = agentModels
     const h = new AgentHarness()
     try {
-      const id = h.create()
+      const id = h.create({ model: alpha!.id })
+      expect(() => h.hub.retry(id)).toThrow("no failed, cancelled, or interrupted turn")
+
       const running = gate()
-      h.model.next(hold(running.promise, say("running reply")), say("continuation reply"), say("queued reply"))
+      h.model.next(hold(running.promise, say("running reply")), failWith(new Error("boom")), say("retried reply"))
       h.input(id, "running")
       await h.calls(1)
-      expect(() => h.hub.resume(id)).toThrow("already running")
+      expect(() => h.hub.retry(id)).toThrow("already running")
       running.open()
       await h.turnsEnded(id, 1)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: false, retryReason: null })
+      expect(() => h.hub.retry(id)).toThrow("no failed, cancelled, or interrupted turn")
 
-      const conversation = h.hub.store.conversation
-      conversation.addWaiting(
-        id,
-        { kind: "user", inputId: "resume-steer", text: "steer", sender: h.sender, mode: "steer" },
-        Date.now(),
-      )
-      conversation.addWaiting(
-        id,
-        { kind: "user", inputId: "resume-queue", text: "queue", sender: h.sender, mode: "queue" },
-        Date.now(),
-      )
-      h.hub.resume(id)
-      await h.turnsEnded(id, 3)
-      const starts = ofType(h, id, "RUN_STARTED")
-      expect(starts.map((event) => event.cause)).toEqual(["user", "continuation", "user"])
-      expect(starts[1]!.userMessageIds).toEqual(["resume-steer"])
-      expect(starts[2]!.userMessageIds).toEqual(["resume-queue"])
-    } finally {
-      await h.cleanup()
-    }
-  })
-
-  test("idle resume becomes a developer-only turn or joins one queued batch", async () => {
-    const h = new AgentHarness()
-    try {
-      const id = h.create()
-      h.model.next(say("developer only"), say("queued continuation"))
-      h.hub.resume(id)
-      await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)).toMatchObject({ cause: "continuation", userMessageIds: [] })
-
-      h.hub.store.conversation.addWaiting(
-        id,
-        { kind: "user", inputId: "queued-resume", text: "queued", sender: h.sender, mode: "queue" },
-        Date.now(),
-      )
-      h.hub.resume(id)
+      h.input(id, "fail this turn")
       await h.turnsEnded(id, 2)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
+
+      const devBefore = ofType(h, id, "DEVELOPER_MESSAGE").length
+      h.hub.retry(id, { modelSettings: { modelId: beta!.id } })
+      await h.turnsEnded(id, 3)
       expect(ofType(h, id, "RUN_STARTED").at(-1)).toMatchObject({
-        cause: "continuation",
-        userMessageIds: ["queued-resume"],
+        cause: "retry",
+        userMessageIds: [],
+        selection: { modelSettings: { modelId: beta!.id } },
       })
+      // No continuation developer component is injected on retry.
+      expect(ofType(h, id, "DEVELOPER_MESSAGE")).toHaveLength(devBefore)
+      expect(h.model.calls.at(-1)!.call.messages.map(messageText).join("\n")).not.toContain("continues the session after a context turn")
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: false, retryReason: null })
     } finally {
       await h.cleanup()
     }
   })
 
-  test("queued input drains after cancel and failure, and continuation joins queued input left by failed admission", async () => {
+  test("queued input stays frozen after cancel and failure, drains after retry finishes, and supports sendNow", async () => {
     const h = new AgentHarness()
     try {
       const id = h.create()
-      h.model.next(hold(new Promise(() => {})), say("cancel drain"), failWith(new Error("boom")), say("failure drain"))
+      h.model.next(
+        hold(new Promise(() => {})),
+        say("resumed cancelled"),
+        say("after cancel drained"),
+        failWith(new Error("boom")),
+        say("sent now skipping failed"),
+        say("second queued drained"),
+      )
       h.input(id, "cancel me")
       await h.calls(1)
       h.input(id, "after cancel", "queue")
       h.hub.cancel(id)
-      await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toContain("after cancel")
+      await h.turnsEnded(id, 1)
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
+      expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
+
+      h.hub.retry(id)
+      await h.turnsEnded(id, 3)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["cancel me", "after cancel"])
 
       h.input(id, "fail me")
-      h.input(id, "after failure", "queue")
       await h.turnsEnded(id, 4)
       expect(ofType(h, id, "RUN_ERROR")).toHaveLength(1)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toContain("after failure")
+      expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
 
-      const store = h.hub.store as any
-      const insert = store.insertTurn
-      store.insertTurn = () => {
-        throw new Error("injected admission failure")
-      }
-      h.input(id, "queued admission", "queue")
-      await waitFor("the queued admission failure", () =>
-        ofType(h, id, "SESSION_ERROR").some((event) => event.code === "turn_start_failed") ? true : undefined,
-      )
-      store.insertTurn = insert
-      h.hub.resume(id)
-      await h.turnsEnded(id, 5)
-      const continuation = ofType(h, id, "RUN_STARTED").at(-1)!
-      expect(continuation.cause).toBe("continuation")
-      expect(continuation.userMessageIds).toHaveLength(1)
-      expect(
-        h.hub.store.turns(id).at(-1)!.membership.some((entry) => entry.inputId === continuation.userMessageIds[0]),
-      ).toBe(true)
+      const firstQueued = h.hub.input(id, "skip retry first", "queue", h.sender, { deferStart: true })
+      h.hub.input(id, "skip retry second", "queue", h.sender, { deferStart: true })
+      expect(h.hub.store.conversation.waiting(id)).toHaveLength(2)
+
+      const sent = h.hub.sendNowWaitingInput(id, firstQueued.inputId)
+      expect(sent).toEqual({ inputId: firstQueued.inputId, disposition: "started" })
+      await h.turnsEnded(id, 6)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+        "cancel me",
+        "after cancel",
+        "fail me",
+        "skip retry first",
+        "skip retry second",
+      ])
     } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("sendNow promotes a queued input to steer while running and refuses already-steering input", async () => {
+    const h = new AgentHarness()
+    const first = gate()
+    try {
+      const id = h.create()
+      h.model.next(
+        hold(first.promise, callTools([{ name: "noop", args: {} }])),
+        say("promoted steered"),
+        say("still queued"),
+      )
+      h.input(id, "start")
+      await h.calls(1)
+      const q1 = h.input(id, "promote me", "queue")
+      h.input(id, "stay queued", "queue")
+      const promoted = h.hub.sendNowWaitingInput(id, q1.inputId)
+      expect(promoted).toEqual({ inputId: q1.inputId, disposition: "promoted" })
+      expect(() => h.hub.sendNowWaitingInput(id, q1.inputId)).toThrow("already scheduled to steer")
+      expect(ofType(h, id, "INPUT_WAITING_UPDATED").at(-1)).toMatchObject({ inputId: q1.inputId, mode: "steer" })
+      first.open()
+      await h.turnsEnded(id, 3)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["start", "promote me", "stay queued"])
+    } finally {
+      first.open()
       await h.cleanup()
     }
   })

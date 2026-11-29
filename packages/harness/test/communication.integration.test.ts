@@ -160,7 +160,6 @@ describe("session communication through a real WebSocket and provider", () => {
         return toolReply("session_subscription", {
           sourceSessionId: source,
           action: "subscribe",
-          messages: ["agent_final"],
         })
       }
       if (forSource && hasText(body, "publish after")) return textReply("after reply")
@@ -311,7 +310,7 @@ describe("session communication through a real WebSocket and provider", () => {
       const forObserver = JSON.stringify(body.input).includes(`Session id: \`${observer}\``)
       if (afterTool(body)) return textReply("done")
       if (forObserver && hasText(body, "subscribe")) {
-        return toolReply("session_subscription", { sourceSessionId: source, action: "subscribe", messages: ["user"] })
+        return toolReply("session_subscription", { sourceSessionId: source, action: "subscribe" })
       }
       return textReply("published")
     })
@@ -518,9 +517,9 @@ describe("session communication through a real WebSocket and provider", () => {
       const observer = await create(client)
       const observerView = await SessionView.open(server.url, token, observer)
       main.next(
-        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", messages: ["user"] } }]),
-        say("subscribed user"),
-        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", messages: ["agent_final"] } }]),
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", intermediateMessages: true } }]),
+        say("subscribed intermediate"),
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", intermediateMessages: false } }]),
         say("subscribed final"),
       )
       await client.request("session.input", { sessionId: observer, text: "subscribe user" })
@@ -540,11 +539,7 @@ describe("session communication through a real WebSocket and provider", () => {
       const state = (hub as any).state(observer)
       state.controlled = true
       const sourceView = await SessionView.open(server.url, token, source)
-      main.next(say("pending final"))
-      await client.request("session.input", { sessionId: source, text: "pending final" })
-      await finished(sourceView, 1)
-      expect(hub.store.conversation.waiting(observer)).toHaveLength(1)
-      const run = (action: "subscribe" | "unsubscribe", messages?: ReadonlyArray<"user" | "agent_intermediate" | "agent_final">) =>
+      const run = (action: "subscribe" | "unsubscribe", intermediateMessages?: boolean) =>
         hub.subscription({
           sessionId: observer,
           runId: hub.store.turns(observer).at(-1)!.runId,
@@ -563,7 +558,7 @@ describe("session communication through a real WebSocket and provider", () => {
           programCall: () => {},
           offered: () => true,
           note: () => undefined,
-        } as any, { sourceSessionId: source, action, ...(messages === undefined ? {} : { messages }) })
+        } as any, { sourceSessionId: source, action, ...(intermediateMessages === undefined ? {} : { intermediateMessages }) })
       const pendingStatus = () => {
         const read = new Database(server.databasePath, { readonly: true })
         try {
@@ -574,10 +569,31 @@ describe("session communication through a real WebSocket and provider", () => {
           read.close()
         }
       }
-      await run("subscribe", ["user"])
+      await run("subscribe", true)
+      main.next(
+        async function* (call: any, signal: AbortSignal) {
+          yield* say("pending intermediate")(call, signal)
+          yield* callTools([{ name: "session_list", args: {} }])(call, signal)
+        },
+        say("pending final"),
+      )
+      await client.request("session.input", { sessionId: source, text: "pending intermediate" })
+      await finished(sourceView, 1)
+      expect(hub.store.conversation.waiting(observer)).toHaveLength(2)
+      await run("subscribe", false)
+      expect(hub.store.conversation.waiting(observer)).toHaveLength(1)
+      expect(
+        new Database(server.databasePath, { readonly: true })
+          .query<{ n: number }, [string]>(
+            "SELECT count(*) AS n FROM subscription_deliveries WHERE receiver_session_id = ? AND status = 'removed'",
+          )
+          .get(observer),
+      ).toEqual({ n: 1 })
+      await run("unsubscribe")
       expect(hub.store.conversation.waiting(observer)).toEqual([])
       expect(pendingStatus()).toBe("removed")
 
+      await run("subscribe", false)
       main.next(say("pending unsubscribe"))
       await client.request("session.input", { sessionId: source, text: "pending unsubscribe" })
       await finished(sourceView, 2)
@@ -587,7 +603,7 @@ describe("session communication through a real WebSocket and provider", () => {
       expect(pendingStatus()).toBe("removed")
       expect(hub.communication.filter(observer, source)).toBeNull()
 
-      await run("subscribe", ["agent_intermediate"])
+      await run("subscribe", true)
       await client.request("session.input", {
         sessionId: source,
         text: "fail source",
@@ -732,8 +748,7 @@ describe("session communication through a real WebSocket and provider", () => {
       }
       main.next(callTools([{ name: "session_fork", args: {} }]), routed, routed, routed)
       const targetView = await SessionView.open(server.url, token, target)
-      const resumed = await client.request("session.resume", { sessionId: target })
-      expect(resumed.error).toBeUndefined()
+      ;(hub as unknown as { startNext(sessionId: string): void }).startNext(target)
       await finished(targetView, 1)
       const fork = targetView.events.find(({ event }) =>
         event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),

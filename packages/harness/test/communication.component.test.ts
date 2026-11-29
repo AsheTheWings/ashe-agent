@@ -127,11 +127,11 @@ describe("session communication tools", () => {
       let started = 0
       const counting = { ...run, started: () => started++ }
       for (const [name, args] of [
-        ["session_message", { sessionId: target, text: "bad filter", subscribe: { messages: [] } }],
+        ["session_message", { sessionId: target, text: "bad filter", subscribe: { intermediateMessages: "yes" } }],
         ["session_fork", { unexpected: true }],
         ["session_list", { unexpected: true }],
-        ["session_subscription", { sourceSessionId: target, action: "subscribe", messages: [] }],
-        ["session_subscription", { sourceSessionId: target, action: "subscribe", messages: ["user", "user"] }],
+        ["session_subscription", { sourceSessionId: target, action: "subscribe", intermediateMessages: "yes" }],
+        ["session_subscription", { sourceSessionId: target, action: "subscribe", messages: ["agent_final"] }],
         ["session_wait", { timeout_ms: 10, unexpected: true }],
       ] as const) {
         const tool = tools.find((candidate) => candidate.spec.name === name)!
@@ -140,8 +140,8 @@ describe("session communication tools", () => {
       expect(started).toBe(0)
       expect(tools.find((tool) => tool.spec.name === "session_fork")!.spec.parameters.additionalProperties).toBe(false)
       expect(tools.find((tool) => tool.spec.name === "session_list")!.spec.parameters.additionalProperties).toBe(false)
-      expect(tools.find((tool) => tool.spec.name === "session_subscription")!.spec.parameters.properties.messages)
-        .toMatchObject({ minItems: 1, uniqueItems: true })
+      expect(tools.find((tool) => tool.spec.name === "session_subscription")!.spec.parameters.properties.intermediateMessages)
+        .toMatchObject({ type: "boolean" })
       expect(h.hub.list()).toHaveLength(2)
       expect(h.hub.store.turns(source)).toHaveLength(1)
       expect(h.hub.store.conversation.waiting(target)).toEqual([])
@@ -184,13 +184,6 @@ describe("session communication tools", () => {
         failed = true
       }
       expect(failed).toBe(true)
-      let hostFailed = false
-      try {
-        await h.hub.message(toolRun(h, source), { text: "invalid subscription", subscribe: { messages: [] } })
-      } catch {
-        hostFailed = true
-      }
-      expect(hostFailed).toBe(true)
       expect(h.hub.list().map((session) => session.id)).toEqual([source])
       expect(h.hub.store.db.query<{ n: number }, []>("SELECT count(*) AS n FROM session_subscriptions").get()).toEqual({ n: 0 })
       expect(h.hub.store.db.query<{ n: number }, []>("SELECT count(*) AS n FROM attachment_references").get()).toEqual({ n: 0 })
@@ -211,7 +204,7 @@ describe("session communication tools", () => {
       const sent = await h.hub.message(toolRun(h, source), {
         sessionId: target,
         text: "work now",
-        subscribe: { messages: ["agent_final"] },
+        subscribe: {},
       })
       expect(sent.outcome).toBe("success")
       await h.turnsEnded(target, 1)
@@ -219,7 +212,20 @@ describe("session communication tools", () => {
       const observed = h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n"))
         .find((text) => text.includes("Session Message"))
       expect(observed).toContain("immediate reply")
-      expect(h.hub.communication.filter(source, target)).toEqual(["agent_final"])
+      expect(h.hub.communication.filter(source, target)).toEqual({ intermediateMessages: false })
+      // Target saw the reconciled Subscribers developer component right before the sender's <agent> block.
+      const targetPrompt = h.model.calls[1]!.call.messages.map(messageText).join("\n")
+      expect(targetPrompt).toContain("# Subscribers")
+      expect(targetPrompt).toContain(`Session \`${source}\`: final replies`)
+      expect(targetPrompt.indexOf("# Subscribers")).toBeLessThan(targetPrompt.indexOf("work now"))
+      // Target calling session_message back to subscribed caller is rejected.
+      let backErr = ""
+      try {
+        await h.hub.message(toolRun(h, target), { sessionId: source, text: "duplicate reply" })
+      } catch (error) {
+        backErr = error instanceof Error ? error.message : String(error)
+      }
+      expect(backErr).toContain("already subscribed to this session")
     } finally {
       await h.cleanup()
     }
@@ -553,7 +559,7 @@ describe("session communication tools", () => {
       h.hub.communication.subscribe(
         observer,
         source,
-        ["agent_final"],
+        false,
         observer,
         h.hub.store.turns(observer)[0]!.runId,
         Date.now(),
@@ -615,14 +621,14 @@ describe("session communication tools", () => {
     }
   })
 
-  test("an intermediate text committed with a tool call is published under its own category", async () => {
+  test("intermediateMessages delivers both intermediate text and the final reply", async () => {
     const h = new AgentHarness()
     const held = gate()
     try {
       const source = h.create()
       const observer = h.create()
       h.model.next(
-        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", messages: ["agent_intermediate"] } }]),
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", intermediateMessages: true } }]),
         say("subscribed"),
         hold(held.promise),
         async function* (call: any, signal: AbortSignal) {
@@ -639,7 +645,7 @@ describe("session communication tools", () => {
       h.input(source, "work")
       await h.turnsEnded(source, 1)
       held.open()
-      await waitFor("the intermediate delivery", () =>
+      await waitFor("the intermediate and final deliveries", () =>
         h.model.calls.some(({ call }) =>
           call.messages.map(messageText).join("\n").includes("Session Message"),
         ) ? true : undefined,
@@ -649,21 +655,21 @@ describe("session communication tools", () => {
         .filter((text) => text.includes("Session Message"))
       expect(delivered).toHaveLength(1)
       expect(delivered[0]).toContain("working on it")
-      expect(delivered[0]).not.toContain("finished")
+      expect(delivered[0]).toContain("finished")
     } finally {
       held.open()
       await h.cleanup()
     }
   })
 
-  test("a user-category subscription delivers an admitted user message", async () => {
+  test("preceding user messages are bundled into the next subscribed agent reply", async () => {
     const h = new AgentHarness()
     const held = gate()
     try {
       const source = h.create()
       const observer = h.create()
       h.model.next(
-        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", messages: ["user"] } }]),
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe" } }]),
         say("subscribed"),
         hold(held.promise),
         say("source reply"),
@@ -676,13 +682,120 @@ describe("session communication tools", () => {
       h.input(source, "user publication")
       await h.turnsEnded(source, 1)
       held.open()
-      const delivered = await waitFor("the user delivery", () =>
+      const delivered = await waitFor("the bundled delivery", () =>
         h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n"))
           .find((text) => text.includes("Session Message") && text.includes("user publication")),
       )
-      expect(delivered).toContain("category `user`")
+      expect(delivered).toContain("## Preceding Messages")
+      expect(delivered).toContain("<user>\nuser publication\n</user>")
+      expect(delivered).toContain("## Reply")
+      expect(delivered).toContain("source reply")
+      expect(delivered).not.toContain("user-role")
     } finally {
       held.open()
+      await h.cleanup()
+    }
+  })
+
+  test("a subscriber never receives its own messages back, while receiving user and other-agent messages as separate tagged blocks", async () => {
+    const h = new AgentHarness()
+    const held = gate()
+    try {
+      const source = h.create()
+      const observer = h.create()
+      const otherAgent = h.create()
+      h.model.next(say("observer ready"), say("other ready"))
+      h.input(observer, "ready")
+      await h.turnsEnded(observer, 1)
+      h.input(otherAgent, "ready")
+      await h.turnsEnded(otherAgent, 1)
+
+      // 1) Observer messages source with subscribe: {}: observer's own prompt must not echo back.
+      h.model.next(say("reply to observer"), say("observer saw reply"))
+      await h.hub.message(toolRun(h, observer), {
+        sessionId: source,
+        text: "from observer",
+        subscribe: {},
+      })
+      await h.turnsEnded(source, 1)
+      await h.turnsEnded(observer, 2)
+      const firstDelivery = h.model.calls
+        .map(({ call }) => call.messages.map(messageText).join("\n"))
+        .find((text) => text.includes("Session Message") && text.includes("reply to observer"))!
+      expect(firstDelivery).toBeDefined()
+      expect(firstDelivery).not.toContain("from observer")
+      expect(firstDelivery).not.toContain("## Preceding Messages")
+      expect(firstDelivery).not.toContain("## Reply")
+      expect(firstDelivery).not.toContain("user-role")
+
+      // 2) While source is held on a turn triggered by observer's follow-up, human and otherAgent also message source.
+      h.model.next(hold(held.promise), say("combined reply"), say("observer saw combined"))
+      await h.hub.message(toolRun(h, observer), {
+        sessionId: source,
+        text: "observer followup",
+      })
+      await h.calls(5)
+      h.input(source, "human nudge")
+      await h.hub.message(toolRun(h, otherAgent), {
+        sessionId: source,
+        text: "other agent note",
+      })
+      held.open()
+      await h.turnsEnded(source, 3)
+      await waitFor("the combined delivery", () =>
+        h.model.calls
+          .map(({ call }) => call.messages.map(messageText).join("\n"))
+          .find((text) => text.includes("Session Message") && text.includes("combined reply")),
+      )
+      const secondDelivery = h.model.calls
+        .map(({ call }) => call.messages.map(messageText).join("\n"))
+        .find((text) => text.includes("Session Message") && text.includes("combined reply"))!
+      expect(secondDelivery).toContain("## Preceding Messages")
+      expect(secondDelivery).toContain("<user>\nhuman nudge\n</user>")
+      expect(secondDelivery).toContain(
+        `<agent session_id="${otherAgent}" agent_title="untitled" model="test/alpha">\nother agent note\n</agent>`,
+      )
+      expect(secondDelivery).toContain("## Reply")
+      expect(secondDelivery).toContain("combined reply")
+      expect(secondDelivery).not.toContain("observer followup")
+      expect(secondDelivery).not.toContain("user-role")
+    } finally {
+      held.open()
+      await h.cleanup()
+    }
+  })
+
+  test("rewinding a source session clamps subscribers' bundled cursors so edited turns are bundled", async () => {
+    const h = new AgentHarness()
+    try {
+      const source = h.create()
+      const observer = h.create()
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe" } }]),
+        say("subscribed"),
+        say("first reply"),
+        say("observer saw first"),
+      )
+      h.input(observer, "subscribe")
+      await h.turnsEnded(observer, 1)
+      h.input(source, "first prompt")
+      await h.turnsEnded(source, 1)
+      await h.turnsEnded(observer, 2)
+
+      const firstRunId = h.hub.store.turns(source)[0]!.runId
+      h.model.next(say("edited reply"), say("observer saw edited"))
+      await h.hub.rewind(source, firstRunId, "edited prompt", { kind: "login", loginId: "test" })
+      await h.turnsEnded(source, 1)
+      await h.turnsEnded(observer, 3)
+
+      const editedDelivery = h.model.calls
+        .map(({ call }) => call.messages.map(messageText).join("\n"))
+        .find((text) => text.includes("Session Message") && text.includes("edited reply"))!
+      expect(editedDelivery).toBeDefined()
+      expect(editedDelivery).toContain("<user>\nedited prompt\n</user>")
+      expect(editedDelivery).toContain("## Reply")
+      expect(editedDelivery).toContain("edited reply")
+    } finally {
       await h.cleanup()
     }
   })
@@ -762,7 +875,7 @@ describe("session communication tools", () => {
       h.hub.communication.subscribe(
         observer,
         source,
-        ["agent_final"],
+        false,
         observer,
         h.hub.store.turns(observer)[0]!.runId,
         Date.now(),
@@ -770,7 +883,7 @@ describe("session communication tools", () => {
       h.hub.communication.subscribe(
         source,
         observer,
-        ["agent_final"],
+        false,
         source,
         h.hub.store.turns(source)[0]!.runId,
         Date.now(),
@@ -843,7 +956,7 @@ describe("session communication tools", () => {
         callTools([
           {
             name: "session_subscription",
-            args: { sourceSessionId: source, action: "subscribe", messages: ["agent_final"] },
+            args: { sourceSessionId: source, action: "subscribe" },
           },
         ]),
         say("subscribed"),
@@ -1047,26 +1160,38 @@ describe("session communication tools", () => {
         "SELECT count(*) AS n FROM subscription_publications WHERE source_session_id = ? AND category = 'abnormal'",
       ).get(source)).toEqual({ n: 1 })
 
-      h.model.next(hold(held.promise), say("valid queued work"))
+      h.model.next(hold(held.promise), say("observer saw cancel"), say("observer saw invalid"), say("valid queued work"))
       h.hub.input(source, "hold", "steer", h.sender, {
         selection: { modelSettings: { modelId: "test/alpha" } },
       })
       await waitFor("the held source", () => h.hub.isRunning(source) ? true : undefined)
-      h.model.next(say("invalid while queued"))
-      h.hub.input(source, "queued", "queue", h.sender)
-      h.hub.input(source, "invalid steering", "steer", h.sender, {
+      const queued = h.hub.input(source, "queued", "queue", h.sender, {
+        selection: { modelSettings: { modelId: "test/alpha" } },
+      })
+      const invalidSteer = h.hub.input(source, "invalid steering", "steer", h.sender, {
         selection: { modelSettings: { modelId: "test/missing" } },
       })
       h.hub.cancel(source)
+      await h.turnsEnded(source, 2)
+      await h.turnsEnded(observer, 3)
+      expect(h.hub.observe(source).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
+      expect(h.hub.store.conversation.waiting(source).map((entry) => entry.inputId)).toEqual([
+        queued.inputId,
+        invalidSteer.inputId,
+      ])
+      h.hub.sendNowWaitingInput(source, invalidSteer.inputId)
       await h.turnsEnded(source, 3)
-      const abnormalBefore = h.hub.store.db.query<{ n: number }, [string]>(
+      await h.turnsEnded(observer, 4)
+      const abnormalAfterFail = h.hub.store.db.query<{ n: number }, [string]>(
         "SELECT count(*) AS n FROM subscription_publications WHERE source_session_id = ? AND category = 'abnormal'",
       ).get(source)!.n
+      expect(abnormalAfterFail).toBeGreaterThanOrEqual(2)
       held.open()
+      h.hub.sendNowWaitingInput(source, queued.inputId)
       await h.turnsEnded(source, 4)
       expect(h.hub.store.db.query<{ n: number }, [string]>(
         "SELECT count(*) AS n FROM subscription_publications WHERE source_session_id = ? AND category = 'abnormal'",
-      ).get(source)!.n).toBe(abnormalBefore)
+      ).get(source)!.n).toBe(abnormalAfterFail)
     } finally {
       held.open()
       await h.cleanup()
@@ -1133,7 +1258,7 @@ describe("session communication tools", () => {
       }
       const sourceRun = h.hub.store.turns(source)[0]!.runId
       for (const receiver of [b, c, d, e]) {
-        h.hub.communication.subscribe(receiver, source, ["agent_final"], receiver, h.hub.store.turns(receiver)[0]!.runId, Date.now())
+        h.hub.communication.subscribe(receiver, source, false, receiver, h.hub.store.turns(receiver)[0]!.runId, Date.now())
       }
       h.hub.communication.recordReaction(source, sourceRun, { rootId: "shared-root", visited: [source, b, d], automatic: true })
       h.hub.communication.recordReaction(source, sourceRun, { rootId: "shared-root", visited: [source, c, d], automatic: true })
@@ -1171,7 +1296,7 @@ describe("session communication tools", () => {
         await h.turnsEnded(id, 1)
       }
       for (const receiver of [b, c, d, e]) {
-        h.hub.communication.subscribe(receiver, target, ["agent_final"], receiver, h.hub.store.turns(receiver)[0]!.runId, Date.now())
+        h.hub.communication.subscribe(receiver, target, false, receiver, h.hub.store.turns(receiver)[0]!.runId, Date.now())
       }
       h.hub.store.db.transaction(() => {
         for (const [id, visited] of [
@@ -1212,6 +1337,7 @@ describe("session communication tools", () => {
   test("a subscription filter update removes pending deliveries it no longer selects", async () => {
     const h = new AgentHarness()
     const held = gate()
+    const sourceHeld = gate()
     try {
       const source = h.create()
       const observer = h.create()
@@ -1219,7 +1345,7 @@ describe("session communication tools", () => {
         callTools([
           {
             name: "session_subscription",
-            args: { sourceSessionId: source, action: "subscribe", messages: ["user"] },
+            args: { sourceSessionId: source, action: "subscribe", intermediateMessages: true },
           },
         ]),
         say("subscribed"),
@@ -1227,15 +1353,23 @@ describe("session communication tools", () => {
       h.input(observer, "subscribe")
       await h.turnsEnded(observer, 1)
 
-      h.model.next(hold(held.promise), say("observer done"))
+      h.model.next(hold(held.promise))
       h.input(observer, "hold")
-      await h.calls(2)
+      await h.calls(3)
       const observerRun = h.hub.store.turns(observer).at(-1)!.runId
       const attachment = retainedInput(h, "filter-pending", "filter pending")
-      h.model.next(say("source final"))
+      h.model.next(
+        async function* (call: any, signal: AbortSignal) {
+          yield* say("source working")(call, signal)
+          yield* callTools([{ name: "echo", args: { text: "step" } }])(call, signal)
+        },
+        hold(sourceHeld.promise, say("source final")),
+        say("observer done"),
+      )
       h.hub.input(source, "publish", "steer", h.sender, { attachments: [attachment] })
-      await h.turnsEnded(source, 1)
-      expect(h.hub.store.conversation.waiting(observer)).toHaveLength(1)
+      await waitFor("pending intermediate delivery", () =>
+        h.hub.store.conversation.waiting(observer).length === 1 ? true : undefined,
+      )
       const inputId = h.hub.store.conversation.waiting(observer)[0]!.inputId
       const references = () => h.hub.store.db.query<{ n: number }, [string, string]>(
         "SELECT count(*) AS n FROM attachment_references WHERE session_id = ? AND reference_id = ?",
@@ -1260,7 +1394,7 @@ describe("session communication tools", () => {
           offered: () => true,
           note: () => undefined,
         },
-        { sourceSessionId: source, action: "subscribe", messages: ["agent_final"] },
+        { sourceSessionId: source, action: "subscribe", intermediateMessages: false },
       )
       expect(h.hub.store.conversation.waiting(observer)).toEqual([])
       expect(references()).toBe(0)
@@ -1271,11 +1405,14 @@ describe("session communication tools", () => {
       expect(h.hub.store.db.query<{ n: number }, [string, string]>(
         "SELECT count(*) AS n FROM session_subscriptions WHERE receiver_session_id = ? AND source_session_id = ?",
       ).get(observer, source)).toEqual({ n: 1 })
+      sourceHeld.open()
+      await h.turnsEnded(source, 1)
       held.open()
       await h.turnsEnded(observer, 2)
       await h.restart()
       expect(references()).toBe(0)
     } finally {
+      sourceHeld.open()
       held.open()
       await h.cleanup()
     }
@@ -1307,7 +1444,7 @@ describe("session communication tools", () => {
       await h.hub.subscription(toolRun(h, observer), {
         sourceSessionId: source,
         action: "subscribe",
-        messages: ["user"],
+        intermediateMessages: false,
       })
       h.input(observer, "hold")
       await waitFor("the held observer", () => h.hub.isRunning(observer) ? true : undefined)
@@ -1485,8 +1622,11 @@ describe("session communication tools", () => {
       h.input(source, "publish")
       await h.turnsEnded(source, 1)
       expect(h.hub.store.conversation.waiting(observer)).toHaveLength(1)
-      h.model.next(say("after restart"))
+      h.model.next(say("retried"), say("after restart"))
       await h.restart()
+      expect(h.hub.observe(observer).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
+      expect(h.hub.store.conversation.waiting(observer)).toHaveLength(1)
+      h.hub.retry(observer)
       await waitFor("the restored delivery", () =>
         h.model.calls.some((call) => call.call.messages.map(messageText).join("\n").includes("source final")) ? true : undefined,
       )
@@ -1551,7 +1691,7 @@ describe("session communication tools", () => {
       h.model.next(hold(held.promise))
       await h.hub.rewind(observer, second, undefined, h.sender)
       await h.calls(5)
-      expect(h.hub.communication.filter(observer, source)).toEqual(["agent_final"])
+      expect(h.hub.communication.filter(observer, source)).toEqual({ intermediateMessages: false })
       h.model.next(say("rerun"))
       held.open()
       await waitFor("the rerun to settle", () => !h.hub.isRunning(observer) ? true : undefined)
@@ -1574,7 +1714,7 @@ describe("session communication tools", () => {
       h.hub.communication.subscribe(
         observer,
         target,
-        ["agent_final"],
+        false,
         observer,
         h.hub.store.turns(observer)[0]!.runId,
         Date.now(),

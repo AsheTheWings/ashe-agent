@@ -55,6 +55,8 @@ const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8")) as Rec
 const summary = {
   id: "session-image",
   sessionDir: "/tmp/session-image",
+  title: null,
+  titleSource: "auto",
   identity: { sessionId: "session-image", agentTitle: "untitled", modelId: null },
   selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
   activeSelection: null,
@@ -95,7 +97,7 @@ beforeAll(async () => {
           selection: summary.selection,
           activeSelection: null,
           pending: [],
-          execution: { activeTurnId: null, activity: "idle", canResume: false, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
+          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
           userTurnIds: [],
           latestModelCallContextId: null,
           attention: [],

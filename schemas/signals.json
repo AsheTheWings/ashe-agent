@@ -72,7 +72,8 @@
       "values": [
         "user",
         "notification",
-        "continuation"
+        "continuation",
+        "retry"
       ],
       "description": "What input admitted a turn."
     },
@@ -248,7 +249,8 @@
         "unsubscribe",
         "fork",
         "wait",
-        "list"
+        "list",
+        "set_title"
       ],
       "description": "The session communication operation."
     },
@@ -265,7 +267,7 @@
       "values": [
         "chat",
         "session",
-        "checkpoint"
+        "model-context"
       ],
       "description": "The selected built-in web view."
     },

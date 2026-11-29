@@ -59,6 +59,7 @@ describe("direct-only session and context tool inventory", () => {
       "session_subscription",
       "session_wait",
       "session_list",
+      "session_set_title",
     ])
     const all = [...direct, context, normal]
     expect(codeModeInventory(all).map((tool) => tool.spec.name)).toEqual(["docs_lookup"])

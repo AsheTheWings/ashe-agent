@@ -109,10 +109,18 @@ export const Model = Schema.Struct({
 
 export type Model = typeof Model.Type
 
+export const SessionTitleSource = Schema.Literals(["auto", "user", "agent"])
+
+export type SessionTitleSource = typeof SessionTitleSource.Type
+
 export const SessionSummary = Schema.Struct({
   id: Id,
   /** The session's own directory, its starting working directory. */
   sessionDir: Schema.String,
+  /** The session's display title, or null before any title has been derived or set. */
+  title: Schema.NullOr(Schema.String),
+  /** Who owns the current title: automatic derivation/generation, the user, or an agent. */
+  titleSource: SessionTitleSource,
   identity: AgentIdentity,
   /** The currently applied selection, including an explicitly null model. */
   selection: AgentProfile,
@@ -132,13 +140,13 @@ export const InputMode = Schema.Literals(["steer", "queue"])
 export type InputMode = typeof InputMode.Type
 
 /** The message categories an agent subscription can select. */
-export const MessageCategory = Schema.Literals(["user", "agent_intermediate", "agent_final"])
+export const MessageCategory = Schema.Literals(["agent_intermediate", "agent_final"])
 
 export type MessageCategory = typeof MessageCategory.Type
 
-/** A subscription's category selection, with agent final messages as the default. */
+/** A subscription's selection, with final replies only as the default. */
 export const SubscriptionFilter = Schema.Struct({
-  messages: Schema.optionalKey(Schema.Array(MessageCategory)),
+  intermediateMessages: Schema.optionalKey(Schema.Boolean),
 })
 
 export type SubscriptionFilter = typeof SubscriptionFilter.Type

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowDownIcon } from "lucide-react"
 import { Toaster, toast } from "sonner"
-import type { ModelCallContext } from "@ashe-agent/protocol"
+import type { ModelCallContext, SemanticPageEntry } from "@ashe-agent/protocol"
 import { useClient, useClientState } from "../app/client-context.tsx"
 import { SIGN_IN_RETURN_PATH_KEY, SignIn } from "../app/sign-in.tsx"
 import { useTheme } from "../app/theme/useTheme.ts"
@@ -10,25 +10,32 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button.tsx"
 import { Sheet, SheetContent } from "@/components/ui/sheet.tsx"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip.tsx"
-import type { AssistantItem, SessionView, UserItem } from "../session/projection.ts"
+import type { AgentTurnItem, ErrorItem, SessionProjection, UserItem } from "../session/projection.ts"
+import { emptyProjection } from "../session/projection.ts"
 import { RewindDialog, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
-import { Chat } from "./ChatView.tsx"
-import { Checkpoint } from "./CheckpointView.tsx"
-import { Composer, type ComposerNotificationReport } from "./Composer.tsx"
+import { ChatView, type ParentSessionNavigation } from "./ChatView.tsx"
 import { DraftStore, type Draft } from "./drafts.ts"
 import {
   ActivityPreview,
-  CheckpointInsightsPanel,
-  CheckpointStatsBar,
+  ModelContextInsightsPanel,
+  ModelContextStatsBar,
+  NotificationBar,
   SessionInsightsPanel,
-  SessionNotifications,
   SessionStatsBar,
   WorkspaceHeader,
-  type SessionNotificationEntry,
+  type NotificationEntry,
 } from "./Header.tsx"
 import { SecondaryWindowIcon, SidebarPaneIcon } from "./icons.tsx"
+import {
+  InputComposer,
+  InputComposerBanner,
+  PendingInputQueue,
+  isActionableSubmissionState,
+  type InputComposerNotificationReport,
+} from "./InputComposer.tsx"
+import { ModelContextView } from "./ModelContextView.tsx"
 import { VerticalResizeHandle } from "./ResizeHandle.tsx"
-import { SessionNotebook } from "./SessionView.tsx"
+import { SessionView } from "./SessionView.tsx"
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 import {
@@ -42,6 +49,7 @@ import {
   VIEWS,
   clampSecondaryWindowRatio,
   clampSidebarWidth,
+  formatAltShortcut,
   formatRelativeTime,
   loadSecondaryWindowRatio,
   loadShortcutPreferences,
@@ -62,16 +70,95 @@ import { isDegradedWebState, UncertainOperation, useWebState, WebStateClient } f
 
 export {
   ActivityPreview,
-  Chat,
-  Checkpoint,
-  CheckpointInsightsPanel,
-  CheckpointStatsBar,
+  ChatView,
+  InputComposer,
+  InputComposerBanner,
+  ModelContextInsightsPanel,
+  ModelContextStatsBar,
+  ModelContextView,
+  NotificationBar,
+  PendingInputQueue,
   SessionInsightsPanel,
-  SessionNotebook,
-  SessionNotifications,
   SessionStatsBar,
+  SessionView,
   setDraftFailureReporter,
   setRenderFailureReporter,
+}
+
+export const matchesSentMessagePayload = (payload: unknown, targetSessionId: string, inputId: string): boolean => {
+  let value: unknown = payload
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed.startsWith("{")) return false
+    try {
+      value = JSON.parse(trimmed)
+    } catch {
+      return false
+    }
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return record.sessionId === targetSessionId && record.inputId === inputId
+}
+
+export const findParentMessageSemanticEntry = (
+  entries: ReadonlyArray<SemanticPageEntry>,
+  targetSessionId: string,
+  inputId: string,
+): SemanticPageEntry | null => {
+  for (const item of entries) {
+    if (item.entry.kind !== "agent-tool") continue
+    const result = item.entry.tool.result
+    if (result === null) continue
+    if (result.structured !== null && matchesSentMessagePayload(result.structured.value, targetSessionId, inputId)) {
+      return item
+    }
+    const text = result.content
+      .filter((part): part is Extract<(typeof result.content)[number], { kind: "text" }> => part.kind === "text")
+      .map((part) => part.text)
+      .join("\n")
+    if (matchesSentMessagePayload(text, targetSessionId, inputId)) return item
+  }
+  return null
+}
+
+export const findParentMessageChatAnchor = (
+  projection: SessionProjection | undefined,
+  targetSessionId: string,
+  inputId: string,
+): string | null => {
+  if (projection === undefined) return null
+  for (let i = 0; i < projection.items.length; i++) {
+    const item = projection.items[i]
+    if (item === undefined || item.kind !== "agent") continue
+    const matchedTool = item.parts.some(
+      (part) =>
+        part.type === "tool" &&
+        part.result !== null &&
+        matchesSentMessagePayload(part.result.content, targetSessionId, inputId),
+    )
+    if (!matchedTool) continue
+    for (let j = i - 1; j >= 0; j--) {
+      const candidate = projection.items[j]
+      if (candidate !== undefined && candidate.kind === "user") {
+        return candidate.runId ?? candidate.messages[0]?.id ?? candidate.id
+      }
+    }
+    return null
+  }
+  return null
+}
+
+/** Returns true when shared web state knows a session id not yet in the harness session list. */
+export const hasUnknownWebSession = (
+  sessions: ReadonlyArray<{ readonly id: string }>,
+  webSessions: Readonly<Record<string, unknown>>,
+): boolean => {
+  const known = new Set(sessions.map((session) => session.id))
+  for (const sessionId of Object.keys(webSessions)) {
+    if (!known.has(sessionId)) return true
+  }
+  return false
 }
 
 const escapeAttr = (value: string): string =>
@@ -82,33 +169,30 @@ const escapeAttr = (value: string): string =>
 const isNonEmptyDraft = (draft: Draft): boolean =>
   draft.text.trim() !== "" || draft.attachments.length > 0 || Object.keys(draft.selection).length > 0
 
-/**
- * Returns true only when the harness reports `canResume` and the session actually ended abnormally
- * (an unrecovered failed/cancelled/interrupted assistant turn or an unanswered user turn).
- */
-export const hasResumableStoppedTurn = (
-  candidateView: SessionView | undefined,
-  canResume: boolean,
-): boolean => {
-  if (!canResume || candidateView === undefined || candidateView.items.length === 0) return false
-  const failure = [...candidateView.items]
-    .reverse()
-    .find(
-      (item): item is AssistantItem =>
-        item.kind === "assistant" &&
-        (item.error !== null || item.status === "failed" || item.status === "cancelled" || item.status === "interrupted"),
-    )
-  if (failure !== undefined) {
-    const isRecovered = candidateView.items.some(
-      (item) => item.kind === "assistant" && item.status === "finished" && item.seq > failure.seq,
-    )
-    if (!isRecovered) return true
-  }
-  const lastTurnItem = [...candidateView.items]
-    .reverse()
-    .find((item) => item.kind === "user" || item.kind === "assistant")
-  return lastTurnItem?.kind === "user"
-}
+/** Returns true only when an active chat session is genuinely empty and not awaiting its initial home submission. */
+export const isEmptyChatStage = ({
+  activeSessionId,
+  currentView,
+  viewCaughtUp,
+  projection,
+  observation,
+  pendingFirstMessageSessionId,
+}: {
+  readonly activeSessionId: string | null
+  readonly currentView: ViewName
+  readonly viewCaughtUp: boolean
+  readonly projection: SessionProjection | undefined
+  readonly observation: { readonly execution: { readonly activeTurnId: string | null } } | undefined
+  readonly pendingFirstMessageSessionId: string | null
+}): boolean =>
+  activeSessionId !== null &&
+  activeSessionId !== pendingFirstMessageSessionId &&
+  currentView === "chat" &&
+  viewCaughtUp &&
+  (projection?.items.length ?? 0) === 0 &&
+  (projection?.pending.length ?? 0) === 0 &&
+  (projection?.permissions.length ?? 0) === 0 &&
+  observation?.execution.activeTurnId == null
 
 export type AutoReadCursor = {
   readonly sessionId: string
@@ -166,11 +250,14 @@ export const evaluateAutoClearRead = ({
   const shouldClearRead =
     webLive &&
     pageVisible &&
-    currentView !== "checkpoint" &&
+    currentView !== "model-context" &&
     sessionState.unread &&
     !nextCursor.suppressed
   return { nextCursor, shouldClearRead }
 }
+
+/** Stable dedup key for an in-flight auto-clear `read.set` request; excludes `revision` so streaming updates do not duplicate it. */
+export const autoClearReadKey = (sessionId: string, readGeneration: number): string => `${sessionId}:${readGeneration}`
 
 /** Updates the active session's auto-read cursor for a local `read.set` command without disturbing other sessions. */
 export const applyLocalReadCommand = (
@@ -224,25 +311,6 @@ const createStarterDraft = (): Draft => {
   }
 }
 
-const emptyViewLike = (sessionId: string): SessionView => ({
-  sessionId,
-  lastSeq: 0,
-  events: [],
-  sessionDir: null,
-  agent: null,
-  model: null,
-  reasoningEffort: null,
-  forkedFrom: null,
-  runId: null,
-  activeSelection: null,
-  items: [],
-  pending: [],
-  permissions: [],
-  segments: {},
-  streams: {},
-  settled: [],
-})
-
 const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const client = useClient()
   const web = useWebState(webClient)
@@ -253,41 +321,49 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const sessionsLoaded = useClientState((state) => state.sessionsLoaded)
   const models = useClientState((state) => state.models)
   const active = useClientState((state) => state.activeSessionId)
-  const allViews = useClientState((state) => state.views)
-  const view = useClientState((state) => (state.activeSessionId === null ? undefined : state.views[state.activeSessionId]))
+  const allProjections = useClientState((state) => state.projections)
+  const projection = useClientState((state) => (state.activeSessionId === null ? undefined : state.projections[state.activeSessionId]))
   const observation = useClientState((state) => (state.activeSessionId === null ? undefined : state.observations[state.activeSessionId]))
   const observations = useClientState((state) => state.observations)
   const semantic = useClientState((state) => (state.activeSessionId === null ? undefined : state.semantic[state.activeSessionId]))
 
-  const lastFailure =
-    view === undefined
+  const lastFinishedSeq =
+    projection === undefined
+      ? 0
+      : projection.items.reduce(
+          (max, item) => (item.kind === "agent" && item.status === "finished" ? Math.max(max, item.seq) : max),
+          0,
+        )
+  const activeFailure =
+    projection === undefined
       ? undefined
-      : [...view.items]
+      : [...projection.items]
           .reverse()
           .find(
-            (item): item is AssistantItem =>
-              item.kind === "assistant" &&
+            (item): item is AgentTurnItem =>
+              item.kind === "agent" &&
+              item.seq > lastFinishedSeq &&
               (item.error !== null || item.status === "failed" || item.status === "cancelled" || item.status === "interrupted"),
           )
-  const recovered =
-    lastFailure === undefined || view === undefined
-      ? undefined
-      : view.items.some((item) => item.kind === "assistant" && item.status === "finished" && item.seq > lastFailure.seq)
-  const executionNotice =
-    lastFailure === undefined
-      ? null
-      : recovered === true
-        ? "Execution recovered after an earlier failure"
-        : (lastFailure.error ?? (lastFailure.status === "cancelled" ? "Execution cancelled" : `Execution ${lastFailure.status}`))
+  const activeSessionErrors = useMemo<ReadonlyArray<ErrorItem>>(
+    () =>
+      projection === undefined
+        ? []
+        : projection.items.filter((item): item is ErrorItem => item.kind === "error" && item.seq > lastFinishedSeq),
+    [lastFinishedSeq, projection],
+  )
+  const [dismissedNotificationIds, setDismissedNotificationIds] = useState<ReadonlyArray<string>>([])
+  const [retryingSessionId, setRetryingSessionId] = useState<string | null>(null)
 
   const [views, setViews] = useState<Record<string, ViewName>>(savedViews)
   const currentView = active === null ? "chat" : (views[active] ?? "chat")
   const [drafts, setDrafts] = useState<Record<string, Draft | null>>({})
   const [starterDraft, setStarterDraft] = useState<Draft>(createStarterDraft)
+  const [pendingFirstMessageSessionId, setPendingFirstMessageSessionId] = useState<string | null>(null)
   const [unsupportedDrafts, setUnsupportedDrafts] = useState<ReadonlyArray<{ readonly key: string; readonly raw: string }>>([])
   const [recoverables, setRecoverables] = useState<ReadonlyArray<Draft>>([])
   const [recoveryTick, setRecoveryTick] = useState(0)
-  const [composerNotifications, setComposerNotifications] = useState<ComposerNotificationReport | null>(null)
+  const [composerNotifications, setComposerNotifications] = useState<InputComposerNotificationReport | null>(null)
   const notificationFirstSeen = useRef<Map<string, number>>(new Map())
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(loadSidebarPinned)
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth)
@@ -323,11 +399,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [])
   const [rewindItem, setRewindItem] = useState<UserItem | null>(null)
   const rewindOperation = useRef(randomId())
-  const [checkpoint, setCheckpoint] = useState<{
+  const [modelContext, setModelContext] = useState<{
     context: ModelCallContext
     usage: ReadonlyArray<{ modelCallId: string; providerUsage: unknown }>
   } | null>(null)
-  const [selectedCheckpoint, setSelectedCheckpoint] = useState<
+  const [selectedModelContext, setSelectedModelContext] = useState<
     | { readonly sessionId: string; readonly contextId: string }
     | { readonly sessionId: string; readonly modelCallId: string }
     | null
@@ -336,15 +412,27 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const composerDockRef = useRef<HTMLDivElement>(null)
   const scrolls = useRef<Record<string, number>>({})
   const pendingSessionAnchorRef = useRef<{ readonly anchor: string; readonly offsetFromHeader: number } | null>(null)
+  const pendingParentNavigationRef = useRef<ParentSessionNavigation | null>(null)
+  const [pendingParentNavigation, setPendingParentNavigation] = useState<ParentSessionNavigation | null>(null)
   const suppressAutoScrollRef = useRef(false)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const pendingPinRef = useRef(false)
   const [pinnedUserItemId, setPinnedUserItemId] = useState<string | null>(null)
   const scrolledPinRef = useRef<string | null>(null)
-  const [elasticRoomPx, setElasticRoomPx] = useState(0)
   const lastSeenUserIdRef = useRef<string | null>(null)
   const initialUrlHandledRef = useRef(false)
+  const [initialUrlPending, setInitialUrlPending] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false
+    if (parseSessionPath(window.location.pathname) !== null) return true
+    try {
+      const saved = window.sessionStorage.getItem(SIGN_IN_RETURN_PATH_KEY)
+      return saved !== null && parseSessionPath(saved) !== null
+    } catch {
+      return false
+    }
+  })
   const suppressPushRef = useRef(false)
+  const sessionRefreshKeyRef = useRef<string | null>(null)
 
   const clearSidebarTimer = useCallback(() => {
     if (sidebarHoverTimer.current !== null) {
@@ -461,8 +549,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const inspectModelCall = useCallback(
     (modelCallId: string) => {
       if (active === null) return
-      setSelectedCheckpoint({ sessionId: active, modelCallId })
-      switchView(active, "checkpoint")
+      setSelectedModelContext({ sessionId: active, modelCallId })
+      switchView(active, "model-context")
     },
     [active, switchView],
   )
@@ -519,6 +607,24 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [active, authority, draftsStore])
 
   useEffect(() => {
+    if (status !== "connected" || !sessionsLoaded) return
+    const known = new Set(sessions.map((candidate) => candidate.id))
+    const missing = Object.keys(web.sessions)
+      .filter((sessionId) => !known.has(sessionId))
+      .sort()
+    if (missing.length === 0) {
+      sessionRefreshKeyRef.current = null
+      return
+    }
+    const missingKey = missing.join(",")
+    if (sessionRefreshKeyRef.current === missingKey) return
+    sessionRefreshKeyRef.current = missingKey
+    void client.refreshSessions().catch(() => {
+      if (sessionRefreshKeyRef.current === missingKey) sessionRefreshKeyRef.current = null
+    })
+  }, [client, sessions, sessionsLoaded, status, web.sessions])
+
+  useEffect(() => {
     if (active === null) return
     if (semantic === undefined) void client.reloadSemantic(active).catch(() => {})
   }, [active, client, semantic])
@@ -549,7 +655,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       if (state === undefined || !state.unread) inFlightReadRef.current = null
       return
     }
-    const readKey = `${active}:${state.readGeneration}:${state.revision}`
+    const readKey = autoClearReadKey(active, state.readGeneration)
     if (inFlightReadRef.current === readKey) return
     inFlightReadRef.current = readKey
     void webClient
@@ -559,6 +665,14 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         sessionId: active,
         unread: false,
         generation: state.readGeneration,
+      })
+      .then((receipt) => {
+        if (inFlightReadRef.current === readKey) {
+          inFlightReadRef.current = null
+          if (receipt.outcome === "confirmed" && webClient.snapshot().sessions[active]?.unread === true) {
+            setAutoReadResetTick((tick) => tick + 1)
+          }
+        }
       })
       .catch(() => {
         if (inFlightReadRef.current === readKey) inFlightReadRef.current = null
@@ -571,7 +685,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     scrolledPinRef.current = null
     lastSeenUserIdRef.current = null
     setPinnedUserItemId(null)
-    setElasticRoomPx(0)
     if (key === null || scroller.current === null) return
     const el = scroller.current
 
@@ -612,10 +725,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   // Detect newly sent user messages in Chat and pin them near the top with elastic scroll room.
   // Key by the stable first message id (which survives the INPUT_RECEIVED -> RUN_STARTED transition).
   useEffect(() => {
-    if (active === null || currentView !== "chat" || view === undefined) return
+    if (active === null || currentView !== "chat" || projection === undefined) return
     let latestUser: UserItem | undefined
-    for (let i = view.items.length - 1; i >= 0; i--) {
-      const candidate = view.items[i]
+    for (let i = projection.items.length - 1; i >= 0; i--) {
+      const candidate = projection.items[i]
       if (candidate !== undefined && candidate.kind === "user") {
         latestUser = candidate
         break
@@ -635,17 +748,24 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         setPinnedUserItemId(stableId)
       }
     }
-  }, [active, currentView, view])
+  }, [active, currentView, projection])
 
   // Keep elastic bottom room sized so the pinned user bubble stays near the top while the reply streams,
   // without adding dead scroll space when the conversation already fits in the viewport.
   useEffect(() => {
-    if (pinnedUserItemId === null || currentView !== "chat") return
     const scrollerEl = scroller.current
     if (scrollerEl === null) return
+    if (pinnedUserItemId === null || currentView !== "chat") {
+      const spacerEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-extra-space']")
+      if (spacerEl !== null) spacerEl.style.minHeight = "0px"
+      return
+    }
     const topGap = 24
+    let appliedRoom = -1
+    let rafId: number | null = null
 
     const recompute = () => {
+      rafId = null
       const bubbleEl = scrollerEl.querySelector<HTMLElement>(`[data-user-message-id='${CSS.escape(pinnedUserItemId)}']`)
       const spacerEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-extra-space']")
       if (bubbleEl === null || spacerEl === null) return
@@ -655,16 +775,24 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       const headerHeight =
         scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
       const effectiveTopInset = headerHeight + topGap
-      const currentSpacerH = spacerRect.height
       const bubbleTopInContent = bubbleRect.top - scrollerRect.top + scrollerEl.scrollTop
       const neededScrollTop = Math.max(0, bubbleTopInContent - effectiveTopInset)
-      const naturalContentHeight = Math.max(0, scrollerEl.scrollHeight - currentSpacerH)
-      const naturalMaxScrollTop = Math.max(0, naturalContentHeight - scrollerEl.clientHeight)
-      const nextRoom = neededScrollTop <= 8 ? 0 : Math.max(0, Math.ceil(neededScrollTop - naturalMaxScrollTop))
+      const spacerTopInContent = spacerRect.top - scrollerRect.top + scrollerEl.scrollTop
+      const transcriptEl = spacerEl.parentElement
+      const wrapperEl = transcriptEl?.parentElement ?? null
+      const transcriptBottomPad = transcriptEl !== null ? parseFloat(getComputedStyle(transcriptEl).paddingBottom) || 0 : 0
+      const wrapperBottomPad = wrapperEl !== null ? parseFloat(getComputedStyle(wrapperEl).paddingBottom) || 0 : 0
+      const composerHeight = composerDockRef.current?.getBoundingClientRect().height ?? 0
+      const naturalContentHeight = spacerTopInContent + transcriptBottomPad + wrapperBottomPad + composerHeight
+      const nextRoom =
+        neededScrollTop <= 8
+          ? 0
+          : Math.max(0, Math.ceil(neededScrollTop + scrollerEl.clientHeight - naturalContentHeight))
 
-      // Apply synchronously to the spacer and flush layout before scrolling so maxScrollTop is already expanded.
-      spacerEl.style.minHeight = `${nextRoom}px`
-      setElasticRoomPx((current) => (Math.abs(current - nextRoom) <= 1 ? current : nextRoom))
+      if (appliedRoom < 0 || Math.abs(nextRoom - appliedRoom) > 1) {
+        appliedRoom = nextRoom
+        spacerEl.style.minHeight = `${nextRoom}px`
+      }
 
       if (scrolledPinRef.current !== pinnedUserItemId) {
         scrolledPinRef.current = pinnedUserItemId
@@ -673,45 +801,66 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           scrollerEl.scrollTo({ top: neededScrollTop, behavior: "smooth" })
         }
       }
-      setShowScrollBottom(scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight > 220)
+      const nextShowBottom = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight > 220
+      setShowScrollBottom((current) => (current === nextShowBottom ? current : nextShowBottom))
+    }
+
+    const scheduleRecompute = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(recompute)
     }
 
     recompute()
     if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(recompute)
+    const observer = new ResizeObserver(scheduleRecompute)
     const transcriptEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-transcript']")
     if (transcriptEl !== null) observer.observe(transcriptEl)
     observer.observe(scrollerEl)
     if (composerDockRef.current !== null) observer.observe(composerDockRef.current)
-    return () => observer.disconnect()
-  }, [currentView, pinnedUserItemId, view])
+    return () => {
+      observer.disconnect()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+  }, [currentView, pinnedUserItemId, projection])
 
   useEffect(() => {
     if (suppressAutoScrollRef.current) {
       suppressAutoScrollRef.current = false
       return
     }
+    if (pendingParentNavigationRef.current !== null && pendingParentNavigationRef.current.sessionId === active) {
+      return
+    }
     const key = active === null ? null : `${active}:${currentView}`
-    if (key === null || currentView === "checkpoint" || pinnedUserItemId !== null || pendingPinRef.current) return
+    if (key === null || currentView === "model-context" || pinnedUserItemId !== null || pendingPinRef.current) return
     const el = scroller.current
     if (el !== null && el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
       el.scrollTop = el.scrollHeight
     }
-  }, [view, semantic, active, currentView, pinnedUserItemId])
+  }, [projection, semantic, active, currentView, pinnedUserItemId])
 
   useEffect(() => {
-    setSelectedCheckpoint(null)
+    if (currentView !== "model-context" || modelContext === null) return
+    if (pendingParentNavigationRef.current !== null && pendingParentNavigationRef.current.sessionId === active) return
+    requestAnimationFrame(() => {
+      const el = scroller.current
+      if (el !== null) el.scrollTop = el.scrollHeight
+    })
+  }, [active, modelContext, currentView])
+
+  useEffect(() => {
+    setSelectedModelContext(null)
   }, [active])
 
   useEffect(() => {
     if (active === null) {
-      setCheckpoint(null)
+      setModelContext(null)
       return
     }
-    const pinned = selectedCheckpoint !== null && selectedCheckpoint.sessionId === active ? selectedCheckpoint : null
+    const pinned = selectedModelContext !== null && selectedModelContext.sessionId === active ? selectedModelContext : null
     const latestId = semantic?.latestModelCallContextId ?? null
     if (pinned === null && latestId === null) {
-      setCheckpoint(null)
+      setModelContext(null)
       return
     }
     let cancelled = false
@@ -729,40 +878,62 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         )
         const callIds = [...new Set([context.modelCallId, ...replayedOpaqueCallIds])].slice(0, 100)
         const usage = await client.modelUsage(active, callIds).catch(() => [])
-        if (!cancelled) setCheckpoint({ context, usage })
+        if (!cancelled) setModelContext({ context, usage })
       })
       .catch(() => {
         if (!cancelled) {
           if (pinned !== null) {
-            setSelectedCheckpoint(null)
-            toast.error("That checkpoint snapshot is no longer retained.")
+            setSelectedModelContext(null)
+            toast.error("That model context snapshot is no longer retained.")
           } else {
-            setCheckpoint(null)
+            setModelContext(null)
           }
         }
       })
     return () => {
       cancelled = true
     }
-  }, [active, client, selectedCheckpoint, semantic?.latestModelCallContextId])
+  }, [active, client, selectedModelContext, semantic?.latestModelCallContextId])
+
+  const lastNonContextViewRef = useRef<"chat" | "session">("chat")
+
+  useEffect(() => {
+    if (currentView !== "model-context") {
+      lastNonContextViewRef.current = currentView
+    }
+  }, [currentView])
+
+  const onNewRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      const cycle =
-        shortcuts.viewModifier === "ctrl"
-          ? event.ctrlKey || event.metaKey
-          : event.altKey && !event.ctrlKey && !event.metaKey
-      if (cycle && event.key.toLowerCase() === "i") {
+      const altOnly = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      if (altOnly && (event.code === "KeyI" || event.key.toLowerCase() === "i")) {
         event.preventDefault()
         if (active === null) return
-        const index = VIEWS.findIndex((entry) => entry.value === currentView)
-        switchView(active, VIEWS[(index + 1) % VIEWS.length]!.value)
+        const nextView =
+          currentView === "model-context"
+            ? lastNonContextViewRef.current
+            : currentView === "chat"
+              ? "session"
+              : "chat"
+        switchView(active, nextView)
         return
       }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === ".") {
+      if (altOnly && (event.code === "KeyS" || event.key.toLowerCase() === "s")) {
+        event.preventDefault()
+        setSettingsOpen((open) => !open)
+        return
+      }
+      if (altOnly && (event.code === "KeyN" || event.key.toLowerCase() === "n")) {
+        event.preventDefault()
+        onNewRef.current()
+        return
+      }
+      if (altOnly && (event.code === "Period" || event.key === ".")) {
         const hasSecondary =
           active !== null &&
-          (currentView === "session" || (currentView === "checkpoint" && checkpoint !== null))
+          (currentView === "session" || (currentView === "model-context" && modelContext !== null))
         if (hasSecondary) {
           event.preventDefault()
           setSecondaryWindowOpen((open) => !open)
@@ -777,7 +948,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         }
         const target = event.target as HTMLElement | null
         if (target?.closest("select, [role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu'], details[open]")) return
-        if (secondaryWindowOpen && active !== null && (currentView === "session" || (currentView === "checkpoint" && checkpoint !== null))) {
+        if (secondaryWindowOpen && active !== null && (currentView === "session" || (currentView === "model-context" && modelContext !== null))) {
           event.preventDefault()
           setSecondaryWindowOpen(false)
           return
@@ -804,20 +975,29 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
     window.addEventListener("keydown", key)
     return () => window.removeEventListener("keydown", key)
-  }, [active, checkpoint, currentView, rewindItem, secondaryWindowOpen, setSessionView, settingsOpen, shortcuts, switchView])
+  }, [active, currentView, modelContext, rewindItem, secondaryWindowOpen, setSessionView, settingsOpen, shortcuts, switchView])
 
   useEffect(() => {
     saveShortcutPreferences(shortcuts)
   }, [shortcuts])
 
-  const openSession = (sessionId: string, attention: boolean) => {
+  const openParentSession = (target: ParentSessionNavigation) => {
+    pendingParentNavigationRef.current = target
+    setPendingParentNavigation(target)
+    suppressAutoScrollRef.current = true
+    openSession(target.sessionId, false)
+  }
+
+  const openSession = (sessionId: string, attention: boolean, options?: { readonly forceChat?: boolean }) => {
     setMobileSidebarOpen(false)
     if (!sidebarPinned) setSidebarHoverOpen(false)
     clearAutoReadSuppression(sessionId)
     void client.open(sessionId).catch(() => {})
-    if (attention) {
+    if (attention || options?.forceChat === true) {
       setSessionView(sessionId, "chat")
-      requestAnimationFrame(() => document.querySelector("[data-attention]")?.scrollIntoView({ block: "center" }))
+      if (attention) {
+        requestAnimationFrame(() => document.querySelector("[data-attention]")?.scrollIntoView({ block: "center" }))
+      }
     } else {
       const next = views[sessionId] ?? savedViews()[sessionId] ?? "chat"
       setViews((current) => ({ ...current, [sessionId]: next }))
@@ -854,16 +1034,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       returnPath = window.sessionStorage.getItem(SIGN_IN_RETURN_PATH_KEY)
       if (returnPath !== null) window.sessionStorage.removeItem(SIGN_IN_RETURN_PATH_KEY)
     } catch {}
-    if (active !== null) return
+    if (active !== null) {
+      setInitialUrlPending(false)
+      return
+    }
     const directId = parseSessionPath(window.location.pathname)
     const savedId = directId === null && returnPath !== null ? parseSessionPath(returnPath) : null
     const targetId = directId ?? savedId
-    if (targetId === null) return
+    if (targetId === null) {
+      setInitialUrlPending(false)
+      return
+    }
     if (savedId !== null) {
       window.history.replaceState({ sessionId: targetId }, "", sessionPath(targetId))
     }
     suppressPushRef.current = true
     void openSessionFromUrl(targetId)
+    setInitialUrlPending(false)
   }, [active, openSessionFromUrl, sessionsLoaded, status])
 
   // Follow browser Back / Forward navigation between sessions and the home screen.
@@ -961,6 +1148,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       document.querySelector<HTMLTextAreaElement>("[aria-label='Message']")?.focus()
     })
   }
+  onNewRef.current = onNew
 
   const reveal = (target: string) => {
     if (active === null) return
@@ -993,16 +1181,120 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const attentionCount = sessions.filter(
     (candidate) => web.sessions[candidate.id]?.needsHuman === true || (observations[candidate.id]?.attention.length ?? 0) > 0,
   ).length
-  const activeTitle = active === null ? "" : sessionDisplayTitle(session, view, models, active)
-  const viewCaughtUp = session !== undefined ? (view?.lastSeq ?? 0) >= session.lastSeq : view !== undefined
-  const isEmptyChat =
-    active !== null &&
-    currentView === "chat" &&
-    viewCaughtUp &&
-    (view?.items.length ?? 0) === 0 &&
-    (view?.pending.length ?? 0) === 0 &&
-    (view?.permissions.length ?? 0) === 0 &&
-    observation?.execution.activeTurnId == null
+  const activeTitle = active === null ? "" : sessionDisplayTitle(session, projection, models, active)
+  const viewCaughtUp = session !== undefined ? (projection?.lastSeq ?? 0) >= session.lastSeq : projection !== undefined
+  const isEmptyChat = isEmptyChatStage({
+    activeSessionId: active,
+    currentView,
+    viewCaughtUp,
+    projection,
+    observation,
+    pendingFirstMessageSessionId,
+  })
+
+  const handleRetrySession = useCallback(
+    async (targetSessionId: string) => {
+      setRetryingSessionId(targetSessionId)
+      const targetDraft = targetSessionId === active ? draft : null
+      const selection =
+        targetDraft !== null && Object.keys(targetDraft.selection).length > 0 ? targetDraft.selection : undefined
+      try {
+        await client.retrySession(targetSessionId, selection)
+        if (targetDraft !== null && selection !== undefined) {
+          const cleared = { ...targetDraft, selection: {}, updatedAt: Date.now() }
+          setDrafts((current) => ({ ...current, [targetSessionId]: cleared }))
+          if (authority !== null && draftsStore !== null) {
+            draftsStore.save(authority, targetSessionId, {
+              text: cleared.text,
+              mode: cleared.mode,
+              selection: {},
+              attachments: cleared.attachments,
+            })
+          }
+        }
+      } catch (failure) {
+        toast.error(failure instanceof Error ? failure.message : "Retry failed")
+      } finally {
+        setRetryingSessionId((current) => (current === targetSessionId ? null : current))
+      }
+    },
+    [active, authority, client, draft, draftsStore],
+  )
+
+  useEffect(() => {
+    if (pendingParentNavigation === null) return
+    if (active !== pendingParentNavigation.sessionId) return
+    const el = scroller.current
+    if (el === null) return
+
+    const clearPending = () => {
+      pendingParentNavigationRef.current = null
+      setPendingParentNavigation(null)
+    }
+
+    const alignSelector = (selector: string): (() => void) | null => {
+      const align = () => {
+        const node = el.querySelector<HTMLElement>(selector)
+        if (node === null) return false
+        const scrollerRect = el.getBoundingClientRect()
+        const nodeRect = node.getBoundingClientRect()
+        const headerHeight =
+          el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+        const topInContent = nodeRect.top - scrollerRect.top + el.scrollTop
+        el.scrollTop = Math.max(0, topInContent - headerHeight - 16)
+        return true
+      }
+      if (!align()) return null
+      const raf = requestAnimationFrame(() => {
+        align()
+      })
+      return () => cancelAnimationFrame(raf)
+    }
+
+    if (currentView === "chat") {
+      if (projection === undefined || !viewCaughtUp) return
+      const anchor = findParentMessageChatAnchor(projection, pendingParentNavigation.targetSessionId, pendingParentNavigation.inputId)
+      const cleanup = anchor !== null ? alignSelector(`[data-user-anchor="${escapeAttr(anchor)}"]`) : null
+      clearPending()
+      return cleanup ?? undefined
+    }
+
+    if (currentView === "session") {
+      if (semantic === undefined) return
+      const matched = findParentMessageSemanticEntry(
+        semantic.entries,
+        pendingParentNavigation.targetSessionId,
+        pendingParentNavigation.inputId,
+      )
+      const cleanup = matched !== null ? alignSelector(`[data-entry-id="${escapeAttr(matched.entry.id)}"]`) : null
+      clearPending()
+      return cleanup ?? undefined
+    }
+
+    if (currentView === "model-context") {
+      if (semantic === undefined) return
+      if (semantic.latestModelCallContextId === null) {
+        clearPending()
+        return
+      }
+      if (modelContext === null || modelContext.context.id !== semantic.latestModelCallContextId) return
+      const matched = findParentMessageSemanticEntry(
+        semantic.entries,
+        pendingParentNavigation.targetSessionId,
+        pendingParentNavigation.inputId,
+      )
+      const cleanup = matched !== null ? alignSelector(`[data-source-entry-id="${escapeAttr(matched.entry.id)}"]`) : null
+      clearPending()
+      return cleanup ?? undefined
+    }
+  }, [active, currentView, modelContext, pendingParentNavigation, projection, semantic, viewCaughtUp])
+
+  useEffect(() => {
+    if (pendingFirstMessageSessionId === null) return
+    if (active !== pendingFirstMessageSessionId || (projection?.items.length ?? 0) > 0) {
+      setPendingFirstMessageSessionId(null)
+    }
+  }, [active, pendingFirstMessageSessionId, projection?.items.length])
 
   const floatingVisible = !sidebarPinned && (sidebarHoverOpen || sidebarMenuOpen)
 
@@ -1011,7 +1303,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     notificationFirstSeen.current.clear()
   }, [active])
 
-  const sessionNotifications = useMemo<ReadonlyArray<SessionNotificationEntry>>(() => {
+  useEffect(() => {
+    if (clientError !== null) return
+    setDismissedNotificationIds((current) => {
+      const next = current.filter((id) => !id.startsWith("client-error:"))
+      return next.length === current.length ? current : next
+    })
+  }, [clientError])
+
+  useEffect(() => {
+    if (web.status !== "live") return
+    setDismissedNotificationIds((current) => {
+      const next = current.filter((id) => !id.startsWith("web-stale:"))
+      return next.length === current.length ? current : next
+    })
+  }, [web.status])
+
+  const notifications = useMemo<ReadonlyArray<NotificationEntry>>(() => {
     const seen = notificationFirstSeen.current
     const stamp = (id: string, explicit?: number): number => {
       if (explicit !== undefined && explicit > 0) return explicit
@@ -1022,7 +1330,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       return now
     }
 
-    const list: SessionNotificationEntry[] = []
+    const list: NotificationEntry[] = []
 
     if (clientError !== null) {
       const id = `client-error:${clientError}`
@@ -1037,43 +1345,63 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       })
     }
 
-    if (active !== null && hasResumableStoppedTurn(view, observation?.execution.canResume === true)) {
-      list.push({
-        id: "resume-turn",
-        kind: "notice",
-        tone: "info",
-        timestamp: stamp("resume-turn"),
-        message: "This session has a resumable turn ready to continue.",
-        actionLabel: "Continue",
-        onAction: () => void client.resumeSession().catch(() => {}),
-      })
-    }
+    const activeCanRetry = active !== null && observation?.execution.canRetry === true
+    const activeRetryReason = observation?.execution.retryReason ?? null
+    const activeRetryLabel = activeRetryReason === "failed" ? "Retry" : "Resume"
 
-    if (active !== null && executionNotice !== null) {
-      const id = `execution:${lastFailure?.id ?? executionNotice}`
+    if (active !== null && activeFailure !== undefined) {
+      const id = `run-error:${active}:${activeFailure.id}:${activeFailure.seq}`
+      const isFailure = activeFailure.status === "failed" || activeFailure.error !== null
       list.push({
         id,
         kind: "notice",
-        tone: recovered === true ? "info" : "destructive",
-        timestamp: stamp(id),
-        message: executionNotice,
-        actionLabel: "Reveal",
-        onAction: () => {
-          switchView(active, "chat")
-          requestAnimationFrame(() => {
-            if (lastFailure !== undefined) {
-              document.querySelector(`[data-item-id="${escapeAttr(lastFailure.id)}"]`)?.scrollIntoView({ block: "center" })
+        tone: isFailure ? "destructive" : "warning",
+        timestamp: stamp(id, activeFailure.timestamp),
+        message:
+          activeFailure.error ??
+          (activeFailure.status === "cancelled" ? "Execution cancelled" : `Execution ${activeFailure.status}`),
+        ...(activeCanRetry
+          ? {
+              actionLabel: isFailure ? "Retry" : activeRetryLabel,
+              onAction: () => void handleRetrySession(active),
             }
-          })
-        },
+          : {}),
+      })
+    } else if (activeCanRetry && active !== null && activeRetryReason !== null) {
+      const id = `retry-turn:${active}:${projection?.lastSeq ?? 0}:${activeRetryReason}`
+      list.push({
+        id,
+        kind: "notice",
+        tone: activeRetryReason === "failed" ? "destructive" : "warning",
+        timestamp: stamp(id),
+        message:
+          activeRetryReason === "failed"
+            ? "Last turn failed."
+            : activeRetryReason === "cancelled"
+              ? "Last turn was cancelled."
+              : "Last turn was interrupted.",
+        actionLabel: activeRetryLabel,
+        onAction: () => void handleRetrySession(active),
       })
     }
 
-    const pendingInputs = active !== null ? (view?.pending ?? []) : []
+    if (active !== null) {
+      for (const sessionError of activeSessionErrors) {
+        const id = `session-error:${active}:${sessionError.id}`
+        list.push({
+          id,
+          kind: "notice",
+          tone: "destructive",
+          timestamp: stamp(id),
+          message: sessionError.text,
+        })
+      }
+    }
+
+    const pendingInputs = active !== null ? (projection?.pending ?? []) : []
     const peerPending = pendingInputs.filter((input) => input.sender.kind === "session")
-    const userPending = pendingInputs.filter((input) => input.sender.kind !== "session")
     if (active !== null && peerPending.length > 0) {
-      const id = `pending-peers:${peerPending.length}`
+      const id = `pending-peers:${active}:${peerPending.map((input) => input.inputId).join(",")}`
       list.push({
         id,
         kind: "notice",
@@ -1083,21 +1411,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         actionLabel: "Reveal",
         onAction: () => switchView(active, "session"),
       })
-    }
-    if (active !== null) {
-      for (const input of userPending) {
-        const id = `pending-user:${input.inputId}`
-        list.push({
-          id,
-          kind: "notice",
-          tone: "info",
-          timestamp: stamp(id),
-          badge: input.mode,
-          message: input.text.trim() !== "" ? input.text.trim().slice(0, 120) : "Attachment-only message waiting",
-          actionLabel: "Reveal",
-          onAction: () => switchView(active, "session"),
-        })
-      }
     }
 
     if (active !== null) {
@@ -1131,7 +1444,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
 
     if (unsupportedDrafts.length > 0) {
-      const id = `unsupported-drafts:${unsupportedDrafts.length}`
+      const id = `unsupported-drafts:${active ?? "none"}:${unsupportedDrafts.length}`
       list.push({
         id,
         kind: "notice",
@@ -1153,11 +1466,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
     if (composerNotifications !== null) {
       if (composerNotifications.storageError !== null) {
+        const id = `composer-storage-error:${composerNotifications.storageErrorTimestamp}`
         list.push({
-          id: "composer-storage-error",
+          id,
           kind: "notice",
           tone: "destructive",
-          timestamp: stamp("composer-storage-error", composerNotifications.storageErrorTimestamp),
+          timestamp: stamp(id, composerNotifications.storageErrorTimestamp),
           message: composerNotifications.storageError,
           actionLabel: "Copy draft",
           onAction: composerNotifications.onCopyDraft,
@@ -1165,7 +1479,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       }
 
       if (composerNotifications.statusText !== null) {
-        const id = `composer-status:${composerNotifications.statusText}`
+        const id = `composer-status:${composerNotifications.statusTimestamp}:${composerNotifications.statusText}`
         list.push({
           id,
           kind: "notice",
@@ -1179,13 +1493,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
       for (const item of composerNotifications.unacceptedSubmissions) {
         const { submission, onRestore } = item
+        if (!isActionableSubmissionState(submission.state)) continue
         const id = `submission:${submission.submissionId}:${submission.state}`
-        const label =
-          submission.state === "unknown"
-            ? "Acceptance unknown"
-            : submission.state === "rejected"
-              ? "Submission rejected"
-              : "Sending submission"
+        const label = submission.state === "unknown" ? "Acceptance unknown" : "Submission rejected"
         list.push({
           id,
           kind: "notice",
@@ -1213,7 +1523,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
 
     if (isDegradedWebState(web.status)) {
-      const id = `web-stale:${web.status}`
+      const id = `web-stale:${web.status}:${web.error ?? ""}`
       list.push({
         id,
         kind: "notice",
@@ -1231,66 +1541,102 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       const candidateObs = observations[candidate.id]
       const candidateNeedsHuman =
         web.sessions[candidate.id]?.needsHuman === true || (candidateObs?.attention.length ?? 0) > 0
-      const candidateResumable = hasResumableStoppedTurn(
-        allViews[candidate.id],
-        candidateObs?.execution.canResume === true,
-      )
-      if (!candidateNeedsHuman && !candidateResumable) continue
-      const candidateTitle = sessionDisplayTitle(candidate, allViews[candidate.id], models, candidate.id)
-      const id = `cross-session:${candidate.id}:${candidateNeedsHuman ? "attention" : "resume"}`
-      list.push({
-        id,
-        kind: "notice",
-        tone: candidateNeedsHuman ? "warning" : "info",
-        timestamp: stamp(id),
-        sessionId: candidate.id,
-        sessionTitle: candidateTitle,
-        isOtherSession: true,
-        message: candidateNeedsHuman ? "Waiting for your input" : "Resumable turn ready",
-        actionLabel: "Open",
-        onAction: () => openSession(candidate.id, candidateNeedsHuman),
-      })
+      const candidateCanRetry = candidateObs?.execution.canRetry === true
+      const candidateRetryReason = candidateObs?.execution.retryReason ?? null
+      if (!candidateNeedsHuman && !candidateCanRetry) continue
+      const candidateTitle = sessionDisplayTitle(candidate, allProjections[candidate.id], models, candidate.id)
+      if (candidateNeedsHuman) {
+        const id = `cross-session:${candidate.id}:attention`
+        list.push({
+          id,
+          kind: "notice",
+          tone: "warning",
+          timestamp: stamp(id),
+          sessionId: candidate.id,
+          sessionTitle: candidateTitle,
+          isOtherSession: true,
+          message: "Waiting for your input",
+          actionLabel: "Open",
+          onAction: () => openSession(candidate.id, true),
+        })
+      } else if (candidateCanRetry && candidateRetryReason !== null) {
+        const id = `cross-session:${candidate.id}:retry:${candidateRetryReason}:${candidateObs.revision}`
+        list.push({
+          id,
+          kind: "notice",
+          tone: candidateRetryReason === "failed" ? "destructive" : "warning",
+          timestamp: stamp(id),
+          sessionId: candidate.id,
+          sessionTitle: candidateTitle,
+          isOtherSession: true,
+          message:
+            candidateRetryReason === "failed"
+              ? "Last turn failed"
+              : candidateRetryReason === "cancelled"
+                ? "Last turn cancelled"
+                : "Last turn interrupted",
+          secondaryActionLabel: "Open",
+          onSecondaryAction: () => openSession(candidate.id, false),
+          actionLabel: candidateRetryReason === "failed" ? "Retry" : "Resume",
+          onAction: () => void handleRetrySession(candidate.id),
+        })
+      }
     }
 
-    return list.sort((a, b) => b.timestamp - a.timestamp)
+    const dismissedSet = new Set(dismissedNotificationIds)
+    return list
+      .filter((entry) => !dismissedSet.has(entry.id))
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .map((entry) => {
+        const originalDismiss = entry.onDismiss
+        return {
+          ...entry,
+          onDismiss: () => {
+            originalDismiss?.()
+            setDismissedNotificationIds((current) => (current.includes(entry.id) ? current : [...current, entry.id]))
+          },
+        }
+      })
   }, [
     active,
-    allViews,
+    activeFailure,
+    activeSessionErrors,
+    allProjections,
     authority,
     client,
     clientError,
     composerNotifications,
+    dismissedNotificationIds,
     draftsStore,
-    executionNotice,
-    lastFailure,
+    handleRetrySession,
     models,
-    observation?.execution.canResume,
+    observation?.execution.canRetry,
+    observation?.execution.retryReason,
     observations,
     openSession,
+    projection,
     recoverables,
-    recovered,
     sessions,
     switchView,
     unsupportedDrafts,
-    view,
     web.error,
     web.sessions,
     web.status,
   ])
 
-  const isHistoricalCheckpoint =
-    selectedCheckpoint !== null &&
-    selectedCheckpoint.sessionId === active &&
-    checkpoint !== null &&
-    checkpoint.context.id !== (semantic?.latestModelCallContextId ?? null)
+  const isHistoricalModelContext =
+    selectedModelContext !== null &&
+    selectedModelContext.sessionId === active &&
+    modelContext !== null &&
+    modelContext.context.id !== (semantic?.latestModelCallContextId ?? null)
 
   const handleSelectContext = useCallback(
     (contextId: string | null) => {
       if (active === null) return
       if (contextId === null || contextId === semantic?.latestModelCallContextId) {
-        setSelectedCheckpoint(null)
+        setSelectedModelContext(null)
       } else {
-        setSelectedCheckpoint({ sessionId: active, contextId })
+        setSelectedModelContext({ sessionId: active, contextId })
       }
     },
     [active, semantic?.latestModelCallContextId],
@@ -1304,18 +1650,18 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         content: <SessionInsightsPanel entries={semantic?.entries ?? []} />,
       }
     }
-    if (currentView === "checkpoint" && checkpoint !== null) {
+    if (currentView === "model-context" && modelContext !== null) {
       return {
-        title: "Checkpoint window",
+        title: "Model context",
         content: (
-          <CheckpointInsightsPanel
-            context={checkpoint.context}
+          <ModelContextInsightsPanel
+            context={modelContext.context}
             contexts={semantic?.contexts ?? []}
             latestContextId={semantic?.latestModelCallContextId ?? null}
-            isHistorical={isHistoricalCheckpoint}
+            isHistorical={isHistoricalModelContext}
             onSelectContext={handleSelectContext}
             entries={semantic?.entries ?? []}
-            usage={checkpoint.usage}
+            usage={modelContext.usage}
           />
         ),
       }
@@ -1323,10 +1669,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     return null
   }, [
     active,
-    checkpoint,
     currentView,
     handleSelectContext,
-    isHistoricalCheckpoint,
+    isHistoricalModelContext,
+    modelContext,
     semantic?.contexts,
     semantic?.entries,
     semantic?.latestModelCallContextId,
@@ -1344,7 +1690,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
               <Sidebar
                 web={web}
                 active={active}
-                onOpen={openSession}
+                startingSessionId={pendingFirstMessageSessionId}
+                onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                 onCommand={onCommand}
                 onNew={onNew}
                 onOpenSettings={() => openSettings("appearance")}
@@ -1381,7 +1728,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 <Sidebar
                   web={web}
                   active={active}
-                  onOpen={openSession}
+                  startingSessionId={pendingFirstMessageSessionId}
+                  onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                   onCommand={onCommand}
                   onNew={onNew}
                   onOpenSettings={() => {
@@ -1406,7 +1754,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             <Sidebar
               web={web}
               active={active}
-              onOpen={openSession}
+              startingSessionId={pendingFirstMessageSessionId}
+              onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
               onCommand={onCommand}
               onNew={onNew}
               onOpenSettings={() => {
@@ -1420,8 +1769,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         </Sheet>
 
         {active === null ? (
+          initialUrlPending ? (
+            <section
+              data-slot="session-loading"
+              aria-busy="true"
+              className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
+            />
+          ) : (
           <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-            {sessionNotifications.length > 0 ? (
+            {notifications.length > 0 ? (
               <header className="bg-background z-20 flex h-11 shrink-0 items-stretch border-b">
                 <div className={cn("flex shrink-0 items-center gap-2 ps-3", sidebarPinned && "md:hidden")}>
                   <Tooltip>
@@ -1448,7 +1804,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   </Tooltip>
                   {!sidebarPinned && (
                     <span
-                      className="text-sidebar-primary text-[20px] leading-none tracking-tight select-none"
+                      className="text-brand text-[20px] leading-none tracking-tight select-none"
                       style={{ fontFamily: "var(--font-brand)" }}
                       aria-label="AsheAgent"
                     >
@@ -1456,9 +1812,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     </span>
                   )}
                 </div>
-                <SessionNotifications
-                  entries={sessionNotifications}
-                  className="bg-background h-full min-w-0 flex-1 border-b-0"
+                <NotificationBar
+                  entries={notifications}
+                  className="h-full min-w-0 flex-1 border-b-0"
                 />
               </header>
             ) : (
@@ -1487,7 +1843,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 </Tooltip>
                 {!sidebarPinned && (
                   <span
-                    className="text-sidebar-primary text-[20px] leading-none tracking-tight select-none"
+                    className="text-brand text-[20px] leading-none tracking-tight select-none"
                     style={{ fontFamily: "var(--font-brand)" }}
                     aria-label="AsheAgent"
                   >
@@ -1502,7 +1858,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             >
               <div className="flex items-center justify-center gap-3 text-center">
                 <span
-                  className="text-sidebar-primary text-[32px] leading-none tracking-tight select-none"
+                  className="text-brand text-[32px] leading-none tracking-tight select-none"
                   style={{ fontFamily: "var(--font-brand)" }}
                   aria-hidden="true"
                 >
@@ -1512,7 +1868,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   Start a conversation
                 </h2>
               </div>
-              <Composer
+              <InputComposer
                 key="new-session"
                 variant="centered"
                 sessionId={null}
@@ -1520,11 +1876,17 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 authority={authority}
                 draft={starterDraft}
                 onDraft={(next) => setStarterDraft(next ?? createStarterDraft())}
-                view={undefined}
+                projection={undefined}
                 observation={undefined}
                 pending={[]}
+                shortcuts={shortcuts}
                 onCreateSession={async (selection) => {
                   const created = await client.createSession(selection)
+                  setPendingFirstMessageSessionId(created.id)
+                  if (authority !== null && draftsStore !== null) {
+                    const loaded = draftsStore.load(authority, created.id).active
+                    setDrafts((current) => (current[created.id] === undefined ? { ...current, [created.id]: loaded } : current))
+                  }
                   setSessionView(created.id, "chat")
                   clearAutoReadSuppression()
                   pendingPinRef.current = true
@@ -1536,6 +1898,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
               />
             </main>
           </section>
+          )
         ) : (
           <div ref={workspaceSplitRef} className="flex min-w-0 flex-1 overflow-hidden">
             <section
@@ -1545,16 +1908,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             >
               <WorkspaceHeader
                 title={activeTitle}
+                onRenameTitle={async (nextTitle) => {
+                  try {
+                    await client.setTitle(active, nextTitle)
+                  } catch {
+                    toast.error("Could not update session title")
+                  }
+                }}
                 currentView={currentView}
                 onViewChange={(next) => switchView(active, next)}
-                view={view}
+                projection={projection}
                 onReveal={reveal}
-                notifications={sessionNotifications}
+                notifications={notifications}
                 semanticEntries={semantic?.entries ?? []}
-                checkpointContext={checkpoint?.context ?? null}
-                isHistoricalContext={isHistoricalCheckpoint}
+                modelContext={modelContext?.context ?? null}
+                isHistoricalContext={isHistoricalModelContext}
                 onSelectContext={handleSelectContext}
-                checkpointUsage={checkpoint?.usage ?? []}
+                modelContextUsage={modelContext?.usage ?? []}
                 sidebarPinned={sidebarPinned}
                 onToggleSidebar={handleToggleSidebar}
                 onSidebarPeekStart={openSidebarPeek}
@@ -1571,7 +1941,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
               ref={scroller}
               className={cn(
                 "scrollbar-main relative flex h-full min-h-0 flex-1 flex-col overflow-y-auto",
-                sessionNotifications.length > 0
+                notifications.length > 0
                   ? "pt-[116px] scroll-pt-[124px] md:pt-20 md:scroll-pt-24"
                   : "pt-20 scroll-pt-24 md:pt-11 md:scroll-pt-14",
               )}
@@ -1588,7 +1958,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 >
                   <div className="flex items-center justify-center gap-3 text-center">
                     <span
-                      className="text-sidebar-primary text-[32px] leading-none tracking-tight select-none"
+                      className="text-brand text-[32px] leading-none tracking-tight select-none"
                       style={{ fontFamily: "var(--font-brand)" }}
                       aria-hidden="true"
                     >
@@ -1599,7 +1969,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     </h2>
                   </div>
 
-                  <Composer
+                  <InputComposer
                     key={`${active}:${recoveryTick}`}
                     variant="centered"
                     sessionId={active}
@@ -1607,13 +1977,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     authority={authority}
                     draft={draft}
                     onDraft={(next) => setDrafts((current) => ({ ...current, [active]: next }))}
-                    view={view}
+                    projection={projection}
                     observation={observation}
-                    pending={view?.pending ?? []}
+                    pending={projection?.pending ?? []}
+                    shortcuts={shortcuts}
                     onNotificationsChange={setComposerNotifications}
+                    onRetry={() => void handleRetrySession(active)}
+                    retrying={retryingSessionId === active}
                     onMessageSent={() => {
                       pendingPinRef.current = true
-                      if (currentView !== "chat") setSessionView(active, "chat")
                     }}
                   />
                 </div>
@@ -1621,10 +1993,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 <>
                   <div className="flex-1 pb-6">
                     {currentView === "chat" && (
-                      <Chat
-                        view={view ?? emptyViewLike(active)}
+                      <ChatView
+                        projection={projection ?? emptyProjection(active)}
                         observation={observation}
-                        elasticRoomPx={elasticRoomPx}
                         onRewind={(item) => {
                           rewindOperation.current = randomId()
                           setRewindItem(item)
@@ -1672,18 +2043,19 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                             .catch((failure: unknown) => toast.error(failure instanceof Error ? failure.message : "Fork failed"))
                         }}
                         onInspectModelCall={inspectModelCall}
+                        onOpenParentSession={openParentSession}
                       />
                     )}
                     {currentView === "session" && (
-                      <SessionNotebook
+                      <SessionView
                         entries={semantic?.entries ?? []}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
                         onInspectModelCall={inspectModelCall}
                       />
                     )}
-                    {currentView === "checkpoint" && (
-                      <Checkpoint
-                        context={checkpoint?.context ?? null}
+                    {currentView === "model-context" && (
+                      <ModelContextView
+                        context={modelContext?.context ?? null}
                         entries={semantic?.entries ?? []}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
                       />
@@ -1691,7 +2063,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   </div>
 
                   <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full pt-6">
-                    {showScrollBottom && currentView !== "checkpoint" && (
+                    {showScrollBottom && currentView !== "model-context" && (
                       <button
                         type="button"
                         aria-label="Scroll to latest"
@@ -1705,21 +2077,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       </button>
                     )}
 
-                    <Composer
+                    <InputComposer
                       key={`${active}:${recoveryTick}`}
                       sessionId={active}
                       draftStore={draftsStore}
                       authority={authority}
                       draft={draft}
                       onDraft={(next) => setDrafts((current) => ({ ...current, [active]: next }))}
-                      view={view}
+                      projection={projection}
                       observation={observation}
-                      pending={view?.pending ?? []}
+                      pending={projection?.pending ?? []}
+                      shortcuts={shortcuts}
                       onNotificationsChange={setComposerNotifications}
+                      onRetry={() => void handleRetrySession(active)}
+                      retrying={retryingSessionId === active}
                       onMessageSent={() => {
                         clearAutoReadSuppression(active)
                         pendingPinRef.current = true
-                        if (currentView !== "chat") setSessionView(active, "chat")
                       }}
                     />
                   </div>
@@ -1729,12 +2103,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
             <RewindDialog
               item={rewindItem}
-              removedTurns={(view?.items ?? []).flatMap((item) =>
+              removedTurns={(projection?.items ?? []).flatMap((item) =>
                 item.kind === "user" && rewindItem !== null && item.seq >= rewindItem.seq
                   ? item.messages.map((message) => message.text)
                   : [],
               )}
-              pendingInputs={(view?.pending ?? []).map((input) => input.text)}
+              pendingInputs={(projection?.pending ?? []).map((input) => input.text)}
               attachments={(semantic?.entries ?? []).flatMap((entry) =>
                 entry.entry.kind === "user-message" && rewindItem !== null && entry.entry.turnId === rewindItem.runId
                   ? entry.entry.parts.flatMap((part) => (part.kind === "attachment" ? [part.name] : []))
@@ -1805,7 +2179,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
                     <div
                       data-slot="secondary-window-toggle-slot"
-                      className="flex h-7 w-10 shrink-0 items-center justify-center"
+                      className="flex h-7 w-12 shrink-0 items-center justify-center"
                     >
                       <Tooltip>
                         <TooltipTrigger
@@ -1816,15 +2190,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                               size="icon-sm"
                               aria-label="Close secondary window"
                               aria-expanded={true}
-                              aria-keyshortcuts="Control+."
+                              aria-keyshortcuts="Alt+."
                               data-slot="secondary-window-toggle"
+                              className="aria-expanded:bg-transparent hover:bg-muted dark:hover:bg-muted/50"
                               onClick={() => setSecondaryWindowOpen(false)}
                             />
                           }
                         >
                           <SecondaryWindowIcon className="size-4" />
                         </TooltipTrigger>
-                        <TooltipContent>Close secondary window (Ctrl+.)</TooltipContent>
+                        <TooltipContent>Close secondary window ({formatAltShortcut(".")})</TooltipContent>
                       </Tooltip>
                     </div>
                   </div>
@@ -1847,7 +2222,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
                         <div
                           data-slot="secondary-window-toggle-slot"
-                          className="flex h-7 w-10 shrink-0 items-center justify-center"
+                          className="flex h-7 w-12 shrink-0 items-center justify-center"
                         >
                           <Button
                             type="button"
@@ -1855,6 +2230,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                             size="icon-sm"
                             aria-label="Close secondary window"
                             aria-expanded={true}
+                            className="aria-expanded:bg-transparent hover:bg-muted dark:hover:bg-muted/50"
                             onClick={() => setSecondaryWindowOpen(false)}
                           >
                             <SecondaryWindowIcon className="size-4" />
@@ -1880,7 +2256,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           onShortcutsChange={setShortcuts}
           activeSessionId={active}
           session={session}
-          view={view}
+          projection={projection}
           onNotify={notify}
         />
 
@@ -1907,7 +2283,7 @@ const RestoringSession = () => {
       {showIndicator && (
         <>
           <span
-            className="text-sidebar-primary text-[32px] leading-none tracking-tight select-none"
+            className="text-brand text-[32px] leading-none tracking-tight select-none"
             style={{ fontFamily: "var(--font-brand)" }}
             aria-label="AsheAgent"
           >

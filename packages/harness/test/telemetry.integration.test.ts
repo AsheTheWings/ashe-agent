@@ -578,9 +578,9 @@ describe("telemetry", () => {
         await h.turnsEnded(id, 1)
       }
       const run = (id: string) => h.hub.store.turns(id)[0]!.runId
-      h.hub.communication.subscribe(second, first, ["agent_final"], second, run(second), Date.now())
-      h.hub.communication.subscribe(third, second, ["agent_final"], third, run(third), Date.now())
-      h.hub.communication.subscribe(first, third, ["agent_final"], first, run(first), Date.now())
+      h.hub.communication.subscribe(second, first, false, second, run(second), Date.now())
+      h.hub.communication.subscribe(third, second, false, third, run(third), Date.now())
+      h.hub.communication.subscribe(first, third, false, first, run(first), Date.now())
       h.model.next(
         failWith(new Error("CASCADE-CONTENT-MARKER")),
         failWith(new Error("CASCADE-CONTENT-MARKER")),

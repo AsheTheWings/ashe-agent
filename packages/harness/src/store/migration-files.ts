@@ -36,6 +36,10 @@ import m0035 from "../../migrations/0035_history_operations.sql" with { type: "t
 import m0036 from "../../migrations/0036_harness_identity.sql" with { type: "text" }
 import m0037 from "../../migrations/0037_semantic_entry_kinds.sql" with { type: "text" }
 import m0038 from "../../migrations/0038_model_call_usage_details.sql" with { type: "text" }
+import m0039 from "../../migrations/0039_session_titles.sql" with { type: "text" }
+import m0040 from "../../migrations/0040_subscription_bundled_cursor.sql" with { type: "text" }
+import m0041 from "../../migrations/0041_coalesced_input_receipts.sql" with { type: "text" }
+import m0042 from "../../migrations/0042_retry_turn_cause.sql" with { type: "text" }
 
 /**
  * The migration directory `packages/harness/migrations`, embedded so a
@@ -81,4 +85,8 @@ export const migrationFiles: ReadonlyArray<{ readonly file: string; readonly sql
   { file: "0036_harness_identity.sql", sql: m0036 },
   { file: "0037_semantic_entry_kinds.sql", sql: m0037 },
   { file: "0038_model_call_usage_details.sql", sql: m0038 },
+  { file: "0039_session_titles.sql", sql: m0039 },
+  { file: "0040_subscription_bundled_cursor.sql", sql: m0040 },
+  { file: "0041_coalesced_input_receipts.sql", sql: m0041 },
+  { file: "0042_retry_turn_cause.sql", sql: m0042 },
 ]

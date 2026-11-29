@@ -69,11 +69,12 @@ the next section explains, and then sends any of these:
   and the default model. `agents.list` gives each agent with its title
   file's state and the default agent, as
   [agents and skills](agents-and-skills.md) explains.
-- `session.list` gives every session's summary, and `session.create`
-  starts one from an optional selection. An omitted model applies the
-  title and configured defaults; an explicit `modelId: null` keeps the
-  session durably unconfigured. An explicit `reasoningEffort: null`
-  requests the model's default effort.
+- `session.list` gives every session's summary (including `title` and
+  `titleSource`), `session.create` starts one from an optional selection,
+  and `session.setTitle` sets or clears a session's title with source
+  `user`. An omitted model applies the title and configured defaults; an
+  explicit `modelId: null` keeps the session durably unconfigured. An
+  explicit `reasoningEffort: null` requests the model's default effort.
 - `session.subscribe` streams a session's events, as
   [session events](#session-events) explains, and `session.unsubscribe`
   stops them.
@@ -102,11 +103,21 @@ the next section explains, and then sends any of these:
   `session.rewind` and `session.fork` require its token and a stable
   `operationId`; `session.history.result` resolves that operation, reports it
   unresolved, or reports it not observed.
-- `session.resume` starts a continuation on an idle session. It is refused
-  while execution or a context workflow is active.
-- Selection changes for an existing session travel with `session.input`
-  or `session.rewind`; there is no picker-only mutation RPC. A change
-  applies at the next UserTurn boundary.
+- `session.input.update` edits a waiting human input's `text`, optional
+  `attachments`, and optional `selection` patch in place;
+  `session.input.delete` removes a waiting human input before admission;
+  and `session.input.sendNow` acts on one waiting human input `inputId`:
+  when the session is idle with a frozen pending queue, it starts that
+  input immediately (`disposition: "started"`); while a turn runs, it
+  promotes a `queue` input to `steer` (`disposition: "promoted"`).
+- `session.retry` retries the latest abnormally ended turn (`failed`,
+  `cancelled`, or `interrupted`) on an idle session without injecting a
+  continuation developer message, optionally applying a `selection` patch at
+  the new turn boundary. It is refused while execution or a context workflow
+  is active, or when the latest turn finished normally.
+- Selection changes for an existing session travel with `session.input`,
+  `session.retry`, or `session.rewind`; there is no picker-only mutation RPC.
+  A change applies at the next turn boundary.
 - `actions.list` gives each registered action's name, description, and
   argument and result JSON schemas. `client.setActions` replaces the
   authenticated connection's advertised support with a list of declared
@@ -148,11 +159,12 @@ the next section explains, and then sends any of these:
   never estimated.
 - `session.observe` returns a coherent cursor-bound owner snapshot: the
   ordered pending user and developer input with requested selection patches
-  and attachment references, active execution, continuation, rewind and
-  fork eligibility, context/restore state, selection, latest successful
-  boundary and validated live attention hints. `OBSERVATION_CHANGED` names
-  its canonical revision; any session event is an invalidation, and the
-  snapshot itself creates no model input or agent wakeup.
+  and attachment references, active execution, retry eligibility (`canRetry`
+  and `retryReason`), rewind and fork eligibility, context/restore state,
+  selection, latest successful boundary and validated live attention hints.
+  `OBSERVATION_CHANGED` names its canonical revision; any session event is
+  an invalidation, and the snapshot itself creates no model input or agent
+  wakeup.
 - `session.grants.list` returns persisted always-approval rules for a
   session across title scopes, and `session.grants.clear` removes one
   title's rules.
@@ -272,9 +284,12 @@ cover what AG-UI does not:
 | Event | Meaning |
 | --- | --- |
 | `SESSION_CREATED` | The session's first event: its `sessionDir`, agent, model, reasoning effort, and fork source. |
+| `SESSION_TITLE_UPDATED` | The session's `title` (nullable) and `titleSource` (`auto`, `agent`, or `user`) changed. |
 | `SELECTION_CHANGED` | A new immutable applied selection revision, with its title, nullable model and effort, and revision id. |
 | `CHECKPOINT_WINDOW_SEEDED` | A checkpoint window's construction, with its number and each seed component's type, heading, and text; `runId` is null for the first window and names the context turn that built a later one. |
 | `INPUT_WAITING` | A message stored as waiting input, with its id, text, mode, and sender: the user or the session whose agent submitted it. |
+| `INPUT_WAITING_UPDATED` | A waiting human input was edited, coalesced, or promoted, carrying its updated `inputId`, `text`, `mode`, attachments, and selection. |
+| `INPUT_WAITING_REMOVED` | A waiting human input was deleted before admission, naming its `inputId`. |
 | `INPUT_RECEIVED` | A user message entering the conversation, with its sender and mode; a session sender records the source session identity and effective title and model. |
 | `OBSERVATION_CHANGED` | The canonical pending/history/eligibility revision changed; reread `session.observe`. |
 | `ACTION_ATTENTION` | The assigned executor reported or withdrew a live action's human-interaction need, with its action, name and AgentTurn. |
@@ -304,9 +319,10 @@ cover what AG-UI does not:
 `membership` is the ordered content identities admitted with the UserTurn,
 and `userMessageIds` holds the user messages its starting input carries.
 The cause is `continuation` for the run that starts a checkpoint window
-after a context turn, `user` for one whose starting input holds a user
-message, and `notification` for one a developer message started on its own,
-such as a memory restored component.
+after a context turn, `retry` for one started by `session.retry`, `user`
+for one whose starting input holds a user message, and `notification` for
+one a developer message started on its own, such as a memory restored
+component.
 
 A user message is waiting from its `INPUT_WAITING` until its
 `INPUT_RECEIVED`. A context workflow holds the messages that arrive during

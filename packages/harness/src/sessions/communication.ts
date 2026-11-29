@@ -35,28 +35,44 @@ export interface Reaction {
   readonly automatic: boolean
 }
 
-const categories = (value: string): ReadonlyArray<MessageCategory> => JSON.parse(value) as ReadonlyArray<MessageCategory>
-
-const canonical = (messages: ReadonlyArray<MessageCategory>) => [...new Set(messages)].sort()
-
-const normalized = (messages: ReadonlyArray<MessageCategory>) => {
-  const selected = canonical(messages)
-  if (selected.length === 0) throw new Error("a subscription must select at least one message category")
-  return selected
+/** One active subscriber to a source session. */
+export interface SessionSubscriber {
+  readonly sessionId: string
+  readonly intermediateMessages: boolean
 }
+
+const categories = (value: string): ReadonlyArray<string> => JSON.parse(value) as ReadonlyArray<string>
+
+const hasIntermediate = (messages: ReadonlyArray<string>): boolean => messages.includes("agent_intermediate")
+
+const storedCategories = (intermediateMessages: boolean): ReadonlyArray<MessageCategory> =>
+  intermediateMessages ? ["agent_final", "agent_intermediate"] : ["agent_final"]
 
 /** Durable agent subscriptions, publication copies, causal roots, and fork intents. */
 export class CommunicationStore {
   constructor(readonly db: Database) {}
 
-  /** The categories one receiver selected for one source, or null without a subscription. */
-  filter(receiverSessionId: string, sourceSessionId: string): ReadonlyArray<MessageCategory> | null {
+  /** Whether `receiverSessionId` is subscribed to `sourceSessionId`, and its intermediate flag. */
+  filter(receiverSessionId: string, sourceSessionId: string): { readonly intermediateMessages: boolean } | null {
     const row = this.db
       .query<{ messages: string }, [string, string]>(
         "SELECT messages FROM session_subscriptions WHERE receiver_session_id = ? AND source_session_id = ?",
       )
       .get(receiverSessionId, sourceSessionId)
-    return row === null ? null : categories(row.messages)
+    return row === null ? null : { intermediateMessages: hasIntermediate(categories(row.messages)) }
+  }
+
+  /** Every session currently subscribed to `sourceSessionId`, in deterministic order. */
+  subscribers(sourceSessionId: string): ReadonlyArray<SessionSubscriber> {
+    return this.db
+      .query<{ receiver_session_id: string; messages: string }, [string]>(
+        "SELECT receiver_session_id, messages FROM session_subscriptions WHERE source_session_id = ? ORDER BY receiver_session_id",
+      )
+      .all(sourceSessionId)
+      .map((row) => ({
+        sessionId: row.receiver_session_id,
+        intermediateMessages: hasIntermediate(categories(row.messages)),
+      }))
   }
 
   /**
@@ -66,12 +82,13 @@ export class CommunicationStore {
   subscribe(
     receiverSessionId: string,
     sourceSessionId: string,
-    messages: ReadonlyArray<MessageCategory>,
+    intermediateMessages: boolean,
     actorSessionId: string,
     runId: string,
     now: number,
+    initialBundledPosition = 0,
   ) {
-    const selected = normalized(messages)
+    const selected = storedCategories(intermediateMessages)
     this.db
       .query(
         `INSERT INTO subscription_operations
@@ -82,13 +99,45 @@ export class CommunicationStore {
     this.db
       .query(
         `INSERT INTO session_subscriptions
-          (receiver_session_id, source_session_id, messages, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?)
+          (receiver_session_id, source_session_id, messages, created_at, updated_at, last_bundled_position)
+          VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT (receiver_session_id, source_session_id)
           DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at`,
       )
-      .run(receiverSessionId, sourceSessionId, JSON.stringify(selected), now, now)
+      .run(receiverSessionId, sourceSessionId, JSON.stringify(selected), now, now, initialBundledPosition)
     this.removePending(receiverSessionId, sourceSessionId, selected, false)
+  }
+
+  /** The highest source item position already bundled into a delivery for this subscription. */
+  bundledPosition(receiverSessionId: string, sourceSessionId: string): number {
+    const row = this.db
+      .query<{ last_bundled_position: number }, [string, string]>(
+        "SELECT last_bundled_position FROM session_subscriptions WHERE receiver_session_id = ? AND source_session_id = ?",
+      )
+      .get(receiverSessionId, sourceSessionId)
+    return row?.last_bundled_position ?? 0
+  }
+
+  /** Advances the subscription's bundled incoming-message cursor monotonically. */
+  advanceBundledPosition(receiverSessionId: string, sourceSessionId: string, position: number): void {
+    this.db
+      .query(
+        `UPDATE session_subscriptions
+          SET last_bundled_position = max(last_bundled_position, ?)
+          WHERE receiver_session_id = ? AND source_session_id = ?`,
+      )
+      .run(position, receiverSessionId, sourceSessionId)
+  }
+
+  /** Clamps subscribers' bundled cursors after a source rewind removes later positions. */
+  clampBundledPositions(sourceSessionId: string, maxPosition: number): void {
+    this.db
+      .query(
+        `UPDATE session_subscriptions
+          SET last_bundled_position = min(last_bundled_position, ?)
+          WHERE source_session_id = ?`,
+      )
+      .run(maxPosition, sourceSessionId)
   }
 
   /** Records a turn-owned unsubscribe operation, removes the filter, and removes pending deliveries. */
@@ -198,7 +247,8 @@ export class CommunicationStore {
     for (const row of pending) {
       if (row.category === "abnormal") continue
       const filter = this.filter(receiverSessionId, row.source_session_id)
-      if (filter !== null && (filter as ReadonlyArray<string>).includes(row.category)) continue
+      const selected = filter === null ? [] : storedCategories(filter.intermediateMessages)
+      if ((selected as ReadonlyArray<string>).includes(row.category)) continue
       this.db
         .query("DELETE FROM waiting_input WHERE session_id = ? AND input_id = ?")
         .run(receiverSessionId, row.input_id)
@@ -218,7 +268,7 @@ export class CommunicationStore {
       )
       .all(publication.sourceSessionId)
     return rows.flatMap((row) => {
-      if (publication.category !== "abnormal" && !(categories(row.messages) as ReadonlyArray<string>).includes(publication.category)) return []
+      if (publication.category === "agent_intermediate" && !hasIntermediate(categories(row.messages))) return []
       if (publication.category === "abnormal" && publication.rootVisited.includes(row.receiver_session_id)) {
         emitLog("ashe_agent.subscription.suppressed", {
           "ashe_agent.subscription.suppression_reason": "reentry",

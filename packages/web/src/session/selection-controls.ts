@@ -7,7 +7,7 @@ export const titleControlValue = (patch: SelectionPatch | undefined, applied: st
 /** Title choices submit configured keys and show display titles only as labels. */
 export const titleOptions = (agents: ReadonlyArray<Agent>) => {
   const choices = new Map(agents.map((agent) => [agent.key, agent.title]))
-  if (!choices.has("untitled")) choices.set("untitled", "untitled")
+  if (!choices.has("untitled")) choices.set("untitled", "Untitled")
   return [...choices].map(([value, label]) => ({ value, label }))
 }
 

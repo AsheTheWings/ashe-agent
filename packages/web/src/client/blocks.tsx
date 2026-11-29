@@ -264,7 +264,7 @@ const NO_PERMISSIONS: ReadonlyArray<PendingPermission> = []
 export const Permissions = () => {
   const client = useClient()
   const permissions = useClientState((state) =>
-    state.activeSessionId === null ? NO_PERMISSIONS : (state.views[state.activeSessionId]?.permissions ?? NO_PERMISSIONS),
+    state.activeSessionId === null ? NO_PERMISSIONS : (state.projections[state.activeSessionId]?.permissions ?? NO_PERMISSIONS),
   )
   const owned = useClientState((state) => state.owned.permissions)
   if (permissions.length === 0) return null
