@@ -156,6 +156,7 @@ export interface Tool {
   readonly defer?: "fork"
   /** Declared client actions the tool needs to produce a result; it is offered only when a subscriber supports all of them. */
   readonly actions?: ReadonlyArray<string>
+  readonly outputSchema?: Record<string, unknown>
   readonly spec: ToolSpec
   readonly run: (args: unknown, run: ToolRun) => Promise<ToolResult>
 }
@@ -173,6 +174,114 @@ export const draft07 = (schema: Schema.Top): Record<string, unknown> => {
     ...document.schema,
     ...(Object.keys(document.definitions).length > 0 ? { definitions: document.definitions } : {}),
   } as Record<string, unknown>
+}
+
+const MAX_RETURN_SCHEMA_DEPTH = 3
+
+const resolveSchemaRef = (
+  ref: string,
+  root: Record<string, unknown>,
+): Record<string, unknown> | null => {
+  const match = /^#\/(?:definitions|\$defs)\/(.+)$/.exec(ref)
+  if (match === null) return null
+  const key = match[1]!
+  const defs = (root.definitions ?? root.$defs) as Record<string, unknown> | undefined
+  if (defs === undefined || !Object.hasOwn(defs, key)) return null
+  const target = defs[key]
+  return target !== null && typeof target === "object" && !Array.isArray(target)
+    ? (target as Record<string, unknown>)
+    : null
+}
+
+const formatSchemaNode = (
+  node: Record<string, unknown>,
+  root: Record<string, unknown>,
+  depth: number,
+  seenRefs: ReadonlySet<string>,
+): string => {
+  if (typeof node.$ref === "string") {
+    if (seenRefs.has(node.$ref) || depth >= MAX_RETURN_SCHEMA_DEPTH) return "unknown"
+    const resolved = resolveSchemaRef(node.$ref, root)
+    if (resolved === null) return "unknown"
+    const nextSeen = new Set(seenRefs)
+    nextSeen.add(node.$ref)
+    return formatSchemaNode(resolved, root, depth, nextSeen)
+  }
+  if ("const" in node) return JSON.stringify(node.const)
+  if (Array.isArray(node.enum) && node.enum.length > 0) {
+    return node.enum.map((value) => JSON.stringify(value)).join(" | ")
+  }
+  const union = Array.isArray(node.anyOf) ? node.anyOf : Array.isArray(node.oneOf) ? node.oneOf : null
+  if (union !== null && union.length > 0) {
+    const parts = [
+      ...new Set(
+        union
+          .filter((branch): branch is Record<string, unknown> => branch !== null && typeof branch === "object" && !Array.isArray(branch))
+          .map((branch) => formatSchemaNode(branch, root, depth, seenRefs)),
+      ),
+    ]
+    return parts.length > 0 ? parts.join(" | ") : "unknown"
+  }
+  if (Array.isArray(node.type)) {
+    const parts = [
+      ...new Set(
+        node.type
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => (entry === "integer" ? "number" : entry)),
+      ),
+    ]
+    return parts.length > 0 ? parts.join(" | ") : "unknown"
+  }
+  const type = node.type
+  if (type === "string" || type === "number" || type === "boolean" || type === "null") return type
+  if (type === "integer") return "number"
+  if (type === "array") {
+    if (depth >= MAX_RETURN_SCHEMA_DEPTH) return "unknown[]"
+    const items = node.items
+    const itemType =
+      items !== null && typeof items === "object" && !Array.isArray(items)
+        ? formatSchemaNode(items as Record<string, unknown>, root, depth + 1, seenRefs)
+        : "unknown"
+    return itemType.includes(" | ") ? `(${itemType})[]` : `${itemType}[]`
+  }
+  if (type === "object" || (node.properties !== undefined && typeof node.properties === "object")) {
+    const props =
+      node.properties !== null && typeof node.properties === "object" && !Array.isArray(node.properties)
+        ? (node.properties as Record<string, unknown>)
+        : null
+    if (props !== null && Object.keys(props).length > 0) {
+      if (depth >= MAX_RETURN_SCHEMA_DEPTH) return "object"
+      const required = new Set(Array.isArray(node.required) ? node.required.filter((k): k is string => typeof k === "string") : [])
+      const entries = Object.entries(props).map(([key, value]) => {
+        const valueType =
+          value !== null && typeof value === "object" && !Array.isArray(value)
+            ? formatSchemaNode(value as Record<string, unknown>, root, depth + 1, seenRefs)
+            : "unknown"
+        return `${key}${required.has(key) ? "" : "?"}: ${valueType}`
+      })
+      return `{ ${entries.join(", ")} }`
+    }
+    const additional = node.additionalProperties
+    if (additional !== null && typeof additional === "object" && !Array.isArray(additional) && depth < MAX_RETURN_SCHEMA_DEPTH) {
+      const valueType = formatSchemaNode(additional as Record<string, unknown>, root, depth + 1, seenRefs)
+      return `Record<string, ${valueType}>`
+    }
+    return "Record<string, unknown>"
+  }
+  return "unknown"
+}
+
+/** Deterministically formats a JSON Schema into a compact single-line return type hint for model tool descriptions. */
+export const formatReturnSchema = (schema: Record<string, unknown>): string =>
+  formatSchemaNode(schema, schema, 0, new Set())
+
+/** Appends a deterministic return-shape hint to a tool description when an output schema is declared. */
+export const appendReturnHint = (description: string, outputSchema: Record<string, unknown> | undefined): string => {
+  if (outputSchema === undefined) return description
+  const summary = formatReturnSchema(outputSchema)
+  if (summary === "" || summary === "unknown") return description
+  const base = description.trim().replace(/\.$/, "")
+  return base === "" ? `Returns ${summary}.` : `${base}. Returns ${summary}.`
 }
 
 /**
@@ -193,20 +302,23 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
   readonly actions?: ReadonlyArray<string>
   readonly defer?: "fork"
   readonly args: S
+  readonly output?: Schema.Top
   readonly prepare?: (args: S["Type"], run: ToolRun) => Prepared<P> | ToolResult | Promise<Prepared<P> | ToolResult>
   readonly run: (args: S["Type"], run: ToolRun, plan: P) => Promise<ToolResult>
 }): Tool => {
   const decode = Schema.decodeUnknownExit(definition.args, { onExcessProperty: "error" })
   const namespace = definition.namespace ?? null
+  const outputSchema = definition.output === undefined ? undefined : draft07(definition.output)
   return {
     namespace,
     name: definition.name,
     permission: definition.permission,
     ...(definition.defer === undefined ? {} : { defer: definition.defer }),
     ...(definition.actions === undefined ? {} : { actions: definition.actions }),
+    ...(outputSchema === undefined ? {} : { outputSchema }),
     spec: {
       name: namespace === null ? definition.name : `${namespace}_${definition.name}`,
-      description: definition.description,
+      description: appendReturnHint(definition.description, outputSchema),
       parameters: draft07(definition.args),
     },
     run: async (args, run) => {

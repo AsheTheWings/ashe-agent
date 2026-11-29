@@ -175,8 +175,8 @@ describe("the seed and reconciliation", () => {
         await h.turnsEnded(id, 1)
         expect(headings(texts(h.model.last())[0]!)).toEqual(["# Session Facts"])
 
-        wide = [wideTool("wide", 5_000)]
-        expect(() => h.create()).toThrow(/the tool definitions is \d+ estimated tokens, over its allowance of 4000/)
+        wide = [wideTool("wide", 9_000)]
+        expect(() => h.create()).toThrow(/the tool definitions is \d+ estimated tokens, over its allowance of 8000/)
       },
       { tools: () => [...testTools(), ...wide] },
     )
@@ -196,12 +196,12 @@ describe("the seed and reconciliation", () => {
       async (h) => {
         const id = h.create()
         // A direct MCP server's tools arrive after creation.
-        wide = [wideTool("search", 5_000, "docs")]
+        wide = [wideTool("search", 9_000, "docs")]
         h.input(id, "go")
         await h.turnsEnded(id, 1)
         expect(h.model.calls).toHaveLength(0)
         expect(ofType(h.events(id), "RUN_ERROR")[0]).toMatchObject({ code: "tool_definitions_over_allowance" })
-        expect(ofType(h.events(id), "RUN_ERROR")[0].message).toMatch(/the tool definitions is \d+ estimated tokens, over its allowance of 4000/)
+        expect(ofType(h.events(id), "RUN_ERROR")[0].message).toMatch(/the tool definitions is \d+ estimated tokens, over its allowance of 8000/)
 
         wide = []
         catalogs.skills = `- \`a\`: ${"s".repeat(20_000)}`

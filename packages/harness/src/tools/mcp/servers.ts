@@ -1,7 +1,7 @@
 import { Client, ProtocolError, StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client"
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 import { Redacted, Result } from "effect"
-import type { Tool, ToolResult } from "../../agent/tools.ts"
+import { appendReturnHint, type Tool, type ToolResult } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import type { McpServers } from "../../inputs/shapes.ts"
 import { parseEnvFile, parseHeadersFile, readCredentials } from "./credentials.ts"
@@ -12,6 +12,7 @@ interface Listed {
   readonly tool: string
   readonly description: string
   readonly inputSchema: Record<string, unknown>
+  readonly outputSchema?: Record<string, unknown>
   /** Whether the server's tools are offered directly rather than through code mode. */
   readonly direct: boolean
 }
@@ -138,11 +139,19 @@ export class McpRegistry {
       do {
         const page = await client.listTools(cursor === undefined ? undefined : { cursor }, { signal: abort.signal })
         for (const tool of page.tools) {
+          const outputSchema =
+            "outputSchema" in tool &&
+            tool.outputSchema !== null &&
+            typeof tool.outputSchema === "object" &&
+            !Array.isArray(tool.outputSchema)
+              ? (tool.outputSchema as Record<string, unknown>)
+              : undefined
           tools.push({
             server: name,
             tool: tool.name,
             description: tool.description ?? "",
             inputSchema: tool.inputSchema as Record<string, unknown>,
+            ...(outputSchema === undefined ? {} : { outputSchema }),
             direct: entry.codemode === false,
           })
         }
@@ -245,7 +254,12 @@ export class McpRegistry {
       namespace: listed.server,
       name: listed.tool,
       permission: name,
-      spec: { name, description: listed.description, parameters: listed.inputSchema },
+      ...(listed.outputSchema === undefined ? {} : { outputSchema: listed.outputSchema }),
+      spec: {
+        name,
+        description: appendReturnHint(listed.description, listed.outputSchema),
+        parameters: listed.inputSchema,
+      },
       run: async (args, run): Promise<ToolResult> => {
         await run.authorize({ permission: name, subjects: ["*"], patterns: ["*"] })
         const connection = this.connections.get(listed.server)

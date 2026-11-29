@@ -32,7 +32,7 @@ export const SEED_ALLOWANCE =
   CHECKPOINT_ALLOWANCE
 
 /** The allowance of the tool definitions a model call offers: names, descriptions, and parameter schemas. */
-export const TOOL_DEFINITIONS_ALLOWANCE = 4_000
+export const TOOL_DEFINITIONS_ALLOWANCE = 8_000
 /** The part of the checkpoint window size whose shortfall starts a context turn. */
 export const RESERVE = 40_000
 /** The least a checkpoint window size may leave after the seed, the tool definitions, and the reserve. */

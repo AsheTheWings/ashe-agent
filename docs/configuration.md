@@ -161,7 +161,7 @@ startup. Changing them requires a restart.
 A model's checkpoint window size for an agent is the agent's
 `checkpointWindowSize` override for the model, else the model entry's
 setting, else `limit.context` capped at 480,000 tokens. After the seed's
-allowance of 106,000 tokens, 4,000 for tool definitions, and a reserve of
+allowance of 106,000 tokens, 8,000 for tool definitions, and a reserve of
 40,000, each model and agent pair must leave a working margin of at
 least 100,000 tokens. The check covers every configured model with every
 agent and with the implicit agent, and a pair below the margin stops the
