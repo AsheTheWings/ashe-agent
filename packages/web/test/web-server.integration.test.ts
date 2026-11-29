@@ -182,4 +182,28 @@ describe("web server boundaries", () => {
       socket.close()
     }
   })
+
+  test("delivers back-to-back broadcasts in strict revision order", async () => {
+    const socket = await Socket.connect()
+    try {
+      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: 1 })
+      await socket.receive((message) => message.type === "web.snapshot")
+      const changed1 = store.observe({ sessionId: "s1", seq: 101, type: "RUN_STARTED", now: NOW + 1, working: true, needsHuman: false, available: false, pendingText: false })
+      server.broadcast(changed1)
+      const changed2 = store.observe({ sessionId: "s1", seq: 102, type: "RUN_FINISHED", now: NOW + 2, working: false, needsHuman: false, available: false, pendingText: false })
+      server.broadcast(changed2)
+      const updates: Array<number> = []
+      await socket.receive((message) => {
+        if (message.type === "web.update") {
+          if (!updates.includes(message.revision)) updates.push(message.revision)
+          return updates.length === 2
+        }
+        return false
+      })
+      expect(updates[0]!).toBeLessThan(updates[1]!)
+      expect(updates[1]! - updates[0]!).toBe(1)
+    } finally {
+      socket.close()
+    }
+  })
 })

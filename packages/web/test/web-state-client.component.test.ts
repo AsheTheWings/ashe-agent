@@ -183,4 +183,27 @@ describe("web state browser protocol", () => {
       restore()
     }
   })
+
+  test("stays live when a snapshot arrives while a command is still in flight on the current socket", async () => {
+    install()
+    try {
+      const client = new WebStateClient("ws://test.invalid", () => ({ token: "access", expiresAt: Date.now() + 600_000 }), async () => {}, 500)
+      client.start()
+      await waitFor(() => FakeSocket.instances.length === 1)
+      const socket = FakeSocket.instances[0]!
+      await waitFor(() => socket.sent.some((message) => message.type === "web.authenticate"))
+      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      const inFlight = client.command({ kind: "read.set", operationId: "inflight-1", sessionId: "s1", unread: false })
+      await waitFor(() => socket.sent.some((message) => message.type === "web.command"))
+      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 2, principal: "login:alice", harnessId: "h1", sessions: [] })
+      expect(client.snapshot().status).toBe("live")
+      expect(socket.sent.some((message) => message.type === "web.operation")).toBe(false)
+      socket.emit({ type: "web.receipt", operationId: "inflight-1", outcome: "confirmed", revision: 3, changed: [] })
+      expect((await inFlight).outcome).toBe("confirmed")
+      expect(client.snapshot().status).toBe("live")
+      client.stop()
+    } finally {
+      restore()
+    }
+  })
 })
