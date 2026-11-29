@@ -191,9 +191,9 @@ export class WebStateClient {
 
   private acceptSnapshot(snapshot: WebSnapshot) {
     const sessions = Object.fromEntries(snapshot.sessions.map((session) => [session.sessionId, session]))
-    const unresolved = Object.keys(this.view.pending).length > 0
+    const unresolved = Object.keys(this.view.pending).filter((operationId) => !this.operations.has(operationId))
     this.set({
-      status: unresolved ? "stale" : "live",
+      status: unresolved.length > 0 ? "stale" : "live",
       error: null,
       revision: snapshot.revision,
       principal: snapshot.principal,
@@ -201,7 +201,7 @@ export class WebStateClient {
       sessions,
     })
     this.retry = 1_000
-    for (const operationId of Object.keys(this.view.pending)) this.send({ type: "web.operation", operationId })
+    for (const operationId of unresolved) this.send({ type: "web.operation", operationId })
   }
 
   private acceptReceipt(receipt: WebReceipt) {

@@ -79,6 +79,7 @@ export class WebServer {
   private readonly sockets = new Set<ServerWebSocket<SocketData>>()
   private readonly intake = new Map<string, { count: number; resetAt: number }>()
   private validationTimer: ReturnType<typeof setInterval> | null = null
+  private broadcastQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly options: WebServerOptions) {
     const root = options.assetsDir === null ? null : resolve(options.assetsDir)
@@ -133,7 +134,9 @@ export class WebServer {
   broadcast(changed: ReadonlyArray<{ readonly sessionId: string }>) {
     if (changed.length === 0) return
     const message: WebServerMessage = { type: "web.update", revision: this.options.store.revision(), changed: changed as never }
-    void this.broadcastAuthorized(message)
+    this.broadcastQueue = this.broadcastQueue
+      .then(() => this.broadcastAuthorized(message))
+      .catch(() => {})
   }
 
   private async broadcastAuthorized(message: WebServerMessage) {
