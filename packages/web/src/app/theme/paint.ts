@@ -24,6 +24,8 @@ const APP_THEME_VARIABLES: Readonly<Record<ThemeColorRole, string>> = {
   focus: "--app-theme-focus",
   accent: "--app-theme-accent",
   accentForeground: "--app-theme-accent-foreground",
+  secondaryAccent: "--app-theme-secondary-accent",
+  secondaryAccentForeground: "--app-theme-secondary-accent-foreground",
   secondary: "--app-theme-secondary",
   secondaryForeground: "--app-theme-secondary-foreground",
   muted: "--app-theme-muted",
@@ -42,6 +44,8 @@ const APP_THEME_VARIABLES: Readonly<Record<ThemeColorRole, string>> = {
   updateSurface: "--app-theme-update-surface",
   accentSurface: "--app-theme-accent-surface",
   accentSurfaceForeground: "--app-theme-accent-surface-foreground",
+  secondaryAccentSurface: "--app-theme-secondary-accent-surface",
+  secondaryAccentSurfaceForeground: "--app-theme-secondary-accent-surface-foreground",
   messageSurface: "--app-theme-message-surface",
   messageForeground: "--app-theme-message-foreground",
   messageAction: "--app-theme-message-action",
@@ -85,6 +89,12 @@ const COMPONENT_VARIABLES: ReadonlyArray<readonly [variable: string, role: Theme
   ["--muted-foreground", "mutedForeground"],
   ["--accent", "accentSurface"],
   ["--accent-foreground", "accentSurfaceForeground"],
+  ["--brand", "accent"],
+  ["--brand-foreground", "accentForeground"],
+  ["--secondary-accent", "secondaryAccent"],
+  ["--secondary-accent-foreground", "secondaryAccentForeground"],
+  ["--secondary-accent-surface", "secondaryAccentSurface"],
+  ["--secondary-accent-surface-foreground", "secondaryAccentSurfaceForeground"],
   ["--destructive", "error"],
   ["--destructive-foreground", "errorForeground"],
   ["--warning", "warning"],
@@ -208,10 +218,10 @@ export const syncBrowserChromeTheme = (): void => {
     root.style.removeProperty("background-color")
   }
 
-  const brandBg = rootStyle.getPropertyValue("--sidebar-primary").trim() || root.style.getPropertyValue("--sidebar-primary").trim()
+  const brandBg = rootStyle.getPropertyValue("--brand").trim() || root.style.getPropertyValue("--brand").trim()
   const brandFg =
-    rootStyle.getPropertyValue("--sidebar-primary-foreground").trim() ||
-    root.style.getPropertyValue("--sidebar-primary-foreground").trim()
+    rootStyle.getPropertyValue("--brand-foreground").trim() ||
+    root.style.getPropertyValue("--brand-foreground").trim()
   if (brandBg !== "" && brandFg !== "") {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icon) icon.href = buildFaviconDataUrl(brandBg, brandFg)

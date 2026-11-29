@@ -31,6 +31,8 @@ export const THEME_COLOR_ROLES = [
   "focus",
   "accent",
   "accentForeground",
+  "secondaryAccent",
+  "secondaryAccentForeground",
   "secondary",
   "secondaryForeground",
   "muted",
@@ -49,6 +51,8 @@ export const THEME_COLOR_ROLES = [
   "updateSurface",
   "accentSurface",
   "accentSurfaceForeground",
+  "secondaryAccentSurface",
+  "secondaryAccentSurfaceForeground",
   "messageSurface",
   "messageForeground",
   "messageAction",
@@ -78,6 +82,18 @@ export const THEME_COLOR_ROLES = [
 
 export type ThemeColorRole = (typeof THEME_COLOR_ROLES)[number];
 export type ThemeColors = Readonly<Record<ThemeColorRole, string>>;
+type BaseThemeColorRole = Exclude<
+  ThemeColorRole,
+  "secondaryAccent" | "secondaryAccentForeground" | "secondaryAccentSurface" | "secondaryAccentSurfaceForeground"
+>;
+type BaseThemeColors = Readonly<Record<BaseThemeColorRole, string>>;
+type BaseThemeDefinition = Readonly<{
+  id: string;
+  label: string;
+  appearance: ThemeAppearance;
+  colors: BaseThemeColors;
+  variants?: Readonly<Partial<Record<ThemeAppearance, BaseThemeColors>>>;
+}>;
 export type ThemeVariants = Readonly<Partial<Record<ThemeAppearance, ThemeColors>>>;
 export type ThemeDefinition = Readonly<{
   id: string;
@@ -88,7 +104,7 @@ export type ThemeDefinition = Readonly<{
 }>;
 
 
-export const T3_CHAT_THEME: ThemeDefinition = {
+const RAW_T3_CHAT_THEME: BaseThemeDefinition = {
   id: "t3-chat",
   label: "T3 Chat",
   appearance: "light",
@@ -222,7 +238,7 @@ export const T3_CHAT_THEME: ThemeDefinition = {
   },
 };
 
-export const GROVE_THEME: ThemeDefinition = {
+const RAW_GROVE_THEME: BaseThemeDefinition = {
   id: "grove",
   label: "Grove",
   appearance: "light",
@@ -356,7 +372,7 @@ export const GROVE_THEME: ThemeDefinition = {
   },
 };
 
-export const OCEAN_THEME: ThemeDefinition = {
+const RAW_OCEAN_THEME: BaseThemeDefinition = {
   id: "ocean",
   label: "Ocean",
   appearance: "light",
@@ -490,7 +506,7 @@ export const OCEAN_THEME: ThemeDefinition = {
   },
 };
 
-export const EMBER_THEME: ThemeDefinition = {
+const RAW_EMBER_THEME: BaseThemeDefinition = {
   id: "ember",
   label: "Ember",
   appearance: "light",
@@ -624,7 +640,7 @@ export const EMBER_THEME: ThemeDefinition = {
   },
 };
 
-export const IRIS_THEME: ThemeDefinition = {
+const RAW_IRIS_THEME: BaseThemeDefinition = {
   id: "iris",
   label: "Iris",
   appearance: "light",
@@ -758,7 +774,7 @@ export const IRIS_THEME: ThemeDefinition = {
   },
 };
 
-export const CLAUDE_THEME: ThemeDefinition = {
+const RAW_CLAUDE_THEME: BaseThemeDefinition = {
   id: "claude",
   label: "Claude",
   appearance: "light",
@@ -891,6 +907,127 @@ export const CLAUDE_THEME: ThemeDefinition = {
     },
   },
 };
+
+type SecondaryAccentSet = Readonly<
+  Pick<
+    ThemeColors,
+    "secondaryAccent" | "secondaryAccentForeground" | "secondaryAccentSurface" | "secondaryAccentSurfaceForeground"
+  >
+>;
+
+const SECONDARY_ACCENTS: Readonly<Record<BuiltInThemeId, Readonly<Record<ThemeAppearance, SecondaryAccentSet>>>> = {
+  claude: {
+    light: {
+      secondaryAccent: "oklch(0.5 0.085 215)",
+      secondaryAccentForeground: "oklch(0.985 0.005 215)",
+      secondaryAccentSurface: "oklch(0.935 0.018 215)",
+      secondaryAccentSurfaceForeground: "oklch(0.24 0.025 215)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.74 0.09 212)",
+      secondaryAccentForeground: "oklch(0.2 0.025 215)",
+      secondaryAccentSurface: "oklch(0.3 0.032 215)",
+      secondaryAccentSurfaceForeground: "oklch(0.94 0.012 215)",
+    },
+  },
+  "t3-chat": {
+    light: {
+      secondaryAccent: "oklch(0.52 0.14 252)",
+      secondaryAccentForeground: "oklch(0.985 0.006 252)",
+      secondaryAccentSurface: "oklch(0.93 0.026 252)",
+      secondaryAccentSurfaceForeground: "oklch(0.25 0.035 252)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.74 0.12 248)",
+      secondaryAccentForeground: "oklch(0.2 0.03 250)",
+      secondaryAccentSurface: "oklch(0.32 0.048 252)",
+      secondaryAccentSurfaceForeground: "oklch(0.95 0.012 252)",
+    },
+  },
+  grove: {
+    light: {
+      secondaryAccent: "oklch(0.56 0.12 68)",
+      secondaryAccentForeground: "oklch(0.985 0.008 68)",
+      secondaryAccentSurface: "oklch(0.935 0.024 72)",
+      secondaryAccentSurfaceForeground: "oklch(0.26 0.03 68)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.76 0.12 72)",
+      secondaryAccentForeground: "oklch(0.22 0.03 68)",
+      secondaryAccentSurface: "oklch(0.32 0.042 70)",
+      secondaryAccentSurfaceForeground: "oklch(0.95 0.012 72)",
+    },
+  },
+  ocean: {
+    light: {
+      secondaryAccent: "oklch(0.52 0.13 305)",
+      secondaryAccentForeground: "oklch(0.985 0.006 305)",
+      secondaryAccentSurface: "oklch(0.935 0.024 305)",
+      secondaryAccentSurfaceForeground: "oklch(0.25 0.032 305)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.75 0.12 302)",
+      secondaryAccentForeground: "oklch(0.2 0.03 305)",
+      secondaryAccentSurface: "oklch(0.32 0.048 305)",
+      secondaryAccentSurfaceForeground: "oklch(0.95 0.012 305)",
+    },
+  },
+  ember: {
+    light: {
+      secondaryAccent: "oklch(0.5 0.1 198)",
+      secondaryAccentForeground: "oklch(0.985 0.006 198)",
+      secondaryAccentSurface: "oklch(0.93 0.022 198)",
+      secondaryAccentSurfaceForeground: "oklch(0.24 0.03 198)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.74 0.1 196)",
+      secondaryAccentForeground: "oklch(0.2 0.03 198)",
+      secondaryAccentSurface: "oklch(0.31 0.04 198)",
+      secondaryAccentSurfaceForeground: "oklch(0.95 0.012 198)",
+    },
+  },
+  iris: {
+    light: {
+      secondaryAccent: "oklch(0.5 0.1 165)",
+      secondaryAccentForeground: "oklch(0.985 0.006 165)",
+      secondaryAccentSurface: "oklch(0.93 0.022 165)",
+      secondaryAccentSurfaceForeground: "oklch(0.24 0.03 165)",
+    },
+    dark: {
+      secondaryAccent: "oklch(0.75 0.11 165)",
+      secondaryAccentForeground: "oklch(0.2 0.03 165)",
+      secondaryAccentSurface: "oklch(0.31 0.042 165)",
+      secondaryAccentSurfaceForeground: "oklch(0.95 0.012 165)",
+    },
+  },
+};
+
+const withSecondaryAccent = (theme: BaseThemeDefinition): ThemeDefinition => {
+  const accents = SECONDARY_ACCENTS[theme.id as BuiltInThemeId] ?? SECONDARY_ACCENTS.claude;
+  const variants =
+    theme.variants === undefined
+      ? undefined
+      : (Object.fromEntries(
+          Object.entries(theme.variants).map(([mode, colors]) => [
+            mode,
+            { ...colors, ...accents[mode as ThemeAppearance] },
+          ]),
+        ) as ThemeVariants);
+  return {
+    id: theme.id,
+    label: theme.label,
+    appearance: theme.appearance,
+    colors: { ...theme.colors, ...accents[theme.appearance] },
+    ...(variants === undefined ? {} : { variants }),
+  };
+};
+
+export const T3_CHAT_THEME: ThemeDefinition = withSecondaryAccent(RAW_T3_CHAT_THEME);
+export const GROVE_THEME: ThemeDefinition = withSecondaryAccent(RAW_GROVE_THEME);
+export const OCEAN_THEME: ThemeDefinition = withSecondaryAccent(RAW_OCEAN_THEME);
+export const EMBER_THEME: ThemeDefinition = withSecondaryAccent(RAW_EMBER_THEME);
+export const IRIS_THEME: ThemeDefinition = withSecondaryAccent(RAW_IRIS_THEME);
+export const CLAUDE_THEME: ThemeDefinition = withSecondaryAccent(RAW_CLAUDE_THEME);
 
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
   CLAUDE_THEME,
