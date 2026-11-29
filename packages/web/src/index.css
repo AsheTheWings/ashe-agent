@@ -10,6 +10,7 @@
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --font-serif: Georgia, 'Times New Roman', Times, serif;
     --font-brand: 'Asimovian', sans-serif;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -34,6 +35,12 @@
     --color-warning: var(--warning);
     --color-warning-background: var(--warning-background);
     --color-tint: var(--tint);
+    --color-secondary-accent: var(--secondary-accent);
+    --color-secondary-accent-foreground: var(--secondary-accent-foreground);
+    --color-secondary-accent-surface: var(--secondary-accent-surface);
+    --color-secondary-accent-surface-foreground: var(--secondary-accent-surface-foreground);
+    --color-brand-foreground: var(--brand-foreground);
+    --color-brand: var(--brand);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
@@ -89,6 +96,8 @@
     --muted-foreground: #69665d;
     --accent: #eae6dc;
     --accent-foreground: #292721;
+    --brand: #9c462e;
+    --brand-foreground: #fff9f5;
     --destructive: #b43c2c;
     --destructive-foreground: #fff9f7;
     --positive: #2d6a4f;
@@ -96,6 +105,10 @@
     --warning: #9a5b13;
     --warning-background: #f7eedc;
     --tint: #f2e4da;
+    --secondary-accent: #2e6b72;
+    --secondary-accent-foreground: #f4fbfb;
+    --secondary-accent-surface: #e4eff0;
+    --secondary-accent-surface-foreground: #1e2d2f;
     --border: #e1ddd3;
     --input: #cfc9bc;
     --ring: #ad543b;
@@ -139,6 +152,10 @@
     --warning: #e6b566;
     --warning-background: #3a3020;
     --tint: #49342c;
+    --secondary-accent: #7ec4cc;
+    --secondary-accent-foreground: #132426;
+    --secondary-accent-surface: #253638;
+    --secondary-accent-surface-foreground: #e6f2f3;
     --border: #423c33;
     --input: #5a5144;
     --ring: #e5a186;
@@ -151,6 +168,8 @@
     --sidebar-foreground: #eeeae2;
     --sidebar-primary: #e5a186;
     --sidebar-primary-foreground: #2c2019;
+    --brand: #e5a186;
+    --brand-foreground: #2c2019;
     --sidebar-accent: #38332b;
     --sidebar-accent-foreground: #eeeae2;
     --sidebar-border: #3d372e;

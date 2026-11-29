@@ -59,7 +59,7 @@ export const SignIn = () => {
         <Card className="shadow-xs">
           <CardHeader className="items-center text-center">
             <CardTitle
-              className="text-sidebar-primary mb-1 text-[34px] font-normal leading-none tracking-tight select-none"
+              className="text-brand mb-1 text-[34px] font-normal leading-none tracking-tight select-none"
               style={{ fontFamily: "var(--font-brand)" }}
               aria-label="AsheAgent"
             >

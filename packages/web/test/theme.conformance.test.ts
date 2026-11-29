@@ -7,7 +7,7 @@ import { getThemeColorVariable } from "../src/app/theme/paint.ts"
 import { BUILT_IN_THEME_IDS, BUILT_IN_THEMES, THEME_COLOR_ROLES } from "../src/app/theme/palettes.ts"
 
 test("every theme role paints a distinct application variable", () => {
-  expect(THEME_COLOR_ROLES).toHaveLength(61)
+  expect(THEME_COLOR_ROLES).toHaveLength(65)
   expect(new Set(THEME_COLOR_ROLES).size).toBe(THEME_COLOR_ROLES.length)
   const variables = THEME_COLOR_ROLES.map((role) => getThemeColorVariable(role))
   expect(new Set(variables).size).toBe(variables.length)

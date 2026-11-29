@@ -363,6 +363,19 @@ export const createVividThemeColors = (appearance: ThemeAppearance, backgroundVa
   const actionRgb = themeOklchToRgb(action)
   const actionForeground = readableThemeForeground(actionRgb)
   const accentForeground = readableThemeForeground(accentRgb)
+  const secondaryAccent: ThemeOklch = {
+    L: dark ? Math.max(0.68, Math.min(0.78, accent.L)) : Math.max(0.46, Math.min(0.56, accent.L)),
+    C: Math.max(0.08, Math.min(0.14, accent.C || 0.1)),
+    h: (accent.h + 150) % 360,
+  }
+  const secondaryAccentRgb = themeOklchToRgb(secondaryAccent)
+  const secondaryAccentForeground = readableThemeForeground(secondaryAccentRgb)
+  const secondaryAccentSurface: ThemeOklch = {
+    L: dark ? canvas.L + 0.11 : canvas.L - 0.06,
+    C: Math.min(0.045, secondaryAccent.C * 0.35),
+    h: secondaryAccent.h,
+  }
+  const secondaryAccentSurfaceRgb = themeOklchToRgb(secondaryAccentSurface)
   const sidebar = surfaceAt(0.045, tintC * 1.4)
   const sidebarRgb = themeOklchToRgb(sidebar)
   const surface = surfaceAt(0.015)
@@ -408,6 +421,8 @@ export const createVividThemeColors = (appearance: ThemeAppearance, backgroundVa
     focus: themeOklchToThemeColor(accent),
     accent: themeOklchToThemeColor(accent),
     accentForeground: themeOklchToThemeColor(themeRgbToOklch(accentForeground)),
+    secondaryAccent: themeOklchToThemeColor(secondaryAccent),
+    secondaryAccentForeground: themeOklchToThemeColor(themeRgbToOklch(secondaryAccentForeground)),
     secondary: themeColor(secondary),
     secondaryForeground: foregroundOn(secondaryRgb),
     muted: themeColor(muted),
@@ -420,6 +435,8 @@ export const createVividThemeColors = (appearance: ThemeAppearance, backgroundVa
     updateSurface: themeColor(updateSurface),
     accentSurface: themeColor(accentSurface),
     accentSurfaceForeground: foregroundOn(accentSurfaceRgb),
+    secondaryAccentSurface: themeColor(secondaryAccentSurface),
+    secondaryAccentSurfaceForeground: foregroundOn(secondaryAccentSurfaceRgb),
     messageSurface: themeColor(messageSurface),
     messageForeground: foregroundOn(messageSurfaceRgb),
     messageAction: themeOklchToThemeColor(themeRgbToOklch(actionRgb)),
@@ -522,6 +539,22 @@ export const updateThemeColorFamily = (
         terminalCursor: normalized,
       }
     }
+    case "secondaryAccent": {
+      const secondaryAccentSurface = mixThemeRgbColors(canvas, selectedOnCanvas, canvasIsDark ? 0.24 : 0.13)
+      return {
+        ...colors,
+        secondaryAccent: normalized,
+        secondaryAccentForeground: foregroundOn(selectedOnCanvas),
+        secondaryAccentSurface: colorOf(secondaryAccentSurface),
+        secondaryAccentSurfaceForeground: foregroundOn(secondaryAccentSurface),
+      }
+    }
+    case "secondaryAccentSurface":
+      return {
+        ...colors,
+        secondaryAccentSurface: normalized,
+        secondaryAccentSurfaceForeground: foregroundOn(selectedOnCanvas),
+      }
     case "messageAction": {
       const actionForeground = readableThemeForeground(selectedOnCanvas)
       return {
