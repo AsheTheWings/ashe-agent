@@ -158,17 +158,17 @@ describe("checkpoint window sizes and the working margin", () => {
   })
 
   test("the working margin is the size less the seed, tool definitions, and reserve allowances", () => {
-    expect(workingMargin(250_000)).toBe(WORKING_MARGIN)
-    expect(workingMargin(480_000)).toBe(330_000)
+    expect(workingMargin(254_000)).toBe(WORKING_MARGIN)
+    expect(workingMargin(480_000)).toBe(326_000)
   })
 
   test("each model and agent pair, the implicit agent included, needs the working margin", () => {
     const small = (context: number) => ({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, limit: { context } } } } } })
-    expect(problems(small(250_000))).toEqual([])
-    expect(problems(small(249_999))).toEqual([
+    expect(problems(small(254_000))).toEqual([])
+    expect(problems(small(253_999))).toEqual([
       "ASHE_AGENT_PROVIDERS: the model main/thinker with the implicit agent leaves a working margin of 99999 tokens, below 100000",
     ])
-    expect(problems({ agents: { helper: { models: { "main/sampler": { checkpointWindowSize: 249_000 } } } } })).toEqual([
+    expect(problems({ agents: { helper: { models: { "main/sampler": { checkpointWindowSize: 253_000 } } } } })).toEqual([
       "ASHE_AGENT_AGENTS: the model main/sampler with the agent helper leaves a working margin of 99000 tokens, below 100000",
     ])
   })

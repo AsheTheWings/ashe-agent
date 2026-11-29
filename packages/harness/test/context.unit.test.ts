@@ -328,7 +328,7 @@ describe("sizes", () => {
       .toBe(resultTokens(resultItem, options, raster))
   })
 
-  test("tool definitions are refused past 4,000 estimated tokens of names, descriptions, and schemas", () => {
+  test("tool definitions are refused past 8,000 estimated tokens of names, descriptions, and schemas", () => {
     const specs = (length: number) => [{ name: "t", description: "d".repeat(length), parameters: { type: "object" } }]
     const overhead = JSON.stringify(specs(0)).length
     expect(toolDefinitionsIssue(specs(TOOL_DEFINITIONS_ALLOWANCE * 4 - overhead))).toBeNull()
