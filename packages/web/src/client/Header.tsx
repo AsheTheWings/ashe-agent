@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import type { AgentTurnItem, ReasoningPart, SessionProjection, ToolPart } from "@/session/projection.ts"
+import { findLatestActivity } from "@/session/live-views.ts"
 import { SecondaryWindowIcon, SidebarPaneIcon } from "./icons.tsx"
 import { NotificationBar, type NotificationEntry } from "./NotificationBar.tsx"
 import {
@@ -48,28 +49,9 @@ export { NotificationBar, type NotificationEntry }
 
 export const findLastMeaningfulContent = (
   projection: SessionProjection | undefined,
-): { readonly thought: ReasoningPart | null; readonly tool: ToolPart | null } => {
-  if (projection === undefined) return { thought: null, tool: null }
-  let thought: ReasoningPart | null = null
-  let tool: ToolPart | null = null
-  for (let i = projection.items.length - 1; i >= 0; i--) {
-    const item = projection.items[i]
-    if (item === undefined || item.kind !== "agent") continue
-    const agentTurn: AgentTurnItem = item
-    for (let j = agentTurn.parts.length - 1; j >= 0; j--) {
-      const part = agentTurn.parts[j]
-      if (part === undefined) continue
-      if (part.type === "reasoning" && part.text.trim() !== "") {
-        thought = part
-        return { thought, tool }
-      }
-      if (tool === null && part.type === "tool") {
-        tool = part
-      }
-    }
-  }
-  return { thought, tool }
-}
+  semanticEntries?: ReadonlyArray<SemanticPageEntry>,
+): { readonly thought: ReasoningPart | null; readonly tool: ToolPart | null } =>
+  findLatestActivity(projection, semanticEntries)
 
 const summarizeToolArgs = (argsText: string): string => {
   const trimmed = argsText.trim()
@@ -93,13 +75,15 @@ const summarizeToolArgs = (argsText: string): string => {
 /** ActivityPreview content showing the latest thought and/or tool call, even when idle. */
 const ActivityPreviewContent = ({
   projection,
+  semanticEntries,
   onReveal,
 }: {
   readonly projection: SessionProjection | undefined
+  readonly semanticEntries?: ReadonlyArray<SemanticPageEntry>
   readonly onReveal: (target: string) => void
 }) => {
   const active = projection?.runId !== null && projection?.runId !== undefined
-  const { thought, tool } = findLastMeaningfulContent(projection)
+  const { thought, tool } = findLastMeaningfulContent(projection, semanticEntries)
   const thoughtLine = thought?.text.trim().split(/\r?\n/)[0]?.trim() ?? ""
   const toolSummary = tool === null ? "" : summarizeToolArgs(tool.argsText)
   const toolOutcome = tool?.result?.outcome ?? null
@@ -836,7 +820,7 @@ export const WorkspaceHeader = ({
 
   const viewPanelContent =
     currentView === "chat" ? (
-      <ActivityPreviewContent projection={projection} onReveal={onReveal ?? (() => {})} />
+      <ActivityPreviewContent projection={projection} semanticEntries={semanticEntries} onReveal={onReveal ?? (() => {})} />
     ) : currentView === "session" ? (
       <SessionStatsContent
         entries={semanticEntries}

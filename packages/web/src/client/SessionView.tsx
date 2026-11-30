@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import {
   BrainIcon,
   CheckCircle2Icon,
@@ -18,6 +18,8 @@ import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
+import { useTailWindow } from "@/hooks/use-session-scroll.ts"
+import { sessionPinAnchorForEntry, type SessionViewEntry } from "@/session/live-views.ts"
 import { sessionPath } from "@/shared/routes.ts"
 import { BlockBoundary, RetainedMedia } from "./blocks.tsx"
 import {
@@ -531,11 +533,17 @@ export const SemanticEntryContent = ({
 
 const SessionBlock = memo(({
   item,
+  live = false,
+  pinAnchor = null,
+  deferOffscreen = false,
   modHeld,
   onOpenSession,
   onInspectModelCall,
 }: {
   readonly item: SemanticPageEntry
+  readonly live?: boolean
+  readonly pinAnchor?: string | null
+  readonly deferOffscreen?: boolean
   readonly modHeld: boolean
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
@@ -551,9 +559,9 @@ const SessionBlock = memo(({
 
   const tokenCount = estimateEntryTokens({ entry, body: pendingBody ? item.body : null })
   const inspectCallId =
-    entry.kind === "agent-message" || entry.kind === "agent-thought"
+    !live && (entry.kind === "agent-message" || entry.kind === "agent-thought")
       ? entry.modelCallId
-      : entry.kind === "agent-tool"
+      : !live && entry.kind === "agent-tool"
         ? entry.tool.modelCallId
         : null
 
@@ -572,12 +580,15 @@ const SessionBlock = memo(({
       }}
       onClick={handleBlockClick}
       className={cn(
-        "flex flex-col gap-2.5 py-5 [content-visibility:auto] [contain-intrinsic-size:auto_180px]",
+        "flex flex-col gap-2.5 py-5",
+        deferOffscreen && "[content-visibility:auto] [contain-intrinsic-size:auto_180px]",
         inspectCallId !== null && onInspectModelCall !== undefined && modHeld && "cursor-pointer",
       )}
       data-entry-id={entry.id}
       data-content-id={entry.contentId}
       data-kind={entry.kind}
+      data-live={live ? "true" : undefined}
+      data-pin-anchor={pinAnchor ?? undefined}
       data-user-anchor={entry.kind === "user-message" ? (entry.turnId ?? entry.id) : undefined}
       data-model-call-id={inspectCallId ?? undefined}
       data-tool-id={entry.kind === "agent-tool" ? (entry.tool.providerCallId ?? entry.tool.id) : undefined}
@@ -642,14 +653,34 @@ const SessionBlock = memo(({
   )
 })
 
+const INITIAL_SESSION_WINDOW = 80
+const SESSION_WINDOW_STEP = 80
+const EXACT_LAYOUT_TAIL_COUNT = 40
+
 export const SessionView = ({
   entries,
+  liveEntries,
+  sessionId = "session",
   onOpenSession,
   onInspectModelCall,
+  scrollerRef,
+  runProgrammaticScroll,
+  hasOlderHistory = false,
+  loadingOlder = false,
+  onLoadOlder,
+  ensureAnchorVisible = null,
 }: {
   readonly entries: ReadonlyArray<SemanticPageEntry>
+  readonly liveEntries?: ReadonlyArray<SessionViewEntry>
+  readonly sessionId?: string
   readonly onOpenSession?: (sessionId: string) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
+  readonly scrollerRef?: RefObject<HTMLDivElement | null>
+  readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
+  readonly hasOlderHistory?: boolean
+  readonly loadingOlder?: boolean
+  readonly onLoadOlder?: () => void
+  readonly ensureAnchorVisible?: string | null
 }) => {
   const [modHeld, setModHeld] = useState(false)
 
@@ -671,24 +702,102 @@ export const SessionView = ({
     }
   }, [])
 
-  const visibleEntries = entries.filter((item) => item.body !== null || hasVisibleSemanticContent(item.entry))
+  const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(() => {
+    const source: ReadonlyArray<SessionViewEntry> =
+      liveEntries ??
+      entries.map((item) => ({
+        item,
+        live: false,
+        pinAnchor: sessionPinAnchorForEntry(item.entry),
+      }))
+    return source.filter(({ item }) => item.body !== null || hasVisibleSemanticContent(item.entry))
+  }, [entries, liveEntries])
+
+  const getEntryKey = useCallback((entry: SessionViewEntry) => entry.item.entry.id, [])
+  const ensureVisibleIndex = useMemo(() => {
+    if (ensureAnchorVisible === null) return -1
+    return visibleEntries.findIndex(({ item, pinAnchor }) => {
+      const entry = item.entry
+      const userAnchor = entry.kind === "user-message" ? (entry.turnId ?? entry.id) : null
+      const toolId = entry.kind === "agent-tool" ? (entry.tool.providerCallId ?? entry.tool.id) : null
+      const thoughtId = entry.kind === "agent-thought" ? (entry.modelCallId ?? entry.id) : null
+      return (
+        entry.id === ensureAnchorVisible ||
+        userAnchor === ensureAnchorVisible ||
+        pinAnchor === ensureAnchorVisible ||
+        toolId === ensureAnchorVisible ||
+        thoughtId === ensureAnchorVisible
+      )
+    })
+  }, [ensureAnchorVisible, visibleEntries])
+
+  const { visibleItems, hasMoreAbove, topSentinelRef, loadMore } = useTailWindow({
+    sessionKey: sessionId,
+    items: visibleEntries,
+    getKey: getEntryKey,
+    initialWindow: INITIAL_SESSION_WINDOW,
+    step: SESSION_WINDOW_STEP,
+    scrollerRef,
+    runProgrammaticScroll,
+    hasOlderRemote: hasOlderHistory,
+    loadingOlderRemote: loadingOlder,
+    onLoadOlderRemote: onLoadOlder,
+    ensureVisibleIndex,
+  })
+
+  const exactTailStart = Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT)
 
   return (
     <div className="w-full px-6 sm:px-10 lg:px-12 xl:px-16">
-      <div className="divide-y divide-border">
-        {visibleEntries.map((entry) => (
+      {hasMoreAbove && (
+        <div
+          ref={topSentinelRef}
+          data-slot="history-top-sentinel"
+          className="text-muted-foreground flex items-center justify-center py-3 text-xs"
+        >
+          {loadingOlder ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2Icon className="size-3.5 animate-spin" />
+              Loading earlier blocks…
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={loadMore}
+              className="hover:text-foreground rounded-md px-2.5 py-1 transition-colors"
+            >
+              Load earlier blocks
+            </button>
+          )}
+        </div>
+      )}
+      <div data-slot="session-transcript" className="divide-y divide-border">
+        {visibleItems.map((entry, index) => (
           <BlockBoundary
-            key={entry.entry.id}
+            key={entry.item.entry.id}
             fallback={
               <pre className="max-h-72 overflow-auto py-5 whitespace-pre-wrap font-mono text-xs">
-                {JSON.stringify(entry.entry).slice(0, 4_096)}
-                {typeof entry.body === "string" ? entry.body : entry.body === null ? "" : `\n${JSON.stringify(entry.body)}`}
+                {JSON.stringify(entry.item.entry).slice(0, 4_096)}
+                {typeof entry.item.body === "string"
+                  ? entry.item.body
+                  : entry.item.body === null
+                    ? ""
+                    : `\n${JSON.stringify(entry.item.body)}`}
               </pre>
             }
           >
-            <SessionBlock item={entry} modHeld={modHeld} onOpenSession={onOpenSession} onInspectModelCall={onInspectModelCall} />
+            <SessionBlock
+              item={entry.item}
+              live={entry.live}
+              pinAnchor={entry.pinAnchor}
+              deferOffscreen={index < exactTailStart}
+              modHeld={modHeld}
+              onOpenSession={onOpenSession}
+              onInspectModelCall={onInspectModelCall}
+            />
           </BlockBoundary>
         ))}
+        <div aria-hidden="true" data-slot="session-extra-space" className="shrink-0 !border-t-0" />
       </div>
       {visibleEntries.length === 0 && (
         <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-center">

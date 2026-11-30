@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -12,7 +12,8 @@ import type { SessionObservation } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
-import type { AgentTurnItem, SessionProjection, UserItem } from "@/session/projection.ts"
+import { useTailWindow } from "@/hooks/use-session-scroll.ts"
+import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session/projection.ts"
 import { Permissions, Questions } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
@@ -35,7 +36,7 @@ const USER_MESSAGE_FOLD_PX = 300
 const ACTION_BTN_CLASS =
   "text-muted-foreground hover:text-foreground hover:bg-accent/70 focus-visible:ring-ring/60 inline-flex size-6 items-center justify-center rounded-md bg-transparent outline-none transition-colors disabled:pointer-events-none disabled:opacity-40 focus-visible:ring-2"
 
-const AgentBlock = ({
+const AgentBlock = memo(({
   item,
   now,
   modHeld,
@@ -121,9 +122,9 @@ const AgentBlock = ({
       )}
     </div>
   )
-}
+})
 
-const UserBubble = ({
+const UserBubble = memo(({
   sessionId,
   item,
   now,
@@ -500,7 +501,13 @@ const UserBubble = ({
       </div>
     </div>
   )
-}
+})
+
+const INITIAL_CHAT_WINDOW = 60
+const CHAT_WINDOW_STEP = 60
+
+const isVisibleChatItem = (item: Item): boolean =>
+  item.kind === "user" || item.kind === "agent" || (item.kind === "questions" && item.open)
 
 export const ChatView = ({
   projection,
@@ -511,6 +518,12 @@ export const ChatView = ({
   onInspectModelCall,
   onOpenParentSession,
   elasticRoomPx = 0,
+  scrollerRef,
+  runProgrammaticScroll,
+  hasOlderHistory = false,
+  loadingOlder = false,
+  onLoadOlder,
+  ensureAnchorVisible = null,
 }: {
   readonly projection: SessionProjection
   readonly observation: SessionObservation | undefined
@@ -520,6 +533,12 @@ export const ChatView = ({
   readonly onInspectModelCall?: (modelCallId: string) => void
   readonly onOpenParentSession?: (target: ParentSessionNavigation) => void
   readonly elasticRoomPx?: number
+  readonly scrollerRef?: RefObject<HTMLDivElement | null>
+  readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
+  readonly hasOlderHistory?: boolean
+  readonly loadingOlder?: boolean
+  readonly onLoadOlder?: () => void
+  readonly ensureAnchorVisible?: string | null
 }) => {
   const [now, setNow] = useState(() => Date.now())
   const [modHeld, setModHeld] = useState(false)
@@ -547,9 +566,57 @@ export const ChatView = ({
     }
   }, [])
 
+  const chatItems = useMemo(() => projection.items.filter(isVisibleChatItem), [projection.items])
+  const getItemKey = useCallback((item: Item) => item.id, [])
+  const ensureVisibleIndex = useMemo(() => {
+    if (ensureAnchorVisible === null) return -1
+    return chatItems.findIndex((item) => {
+      if (item.kind !== "user") return false
+      const stableId = item.messages[0]?.id ?? item.id
+      const anchor = item.runId ?? stableId
+      return anchor === ensureAnchorVisible || stableId === ensureAnchorVisible || item.id === ensureAnchorVisible
+    })
+  }, [chatItems, ensureAnchorVisible])
+
+  const { visibleItems, hasMoreAbove, topSentinelRef, loadMore } = useTailWindow({
+    sessionKey: projection.sessionId,
+    items: chatItems,
+    getKey: getItemKey,
+    initialWindow: INITIAL_CHAT_WINDOW,
+    step: CHAT_WINDOW_STEP,
+    scrollerRef,
+    runProgrammaticScroll,
+    hasOlderRemote: hasOlderHistory,
+    loadingOlderRemote: loadingOlder,
+    onLoadOlderRemote: onLoadOlder,
+    ensureVisibleIndex,
+  })
+
   return (
     <div data-slot="chat-transcript" className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-6 pb-8">
-      {projection.items.map((item) => {
+      {hasMoreAbove && (
+        <div
+          ref={topSentinelRef}
+          data-slot="history-top-sentinel"
+          className="text-muted-foreground flex items-center justify-center py-2 text-xs"
+        >
+          {loadingOlder ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2Icon className="size-3.5 animate-spin" />
+              Loading earlier messages…
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={loadMore}
+              className="hover:text-foreground rounded-md px-2.5 py-1 transition-colors"
+            >
+              Load earlier messages
+            </button>
+          )}
+        </div>
+      )}
+      {visibleItems.map((item) => {
         if (item.kind === "user") {
           return (
             <UserBubble

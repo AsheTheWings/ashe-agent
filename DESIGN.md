@@ -165,9 +165,13 @@ date and time in the header; Model context blocks omit per-block timestamps
 (snapshot timing lives in the Model context header). Chat messages reveal
 friendly relative timestamps (`Just now`, `5 mins ago`, `2 hours ago`,
 `Yesterday`) on hover/focus alongside message actions, with full date/time on
-tooltip. Switching from Chat to Session anchors Session's scroll position
-instantly to the focused user message in Chat without moving Chat's saved scroll
-position on return. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an
+tooltip. Switching from Chat to Session keeps the bottom when Chat is at the bottom, or
+anchors Session's scroll position instantly to the focused user message in Chat
+when scrolled up, without moving Chat's saved scroll position on return.
+Session also streams active-turn developer, user, peer-agent, thought, message,
+and tool blocks live before commitment, and pins new user-role blocks
+(developer, human user, and external agent) near the top with elastic bottom
+room when submitted or arriving near the bottom. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an
 agent message in Chat or an agent message, thought, or tool block in Session
 jumps directly to the Model context snapshot that generated it. In Model
 context, `TOOL-DEFINITIONS` is always the first block and the only collapsible

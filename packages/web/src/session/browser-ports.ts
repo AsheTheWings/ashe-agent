@@ -49,4 +49,8 @@ export const browserPorts = (serverUrl: string): SessionClientPorts => ({
   clearTimer: (timer) => {
     if (typeof timer === "number") window.clearTimeout(timer)
   },
+  scheduleFrame: (callback) => {
+    const id = window.requestAnimationFrame(callback)
+    return () => window.cancelAnimationFrame(id)
+  },
 })

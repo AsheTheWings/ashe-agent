@@ -808,7 +808,7 @@ describe("session client", () => {
       "client.setActions",
       "session.subscribe",
     ])
-    expect(second.requests.at(-1)!.params).toEqual({ sessionId: SESSION, afterSeq: 4 })
+    expect(second.requests.at(-1)!.params).toEqual({ sessionId: SESSION, afterSeq: 4, replay: "compact" })
     // The replay after 4: the rest of the first turn, the rewind of 2 on at 7, then a new input.
     for (const [seq, event] of firstTurn.slice(4)) second.push(seq, event)
     second.push(7, { type: "SESSION_REWOUND", runId: "r1", firstRemovedSeq: 2, clearedInputIds: [] })
@@ -1005,6 +1005,97 @@ describe("session client", () => {
     expect(client.store.getState().semantic[SESSION]?.revision).toBe("rev-2")
     expect(client.store.getState().semantic[SESSION]?.latestModelCallContextId).toBe("ctx-2")
   })
+
+  test("subscribe with inline tail replay folds events in one update and loadOlderSemanticEntries prepends across revision conflicts", async () => {
+    const { server, client } = await signedIn()
+    const prevAnswer = server.answer
+    const entry = (id: string, position: number, text: string) => ({
+      body: null,
+      entry: {
+        id,
+        contentId: `c-${id}`,
+        position,
+        turnId: `r-${position}`,
+        kind: "user-message" as const,
+        authorship: { sessionId: SESSION, agentTitle: "untitled", modelId: "alpha" },
+        ownership: { kind: "local" as const },
+        createdAt: START + position,
+        parts: [{ kind: "text" as const, text }],
+      },
+    })
+    let olderConflictSent = false
+    server.answer = (request) => {
+      if (request.method === "session.subscribe") {
+        return {
+          result: {
+            session: { ...summary, lastSeq: 12 },
+            events: [
+              { sessionId: SESSION, seq: 11, timestamp: START + 11, event: { type: "INPUT_RECEIVED", inputId: "i11", text: "live", mode: "steer", sender } },
+              {
+                sessionId: SESSION,
+                seq: 12,
+                timestamp: START + 12,
+                event: {
+                  type: "RUN_STARTED",
+                  threadId: SESSION,
+                  runId: "r11",
+                  selection,
+                  settingsRevision: "s1",
+                  cause: "user",
+                  userMessageIds: ["i11"],
+                  membership: [{ kind: "user", inputId: "i11" }],
+                },
+              },
+            ],
+          },
+        }
+      }
+      if (request.method === "session.semantics.page") {
+        const object = request.params.object as "entries" | "turns" | "contexts"
+        if (object === "entries") {
+          if (request.params.cursor === undefined) {
+            return {
+              result: {
+                object: "entries",
+                revision: olderConflictSent ? "rev-2" : "rev-1",
+                items: [entry("e3", 3, "newer")],
+                nextCursor: "entries:3",
+                latestModelCallContextId: null,
+              },
+            }
+          }
+          if (request.params.revision === "rev-1" && !olderConflictSent) {
+            olderConflictSent = true
+            return { error: { code: ErrorCode.conflict, message: "stale revision" } }
+          }
+          return {
+            result: {
+              object: "entries",
+              revision: "rev-2",
+              items: [entry("e1", 1, "oldest"), entry("e2", 2, "middle")],
+              nextCursor: null,
+              latestModelCallContextId: null,
+            },
+          }
+        }
+        return { result: { object, revision: "rev-1", items: [], nextCursor: null, latestModelCallContextId: null } }
+      }
+      return prevAnswer(request)
+    }
+
+    await client.open(SESSION)
+    expect(projection(client).lastSeq).toBe(12)
+    expect(projection(client).runId).toBe("r11")
+
+    await client.reloadSemantic(SESSION)
+    expect(client.store.getState().semantic[SESSION]?.entries.map((item) => item.entry.id)).toEqual(["e3"])
+    expect(client.store.getState().semantic[SESSION]?.olderEntriesCursor).toBe("entries:3")
+
+    const loaded = await client.loadOlderSemanticEntries(SESSION)
+    expect(loaded).toBe(true)
+    expect(client.store.getState().semantic[SESSION]?.entries.map((item) => item.entry.id)).toEqual(["e1", "e2", "e3"])
+    expect(client.store.getState().semantic[SESSION]?.olderEntriesCursor).toBeNull()
+  })
 })
 
 describe("GitHub browser sign-in", () => {
@@ -1142,6 +1233,47 @@ describe("GitHub browser sign-in", () => {
     await until("observe after RUN_INTERRUPTED", () =>
       socket.methods().filter((method) => method === "session.observe").length > beforeInterrupted,
     )
+    client.signOut()
+  })
+
+  test("live streaming deltas coalesce into one store update per frame and flush before structural events", async () => {
+    const server = new FakeServer()
+    const h = fakePorts(server)
+    let pendingFrame: (() => void) | null = null
+    const client = new SessionClient({
+      ...h.ports,
+      scheduleFrame: (callback) => {
+        pendingFrame = callback
+        return () => {
+          if (pendingFrame === callback) pendingFrame = null
+        }
+      },
+    })
+    h.storage.setItem(storageKeys.refreshToken(SERVER_URL), "refresh-0")
+    client.resume()
+    await until("connected", () => client.store.getState().status === "connected")
+    await client.open(SESSION)
+    const socket = server.last()
+    for (const [seq, event] of firstTurn.slice(0, 4)) socket.push(seq, event)
+    let notifications = 0
+    const unsub = client.store.subscribe(() => {
+      notifications++
+    })
+    for (let i = 0; i < 60; i++) {
+      socket.push(5 + i, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "m1", delta: "a" })
+    }
+    expect(notifications).toBe(0)
+    expect(pendingFrame).not.toBeNull()
+    pendingFrame!()
+    expect(notifications).toBe(1)
+    expect(texts(projection(client))).toEqual(["user:greet me", `agent:${"a".repeat(60)}:running`])
+    // A structural event flushes buffered deltas before applying itself.
+    socket.push(65, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "m1", delta: "!" })
+    socket.push(66, { type: "TEXT_MESSAGE_END", modelCallId: "mc1", messageId: "m1" })
+    expect(pendingFrame).toBeNull()
+    expect(texts(projection(client))).toEqual(["user:greet me", `agent:${"a".repeat(60)}!:running`])
+    expect(projection(client).lastSeq).toBe(66)
+    unsub()
     client.signOut()
   })
 })

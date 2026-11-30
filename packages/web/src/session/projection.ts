@@ -10,6 +10,7 @@ import type {
   RetainedAttachmentRef,
   SessionEvent,
   SessionEventBody,
+  SessionSummary,
 } from "@ashe-agent/protocol"
 
 type ToolOutcome = Extract<SessionEventBody, { type: "TOOL_CALL_RESULT" }>["outcome"]
@@ -195,6 +196,25 @@ export const emptyProjection = (sessionId: string): SessionProjection => ({
   streams: {},
   settled: [],
 })
+
+/** Seeds a projection from a `SessionSummary` before applying tail-replayed events. */
+export const seedProjectionFromSummary = (
+  base: SessionProjection | undefined,
+  session: SessionSummary,
+  options: { readonly advanceLastSeq: boolean },
+): SessionProjection => {
+  const current = base ?? emptyProjection(session.id)
+  return {
+    ...current,
+    sessionDir: current.sessionDir ?? session.sessionDir,
+    agentTitle: session.selection.agentTitle,
+    model: session.selection.modelSettings.modelId,
+    reasoningEffort: session.selection.modelSettings.reasoningEffort,
+    activeSelection: session.activeSelection ?? current.activeSelection,
+    forkedFrom: current.forkedFrom ?? session.forkedFrom ?? null,
+    lastSeq: options.advanceLastSeq ? Math.max(current.lastSeq, session.lastSeq) : current.lastSeq,
+  }
+}
 
 const answerText: Record<PermissionAnswer, string> = { once: "allowed once", always: "always allowed", reject: "rejected" }
 

@@ -1,0 +1,500 @@
+import type {
+  AgentToolOutcome,
+  MessageSender,
+  SemanticEntry,
+  SemanticPageEntry,
+} from "@ashe-agent/protocol"
+import type {
+  AgentPart,
+  AgentTurnItem,
+  Item,
+  ReasoningPart,
+  SessionProjection,
+  TextPart,
+  ToolPart,
+  UserItem,
+} from "./projection.ts"
+
+export type SessionViewEntry = {
+  readonly item: SemanticPageEntry
+  /** True when synthesized from live streaming projection events before semantic commitment. */
+  readonly live: boolean
+  /**
+   * Stable anchor id for pin-at-top on user-role components (developer, human user, external agent)
+   * that stays consistent as a live turn transitions to committed semantic entries.
+   */
+  readonly pinAnchor: string | null
+}
+
+const DEFAULT_HUMAN_SENDER: MessageSender = { kind: "login", loginId: "owner" }
+
+const parseToolArgs = (argsText: string): unknown => {
+  const trimmed = argsText.trim()
+  if (trimmed === "") return {}
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return trimmed
+  }
+}
+
+const userTextFromEntry = (entry: Extract<SemanticEntry, { kind: "user-message" }>): string => {
+  const parts: Array<string> = []
+  for (const part of entry.parts) {
+    if (part.kind === "text" && part.text !== "") parts.push(part.text)
+    else if (part.kind === "attachment") parts.push(`[${part.name}]`)
+  }
+  return parts.join("\n")
+}
+
+const agentTextFromEntry = (entry: Extract<SemanticEntry, { kind: "agent-message" }>): string =>
+  entry.parts
+    .filter((part): part is Extract<(typeof entry.parts)[number], { kind: "text" }> => part.kind === "text")
+    .map((part) => part.text)
+    .join("")
+
+/**
+ * Combines tail-loaded canonical semantic entries with live `SessionProjection` items
+ * so ChatView renders both committed history (loaded O(1) from the tail) and actively
+ * streaming turns, questions, and permissions without replaying the full event log.
+ */
+export const buildChatProjection = (
+  semanticEntries: ReadonlyArray<SemanticPageEntry> | undefined,
+  projection: SessionProjection,
+): SessionProjection => {
+  if (semanticEntries === undefined || semanticEntries.length === 0) return projection
+
+  const items: Array<Item> = []
+  const committedTurnIds = new Set<string>()
+  const committedModelCallIds = new Set<string>()
+  const committedUserEntryIds = new Set<string>()
+  const committedUserTurnIds = new Set<string>()
+
+  let pendingUserGroup: {
+    readonly turnId: string | null
+    readonly id: string
+    readonly seq: number
+    readonly timestamp: number
+    readonly messages: Array<UserItem["messages"][number]>
+  } | null = null
+
+  const flushUserGroup = () => {
+    if (pendingUserGroup === null) return
+    items.push({
+      kind: "user",
+      id: pendingUserGroup.id,
+      seq: pendingUserGroup.seq,
+      timestamp: pendingUserGroup.timestamp,
+      messages: pendingUserGroup.messages,
+      runId: pendingUserGroup.turnId,
+    })
+    pendingUserGroup = null
+  }
+
+  for (const pageItem of semanticEntries) {
+    const entry = pageItem.entry
+    if (entry.turnId !== null) committedTurnIds.add(entry.turnId)
+
+    if (entry.kind === "user-message") {
+      committedUserEntryIds.add(entry.id)
+      if (entry.turnId !== null) committedUserTurnIds.add(entry.turnId)
+      const text = pageItem.body !== null && entry.parts.length === 0
+        ? `[Large message (${Math.round(pageItem.body.byteLength / 1024)} KB) — open Session view for full content]`
+        : userTextFromEntry(entry)
+      const msg: UserItem["messages"][number] = {
+        id: entry.inputId ?? entry.id,
+        text,
+        mode: "steer",
+        sender: entry.sender ?? DEFAULT_HUMAN_SENDER,
+        timestamp: entry.createdAt,
+      }
+      if (pendingUserGroup !== null && entry.turnId !== null && pendingUserGroup.turnId === entry.turnId) {
+        pendingUserGroup.messages.push(msg)
+      } else {
+        flushUserGroup()
+        pendingUserGroup = {
+          turnId: entry.turnId,
+          id: entry.turnId ?? entry.id,
+          seq: entry.position,
+          timestamp: entry.createdAt,
+          messages: [msg],
+        }
+      }
+      continue
+    }
+
+    flushUserGroup()
+
+    if (entry.kind === "agent-message") {
+      if (entry.modelCallId !== null) committedModelCallIds.add(entry.modelCallId)
+      const text = agentTextFromEntry(entry)
+      if (text.trim() === "" && pageItem.body === null) continue
+      const part: TextPart = {
+        type: "text",
+        id: entry.id,
+        modelCallId: entry.modelCallId ?? entry.id,
+        text: pageItem.body !== null && text === ""
+          ? `[Large response (${Math.round(pageItem.body.byteLength / 1024)} KB) — open Session view for full content]`
+          : text,
+      }
+      const turnId = entry.turnId ?? entry.id
+      const prev = items.at(-1)
+      if (prev !== undefined && prev.kind === "agent" && prev.runId === turnId) {
+        items[items.length - 1] = { ...prev, parts: [...prev.parts, part] }
+      } else {
+        items.push({
+          kind: "agent",
+          id: `sem:${turnId}:${entry.position}`,
+          seq: entry.position,
+          timestamp: entry.createdAt,
+          runId: turnId,
+          parts: [part],
+          status: projection.runId === turnId ? "running" : "finished",
+          error: null,
+        })
+      }
+    }
+  }
+  flushUserGroup()
+
+  // Overlay any live projection items that are not yet reflected in committed semanticEntries.
+  for (const item of projection.items) {
+    if (item.kind === "user") {
+      const covered =
+        (item.runId !== null && committedUserTurnIds.has(item.runId)) ||
+        item.messages.every((message) => committedUserEntryIds.has(message.id))
+      if (!covered) items.push(item)
+      continue
+    }
+    if (item.kind === "agent") {
+      const uncommittedParts = item.parts.filter(
+        (part) => part.type === "text" && !committedModelCallIds.has(part.modelCallId),
+      )
+      if (uncommittedParts.length === 0) continue
+      const prev = items.at(-1)
+      if (prev !== undefined && prev.kind === "agent" && prev.runId === item.runId) {
+        items[items.length - 1] = {
+          ...prev,
+          parts: [...prev.parts, ...uncommittedParts],
+          status: item.status,
+          error: item.error ?? prev.error,
+        }
+      } else {
+        items.push({ ...item, parts: uncommittedParts })
+      }
+      continue
+    }
+    if (item.kind === "questions" && item.open) {
+      items.push(item)
+    }
+  }
+
+  return { ...projection, items }
+}
+
+/**
+ * Computes a stable pin-at-top anchor key for user-role semantic entries
+ * (`developer-message` and `user-message`, both human and external peer agent).
+ */
+export const sessionPinAnchorForEntry = (entry: SemanticEntry): string | null => {
+  if (entry.kind === "user-message") {
+    return entry.turnId !== null ? `turn:${entry.turnId}:user` : `entry:${entry.id}`
+  }
+  if (entry.kind === "developer-message") {
+    return entry.turnId !== null ? `turn:${entry.turnId}:developer` : `entry:${entry.id}`
+  }
+  return null
+}
+
+/**
+ * Merges canonical committed `semanticEntries` with live streaming events from `projection`
+ * so SessionView streams developer messages, user/peer messages, thoughts, agent messages,
+ * and tool calls in real time just like ChatView, then seamlessly hands off on commit.
+ */
+export const buildSessionEntries = (
+  semanticEntries: ReadonlyArray<SemanticPageEntry>,
+  projection: SessionProjection | undefined,
+): ReadonlyArray<SessionViewEntry> => {
+  const result: Array<SessionViewEntry> = []
+  if (projection === undefined) {
+    for (const item of semanticEntries) {
+      result.push({ item, live: false, pinAnchor: sessionPinAnchorForEntry(item.entry) })
+    }
+    return result
+  }
+
+  const liveToolsByKey = new Map<string, ToolPart>()
+  for (const item of projection.items) {
+    if (item.kind !== "agent") continue
+    for (const part of item.parts) {
+      if (part.type === "tool") {
+        liveToolsByKey.set(`${part.modelCallId}:${part.id}`, part)
+      }
+    }
+  }
+
+  const committedUserTurns = new Set<string>()
+  const committedDevTurns = new Set<string>()
+  const committedThoughtCalls = new Set<string>()
+  const committedMessageCalls = new Set<string>()
+  const committedToolKeys = new Set<string>()
+
+  for (const pageItem of semanticEntries) {
+    let resolvedItem = pageItem
+    const entry = pageItem.entry
+    if (entry.kind === "user-message" && entry.turnId !== null) committedUserTurns.add(entry.turnId)
+    else if (entry.kind === "developer-message" && entry.turnId !== null) committedDevTurns.add(entry.turnId)
+    else if (entry.kind === "agent-thought" && entry.modelCallId !== null) committedThoughtCalls.add(entry.modelCallId)
+    else if (entry.kind === "agent-message" && entry.modelCallId !== null) committedMessageCalls.add(entry.modelCallId)
+    else if (entry.kind === "agent-tool") {
+      const key = `${entry.tool.modelCallId ?? ""}:${entry.tool.providerCallId ?? entry.tool.id}`
+      committedToolKeys.add(key)
+      // If the committed tool entry has no settled result yet, overlay any live result immediately.
+      if (entry.tool.outcome === null) {
+        const liveTool = liveToolsByKey.get(key)
+        if (liveTool !== undefined && liveTool.result !== null) {
+          resolvedItem = {
+            ...pageItem,
+            entry: {
+              ...entry,
+              tool: {
+                ...entry.tool,
+                outcome: liveTool.result.outcome as AgentToolOutcome,
+                result: {
+                  content: [{ id: `${entry.id}:live-result`, kind: "text", text: liveTool.result.content }],
+                  structured: null,
+                },
+              },
+            },
+          }
+        }
+      }
+    }
+
+    result.push({
+      item: resolvedItem,
+      live: false,
+      pinAnchor: sessionPinAnchorForEntry(resolvedItem.entry),
+    })
+  }
+
+  const activeTurnId = projection.runId
+  const authorship = {
+    sessionId: projection.sessionId,
+    agentTitle: projection.activeSelection?.agentTitle ?? projection.agentTitle,
+    modelId: projection.activeSelection?.modelSettings.modelId ?? projection.model,
+  }
+  let syntheticPos = (semanticEntries.at(-1)?.entry.position ?? 0) + 1
+
+  const shouldShowLiveTurn = (turnId: string | null): boolean =>
+    turnId === null || turnId === activeTurnId || (activeTurnId === null && semanticEntries.length === 0)
+
+  for (const item of projection.items) {
+    if (item.kind === "developer") {
+      if (!shouldShowLiveTurn(item.runId) || committedDevTurns.has(item.runId)) continue
+      const entry: SemanticEntry = {
+        id: `live:${item.id}`,
+        contentId: `live:${item.id}`,
+        position: syntheticPos++,
+        turnId: item.runId,
+        authorship,
+        ownership: { kind: "local" },
+        createdAt: Date.now(),
+        kind: "developer-message",
+        components: item.components.map((component, index) => ({
+          id: `live:${item.id}:${index}`,
+          type: component.type,
+          heading: component.heading,
+          text: component.text,
+        })),
+      }
+      result.push({
+        item: { entry, body: null },
+        live: true,
+        pinAnchor: `turn:${item.runId}:developer`,
+      })
+      continue
+    }
+
+    if (item.kind === "user") {
+      if (item.runId !== null && committedUserTurns.has(item.runId)) continue
+      if (item.runId !== null && !shouldShowLiveTurn(item.runId)) continue
+      for (const message of item.messages) {
+        const entry: SemanticEntry = {
+          id: `live:user:${message.id}`,
+          contentId: `live:user:${message.id}`,
+          position: syntheticPos++,
+          turnId: item.runId,
+          authorship,
+          ownership: { kind: "local" },
+          createdAt: message.timestamp ?? item.timestamp ?? 0,
+          kind: "user-message",
+          sender: message.sender,
+          parts: [{ kind: "text", text: message.text }],
+        }
+        result.push({
+          item: { entry, body: null },
+          live: true,
+          pinAnchor: item.runId !== null ? `turn:${item.runId}:user` : `input:${message.id}`,
+        })
+      }
+      continue
+    }
+
+    if (item.kind === "agent") {
+      if (!shouldShowLiveTurn(item.runId) && !item.parts.some((part) => projection.streams[part.modelCallId] !== undefined)) {
+        continue
+      }
+      for (const part of item.parts) {
+        const isStreamingCall = projection.streams[part.modelCallId] !== undefined
+        if (part.type === "reasoning") {
+          if (committedThoughtCalls.has(part.modelCallId) || part.text.trim() === "") continue
+          if (!isStreamingCall && item.runId !== activeTurnId) continue
+          const entry: SemanticEntry = {
+            id: `live:thought:${part.modelCallId}:${part.id}`,
+            contentId: `live:thought:${part.modelCallId}:${part.id}`,
+            position: syntheticPos++,
+            turnId: item.runId,
+            authorship,
+            ownership: { kind: "local" },
+            createdAt: item.timestamp ?? 0,
+            kind: "agent-thought",
+            modelCallId: part.modelCallId,
+            text: part.text,
+          }
+          result.push({ item: { entry, body: null }, live: true, pinAnchor: null })
+        } else if (part.type === "text") {
+          if (committedMessageCalls.has(part.modelCallId) || part.text.trim() === "") continue
+          if (!isStreamingCall && item.runId !== activeTurnId) continue
+          const entry: SemanticEntry = {
+            id: `live:text:${part.modelCallId}:${part.id}`,
+            contentId: `live:text:${part.modelCallId}:${part.id}`,
+            position: syntheticPos++,
+            turnId: item.runId,
+            authorship,
+            ownership: { kind: "local" },
+            createdAt: item.timestamp ?? 0,
+            kind: "agent-message",
+            modelCallId: part.modelCallId,
+            parts: [{ kind: "text", text: part.text }],
+          }
+          result.push({ item: { entry, body: null }, live: true, pinAnchor: null })
+        } else if (part.type === "tool") {
+          const key = `${part.modelCallId}:${part.id}`
+          if (committedToolKeys.has(key)) continue
+          if (!isStreamingCall && item.runId !== activeTurnId) continue
+          const entry: SemanticEntry = {
+            id: `live:tool:${part.modelCallId}:${part.id}`,
+            contentId: `live:tool:${part.modelCallId}:${part.id}`,
+            position: syntheticPos++,
+            turnId: item.runId,
+            authorship,
+            ownership: { kind: "local" },
+            createdAt: item.timestamp ?? 0,
+            kind: "agent-tool",
+            tool: {
+              id: `live:tool:${part.id}`,
+              kind: "agent-tool",
+              modelCallId: part.modelCallId,
+              providerCallId: part.id,
+              parentInvocationId: null,
+              name: part.name,
+              arguments: {
+                id: `live:args:${part.id}`,
+                kind: "structured",
+                value: parseToolArgs(part.argsText),
+              },
+              startedAt: part.started ? (item.timestamp ?? 0) : null,
+              settledAt: part.result !== null ? Date.now() : null,
+              outcome: part.result === null ? null : (part.result.outcome as AgentToolOutcome),
+              result:
+                part.result === null
+                  ? null
+                  : {
+                      content: [{ id: `live:res:${part.id}`, kind: "text", text: part.result.content }],
+                      structured: null,
+                    },
+              captures: [],
+            },
+          }
+          result.push({ item: { entry, body: null }, live: true, pinAnchor: null })
+        }
+      }
+    }
+  }
+
+  return result
+}
+
+/**
+ * Finds the latest thought and newer tool call across both live projection
+ * and tail-loaded semantic entries (for idle tail-hydrated sessions).
+ */
+export const findLatestActivity = (
+  projection: SessionProjection | undefined,
+  semanticEntries?: ReadonlyArray<SemanticPageEntry>,
+): { readonly thought: ReasoningPart | null; readonly tool: ToolPart | null } => {
+  let thought: ReasoningPart | null = null
+  let tool: ToolPart | null = null
+
+  if (projection !== undefined) {
+    for (let i = projection.items.length - 1; i >= 0; i--) {
+      const item = projection.items[i]
+      if (item === undefined || item.kind !== "agent") continue
+      for (let j = item.parts.length - 1; j >= 0; j--) {
+        const part: AgentPart | undefined = item.parts[j]
+        if (part === undefined) continue
+        if (part.type === "reasoning" && part.text.trim() !== "") {
+          thought = part
+          return { thought, tool }
+        }
+        if (tool === null && part.type === "tool") {
+          tool = part
+        }
+      }
+    }
+  }
+
+  if (semanticEntries !== undefined && semanticEntries.length > 0) {
+    for (let i = semanticEntries.length - 1; i >= 0; i--) {
+      const entry = semanticEntries[i]?.entry
+      if (entry === undefined) continue
+      if (entry.kind === "agent-thought" && entry.text.trim() !== "") {
+        thought = {
+          type: "reasoning",
+          id: entry.id,
+          modelCallId: entry.modelCallId ?? entry.id,
+          text: entry.text,
+        }
+        return { thought, tool }
+      }
+      if (tool === null && entry.kind === "agent-tool") {
+        tool = {
+          type: "tool",
+          id: entry.tool.providerCallId ?? entry.tool.id,
+          modelCallId: entry.tool.modelCallId ?? entry.id,
+          name: entry.tool.name,
+          argsText:
+            typeof entry.tool.arguments.value === "string"
+              ? entry.tool.arguments.value
+              : JSON.stringify(entry.tool.arguments.value ?? {}),
+          started: entry.tool.startedAt !== null,
+          result:
+            entry.tool.outcome === null
+              ? null
+              : {
+                  content:
+                    entry.tool.result?.content
+                      .filter((part): part is Extract<(typeof part), { kind: "text" }> => part.kind === "text")
+                      .map((part) => part.text)
+                      .join("\n") ?? "",
+                  outcome: entry.tool.outcome,
+                },
+          programCalls: [],
+        }
+      }
+    }
+  }
+
+  return { thought, tool }
+}

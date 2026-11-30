@@ -45,4 +45,9 @@ export type SessionClientPorts = {
   readonly now: () => number
   readonly setTimer: (callback: () => void, delayMs: number) => unknown
   readonly clearTimer: (timer: unknown) => void
+  /**
+   * Optional frame scheduler (such as `requestAnimationFrame`) used to batch
+   * high-frequency live streaming deltas into at most one store update per frame.
+   */
+  readonly scheduleFrame?: (callback: () => void) => () => void
 }
