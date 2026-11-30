@@ -77,7 +77,11 @@ the next section explains, and then sends any of these:
   explicit `reasoningEffort: null` requests the model's default effort.
 - `session.subscribe` streams a session's events, as
   [session events](#session-events) explains, and `session.unsubscribe`
-  stops them.
+  stops them. Passing `replay: "compact"` coalesces persisted streaming deltas
+  and elides wholly-discarded provisional model calls, returning the compacted
+  events inline in `events` before live notifications begin; `replay: "tail"`
+  without `afterSeq` returns only the active or latest abnormal turn inline so
+  large idle sessions attach without full event replay.
 - `session.input` sends input: without a mode it is steering delivery, and
   with mode `queue` it waits for idle. A caller names the submission with
   `submissionId`; retrying the same identity and payload returns the
@@ -94,8 +98,9 @@ the next section explains, and then sends any of these:
   execution/history eligibility, and validated action-attention facts.
   Developer pending work is typed, but its full content stays in Session.
 - `session.semantics.page` returns bounded pages of `turns`, typed `entries`,
-  or successful `contexts`; `revision` and `cursor` must agree, and a stale
-  pair is an explicit conflict. `session.semantics.body` and
+  or successful `contexts` in ascending order, paging either `"forward"`
+  (default) or `"backward"` from the tail; `revision` and `cursor` must agree,
+  and a stale pair is an explicit conflict. `session.semantics.body` and
   `session.semantics.context` read one omitted body or model call context.
   `session.modelCalls.usage` returns stored nullable provider counts for at
   most 100 calls.

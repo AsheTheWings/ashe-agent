@@ -131,6 +131,15 @@ export const SessionSummary = Schema.Struct({
   createdAt: Timestamp,
   /** The number of the session's last persisted event; a subscriber that received it is caught up. */
   lastSeq: Count,
+  /** Fork provenance when this session was forked from another session. */
+  forkedFrom: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        sessionId: Id,
+        runId: Schema.NullOr(Id),
+      }),
+    ),
+  ),
 })
 
 export type SessionSummary = typeof SessionSummary.Type

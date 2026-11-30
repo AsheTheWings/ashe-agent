@@ -83,6 +83,7 @@ import { IntegrityFailure } from "../agent/failure.ts"
 import type { Item, NewWaitingEntry, WaitingEntry } from "./conversation.ts"
 import type { FileRef } from "./file-state.ts"
 import { SessionFiles, type StoredFile } from "./files.ts"
+import { compactReplayEvents } from "./replay.ts"
 import { SessionStore, type Catalogs, type SessionRecord, type TurnRecord } from "./store.ts"
 import {
   buildTitleInput,
@@ -1325,6 +1326,7 @@ export class SessionHub {
     requestedRevision: string | undefined,
     cursor: string | undefined,
     limit = 50,
+    direction: "forward" | "backward" = "forward",
   ): SemanticPage {
     this.session(sessionId)
     const revision = this.conversation.historyRevision(sessionId)
@@ -1334,16 +1336,20 @@ export class SessionHub {
     if (requestedRevision !== undefined && requestedRevision !== revision) {
       throw conflict("the semantic page revision is stale; restart from the current revision")
     }
-    const after = (() => {
-      if (cursor === undefined) return 0
+    const cursorNumber = (() => {
+      if (cursor === undefined) return null
       const match = /^(turns|entries|contexts):(\d+)$/.exec(cursor)
       if (match === null || match[1] !== object) throw invalid("the semantic page cursor does not name this collection")
       return Number(match[2])
     })()
     const latestModelCallContextId = this.conversation.latestContextId(sessionId)
     if (object === "turns") {
-      const all = this.store.turns(sessionId).filter((turn) => turn.position > after)
-      const page = all.slice(0, limit)
+      const { items: page, hasMore } = this.store.turnsPage(sessionId, {
+        direction,
+        cursorPosition: cursorNumber,
+        limit,
+      })
+      const boundary = direction === "backward" ? page[0]?.position : page.at(-1)?.position
       return {
         object,
         revision,
@@ -1361,49 +1367,42 @@ export class SessionHub {
           outcome: turnOutcome(turn.status),
           contextMaintenance: turn.contextWorkflowId !== null,
         })),
-        nextCursor: all.length > page.length ? `turns:${page.at(-1)!.position}` : null,
+        nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
         latestModelCallContextId,
       }
     }
     if (object === "entries") {
-      const all = this.store.conversation.semanticEntries(sessionId).filter((entry) => entry.position > after)
-      const page = all.slice(0, limit)
+      const { items: page, hasMore } = this.store.conversation.semanticEntriesPage(sessionId, {
+        direction,
+        cursorPosition: cursorNumber,
+        limit,
+      })
+      const boundary = direction === "backward" ? page[0]?.entry.position : page.at(-1)?.entry.position
       return {
         object,
         revision,
-        items: page.map((entry) => {
-          const bytes = this.conversation.contentBytes(entry.contentId)?.byteLength ?? 0
-          return bytes <= SEMANTIC_INLINE_BODY_BYTES
+        items: page.map(({ entry, contentBytes }) =>
+          contentBytes <= SEMANTIC_INLINE_BODY_BYTES
             ? { entry, body: null }
             : {
                 entry: omitEntryBody(entry),
-                body: { contentId: entry.contentId, referenceId: entry.id, byteLength: bytes },
-              }
-        }),
-        nextCursor: all.length > page.length ? `entries:${page.at(-1)!.position}` : null,
+                body: { contentId: entry.contentId, referenceId: entry.id, byteLength: contentBytes },
+              },
+        ),
+        nextCursor: hasMore && boundary !== undefined ? `entries:${boundary}` : null,
         latestModelCallContextId,
       }
     }
-    const all = this.store.conversation.semanticContexts(sessionId)
-    const page = all.slice(after, after + limit)
+    const { items: page, nextOffset } = this.store.conversation.semanticContextsPage(sessionId, {
+      direction,
+      cursorOffset: cursorNumber,
+      limit,
+    })
     return {
       object,
       revision,
-      items: page.map((context) => {
-        const body = this.conversation.contextBodyRef(sessionId, context.id)
-        if (body === null) throw new IntegrityFailure(`context ${context.id} has no retained body`)
-        return {
-          id: context.id,
-          modelCallId: context.modelCallId,
-          turnId: context.turnId,
-          windowPosition: context.windowPosition,
-          committedAt: context.committedAt,
-          itemCount: context.items.length,
-          toolCount: context.tools.length,
-          body: { contentId: body.contentId, referenceId: context.id, byteLength: body.byteLength },
-        }
-      }),
-      nextCursor: all.length > after + page.length ? `contexts:${after + page.length}` : null,
+      items: page,
+      nextCursor: nextOffset !== null ? `contexts:${nextOffset}` : null,
       latestModelCallContextId,
     }
   }
@@ -1910,6 +1909,54 @@ export class SessionHub {
     const listeners = this.state(sessionId).listeners
     listeners.add(listener)
     return () => listeners.delete(listener)
+  }
+
+  /**
+   * Atomically snapshots compacted persisted replay events and attaches a live
+   * listener for every subsequent event, with no gap or duplicate.
+   *
+   * In `"tail"` mode when `afterSeq` is omitted, replays only from the active
+   * turn (or the latest abnormal turn when idle) so huge idle sessions open in
+   * O(1) while an actively streaming turn still delivers its full live state.
+   */
+  subscribeInline(
+    sessionId: string,
+    options: { readonly afterSeq: number | undefined; readonly replay: "compact" | "tail" },
+    listener: Listener,
+  ): { readonly session: SessionSummary; readonly events: ReadonlyArray<SessionEvent>; readonly unsubscribe: () => void } {
+    this.session(sessionId)
+    let fromSeq = options.afterSeq ?? 0
+    if (options.replay === "tail" && options.afterSeq === undefined) {
+      const live = this.state(sessionId).live?.turn ?? null
+      if (live !== null) {
+        fromSeq = Math.max(0, live.firstSeq - 1)
+      } else {
+        const latest = this.store.latestTurn(sessionId)
+        if (latest !== null && latest.status !== "finished") {
+          fromSeq = Math.max(0, latest.firstSeq - 1)
+        } else {
+          fromSeq = this.store.lastEventSeq(sessionId)
+        }
+      }
+    }
+    const persisted = this.store.eventsAfter(sessionId, fromSeq)
+    const prefix: Array<SessionEvent> = []
+    if (options.replay === "tail" && options.afterSeq === undefined && fromSeq > 0) {
+      const waitingUserIds = new Set(
+        this.conversation
+          .waiting(sessionId)
+          .filter((entry): entry is Extract<typeof entry, { kind: "user" }> => entry.kind === "user")
+          .map((entry) => entry.inputId),
+      )
+      if (waitingUserIds.size > 0) {
+        prefix.push(...this.store.waitingEventsUpTo(sessionId, fromSeq, waitingUserIds))
+      }
+    }
+    const events = compactReplayEvents(prefix.length > 0 ? [...prefix, ...persisted] : persisted)
+    const session = this.summary(sessionId)
+    const listeners = this.state(sessionId).listeners
+    listeners.add(listener)
+    return { session, events, unsubscribe: () => listeners.delete(listener) }
   }
 
   /** The configured agents, each with its title, title file state, and settings, and the default agent. */

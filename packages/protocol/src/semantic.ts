@@ -180,6 +180,7 @@ export const SemanticEntry = Schema.Union([
   Schema.Struct({
     ...entryFields,
     kind: Schema.Literal("user-message"),
+    inputId: Schema.optionalKey(Id),
     sender: Schema.optionalKey(MessageSender),
     parts: Schema.Array(UserContentPart),
   }),

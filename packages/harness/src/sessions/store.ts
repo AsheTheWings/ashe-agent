@@ -289,7 +289,21 @@ export class SessionStore {
       activity: activeTurn === null ? "idle" : "working",
       createdAt: session.createdAt,
       lastSeq: last?.seq ?? 0,
+      ...(this.forkedFrom(session.id) === null ? {} : { forkedFrom: this.forkedFrom(session.id) }),
     }
+  }
+
+  /** Fork provenance recorded on the session's initial `SESSION_CREATED` event, if any. */
+  private forkedFrom(sessionId: string): { readonly sessionId: string; readonly runId: string | null } | null {
+    const row = this.db
+      .query<{ body: string }, [string]>("SELECT body FROM events WHERE session_id = ? AND seq = 1")
+      .get(sessionId)
+    if (row === null) return null
+    const parsed = JSON.parse(row.body) as {
+      readonly type?: string
+      readonly forkedFrom?: { readonly sessionId: string; readonly runId: string | null } | null
+    }
+    return parsed.type === "SESSION_CREATED" && parsed.forkedFrom != null ? parsed.forkedFrom : null
   }
 
   /** The immutable selection a turn's RUN_STARTED event recorded. */
@@ -568,11 +582,69 @@ export class SessionStore {
     return this.db.query<{ seq: number | null }, [string]>("SELECT max(seq) AS seq FROM events WHERE session_id = ?").get(sessionId)?.seq ?? 0
   }
 
+  /** Persisted `INPUT_WAITING` / `INPUT_WAITING_UPDATED` events up to `maxSeq` for still-waiting inputs. */
+  waitingEventsUpTo(sessionId: string, maxSeq: number, inputIds: ReadonlySet<string>): ReadonlyArray<SessionEvent> {
+    if (inputIds.size === 0 || maxSeq < 1) return []
+    return this.db
+      .query<{ seq: number; timestamp: number; body: string }, [string, number]>(
+        `SELECT seq, timestamp, body FROM events
+          WHERE session_id = ? AND seq <= ?
+            AND json_extract(body, '$.type') IN ('INPUT_WAITING', 'INPUT_WAITING_UPDATED')
+          ORDER BY seq`,
+      )
+      .all(sessionId, maxSeq)
+      .map((row) => ({ sessionId, seq: row.seq, timestamp: row.timestamp, event: JSON.parse(row.body) }))
+      .filter((entry) => {
+        const event = entry.event as { readonly inputId?: string }
+        return typeof event.inputId === "string" && inputIds.has(event.inputId)
+      })
+  }
+
   turns(sessionId: string): ReadonlyArray<TurnRecord> {
     return this.db
       .query<TurnRow, [string]>(`SELECT ${turnColumns} FROM ${turnTables} WHERE t.session_id = ? ORDER BY t.position`)
       .all(sessionId)
       .map(toTurn)
+  }
+
+  /** One bounded page of turns in ascending position order, paging forward or backward. */
+  turnsPage(
+    sessionId: string,
+    options: { readonly direction: "forward" | "backward"; readonly cursorPosition: number | null; readonly limit: number },
+  ): { readonly items: ReadonlyArray<TurnRecord>; readonly hasMore: boolean } {
+    const fetchLimit = options.limit + 1
+    if (options.direction === "forward") {
+      const after = options.cursorPosition ?? 0
+      const rows = this.db
+        .query<TurnRow, [string, number, number]>(
+          `SELECT ${turnColumns} FROM ${turnTables} WHERE t.session_id = ? AND t.position > ? ORDER BY t.position ASC LIMIT ?`,
+        )
+        .all(sessionId, after, fetchLimit)
+      const hasMore = rows.length > options.limit
+      return { items: rows.slice(0, options.limit).map(toTurn), hasMore }
+    }
+    const rows =
+      options.cursorPosition === null
+        ? this.db
+            .query<TurnRow, [string, number]>(
+              `SELECT ${turnColumns} FROM ${turnTables} WHERE t.session_id = ? ORDER BY t.position DESC LIMIT ?`,
+            )
+            .all(sessionId, fetchLimit)
+        : this.db
+            .query<TurnRow, [string, number, number]>(
+              `SELECT ${turnColumns} FROM ${turnTables} WHERE t.session_id = ? AND t.position < ? ORDER BY t.position DESC LIMIT ?`,
+            )
+            .all(sessionId, options.cursorPosition, fetchLimit)
+    const hasMore = rows.length > options.limit
+    return { items: rows.slice(0, options.limit).reverse().map(toTurn), hasMore }
+  }
+
+  /** The session's latest turn by position, or null before any turn. */
+  latestTurn(sessionId: string): TurnRecord | null {
+    const row = this.db
+      .query<TurnRow, [string]>(`SELECT ${turnColumns} FROM ${turnTables} WHERE t.session_id = ? ORDER BY t.position DESC LIMIT 1`)
+      .get(sessionId)
+    return row === null ? null : toTurn(row)
   }
 
   getTurn(sessionId: string, runId: string): TurnRecord | null {
