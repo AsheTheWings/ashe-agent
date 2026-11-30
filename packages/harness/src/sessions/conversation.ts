@@ -274,6 +274,7 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
   }
   if (row.kind === "user-message") {
     const content = decodeContent(row) as {
+      readonly inputId?: string
       readonly text?: string
       readonly sender?: MessageSender
       readonly attachments?: ReadonlyArray<{
@@ -288,6 +289,7 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
     return {
       ...base,
       kind: "user-message",
+      ...(content.inputId === undefined ? {} : { inputId: content.inputId }),
       ...(content.sender === undefined ? {} : { sender: content.sender }),
       parts: [
         ...(content.text === undefined || content.text === "" ? [] : [{ kind: "text" as const, text: content.text }]),
@@ -793,9 +795,18 @@ export class Conversation {
     )
   }
 
+  private hydrateSemanticRows(sessionId: string, rows: ReadonlyArray<SemanticRow>): ReadonlyArray<SemanticEntry> {
+    return rows.flatMap((row): Array<SemanticEntry> => {
+      const entry = semanticEntryFromRow(row)
+      if (entry === null) return []
+      if (entry.kind !== "agent-tool") return [entry]
+      return [{ ...entry, tool: { ...entry.tool, captures: this.captureReferences(sessionId, entry.id) } }]
+    })
+  }
+
   /** Canonical entries in retained order, with calls and results correlated by invocation identity. */
   semanticEntries(sessionId: string): ReadonlyArray<SemanticEntry> {
-    return this.db
+    const rows = this.db
       .query<SemanticRow, [string]>(
         `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
            c.data AS content, c.format, e.agent_title, e.model_id, e.model_call_id,
@@ -811,27 +822,246 @@ export class Conversation {
          WHERE e.session_id = ? ORDER BY e.position`,
       )
       .all(sessionId)
-      .flatMap((row): Array<SemanticEntry> => {
-        const entry = semanticEntryFromRow(row)
-        if (entry === null) return []
-        if (entry.kind !== "agent-tool") return [entry]
-        return [{ ...entry, tool: { ...entry.tool, captures: this.captureReferences(sessionId, entry.id) } }]
-      })
+    return this.hydrateSemanticRows(sessionId, rows)
+  }
+
+  /** One bounded SQL page of canonical entries in ascending position order, with each body's byte length. */
+  semanticEntriesPage(
+    sessionId: string,
+    options: { readonly direction: "forward" | "backward"; readonly cursorPosition: number | null; readonly limit: number },
+  ): {
+    readonly items: ReadonlyArray<{ readonly entry: SemanticEntry; readonly contentBytes: number }>
+    readonly hasMore: boolean
+  } {
+    type PagedSemanticRow = SemanticRow & { readonly content_bytes: number }
+    const select = `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
+           c.data AS content, length(c.data) AS content_bytes, c.format, e.agent_title, e.model_id, e.model_call_id,
+           e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
+           e.created_at, 0 AS cleared, NULL AS cleared_ref,
+           a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
+           a.started_at, a.settled_at, a.outcome, a.result_ref, ac.data AS arguments, rc.data AS result
+         FROM session_entries e
+         JOIN contents c ON c.sha256 = e.content_sha256
+         LEFT JOIN agent_tools a ON a.session_id = e.session_id AND a.entry_id = e.entry_id
+         LEFT JOIN contents ac ON ac.sha256 = a.arguments_ref
+         LEFT JOIN contents rc ON rc.sha256 = a.result_ref`
+    const fetchLimit = options.limit + 1
+    let rows: Array<PagedSemanticRow>
+    if (options.direction === "forward") {
+      const after = options.cursorPosition ?? 0
+      rows = this.db
+        .query<PagedSemanticRow, [string, number, number]>(
+          `${select} WHERE e.session_id = ? AND e.position > ? ORDER BY e.position ASC LIMIT ?`,
+        )
+        .all(sessionId, after, fetchLimit)
+    } else if (options.cursorPosition === null) {
+      rows = this.db
+        .query<PagedSemanticRow, [string, number]>(
+          `${select} WHERE e.session_id = ? ORDER BY e.position DESC LIMIT ?`,
+        )
+        .all(sessionId, fetchLimit)
+    } else {
+      rows = this.db
+        .query<PagedSemanticRow, [string, number, number]>(
+          `${select} WHERE e.session_id = ? AND e.position < ? ORDER BY e.position DESC LIMIT ?`,
+        )
+        .all(sessionId, options.cursorPosition, fetchLimit)
+    }
+    const hasMore = rows.length > options.limit
+    const pageRows = options.direction === "backward" ? rows.slice(0, options.limit).reverse() : rows.slice(0, options.limit)
+    const items = pageRows.flatMap((row) => {
+      const entry = semanticEntryFromRow(row)
+      if (entry === null) return []
+      const hydrated =
+        entry.kind === "agent-tool"
+          ? { ...entry, tool: { ...entry.tool, captures: this.captureReferences(sessionId, entry.id) } }
+          : entry
+      return [{ entry: hydrated, contentBytes: row.content_bytes }]
+    })
+    return { items, hasMore }
   }
 
   /** One typed entry by identity, or null when this session does not own it. */
   semanticEntry(sessionId: string, entryId: string): SemanticEntry | null {
-    return this.semanticEntries(sessionId).find((entry) => entry.id === entryId) ?? null
+    const row = this.db
+      .query<SemanticRow, [string, string]>(
+        `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
+           c.data AS content, c.format, e.agent_title, e.model_id, e.model_call_id,
+           e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
+           e.created_at, 0 AS cleared, NULL AS cleared_ref,
+           a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
+           a.started_at, a.settled_at, a.outcome, a.result_ref, ac.data AS arguments, rc.data AS result
+         FROM session_entries e
+         JOIN contents c ON c.sha256 = e.content_sha256
+         LEFT JOIN agent_tools a ON a.session_id = e.session_id AND a.entry_id = e.entry_id
+         LEFT JOIN contents ac ON ac.sha256 = a.arguments_ref
+         LEFT JOIN contents rc ON rc.sha256 = a.result_ref
+         WHERE e.session_id = ? AND e.entry_id = ? LIMIT 1`,
+      )
+      .get(sessionId, entryId)
+    if (row === null) return null
+    return this.hydrateSemanticRows(sessionId, [row])[0] ?? null
+  }
+
+  private parseContextRow(row: {
+    readonly manifest_id: string
+    readonly model_call_id: string
+    readonly turn_id: string
+    readonly window_position: number
+    readonly committed_at: number
+    readonly body: Uint8Array
+  }): ModelCallContext | null {
+    const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
+      readonly measurement?: ModelCallContext["measurement"]
+      readonly tools?: ReadonlyArray<OfferedToolDefinition>
+      readonly items?: ReadonlyArray<ModelCallContextItem>
+    }
+    if (request.measurement === undefined || request.items === undefined) return null
+    return {
+      id: row.manifest_id,
+      modelCallId: row.model_call_id,
+      turnId: row.turn_id,
+      windowPosition: row.window_position,
+      committedAt: row.committed_at,
+      tools: [...(request.tools ?? [])],
+      items: [...request.items],
+      measurement: request.measurement,
+    }
   }
 
   /** One successful model call context by identity, or null when this session does not own it. */
   semanticContext(sessionId: string, contextId: string): ModelCallContext | null {
-    return this.semanticContexts(sessionId).find((context) => context.id === contextId) ?? null
+    const row = this.db
+      .query<{
+        manifest_id: string
+        model_call_id: string
+        turn_id: string
+        window_position: number
+        committed_at: number
+        body: Uint8Array
+      }, [string, string]>(
+        `SELECT r.manifest_id, m.model_call_id, m.turn_id, m.window_position,
+           coalesce(m.ended_at, m.started_at, r.created_at) AS committed_at, c.data AS body
+         FROM model_calls m
+         JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+         JOIN contents c ON c.sha256 = r.body_ref
+         WHERE m.session_id = ? AND m.outcome = 'success' AND r.manifest_id = ?
+         LIMIT 1`,
+      )
+      .get(sessionId, contextId)
+    return row === null ? null : this.parseContextRow(row)
   }
 
   /** One successful model call context by generating model call identity, or null when this session does not own it. */
   semanticContextForCall(sessionId: string, modelCallId: string): ModelCallContext | null {
-    return this.semanticContexts(sessionId).find((context) => context.modelCallId === modelCallId) ?? null
+    const row = this.db
+      .query<{
+        manifest_id: string
+        model_call_id: string
+        turn_id: string
+        window_position: number
+        committed_at: number
+        body: Uint8Array
+      }, [string, string]>(
+        `SELECT r.manifest_id, m.model_call_id, m.turn_id, m.window_position,
+           coalesce(m.ended_at, m.started_at, r.created_at) AS committed_at, c.data AS body
+         FROM model_calls m
+         JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+         JOIN contents c ON c.sha256 = r.body_ref
+         WHERE m.session_id = ? AND m.outcome = 'success' AND m.model_call_id = ?
+         LIMIT 1`,
+      )
+      .get(sessionId, modelCallId)
+    return row === null ? null : this.parseContextRow(row)
+  }
+
+  /** One bounded SQL page of successful model call context summaries in ascending order. */
+  semanticContextsPage(
+    sessionId: string,
+    options: { readonly direction: "forward" | "backward"; readonly cursorOffset: number | null; readonly limit: number },
+  ): {
+    readonly items: ReadonlyArray<{
+      readonly id: string
+      readonly modelCallId: string
+      readonly turnId: string
+      readonly windowPosition: number
+      readonly committedAt: number
+      readonly itemCount: number
+      readonly toolCount: number
+      readonly body: { readonly contentId: string; readonly referenceId: string; readonly byteLength: number }
+    }>
+    readonly nextOffset: number | null
+  } {
+    type ContextSummaryRow = {
+      manifest_id: string
+      model_call_id: string
+      turn_id: string
+      window_position: number
+      committed_at: number
+      body_ref: string
+      byte_length: number
+      body: Uint8Array
+    }
+    const baseQuery = `SELECT r.manifest_id, m.model_call_id, m.turn_id, m.window_position,
+           coalesce(m.ended_at, m.started_at, r.created_at) AS committed_at,
+           r.body_ref, length(c.data) AS byte_length, c.data AS body
+         FROM model_calls m
+         JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+         JOIN contents c ON c.sha256 = r.body_ref
+         WHERE m.session_id = ? AND m.outcome = 'success'`
+
+    let startOffset: number
+    let fetchLimit: number
+    let nextOffset: number | null = null
+
+    if (options.direction === "forward") {
+      startOffset = options.cursorOffset ?? 0
+      fetchLimit = options.limit + 1
+    } else {
+      const total =
+        this.db
+          .query<{ n: number }, [string]>(
+            `SELECT count(*) AS n FROM model_calls m
+               JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+               WHERE m.session_id = ? AND m.outcome = 'success'`,
+          )
+          .get(sessionId)?.n ?? 0
+      const endOffset = options.cursorOffset === null ? total : Math.min(total, options.cursorOffset)
+      startOffset = Math.max(0, endOffset - options.limit)
+      fetchLimit = Math.max(0, endOffset - startOffset)
+      nextOffset = startOffset > 0 ? startOffset : null
+    }
+
+    if (fetchLimit === 0) return { items: [], nextOffset: null }
+
+    const rows = this.db
+      .query<ContextSummaryRow, [string, number, number]>(
+        `${baseQuery} ORDER BY m.started_at ASC, m.rowid ASC LIMIT ? OFFSET ?`,
+      )
+      .all(sessionId, fetchLimit, startOffset)
+
+    const hasMoreForward = options.direction === "forward" && rows.length > options.limit
+    const sliced = options.direction === "forward" ? rows.slice(0, options.limit) : rows
+    const items = sliced.flatMap((row) => {
+      const parsed = this.parseContextRow(row)
+      if (parsed === null) return []
+      return [
+        {
+          id: parsed.id,
+          modelCallId: parsed.modelCallId,
+          turnId: parsed.turnId,
+          windowPosition: parsed.windowPosition,
+          committedAt: parsed.committedAt,
+          itemCount: parsed.items.length,
+          toolCount: parsed.tools.length,
+          body: { contentId: row.body_ref, referenceId: parsed.id, byteLength: row.byte_length },
+        },
+      ]
+    })
+    if (options.direction === "forward") {
+      nextOffset = hasMoreForward ? startOffset + sliced.length : null
+    }
+    return { items, nextOffset }
   }
 
   /** The retained body identity and size of one model call context. */

@@ -374,4 +374,99 @@ describe("bounded semantic reads", () => {
       await server.cleanup()
     }
   }, 30_000)
+
+  test("pages backward from the tail for entries, turns, and contexts and supports inline compact and tail subscribe replay", async () => {
+    const model = new FakeModel()
+    const server = new TestServer({ shell: "deny" }, {
+      models,
+      runner: agentRunner({ port: model, models }),
+      modelPort: model,
+      tools: () => testTools(),
+    })
+    const token = server.token("semantic-backward-tail")
+    try {
+      await server.start()
+      const client = await connect(server.url, token)
+      const sessionId = await createSession(client)
+
+      model.next(say("first answer"))
+      await client.request("session.input", { sessionId, text: "first prompt" })
+      await waitFor("first turn", async () =>
+        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "RUN_FINISHED").length === 1
+          ? true
+          : undefined,
+      )
+
+      model.next(say("second answer"))
+      await client.request("session.input", { sessionId, text: "second prompt" })
+      await waitFor("second turn", async () =>
+        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "RUN_FINISHED").length === 2
+          ? true
+          : undefined,
+      )
+
+      // Forward full entries list vs backward 2-by-2 traversal must produce identical ascending order.
+      const allForward = await client.request("session.semantics.page", { sessionId, object: "entries", limit: 50 })
+      expect(allForward.error).toBeUndefined()
+      const forwardIds = allForward.result.items.map((item: { entry: { id: string } }) => item.entry.id)
+
+      const collectedBack: Array<string> = []
+      let cursor: string | undefined
+      let revision: string | undefined
+      for (let guard = 0; guard < 20; guard++) {
+        const page = await client.request("session.semantics.page", {
+          sessionId,
+          object: "entries",
+          direction: "backward",
+          limit: 2,
+          ...(revision === undefined ? {} : { revision }),
+          ...(cursor === undefined ? {} : { cursor }),
+        })
+        expect(page.error).toBeUndefined()
+        expect(Schema.decodeUnknownExit(SemanticPage)(page.result)._tag).toBe("Success")
+        revision = page.result.revision
+        const ids = page.result.items.map((item: { entry: { id: string } }) => item.entry.id)
+        collectedBack.unshift(...ids)
+        if (page.result.nextCursor === null) break
+        cursor = page.result.nextCursor
+      }
+      expect(collectedBack).toEqual(forwardIds)
+
+      // Backward paging for turns and contexts returns newest items in ascending order.
+      const tailTurn = await client.request("session.semantics.page", {
+        sessionId,
+        object: "turns",
+        direction: "backward",
+        limit: 1,
+      })
+      expect(tailTurn.error).toBeUndefined()
+      expect(tailTurn.result.items).toHaveLength(1)
+      expect(tailTurn.result.items[0].position).toBe(2)
+      expect(tailTurn.result.nextCursor).toBe("turns:2")
+
+      const tailContext = await client.request("session.semantics.page", {
+        sessionId,
+        object: "contexts",
+        direction: "backward",
+        limit: 1,
+      })
+      expect(tailContext.error).toBeUndefined()
+      expect(tailContext.result.items).toHaveLength(1)
+      expect(tailContext.result.nextCursor).toBe("contexts:1")
+
+      // Inline compact replay returns compacted events directly; tail replay on finished idle session returns 0 events.
+      const compactSub = await client.request("session.subscribe", { sessionId, replay: "compact" })
+      expect(compactSub.error).toBeUndefined()
+      expect(Array.isArray(compactSub.result.events)).toBe(true)
+      expect(compactSub.result.events.length).toBeGreaterThan(0)
+      expect(compactSub.result.events.at(-1).seq).toBe(compactSub.result.session.lastSeq)
+
+      const tailSub = await client.request("session.subscribe", { sessionId, replay: "tail" })
+      expect(tailSub.error).toBeUndefined()
+      expect(tailSub.result.events).toEqual([])
+      expect(tailSub.result.session.lastSeq).toBe(compactSub.result.session.lastSeq)
+    } finally {
+      await server.cleanup()
+    }
+  }, 30_000)
 })

@@ -80,7 +80,6 @@ export const sessionHandlers = (hub: SessionHub) => {
       session: hub.setTitle(params.sessionId, params.title, "user"),
     }),
     "session.subscribe": async (params, context) => {
-      const session = hub.summary(params.sessionId)
       const mine = of(context.connection)
       mine.get(params.sessionId)?.()
       mine.delete(params.sessionId)
@@ -88,6 +87,26 @@ export const sessionHandlers = (hub: SessionHub) => {
       const held: Array<SessionEvent> = []
       let ready = false
       const deliver = (event: SessionEvent) => context.notify({ jsonrpc: "2.0", method: "session.event", params: event })
+      const mode = params.replay ?? "events"
+      if (mode === "compact" || mode === "tail") {
+        const { session, events, unsubscribe } = hub.subscribeInline(
+          params.sessionId,
+          { afterSeq: params.afterSeq, replay: mode },
+          (event) => {
+            if (ready) deliver(event)
+            else held.push(event)
+          },
+        )
+        mine.set(params.sessionId, unsubscribe)
+        hub.actions.subscribed(context.connection, context.principal, params.sessionId, context.notify)
+        context.afterResponse(() => {
+          for (const event of held) deliver(event)
+          held.length = 0
+          ready = true
+        })
+        return { session, events: [...events] }
+      }
+      const session = hub.summary(params.sessionId)
       const unsubscribe = hub.subscribe(params.sessionId, params.afterSeq ?? 0, (event) => {
         if (ready) deliver(event)
         else held.push(event)
@@ -151,7 +170,7 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.cancel": async (params) => hub.cancel(params.sessionId, params.expectedTurnId),
     "session.semantics": async (params) => hub.semantics(params.sessionId),
     "session.semantics.page": async (params) =>
-      hub.semanticPage(params.sessionId, params.object, params.revision, params.cursor, params.limit),
+      hub.semanticPage(params.sessionId, params.object, params.revision, params.cursor, params.limit, params.direction),
     "session.semantics.body": async (params) => hub.semanticBody(params.sessionId, params.entryId, params.contentId),
     "session.semantics.context": async (params) =>
       hub.semanticContext(

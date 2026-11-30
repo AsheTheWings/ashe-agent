@@ -15,6 +15,7 @@ import {
   Timestamp,
 } from "./shared.ts"
 import { ActionDeclaration } from "./actions.ts"
+import { SessionEvent } from "./events.ts"
 import {
   ApprovalGrant,
   RetainedAttachmentRef,
@@ -283,11 +284,22 @@ export const methods = {
   ),
   /**
    * Streams the session's persisted events after `afterSeq`, or all of
-   * them, as `session.event` notifications, then its live events.
+   * them, as `session.event` notifications, then its live events. When
+   * `replay` is `"compact"`, persisted replay events are coalesced and
+   * returned inline in `events`, followed only by live notifications. When
+   * `replay` is `"tail"` and `afterSeq` is omitted, only the active or
+   * latest abnormal turn's compacted events are returned inline.
    */
   "session.subscribe": method(
-    Schema.Struct({ sessionId: Id, afterSeq: Schema.optionalKey(Seq) }),
-    Schema.Struct({ session: SessionSummary }),
+    Schema.Struct({
+      sessionId: Id,
+      afterSeq: Schema.optionalKey(Seq),
+      replay: Schema.optionalKey(Schema.Literals(["events", "compact", "tail"])),
+    }),
+    Schema.Struct({
+      session: SessionSummary,
+      events: Schema.optionalKey(Schema.Array(SessionEvent)),
+    }),
   ),
   "session.unsubscribe": method(Schema.Struct({ sessionId: Id }), Empty),
   /** Without a mode, input is admitted as a later UserTurn at the running turn's next complete step, or starts one when idle. */
@@ -366,6 +378,7 @@ export const methods = {
       object: SemanticPageObject,
       revision: Schema.optionalKey(Id),
       cursor: Schema.optionalKey(Id),
+      direction: Schema.optionalKey(Schema.Literals(["forward", "backward"])),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
     }),
     SemanticPage,
