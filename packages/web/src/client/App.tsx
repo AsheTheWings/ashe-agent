@@ -12,6 +12,8 @@ import { Sheet, SheetContent } from "@/components/ui/sheet.tsx"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import type { AgentTurnItem, ErrorItem, SessionProjection, UserItem } from "../session/projection.ts"
 import { emptyProjection } from "../session/projection.ts"
+import { buildChatProjection, buildSessionEntries } from "../session/live-views.ts"
+import { useSessionScroll, type PinTarget } from "../hooks/use-session-scroll.ts"
 import { RewindDialog, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
 import { ChatView, type ParentSessionNavigation } from "./ChatView.tsx"
 import { DraftStore, type Draft } from "./drafts.ts"
@@ -126,25 +128,39 @@ export const findParentMessageChatAnchor = (
   projection: SessionProjection | undefined,
   targetSessionId: string,
   inputId: string,
+  semanticEntries?: ReadonlyArray<SemanticPageEntry>,
 ): string | null => {
-  if (projection === undefined) return null
-  for (let i = 0; i < projection.items.length; i++) {
-    const item = projection.items[i]
-    if (item === undefined || item.kind !== "agent") continue
-    const matchedTool = item.parts.some(
-      (part) =>
-        part.type === "tool" &&
-        part.result !== null &&
-        matchesSentMessagePayload(part.result.content, targetSessionId, inputId),
-    )
-    if (!matchedTool) continue
-    for (let j = i - 1; j >= 0; j--) {
-      const candidate = projection.items[j]
-      if (candidate !== undefined && candidate.kind === "user") {
-        return candidate.runId ?? candidate.messages[0]?.id ?? candidate.id
+  if (projection !== undefined) {
+    for (let i = 0; i < projection.items.length; i++) {
+      const item = projection.items[i]
+      if (item === undefined || item.kind !== "agent") continue
+      const matchedTool = item.parts.some(
+        (part) =>
+          part.type === "tool" &&
+          part.result !== null &&
+          matchesSentMessagePayload(part.result.content, targetSessionId, inputId),
+      )
+      if (!matchedTool) continue
+      for (let j = i - 1; j >= 0; j--) {
+        const candidate = projection.items[j]
+        if (candidate !== undefined && candidate.kind === "user") {
+          return candidate.runId ?? candidate.messages[0]?.id ?? candidate.id
+        }
+      }
+      return null
+    }
+  }
+  if (semanticEntries !== undefined) {
+    const matched = findParentMessageSemanticEntry(semanticEntries, targetSessionId, inputId)
+    if (matched !== null) {
+      const idx = semanticEntries.indexOf(matched)
+      for (let j = idx - 1; j >= 0; j--) {
+        const candidate = semanticEntries[j]?.entry
+        if (candidate !== undefined && candidate.kind === "user-message") {
+          return candidate.turnId ?? candidate.id
+        }
       }
     }
-    return null
   }
   return null
 }
@@ -414,17 +430,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     | null
   >(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const scrollContentRef = useRef<HTMLDivElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
-  const scrolls = useRef<Record<string, number>>({})
   const pendingSessionAnchorRef = useRef<{ readonly anchor: string; readonly offsetFromHeader: number } | null>(null)
+  const [ensureAnchorVisible, setEnsureAnchorVisible] = useState<string | null>(null)
   const pendingParentNavigationRef = useRef<ParentSessionNavigation | null>(null)
   const [pendingParentNavigation, setPendingParentNavigation] = useState<ParentSessionNavigation | null>(null)
-  const suppressAutoScrollRef = useRef(false)
-  const [showScrollBottom, setShowScrollBottom] = useState(false)
   const pendingPinRef = useRef(false)
-  const [pinnedUserItemId, setPinnedUserItemId] = useState<string | null>(null)
-  const scrolledPinRef = useRef<string | null>(null)
-  const lastSeenUserIdRef = useRef<string | null>(null)
+  const [pinTarget, setPinTarget] = useState<PinTarget | null>(null)
+  const lastSeenPinKeyRef = useRef<string | null>(null)
   const initialUrlHandledRef = useRef(false)
   const [initialUrlPending, setInitialUrlPending] = useState<boolean>(() => {
     if (typeof window === "undefined") return false
@@ -506,49 +520,120 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     saveView(sessionId, next)
   }, [])
 
+  const session = active === null ? undefined : sessions.find((candidate) => candidate.id === active)
+  const chatProjection = useMemo(
+    () => (active === null ? undefined : buildChatProjection(semantic?.entries, projection ?? emptyProjection(active))),
+    [active, projection, semantic?.entries],
+  )
+  const sessionViewEntries = useMemo(
+    () => (active === null ? [] : buildSessionEntries(semantic?.entries ?? [], projection)),
+    [active, projection, semantic?.entries],
+  )
+  const projectionCaughtUp = session !== undefined ? (projection?.lastSeq ?? 0) >= session.lastSeq : projection !== undefined
+  const semanticLoaded = semantic !== undefined
+  const viewCaughtUp =
+    projectionCaughtUp && (semanticLoaded || (session?.lastSeq ?? 0) <= 1 || (projection?.items.length ?? 0) > 0)
+
+  const contentReady =
+    active !== null &&
+    (currentView === "chat"
+      ? viewCaughtUp
+      : currentView === "session"
+        ? semanticLoaded || sessionViewEntries.length > 0
+        : modelContext !== null)
+
+  const scrollMemoryKey = active === null ? null : `${active}:${currentView}`
+  const contentVersion =
+    currentView === "chat"
+      ? `${active ?? ""}:chat:${chatProjection?.items.length ?? 0}:${projection?.lastSeq ?? 0}`
+      : currentView === "session"
+        ? `${active ?? ""}:session:${sessionViewEntries.length}:${semantic?.revision ?? ""}:${projection?.lastSeq ?? 0}`
+        : `${active ?? ""}:mc:${modelContext?.context.id ?? ""}`
+
+  const alignPendingSessionAnchor = useCallback((): boolean => {
+    const anchorRequest = currentView === "session" ? pendingSessionAnchorRef.current : null
+    const el = scroller.current
+    if (anchorRequest === null || el === null) return false
+    const target = el.querySelector<HTMLElement>(`[data-user-anchor="${escapeAttr(anchorRequest.anchor)}"]`)
+    if (target === null) return false
+    pendingSessionAnchorRef.current = null
+    const scrollerRect = el.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const headerHeight =
+      el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+    const targetTopInContent = targetRect.top - scrollerRect.top + el.scrollTop
+    el.scrollTop = Math.max(0, targetTopInContent - headerHeight - anchorRequest.offsetFromHeader)
+    return true
+  }, [currentView])
+
+  const clearPinTarget = useCallback(() => {
+    setPinTarget(null)
+  }, [])
+
+  const scrollController = useSessionScroll({
+    scrollerRef: scroller,
+    contentRef: scrollContentRef,
+    composerDockRef,
+    memoryKey: scrollMemoryKey,
+    enabled: active !== null && currentView !== "model-context",
+    contentReady,
+    pinTarget,
+    onPinSettled: clearPinTarget,
+    alignInitialAnchor: currentView === "session" ? alignPendingSessionAnchor : undefined,
+    externalNavigationPending:
+      pendingParentNavigation !== null && pendingParentNavigation.sessionId === active,
+    contentVersion,
+  })
+
   const switchView = useCallback(
     (sessionId: string, next: ViewName) => {
       if (sessionId === active && currentView === next) return
       const scrollerEl = scroller.current
       if (sessionId === active && scrollerEl !== null) {
-        scrolls.current[`${sessionId}:${currentView}`] = scrollerEl.scrollTop
+        scrollController.saveCurrentPosition(`${sessionId}:${currentView}`)
         if (currentView === "chat" && next === "session") {
-          const scrollerRect = scrollerEl.getBoundingClientRect()
-          const headerHeight =
-            scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-          const headerBottom = scrollerRect.top + headerHeight
-          const viewportBottom = scrollerRect.bottom
-          const nodes = [...scrollerEl.querySelectorAll<HTMLElement>("[data-user-anchor]")]
-          let chosen: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
-          let straddling: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
-          let lastAbove: string | null = null
-          for (const node of nodes) {
-            const anchor = node.dataset.userAnchor
-            if (!anchor) continue
-            const rect = node.getBoundingClientRect()
-            if (rect.bottom <= headerBottom) {
-              lastAbove = anchor
-              continue
+          if (scrollController.isStuckToBottom()) {
+            pendingSessionAnchorRef.current = null
+            setEnsureAnchorVisible(null)
+            scrollController.markBottomDesired(`${sessionId}:session`)
+          } else {
+            const scrollerRect = scrollerEl.getBoundingClientRect()
+            const headerHeight =
+              scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+            const headerBottom = scrollerRect.top + headerHeight
+            const viewportBottom = scrollerRect.bottom
+            const nodes = [...scrollerEl.querySelectorAll<HTMLElement>("[data-user-anchor]")]
+            let chosen: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
+            let straddling: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
+            let lastAbove: string | null = null
+            for (const node of nodes) {
+              const anchor = node.dataset.userAnchor
+              if (!anchor) continue
+              const rect = node.getBoundingClientRect()
+              if (rect.bottom <= headerBottom) {
+                lastAbove = anchor
+                continue
+              }
+              if (rect.top >= viewportBottom - 24) break
+              if (rect.top >= headerBottom) {
+                chosen = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
+                break
+              }
+              straddling = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
             }
-            if (rect.top >= viewportBottom - 24) break
-            if (rect.top >= headerBottom) {
-              chosen = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
-              break
-            }
-            straddling = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
+            const nextAnchor =
+              chosen ?? straddling ?? (lastAbove !== null ? { anchor: lastAbove, offsetFromHeader: 16 } : null)
+            pendingSessionAnchorRef.current = nextAnchor
+            setEnsureAnchorVisible(nextAnchor?.anchor ?? null)
           }
-          pendingSessionAnchorRef.current =
-            chosen ?? straddling ?? (lastAbove !== null ? { anchor: lastAbove, offsetFromHeader: 16 } : null)
         } else {
           pendingSessionAnchorRef.current = null
-        }
-        if (next === "chat") {
-          suppressAutoScrollRef.current = true
+          setEnsureAnchorVisible(null)
         }
       }
       setSessionView(sessionId, next)
     },
-    [active, currentView, setSessionView],
+    [active, currentView, scrollController, setSessionView],
   )
 
   const inspectModelCall = useCallback(
@@ -684,165 +769,77 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       })
   }, [active, autoReadResetTick, currentView, pageVisible, web.sessions, web.status, webClient])
 
+  // Reset pin-at-top tracking whenever the active session or view changes.
   useLayoutEffect(() => {
-    const key = active === null ? null : `${active}:${currentView}`
     pendingPinRef.current = false
-    scrolledPinRef.current = null
-    lastSeenUserIdRef.current = null
-    setPinnedUserItemId(null)
-    if (key === null || scroller.current === null) return
-    const el = scroller.current
-
-    const anchorRequest = currentView === "session" ? pendingSessionAnchorRef.current : null
-    if (anchorRequest !== null) {
-      pendingSessionAnchorRef.current = null
-      const alignToAnchor = () => {
-        const target = el.querySelector<HTMLElement>(`[data-user-anchor="${escapeAttr(anchorRequest.anchor)}"]`)
-        if (target === null) return false
-        const scrollerRect = el.getBoundingClientRect()
-        const targetRect = target.getBoundingClientRect()
-        const headerHeight =
-          el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-        const targetTopInContent = targetRect.top - scrollerRect.top + el.scrollTop
-        el.scrollTop = Math.max(0, targetTopInContent - headerHeight - anchorRequest.offsetFromHeader)
-        return true
-      }
-      if (!alignToAnchor()) {
-        el.scrollTop = scrolls.current[key] ?? 0
-      } else {
-        const raf = requestAnimationFrame(() => {
-          alignToAnchor()
-        })
-        return () => {
-          cancelAnimationFrame(raf)
-          scrolls.current[key] = el.scrollTop
-        }
-      }
-    } else {
-      el.scrollTop = scrolls.current[key] ?? 0
-    }
-
-    return () => {
-      scrolls.current[key] = el.scrollTop
-    }
+    lastSeenPinKeyRef.current = null
+    setPinTarget(null)
   }, [active, currentView])
 
-  // Detect newly sent user messages in Chat and pin them near the top with elastic scroll room.
-  // Key by the stable first message id (which survives the INPUT_RECEIVED -> RUN_STARTED transition).
+  // Detect newly arrived user-role blocks and trigger pin-at-top with elastic room:
+  // - In Chat view: human user and external peer-agent bubbles.
+  // - In Session view: developer messages, human user messages, and external peer-agent messages.
   useEffect(() => {
-    if (active === null || currentView !== "chat" || projection === undefined) return
-    let latestUser: UserItem | undefined
-    for (let i = projection.items.length - 1; i >= 0; i--) {
-      const candidate = projection.items[i]
-      if (candidate !== undefined && candidate.kind === "user") {
-        latestUser = candidate
-        break
-      }
-    }
-    const stableId = latestUser === undefined ? "" : (latestUser.messages[0]?.id ?? latestUser.id)
-    const latestKey = latestUser === undefined ? "" : `${stableId}:${latestUser.messages.length}`
-    if (lastSeenUserIdRef.current === null) {
-      lastSeenUserIdRef.current = latestKey
-      return
-    }
-    if (latestUser !== undefined && latestKey !== lastSeenUserIdRef.current) {
-      lastSeenUserIdRef.current = latestKey
-      if (pendingPinRef.current) {
-        pendingPinRef.current = false
-        scrolledPinRef.current = null
-        setPinnedUserItemId(stableId)
-      }
-    }
-  }, [active, currentView, projection])
-
-  // Keep elastic bottom room sized so the pinned user bubble stays near the top while the reply streams,
-  // without adding dead scroll space when the conversation already fits in the viewport.
-  useEffect(() => {
-    const scrollerEl = scroller.current
-    if (scrollerEl === null) return
-    if (pinnedUserItemId === null || currentView !== "chat") {
-      const spacerEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-extra-space']")
-      if (spacerEl !== null) spacerEl.style.minHeight = "0px"
-      return
-    }
-    const topGap = 24
-    let appliedRoom = -1
-    let rafId: number | null = null
-
-    const recompute = () => {
-      rafId = null
-      const bubbleEl = scrollerEl.querySelector<HTMLElement>(`[data-user-message-id='${CSS.escape(pinnedUserItemId)}']`)
-      const spacerEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-extra-space']")
-      if (bubbleEl === null || spacerEl === null) return
-      const scrollerRect = scrollerEl.getBoundingClientRect()
-      const bubbleRect = bubbleEl.getBoundingClientRect()
-      const spacerRect = spacerEl.getBoundingClientRect()
-      const headerHeight =
-        scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-      const effectiveTopInset = headerHeight + topGap
-      const bubbleTopInContent = bubbleRect.top - scrollerRect.top + scrollerEl.scrollTop
-      const neededScrollTop = Math.max(0, bubbleTopInContent - effectiveTopInset)
-      const spacerTopInContent = spacerRect.top - scrollerRect.top + scrollerEl.scrollTop
-      const transcriptEl = spacerEl.parentElement
-      const wrapperEl = transcriptEl?.parentElement ?? null
-      const transcriptBottomPad = transcriptEl !== null ? parseFloat(getComputedStyle(transcriptEl).paddingBottom) || 0 : 0
-      const wrapperBottomPad = wrapperEl !== null ? parseFloat(getComputedStyle(wrapperEl).paddingBottom) || 0 : 0
-      const composerHeight = composerDockRef.current?.getBoundingClientRect().height ?? 0
-      const naturalContentHeight = spacerTopInContent + transcriptBottomPad + wrapperBottomPad + composerHeight
-      const nextRoom =
-        neededScrollTop <= 8
-          ? 0
-          : Math.max(0, Math.ceil(neededScrollTop + scrollerEl.clientHeight - naturalContentHeight))
-
-      if (appliedRoom < 0 || Math.abs(nextRoom - appliedRoom) > 1) {
-        appliedRoom = nextRoom
-        spacerEl.style.minHeight = `${nextRoom}px`
-      }
-
-      if (scrolledPinRef.current !== pinnedUserItemId) {
-        scrolledPinRef.current = pinnedUserItemId
-        if (neededScrollTop > 8) {
-          void scrollerEl.offsetHeight
-          scrollerEl.scrollTo({ top: neededScrollTop, behavior: "smooth" })
+    if (active === null || !contentReady) return
+    if (currentView === "chat") {
+      if (chatProjection === undefined) return
+      let latestUser: UserItem | undefined
+      for (let i = chatProjection.items.length - 1; i >= 0; i--) {
+        const candidate = chatProjection.items[i]
+        if (candidate !== undefined && candidate.kind === "user") {
+          latestUser = candidate
+          break
         }
       }
-      const nextShowBottom = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight > 220
-      setShowScrollBottom((current) => (current === nextShowBottom ? current : nextShowBottom))
-    }
-
-    const scheduleRecompute = () => {
-      if (rafId !== null) return
-      rafId = requestAnimationFrame(recompute)
-    }
-
-    recompute()
-    if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(scheduleRecompute)
-    const transcriptEl = scrollerEl.querySelector<HTMLElement>("[data-slot='chat-transcript']")
-    if (transcriptEl !== null) observer.observe(transcriptEl)
-    observer.observe(scrollerEl)
-    if (composerDockRef.current !== null) observer.observe(composerDockRef.current)
-    return () => {
-      observer.disconnect()
-      if (rafId !== null) cancelAnimationFrame(rafId)
-    }
-  }, [currentView, pinnedUserItemId, projection])
-
-  useEffect(() => {
-    if (suppressAutoScrollRef.current) {
-      suppressAutoScrollRef.current = false
+      const stableId = latestUser === undefined ? "" : (latestUser.messages[0]?.id ?? latestUser.id)
+      const latestKey = latestUser === undefined ? "" : `chat:${stableId}:${latestUser.messages.length}`
+      if (lastSeenPinKeyRef.current === null) {
+        lastSeenPinKeyRef.current = latestKey
+        return
+      }
+      if (latestUser !== undefined && latestKey !== lastSeenPinKeyRef.current) {
+        lastSeenPinKeyRef.current = latestKey
+        if (pendingPinRef.current || scrollController.isStuckToBottom()) {
+          pendingPinRef.current = false
+          setPinTarget({
+            id: latestKey,
+            selector: `[data-user-message-id="${escapeAttr(stableId)}"]`,
+            spacerSelector: "[data-slot='chat-extra-space']",
+            transcriptSelector: "[data-slot='chat-transcript']",
+          })
+        }
+      }
       return
     }
-    if (pendingParentNavigationRef.current !== null && pendingParentNavigationRef.current.sessionId === active) {
-      return
+
+    if (currentView === "session") {
+      let latestRoleAnchor: string | null = null
+      for (let i = sessionViewEntries.length - 1; i >= 0; i--) {
+        const candidate = sessionViewEntries[i]
+        if (candidate !== undefined && candidate.pinAnchor !== null) {
+          latestRoleAnchor = candidate.pinAnchor
+          break
+        }
+      }
+      const latestKey = latestRoleAnchor === null ? "" : `session:${latestRoleAnchor}`
+      if (lastSeenPinKeyRef.current === null) {
+        lastSeenPinKeyRef.current = latestKey
+        return
+      }
+      if (latestRoleAnchor !== null && latestKey !== lastSeenPinKeyRef.current) {
+        lastSeenPinKeyRef.current = latestKey
+        if (pendingPinRef.current || scrollController.isStuckToBottom() || pinTarget !== null) {
+          pendingPinRef.current = false
+          setPinTarget({
+            id: latestKey,
+            selector: `[data-pin-anchor="${escapeAttr(latestRoleAnchor)}"]`,
+            spacerSelector: "[data-slot='session-extra-space']",
+            transcriptSelector: "[data-slot='session-transcript']",
+          })
+        }
+      }
     }
-    const key = active === null ? null : `${active}:${currentView}`
-    if (key === null || currentView === "model-context" || pinnedUserItemId !== null || pendingPinRef.current) return
-    const el = scroller.current
-    if (el !== null && el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [projection, semantic, active, currentView, pinnedUserItemId])
+  }, [active, chatProjection, contentReady, currentView, pinTarget, scrollController, sessionViewEntries])
 
   useEffect(() => {
     if (currentView !== "model-context" || modelContext === null) return
@@ -989,13 +986,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const openParentSession = (target: ParentSessionNavigation) => {
     pendingParentNavigationRef.current = target
     setPendingParentNavigation(target)
-    suppressAutoScrollRef.current = true
     openSession(target.sessionId, false)
   }
 
   const openSession = (sessionId: string, attention: boolean, options?: { readonly forceChat?: boolean }) => {
     setMobileSidebarOpen(false)
     if (!sidebarPinned) setSidebarHoverOpen(false)
+    if (active !== null && active !== sessionId) {
+      scrollController.saveCurrentPosition(`${active}:${currentView}`)
+    }
     clearAutoReadSuppression(sessionId)
     void client.open(sessionId).catch(() => {})
     if (attention || options?.forceChat === true) {
@@ -1157,15 +1156,19 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
   const reveal = (target: string) => {
     if (active === null) return
+    scrollController.saveCurrentPosition(`${active}:${currentView}`)
+    const separator = target.indexOf(":")
+    const id = separator > 0 ? target.slice(separator + 1) : ""
+    if (id !== "") setEnsureAnchorVisible(id)
     setSessionView(active, "session")
     requestAnimationFrame(() => {
-      const separator = target.indexOf(":")
       if (separator <= 0) return
       const kind = target.slice(0, separator)
-      const id = target.slice(separator + 1)
       if (kind === "session" || id === "") return
       const selector = kind === "tool" ? `[data-tool-id="${escapeAttr(id)}"]` : `[data-thought-id="${escapeAttr(id)}"]`
-      document.querySelector(selector)?.scrollIntoView({ block: "center" })
+      scrollController.runProgrammaticScroll(() => {
+        document.querySelector(selector)?.scrollIntoView({ block: "center" })
+      })
     })
   }
 
@@ -1182,7 +1185,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     setSettingsOpen(true)
   }
 
-  const session = active === null ? undefined : sessions.find((candidate) => candidate.id === active)
   const attentionCount = sessions.filter(
     (candidate) => web.sessions[candidate.id]?.needsHuman === true || (observations[candidate.id]?.attention.length ?? 0) > 0,
   ).length
@@ -1191,17 +1193,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       ? ""
       : sessionDisplayTitle(
           session,
-          projection,
+          chatProjection ?? projection,
           models,
           active,
           active === pendingFirstMessageSessionId ? pendingFirstMessageText : null,
         )
-  const viewCaughtUp = session !== undefined ? (projection?.lastSeq ?? 0) >= session.lastSeq : projection !== undefined
   const isEmptyChat = isEmptyChatStage({
     activeSessionId: active,
     currentView,
     viewCaughtUp,
-    projection,
+    projection: chatProjection ?? projection,
     observation,
     pendingFirstMessageSessionId,
   })
@@ -1244,6 +1245,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     const clearPending = () => {
       pendingParentNavigationRef.current = null
       setPendingParentNavigation(null)
+      scrollController.settleExternalNavigation()
     }
 
     const alignSelector = (selector: string): (() => void) | null => {
@@ -1256,6 +1258,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
         const topInContent = nodeRect.top - scrollerRect.top + el.scrollTop
         el.scrollTop = Math.max(0, topInContent - headerHeight - 16)
+        scrollController.settleExternalNavigation()
         return true
       }
       if (!align()) return null
@@ -1267,7 +1270,13 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
     if (currentView === "chat") {
       if (projection === undefined || !viewCaughtUp) return
-      const anchor = findParentMessageChatAnchor(projection, pendingParentNavigation.targetSessionId, pendingParentNavigation.inputId)
+      const anchor = findParentMessageChatAnchor(
+        projection,
+        pendingParentNavigation.targetSessionId,
+        pendingParentNavigation.inputId,
+        semantic?.entries,
+      )
+      if (anchor !== null) setEnsureAnchorVisible(anchor)
       const cleanup = anchor !== null ? alignSelector(`[data-user-anchor="${escapeAttr(anchor)}"]`) : null
       clearPending()
       return cleanup ?? undefined
@@ -1280,6 +1289,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         pendingParentNavigation.targetSessionId,
         pendingParentNavigation.inputId,
       )
+      if (matched !== null) setEnsureAnchorVisible(matched.entry.id)
       const cleanup = matched !== null ? alignSelector(`[data-entry-id="${escapeAttr(matched.entry.id)}"]`) : null
       clearPending()
       return cleanup ?? undefined
@@ -1963,10 +1973,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   : "pt-20 scroll-pt-24 md:pt-11 md:scroll-pt-14",
               )}
               data-view={currentView}
-              onScroll={(event) => {
-                const el = event.currentTarget
-                setShowScrollBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220)
-              }}
             >
               {isEmptyChat ? (
                 <div
@@ -2008,11 +2014,17 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 </div>
               ) : (
                 <>
-                  <div className="flex-1 pb-6">
+                  <div ref={scrollContentRef} className="flex-1 pb-6">
                     {currentView === "chat" && (
                       <ChatView
-                        projection={projection ?? emptyProjection(active)}
+                        projection={chatProjection ?? emptyProjection(active)}
                         observation={observation}
+                        scrollerRef={scroller}
+                        runProgrammaticScroll={scrollController.runProgrammaticScroll}
+                        hasOlderHistory={semantic?.olderEntriesCursor !== null && semantic?.olderEntriesCursor !== undefined}
+                        loadingOlder={semantic?.loadingOlderEntries === true}
+                        onLoadOlder={() => void client.loadOlderSemanticEntries(active)}
+                        ensureAnchorVisible={ensureAnchorVisible}
                         onRewind={(item) => {
                           rewindOperation.current = randomId()
                           setRewindItem(item)
@@ -2065,7 +2077,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     )}
                     {currentView === "session" && (
                       <SessionView
+                        sessionId={active}
                         entries={semantic?.entries ?? []}
+                        liveEntries={sessionViewEntries}
+                        scrollerRef={scroller}
+                        runProgrammaticScroll={scrollController.runProgrammaticScroll}
+                        hasOlderHistory={semantic?.olderEntriesCursor !== null && semantic?.olderEntriesCursor !== undefined}
+                        loadingOlder={semantic?.loadingOlderEntries === true}
+                        onLoadOlder={() => void client.loadOlderSemanticEntries(active)}
+                        ensureAnchorVisible={ensureAnchorVisible}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
                         onInspectModelCall={inspectModelCall}
                       />
@@ -2080,15 +2100,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   </div>
 
                   <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full pt-6">
-                    {showScrollBottom && currentView !== "model-context" && (
+                    {scrollController.showScrollBottom && currentView !== "model-context" && (
                       <button
                         type="button"
                         aria-label="Scroll to latest"
                         className="bg-background/80 hover:bg-accent/80 border-border/80 text-foreground pointer-events-auto absolute -top-3 left-1/2 z-20 inline-flex size-9 -translate-x-1/2 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:shadow-lg"
-                        onClick={() => {
-                          const el = scroller.current
-                          if (el !== null) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
-                        }}
+                        onClick={() => scrollController.scrollToBottom("smooth")}
                       >
                         <ArrowDownIcon className="size-4" />
                       </button>
@@ -2120,7 +2137,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
             <RewindDialog
               item={rewindItem}
-              removedTurns={(projection?.items ?? []).flatMap((item) =>
+              removedTurns={(chatProjection?.items ?? []).flatMap((item) =>
                 item.kind === "user" && rewindItem !== null && item.seq >= rewindItem.seq
                   ? item.messages.map((message) => message.text)
                   : [],

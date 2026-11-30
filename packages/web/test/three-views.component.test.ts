@@ -399,6 +399,42 @@ describe("owned three-view rendering", () => {
     expect(barHtml).toContain("1 user")
     expect(barHtml).toContain("1 agent")
     expect(barHtml).toContain("file_patch")
+
+    // SessionView marks user-role blocks (developer, human user, external peer) with data-pin-anchor and provides elastic bottom space.
+    expect(html).toContain('data-slot="session-transcript"')
+    expect(html).toContain('data-slot="session-extra-space"')
+    expect(html).toContain('data-pin-anchor="entry:e1"')
+    expect(html).toContain('data-pin-anchor="turn:r1:user"')
+    expect(html).toContain('data-pin-anchor="turn:r2:user"')
+    const liveHtml = render(
+      createElement(SessionView, {
+        entries: sampleEntries,
+        liveEntries: [
+          ...sampleEntries.map((item) => ({ item, live: false, pinAnchor: null })),
+          {
+            item: {
+              body: null,
+              entry: {
+                id: "live:text:mc9:m9",
+                contentId: "live:text:mc9:m9",
+                position: 99,
+                turnId: "r9",
+                kind: "agent-message",
+                modelCallId: "mc9",
+                authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+                ownership: { kind: "local" },
+                createdAt: 99,
+                parts: [{ kind: "text", text: "Live streamed session text" }],
+              },
+            },
+            live: true,
+            pinAnchor: null,
+          },
+        ],
+      }),
+    )
+    expect(liveHtml).toContain('data-live="true"')
+    expect(liveHtml).toContain("Live streamed session text")
   })
 
   test("ModelContextView renders semantic context items, transcripts, cleared tool results, and 3-group stacked stats", () => {

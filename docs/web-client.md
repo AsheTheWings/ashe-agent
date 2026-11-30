@@ -86,14 +86,19 @@ agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
 (linked to the sender session), rendering `AGENT-TOOL` input and result in
 equal-height scrollable panes with formatted syntax-colored JSON (expanding
 slightly when a payload nearly fits to avoid tiny scrollbars) and semantic
-outcome badges, and automatically hydrating large retained bodies as they enter
-the viewport. Model context displays the selected `ModelCallContext`
+outcome badges, streaming active-turn developer, user, peer-agent, thought,
+message, and tool blocks live before commitment, and automatically hydrating
+large retained bodies as they enter the viewport. Both Chat and Session open
+tail-first from bounded backward semantic pages plus tail event subscription
+so large sessions open immediately at the bottom and prepend older history on
+scroll-up without jumping. Model context displays the selected `ModelCallContext`
 request-input snapshot with the same padded layout, grouped inline headers
 (without per-block timestamps), a single collapsible `TOOL-DEFINITIONS` block
 first (collapsed by default), formatted payloads, and automatic hydration.
 
-Switching from Chat to Session anchors Session's scroll position instantly to
-the focused user message in Chat without moving Chat's saved scroll position on
+Switching from Chat to Session keeps the bottom when Chat is stuck to the
+bottom, or anchors Session's scroll position instantly to the focused user
+message when Chat is scrolled up, without moving Chat's saved scroll position on
 return. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an agent message
 in Chat or an agent message, thought, or tool block in Session opens the Model
 context snapshot that generated it.
@@ -139,9 +144,12 @@ appear in `NotificationBar` and never overlay the page.
 last non-context view) even when the composer has focus, `Alt+.` toggles the
 Secondary Window when the active view provides secondary content, `Alt+S`
 toggles Settings, `Alt+N` opens a new session, and `Escape` closes dialogs, the
-Secondary Window, or returns to Chat. Each session remembers its last view and
-each view its scroll position in browser storage; ordinary incoming content
-does not change a retained reading position.
+Secondary Window, or returns to Chat. Each session remembers its last view in
+browser storage and each view's scroll state for the current browser instance:
+first visits and direct URL loads open at the bottom, near-bottom positions
+re-anchor to the newest bottom on return (including during live streaming),
+manual upward scroll immediately disarms auto-scroll, and scrolled-up reading
+positions stay fixed while incoming content arrives.
 
 The desktop workspace splits into a resizable sidebar (`264px` default,
 clamped `220px`–`420px`, persisted in browser storage, toggling between docked
@@ -232,8 +240,10 @@ and warns that it reruns immediately without rolling back external effects.
 Clicking Edit transforms the user bubble in place with Cancel and Save
 controls to edit and rerun. Long user messages fold at 300px
 with a bottom fade and an inline Show more / Show less toggle. Sending a
-message expands elastic room at the bottom of Chat so the new user bubble
-pins near the top while the response streams beneath it. A stale scope
+message (or receiving a user-role block—developer, user, or external agent—while
+near the bottom in Session) expands elastic room at the bottom so the new block
+pins near the top while the response streams beneath it, then hands off to
+bottom-tracking once the response fills the viewport. A stale scope
 keeps the edit and does not retarget another boundary. A fork opens an
 idle Chat view and copies neither the source draft nor synthetic input.
 

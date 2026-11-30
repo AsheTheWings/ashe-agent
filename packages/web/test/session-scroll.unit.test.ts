@@ -1,0 +1,267 @@
+import { describe, expect, test } from "bun:test"
+import type { SemanticPageEntry } from "@ashe-agent/protocol"
+import {
+  SCROLL_BUTTON_THRESHOLD_PX,
+  STICK_REENGAGE_PX,
+  STICK_THRESHOLD_PX,
+  captureScrollState,
+  computePinElasticRoom,
+  evaluateUserScroll,
+} from "../src/hooks/use-session-scroll.ts"
+import { buildChatProjection, buildSessionEntries, findLatestActivity } from "../src/session/live-views.ts"
+import { applyEvents, emptyProjection } from "../src/session/projection.ts"
+
+const selection = { agentTitle: "untitled", modelSettings: { modelId: "m1", reasoningEffort: null } }
+const humanSender = { kind: "login" as const, loginId: "alice" }
+const peerSender = { kind: "session" as const, sessionId: "peer-9", agentTitle: "reviewer", modelId: "m2" }
+
+describe("session scroll state machine", () => {
+  test("captureScrollState records bottom mode when stuck or within threshold and offset when scrolled up", () => {
+    expect(captureScrollState({ scrollTop: 940, scrollHeight: 1600, clientHeight: 600 }, false)).toEqual({
+      mode: "bottom",
+    })
+    expect(captureScrollState({ scrollTop: 500, scrollHeight: 1600, clientHeight: 600 }, true)).toEqual({
+      mode: "bottom",
+    })
+    expect(
+      captureScrollState(
+        { scrollTop: 1000 - STICK_THRESHOLD_PX - 20, scrollHeight: 1600, clientHeight: 600 },
+        false,
+      ),
+    ).toEqual({ mode: "offset", scrollTop: 1000 - STICK_THRESHOLD_PX - 20 })
+  })
+
+  test("evaluateUserScroll immediately disarms stickiness on upward scroll and preserves it on pure content growth", () => {
+    // Pure content growth: scrollHeight increases while scrollTop stays at 1000 -> keep stuck = true.
+    expect(
+      evaluateUserScroll(
+        { stuck: true, lastScrollTop: 1000 },
+        { scrollTop: 1000, scrollHeight: 2000, clientHeight: 600 },
+      ),
+    ).toEqual({ stuck: true, showScrollBottom: false })
+
+    // User nudges upward by even 10px while stuck -> immediately disarms stickiness.
+    expect(
+      evaluateUserScroll(
+        { stuck: true, lastScrollTop: 1000 },
+        { scrollTop: 990, scrollHeight: 1600, clientHeight: 600 },
+      ),
+    ).toEqual({ stuck: false, showScrollBottom: false })
+
+    // User scrolls far up -> shows floating scroll-to-bottom button.
+    expect(
+      evaluateUserScroll(
+        { stuck: false, lastScrollTop: 990 },
+        { scrollTop: 1000 - SCROLL_BUTTON_THRESHOLD_PX - 10, scrollHeight: 1600, clientHeight: 600 },
+      ),
+    ).toEqual({ stuck: false, showScrollBottom: true })
+
+    // User scrolls back down within STICK_REENGAGE_PX -> re-engages stick-to-bottom and hides button.
+    expect(
+      evaluateUserScroll(
+        { stuck: false, lastScrollTop: 600 },
+        { scrollTop: 1000 - STICK_REENGAGE_PX, scrollHeight: 1600, clientHeight: 600 },
+      ),
+    ).toEqual({ stuck: true, showScrollBottom: false })
+  })
+
+  test("computePinElasticRoom allocates room to pin a new block and shrinks to zero as the reply fills the viewport", () => {
+    const initial = computePinElasticRoom({
+      targetTopInContent: 2000,
+      headerHeight: 44,
+      topGap: 24,
+      spacerTopInContent: 2080,
+      bottomChromeHeight: 140,
+      clientHeight: 800,
+    })
+    expect(initial.neededScrollTop).toBe(1932)
+    expect(initial.elasticRoomPx).toBe(512)
+
+    const filled = computePinElasticRoom({
+      targetTopInContent: 2000,
+      headerHeight: 44,
+      topGap: 24,
+      spacerTopInContent: 2700,
+      bottomChromeHeight: 140,
+      clientHeight: 800,
+    })
+    expect(filled.elasticRoomPx).toBe(0)
+
+    const fitsOnFirstScreen = computePinElasticRoom({
+      targetTopInContent: 70,
+      headerHeight: 44,
+      topGap: 24,
+      spacerTopInContent: 140,
+      bottomChromeHeight: 140,
+      clientHeight: 800,
+    })
+    expect(fitsOnFirstScreen.elasticRoomPx).toBe(0)
+  })
+})
+
+describe("live-views unified tail + streaming builders", () => {
+  const committedEntries: ReadonlyArray<SemanticPageEntry> = [
+    {
+      body: null,
+      entry: {
+        id: "e1",
+        contentId: "c1",
+        position: 1,
+        turnId: "r1",
+        kind: "developer-message",
+        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: 10,
+        components: [{ id: "dc1", type: "state", heading: "Dates", text: "2026-11-29" }],
+      },
+    },
+    {
+      body: null,
+      entry: {
+        id: "e2",
+        contentId: "c2",
+        position: 2,
+        turnId: "r1",
+        kind: "user-message",
+        sender: humanSender,
+        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: 20,
+        parts: [{ kind: "text", text: "Hello history" }],
+      },
+    },
+    {
+      body: null,
+      entry: {
+        id: "e3",
+        contentId: "c3",
+        position: 3,
+        turnId: "r1",
+        kind: "agent-thought",
+        modelCallId: "mc1",
+        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        ownership: { kind: "local" },
+        createdAt: 25,
+        text: "Earlier reasoning",
+      },
+    },
+    {
+      body: null,
+      entry: {
+        id: "e4",
+        contentId: "c4",
+        position: 4,
+        turnId: "r1",
+        kind: "agent-message",
+        modelCallId: "mc1",
+        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        ownership: { kind: "local" },
+        createdAt: 30,
+        parts: [{ kind: "text", text: "Committed reply" }],
+      },
+    },
+  ]
+
+  test("buildChatProjection hydrates historical turns from semanticEntries and overlays live streaming turns without duplicates", () => {
+    const liveProjection = applyEvents(emptyProjection("s1"), [
+      {
+        sessionId: "s1",
+        seq: 50,
+        timestamp: 40,
+        event: { type: "INPUT_RECEIVED", inputId: "i2", text: "Live peer prompt", mode: "steer", sender: peerSender },
+      },
+      {
+        sessionId: "s1",
+        seq: 51,
+        timestamp: 41,
+        event: {
+          type: "RUN_STARTED",
+          threadId: "s1",
+          runId: "r2",
+          selection,
+          settingsRevision: "s1",
+          cause: "user",
+          userMessageIds: ["i2"],
+          membership: [{ kind: "user", inputId: "i2" }],
+        },
+      },
+      { sessionId: "s1", seq: 52, timestamp: 42, event: { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "mc2", ordinal: 1 } },
+      { sessionId: "s1", seq: 53, timestamp: 43, event: { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "m2", role: "assistant" } },
+      { sessionId: "s1", seq: 54, timestamp: 44, event: { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "m2", delta: "Streaming..." } },
+    ])
+
+    const chat = buildChatProjection(committedEntries, liveProjection)
+    expect(chat.items.map((item) => item.kind)).toEqual(["user", "agent", "user", "agent"])
+    const firstUser = chat.items[0]!
+    expect(firstUser.kind === "user" ? firstUser.messages[0]?.text : "").toBe("Hello history")
+    const firstAgent = chat.items[1]!
+    expect(firstAgent.kind === "agent" ? firstAgent.parts[0] : null).toMatchObject({ text: "Committed reply" })
+    const liveUser = chat.items[2]!
+    expect(liveUser.kind === "user" ? liveUser.messages[0]?.sender : null).toEqual(peerSender)
+    const liveAgent = chat.items[3]!
+    expect(liveAgent.kind === "agent" ? liveAgent.parts[0] : null).toMatchObject({ text: "Streaming..." })
+  })
+
+  test("buildSessionEntries streams developer, user, peer, thought, message, and tool blocks with pin anchors on user-role entries", () => {
+    const liveProjection = applyEvents(emptyProjection("s1"), [
+      {
+        sessionId: "s1",
+        seq: 50,
+        timestamp: 40,
+        event: {
+          type: "DEVELOPER_MESSAGE",
+          runId: "r2",
+          components: [{ type: "notification", heading: "Peer update", text: "Sub-agent finished" }],
+        },
+      },
+      {
+        sessionId: "s1",
+        seq: 51,
+        timestamp: 41,
+        event: { type: "INPUT_RECEIVED", inputId: "i2", text: "From peer", mode: "steer", sender: peerSender },
+      },
+      {
+        sessionId: "s1",
+        seq: 52,
+        timestamp: 42,
+        event: {
+          type: "RUN_STARTED",
+          threadId: "s1",
+          runId: "r2",
+          selection,
+          settingsRevision: "s1",
+          cause: "user",
+          userMessageIds: ["i2"],
+          membership: [{ kind: "user", inputId: "i2" }],
+        },
+      },
+      { sessionId: "s1", seq: 53, timestamp: 43, event: { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "mc2", ordinal: 1 } },
+      { sessionId: "s1", seq: 54, timestamp: 44, event: { type: "REASONING_MESSAGE_START", modelCallId: "mc2", messageId: "th2", role: "reasoning" } },
+      { sessionId: "s1", seq: 55, timestamp: 45, event: { type: "REASONING_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "th2", delta: "Planning..." } },
+      { sessionId: "s1", seq: 56, timestamp: 46, event: { type: "TOOL_CALL_START", modelCallId: "mc2", toolCallId: "tc2", toolCallName: "shell" } },
+      { sessionId: "s1", seq: 57, timestamp: 47, event: { type: "TOOL_CALL_ARGS", modelCallId: "mc2", toolCallId: "tc2", delta: '{"cmd":"ls"}' } },
+      { sessionId: "s1", seq: 58, timestamp: 48, event: { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "m2", role: "assistant" } },
+      { sessionId: "s1", seq: 59, timestamp: 49, event: { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "m2", delta: "Live answer" } },
+    ])
+
+    const entries = buildSessionEntries(committedEntries, liveProjection)
+    expect(entries.map((e) => [e.item.entry.kind, e.live, e.pinAnchor])).toEqual([
+      ["developer-message", false, "turn:r1:developer"],
+      ["user-message", false, "turn:r1:user"],
+      ["agent-thought", false, null],
+      ["agent-message", false, null],
+      ["developer-message", true, "turn:r2:developer"],
+      ["user-message", true, "turn:r2:user"],
+      ["agent-thought", true, null],
+      ["agent-tool", true, null],
+      ["agent-message", true, null],
+    ])
+  })
+
+  test("findLatestActivity falls back to tail semanticEntries when idle tail projection has no agent items", () => {
+    const idleProjection = emptyProjection("s1")
+    const activity = findLatestActivity(idleProjection, committedEntries)
+    expect(activity.thought?.text).toBe("Earlier reasoning")
+    expect(activity.tool).toBeNull()
+  })
+})

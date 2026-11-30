@@ -39,9 +39,19 @@ import { Schema } from "effect"
 import { createStore, type StoreApi } from "zustand/vanilla"
 import { Connection, ConnectionClosed, ProtocolError } from "./connection.ts"
 import type { SessionClientPorts } from "./ports.ts"
-import { applyEvent, emptyProjection, type SessionProjection } from "./projection.ts"
+import { applyEvent, applyEvents, emptyProjection, seedProjectionFromSummary, type SessionProjection } from "./projection.ts"
 
 export type ConnectionStatus = "signedOut" | "connecting" | "connected" | "reconnecting"
+
+export type SemanticSessionState = {
+  readonly revision: string
+  readonly turns: ReadonlyArray<Turn>
+  readonly entries: ReadonlyArray<SemanticPageEntry>
+  readonly contexts: ReadonlyArray<ModelCallContextSummary>
+  readonly latestModelCallContextId: string | null
+  readonly olderEntriesCursor: string | null
+  readonly loadingOlderEntries: boolean
+}
 
 export type ClientState = {
   readonly status: ConnectionStatus
@@ -63,18 +73,7 @@ export type ClientState = {
   readonly requestedSelections: Readonly<Record<string, SelectionPatch>>
   readonly projections: Readonly<Record<string, SessionProjection>>
   readonly observations: Readonly<Record<string, SessionObservation>>
-  readonly semantic: Readonly<
-    Record<
-      string,
-      {
-        readonly revision: string
-        readonly turns: ReadonlyArray<Turn>
-        readonly entries: ReadonlyArray<SemanticPageEntry>
-        readonly contexts: ReadonlyArray<ModelCallContextSummary>
-        readonly latestModelCallContextId: string | null
-      }
-    >
-  >
+  readonly semantic: Readonly<Record<string, SemanticSessionState>>
   /** Question set and permission request ids whose live action this connection owns. */
   readonly owned: { readonly questions: ReadonlyArray<string>; readonly permissions: ReadonlyArray<string> }
 }
@@ -155,6 +154,13 @@ export class SessionClient {
   private readonly unreconciledQuestions = new Map<string, PendingAction>()
   /** Monotonic counter per session so superseded semantic reloads never overwrite newer state. */
   private readonly semanticReloadSeq = new Map<string, number>()
+  private readonly semanticResetSeq = new Map<string, number>()
+  private readonly observeInFlight = new Set<string>()
+  private readonly observePending = new Set<string>()
+  private readonly semanticRefreshInFlight = new Set<string>()
+  private readonly semanticRefreshPending = new Set<string>()
+  private readonly pendingDeltas: Array<SessionEvent> = []
+  private cancelDeltaFrame: (() => void) | null = null
   /** Bumped on sign-in and sign-out, so work of an earlier connection ends quietly. */
   private generation = 0
 
@@ -352,6 +358,9 @@ export class SessionClient {
     this.ports.clearTimer(this.reconnectTimer)
     this.refreshTimer = null
     this.reconnectTimer = null
+    this.cancelDeltaFrame?.()
+    this.cancelDeltaFrame = null
+    this.pendingDeltas.length = 0
     this.access = null
     this.pendingActions.clear()
     this.set({ owned: { questions: [], permissions: [] } })
@@ -485,6 +494,7 @@ export class SessionClient {
 
   /** The connection dropped: reconnect after a growing delay and resubscribe. */
   private lost() {
+    this.flushPendingDeltas()
     this.connection = null
     this.pendingActions.clear()
     this.set({ status: "reconnecting", owned: { questions: [], permissions: [] } })
@@ -525,14 +535,70 @@ export class SessionClient {
   }
 
   private async subscribe(connection: Connection, sessionId: string) {
+    this.flushPendingDeltas()
     const projection = this.state.projections[sessionId]
-    const params = projection === undefined || projection.lastSeq === 0 ? { sessionId } : { sessionId, afterSeq: projection.lastSeq }
-    const { session } = await connection.request("session.subscribe", params)
-    this.upsert(session)
+    const params =
+      projection === undefined || projection.lastSeq === 0
+        ? { sessionId, replay: "tail" as const }
+        : { sessionId, afterSeq: projection.lastSeq, replay: "compact" as const }
+    const { session, events } = await connection.request("session.subscribe", params)
+    const sessions = [session, ...this.state.sessions.filter((known) => known.id !== session.id)].sort(
+      (a, b) => b.createdAt - a.createdAt,
+    )
+    if (events !== undefined) {
+      const seeded = seedProjectionFromSummary(this.state.projections[sessionId], session, { advanceLastSeq: false })
+      const folded = events.length > 0 ? applyEvents(seeded, events) : seeded
+      const nextProjection: SessionProjection = {
+        ...folded,
+        lastSeq: Math.max(folded.lastSeq, session.lastSeq),
+      }
+      this.set({
+        sessions,
+        projections: { ...this.state.projections, [sessionId]: nextProjection },
+      })
+    } else {
+      this.set({ sessions })
+    }
     setTimeout(() => {
-      void this.observe(sessionId).catch(() => {})
-      void this.reloadSemantic(sessionId).catch(() => {})
+      void this.scheduleObserve(sessionId)
+      if (this.state.semantic[sessionId] === undefined) {
+        void this.reloadSemantic(sessionId).catch(() => {})
+      } else {
+        void this.refreshSemanticTail(sessionId).catch(() => {})
+      }
     }, 0)
+  }
+
+  private scheduleObserve(sessionId: string) {
+    if (this.observeInFlight.has(sessionId)) {
+      this.observePending.add(sessionId)
+      return
+    }
+    this.observeInFlight.add(sessionId)
+    void this.observe(sessionId)
+      .catch(() => {})
+      .finally(() => {
+        this.observeInFlight.delete(sessionId)
+        if (this.observePending.delete(sessionId)) {
+          this.scheduleObserve(sessionId)
+        }
+      })
+  }
+
+  private scheduleSemanticRefresh(sessionId: string) {
+    if (this.semanticRefreshInFlight.has(sessionId)) {
+      this.semanticRefreshPending.add(sessionId)
+      return
+    }
+    this.semanticRefreshInFlight.add(sessionId)
+    void this.refreshSemanticTail(sessionId)
+      .catch(() => {})
+      .finally(() => {
+        this.semanticRefreshInFlight.delete(sessionId)
+        if (this.semanticRefreshPending.delete(sessionId)) {
+          this.scheduleSemanticRefresh(sessionId)
+        }
+      })
   }
 
   private upsert(session: SessionSummary) {
@@ -540,7 +606,47 @@ export class SessionClient {
     this.set({ sessions: [session, ...sessions].sort((a, b) => b.createdAt - a.createdAt) })
   }
 
+  private flushPendingDeltas() {
+    if (this.cancelDeltaFrame !== null) {
+      this.cancelDeltaFrame()
+      this.cancelDeltaFrame = null
+    }
+    if (this.pendingDeltas.length === 0) return
+    const batch = this.pendingDeltas.splice(0, this.pendingDeltas.length)
+    const projections = this.state.projections
+    let nextProjections: Record<string, SessionProjection> | null = null
+    for (const event of batch) {
+      const currentMap = nextProjections ?? projections
+      const current = currentMap[event.sessionId] ?? emptyProjection(event.sessionId)
+      const next = applyEvent(current, event)
+      if (next !== current) {
+        nextProjections ??= { ...projections }
+        nextProjections[event.sessionId] = next
+      }
+    }
+    if (nextProjections !== null) {
+      this.set({ projections: nextProjections })
+    }
+  }
+
   private apply(event: SessionEvent) {
+    const isDelta =
+      event.event.type === "TEXT_MESSAGE_CONTENT" ||
+      event.event.type === "REASONING_MESSAGE_CONTENT" ||
+      event.event.type === "TOOL_CALL_ARGS"
+    if (isDelta && this.ports.scheduleFrame !== undefined) {
+      this.pendingDeltas.push(event)
+      if (this.cancelDeltaFrame === null) {
+        this.cancelDeltaFrame = this.ports.scheduleFrame(() => {
+          this.cancelDeltaFrame = null
+          this.flushPendingDeltas()
+        })
+      }
+      return
+    }
+    if (this.pendingDeltas.length > 0) {
+      this.flushPendingDeltas()
+    }
     const projections = this.state.projections
     const projection = projections[event.sessionId] ?? emptyProjection(event.sessionId)
     const next = applyEvent(projection, event)
@@ -569,10 +675,16 @@ export class SessionClient {
         "ACTION_SETTLED",
       ].includes(event.event.type)
     ) {
-      void this.observe(event.sessionId).catch(() => {})
+      this.scheduleObserve(event.sessionId)
     }
-    if (["SESSION_REWOUND", "MODEL_CALL_COMMITTED", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED"].includes(event.event.type)) {
+    if (event.event.type === "SESSION_REWOUND") {
       void this.reloadSemantic(event.sessionId).catch(() => {})
+    } else if (
+      ["RUN_STARTED", "MODEL_CALL_COMMITTED", "TOOL_CALL_RESULT", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED"].includes(
+        event.event.type,
+      )
+    ) {
+      this.scheduleSemanticRefresh(event.sessionId)
     }
   }
 
@@ -892,8 +1004,84 @@ export class SessionClient {
     return observation
   }
 
-  /** Reads every bounded page of a session's semantic history under one revision, restarting on stale revision conflicts. */
+  /** Loads the newest tail page of a session's semantic history under one revision, restarting on stale-revision conflicts. */
   async reloadSemantic(sessionId: string): Promise<void> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return
+    const seq = (this.semanticReloadSeq.get(sessionId) ?? 0) + 1
+    this.semanticReloadSeq.set(sessionId, seq)
+    this.semanticResetSeq.set(sessionId, (this.semanticResetSeq.get(sessionId) ?? 0) + 1)
+
+    const isCurrent = () =>
+      this.connection === connection &&
+      this.state.status === "connected" &&
+      this.semanticReloadSeq.get(sessionId) === seq
+
+    const maxAttempts = 3
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (!isCurrent()) return
+      try {
+        const entriesPage = await connection.request("session.semantics.page", {
+          sessionId,
+          object: "entries",
+          direction: "backward",
+          limit: 100,
+        })
+        if (!isCurrent()) return
+        if (entriesPage.object !== "entries") throw new Error("the harness returned the wrong semantic page")
+        const revision = entriesPage.revision
+        const [turnsPage, contextsPage] = await Promise.all([
+          connection.request("session.semantics.page", {
+            sessionId,
+            object: "turns",
+            revision,
+            direction: "backward",
+            limit: 100,
+          }),
+          connection.request("session.semantics.page", {
+            sessionId,
+            object: "contexts",
+            revision,
+            direction: "backward",
+            limit: 200,
+          }),
+        ])
+        if (!isCurrent()) return
+        if (turnsPage.object !== "turns") throw new Error("the harness returned the wrong turn page")
+        if (contextsPage.object !== "contexts") throw new Error("the harness returned the wrong context page")
+        this.set({
+          semantic: {
+            ...this.state.semantic,
+            [sessionId]: {
+              revision,
+              turns: [...turnsPage.items],
+              entries: [...entriesPage.items],
+              contexts: [...contextsPage.items],
+              latestModelCallContextId: entriesPage.latestModelCallContextId,
+              olderEntriesCursor: entriesPage.nextCursor,
+              loadingOlderEntries: false,
+            },
+          },
+        })
+        return
+      } catch (error) {
+        if (error instanceof ProtocolError && error.code === ErrorCode.conflict) {
+          if (attempt + 1 < maxAttempts) continue
+          return
+        }
+        if (error instanceof ConnectionClosed || !isCurrent()) return
+        throw error
+      }
+    }
+  }
+
+  /** Incrementally merges the latest tail page into already-loaded semantic history, keeping older loaded pages intact. */
+  async refreshSemanticTail(sessionId: string): Promise<void> {
+    const existing = this.state.semantic[sessionId]
+    if (existing === undefined || existing.entries.length === 0) {
+      await this.reloadSemantic(sessionId)
+      return
+    }
     const connection = this.connection
     if (connection === null || this.state.status !== "connected") return
     const seq = (this.semanticReloadSeq.get(sessionId) ?? 0) + 1
@@ -908,55 +1096,88 @@ export class SessionClient {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (!isCurrent()) return
       try {
-        const firstEntries = await connection.request("session.semantics.page", { sessionId, object: "entries", limit: 200 })
+        const latestEntries = await connection.request("session.semantics.page", {
+          sessionId,
+          object: "entries",
+          direction: "backward",
+          limit: 60,
+        })
         if (!isCurrent()) return
-        if (firstEntries.object !== "entries") throw new Error("the harness returned the wrong semantic page")
-        const revision = firstEntries.revision
-        const entries = [...firstEntries.items]
-        let cursor = firstEntries.nextCursor
-        while (cursor !== null) {
-          const page = await connection.request("session.semantics.page", { sessionId, object: "entries", revision, cursor, limit: 200 })
-          if (!isCurrent()) return
-          if (page.object !== "entries" || page.revision !== revision) {
-            throw new ProtocolError({ code: ErrorCode.conflict, message: "the semantic page revision changed" })
-          }
-          entries.push(...page.items)
-          cursor = page.nextCursor
+        if (latestEntries.object !== "entries") throw new Error("the harness returned the wrong semantic page")
+        const revision = latestEntries.revision
+        const [latestTurns, latestContexts] = await Promise.all([
+          connection.request("session.semantics.page", {
+            sessionId,
+            object: "turns",
+            revision,
+            direction: "backward",
+            limit: 60,
+          }),
+          connection.request("session.semantics.page", {
+            sessionId,
+            object: "contexts",
+            revision,
+            direction: "backward",
+            limit: 200,
+          }),
+        ])
+        if (!isCurrent()) return
+        if (latestTurns.object !== "turns" || latestContexts.object !== "contexts") {
+          throw new Error("the harness returned the wrong semantic page")
         }
-        const turnsFirst = await connection.request("session.semantics.page", { sessionId, object: "turns", revision, limit: 200 })
-        if (!isCurrent()) return
-        if (turnsFirst.object !== "turns") throw new Error("the harness returned the wrong turn page")
-        const turns = [...turnsFirst.items]
-        cursor = turnsFirst.nextCursor
-        while (cursor !== null) {
-          const page = await connection.request("session.semantics.page", { sessionId, object: "turns", revision, cursor, limit: 200 })
-          if (!isCurrent()) return
-          if (page.object !== "turns") throw new Error("the harness returned the wrong turn page")
-          turns.push(...page.items)
-          cursor = page.nextCursor
+        const current = this.state.semantic[sessionId]
+        if (current === undefined || current.entries.length === 0) {
+          this.set({
+            semantic: {
+              ...this.state.semantic,
+              [sessionId]: {
+                revision,
+                turns: [...latestTurns.items],
+                entries: [...latestEntries.items],
+                contexts: [...latestContexts.items],
+                latestModelCallContextId: latestEntries.latestModelCallContextId,
+                olderEntriesCursor: latestEntries.nextCursor,
+                loadingOlderEntries: false,
+              },
+            },
+          })
+          return
         }
-        const contextsFirst = await connection.request("session.semantics.page", { sessionId, object: "contexts", revision, limit: 200 })
-        if (!isCurrent()) return
-        if (contextsFirst.object !== "contexts") throw new Error("the harness returned the wrong context page")
-        const contexts = [...contextsFirst.items]
-        cursor = contextsFirst.nextCursor
-        while (cursor !== null) {
-          const page = await connection.request("session.semantics.page", { sessionId, object: "contexts", revision, cursor, limit: 200 })
-          if (!isCurrent()) return
-          if (page.object !== "contexts") throw new Error("the harness returned the wrong context page")
-          contexts.push(...page.items)
-          cursor = page.nextCursor
+        const prevLastPos = current.entries.at(-1)?.entry.position ?? 0
+        const nextFirstPos = latestEntries.items[0]?.entry.position ?? 0
+        const contiguous = latestEntries.items.length === 0 || nextFirstPos <= prevLastPos + 1
+        let mergedEntries: ReadonlyArray<SemanticPageEntry>
+        let olderEntriesCursor: string | null
+        if (contiguous) {
+          const byId = new Map<string, SemanticPageEntry>()
+          for (const item of current.entries) byId.set(item.entry.id, item)
+          for (const item of latestEntries.items) byId.set(item.entry.id, item)
+          mergedEntries = [...byId.values()].sort((a, b) => a.entry.position - b.entry.position)
+          olderEntriesCursor = current.olderEntriesCursor
+        } else {
+          this.semanticResetSeq.set(sessionId, (this.semanticResetSeq.get(sessionId) ?? 0) + 1)
+          mergedEntries = [...latestEntries.items]
+          olderEntriesCursor = latestEntries.nextCursor
         }
-        if (!isCurrent()) return
+        const turnsById = new Map<string, Turn>()
+        for (const turn of current.turns) turnsById.set(turn.id, turn)
+        for (const turn of latestTurns.items) turnsById.set(turn.id, turn)
+        const mergedTurns = [...turnsById.values()].sort((a, b) => a.position - b.position)
+        const contextsById = new Map<string, ModelCallContextSummary>()
+        for (const ctx of current.contexts) contextsById.set(ctx.id, ctx)
+        for (const ctx of latestContexts.items) contextsById.set(ctx.id, ctx)
+        const mergedContexts = [...contextsById.values()]
         this.set({
           semantic: {
             ...this.state.semantic,
             [sessionId]: {
               revision,
-              turns,
-              entries,
-              contexts,
-              latestModelCallContextId: firstEntries.latestModelCallContextId,
+              turns: mergedTurns,
+              entries: mergedEntries,
+              contexts: mergedContexts,
+              latestModelCallContextId: latestEntries.latestModelCallContextId,
+              olderEntriesCursor,
+              loadingOlderEntries: contiguous ? current.loadingOlderEntries : false,
             },
           },
         })
@@ -969,6 +1190,112 @@ export class SessionClient {
         if (error instanceof ConnectionClosed || !isCurrent()) return
         throw error
       }
+    }
+  }
+
+  /** Prepends the next older backward page of semantic entries when the user scrolls up in a large session. */
+  async loadOlderSemanticEntries(sessionId: string, limit = 100): Promise<boolean> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return false
+    const current = this.state.semantic[sessionId]
+    if (current === undefined || current.olderEntriesCursor === null || current.loadingOlderEntries) return false
+
+    const cursor = current.olderEntriesCursor
+    const resetSeq = this.semanticResetSeq.get(sessionId) ?? 0
+    this.set({
+      semantic: {
+        ...this.state.semantic,
+        [sessionId]: { ...current, loadingOlderEntries: true },
+      },
+    })
+
+    const clearLoading = () => {
+      const latest = this.state.semantic[sessionId]
+      if (
+        latest !== undefined &&
+        latest.loadingOlderEntries &&
+        (this.semanticResetSeq.get(sessionId) ?? 0) === resetSeq &&
+        latest.olderEntriesCursor === cursor
+      ) {
+        this.set({
+          semantic: {
+            ...this.state.semantic,
+            [sessionId]: { ...latest, loadingOlderEntries: false },
+          },
+        })
+      }
+    }
+
+    const maxAttempts = 3
+    let revision = current.revision
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const page = await connection.request("session.semantics.page", {
+            sessionId,
+            object: "entries",
+            revision,
+            cursor,
+            direction: "backward",
+            limit,
+          })
+          if (page.object !== "entries") throw new Error("the harness returned the wrong semantic page")
+          const latest = this.state.semantic[sessionId]
+          if (
+            latest === undefined ||
+            this.connection !== connection ||
+            (this.semanticResetSeq.get(sessionId) ?? 0) !== resetSeq ||
+            latest.olderEntriesCursor !== cursor
+          ) {
+            clearLoading()
+            return false
+          }
+          const byId = new Map<string, SemanticPageEntry>()
+          for (const item of page.items) byId.set(item.entry.id, item)
+          for (const item of latest.entries) byId.set(item.entry.id, item)
+          const merged = [...byId.values()].sort((a, b) => a.entry.position - b.entry.position)
+          this.set({
+            semantic: {
+              ...this.state.semantic,
+              [sessionId]: {
+                ...latest,
+                revision: page.revision,
+                entries: merged,
+                olderEntriesCursor: page.nextCursor,
+                loadingOlderEntries: false,
+              },
+            },
+          })
+          return page.items.length > 0
+        } catch (error) {
+          if (error instanceof ProtocolError && error.code === ErrorCode.conflict && attempt + 1 < maxAttempts) {
+            const latest = this.state.semantic[sessionId]
+            if (
+              latest === undefined ||
+              this.connection !== connection ||
+              (this.semanticResetSeq.get(sessionId) ?? 0) !== resetSeq ||
+              latest.olderEntriesCursor !== cursor
+            ) {
+              clearLoading()
+              return false
+            }
+            const probe = await connection.request("session.semantics.page", {
+              sessionId,
+              object: "entries",
+              direction: "backward",
+              limit: 1,
+            })
+            revision = probe.revision
+            continue
+          }
+          throw error
+        }
+      }
+      clearLoading()
+      return false
+    } catch {
+      clearLoading()
+      return false
     }
   }
 
