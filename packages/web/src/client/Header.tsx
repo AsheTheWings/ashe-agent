@@ -844,37 +844,38 @@ export const WorkspaceHeader = ({
       data-slot="workspace-header"
       className="bg-background absolute inset-x-0 top-0 z-20"
     >
-      <header className="bg-background flex h-11 items-center gap-2 border-b px-3">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className={cn("relative shrink-0", sidebarPinned && "md:hidden")}
-                aria-label={sidebarPinned ? "Toggle sidebar" : "Dock sidebar"}
-                onClick={onToggleSidebar}
-                onMouseEnter={() => {
-                  if (!sidebarPinned) onSidebarPeekStart?.()
-                }}
-                onMouseLeave={() => {
-                  if (!sidebarPinned) onSidebarPeekEnd?.()
-                }}
-              />
-            }
-          >
-            <SidebarPaneIcon className="size-4" />
-            {attentionCount > 0 && (
-              <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-medium">
-                {attentionCount}
-              </span>
-            )}
-          </TooltipTrigger>
-          <TooltipContent>{sidebarPinned ? "Toggle sidebar" : "Dock sidebar (hover to preview)"}</TooltipContent>
-        </Tooltip>
+      <header className="bg-background flex h-11 items-center gap-2 border-b px-3 md:grid md:grid-cols-[minmax(10.5rem,1fr)_minmax(0,42rem)_minmax(10.5rem,1fr)]">
+        <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn("relative shrink-0", sidebarPinned && "md:hidden")}
+                  aria-label={sidebarPinned ? "Toggle sidebar" : "Dock sidebar"}
+                  onClick={onToggleSidebar}
+                  onMouseEnter={() => {
+                    if (!sidebarPinned) onSidebarPeekStart?.()
+                  }}
+                  onMouseLeave={() => {
+                    if (!sidebarPinned) onSidebarPeekEnd?.()
+                  }}
+                />
+              }
+            >
+              <SidebarPaneIcon className="size-4" />
+              {attentionCount > 0 && (
+                <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-medium">
+                  {attentionCount}
+                </span>
+              )}
+            </TooltipTrigger>
+            <TooltipContent>{sidebarPinned ? "Toggle sidebar" : "Dock sidebar (hover to preview)"}</TooltipContent>
+          </Tooltip>
 
-        <div className="flex min-w-0 flex-1 items-center gap-2 md:w-[14rem] md:flex-none lg:w-[18rem]">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
           {editingTitle && onRenameTitle !== undefined ? (
             <input
               ref={titleInputRef}
@@ -916,13 +917,14 @@ export const WorkspaceHeader = ({
               Needs you
             </Badge>
           )}
+          </div>
         </div>
 
-        <div className="hidden min-w-0 flex-1 items-center justify-center px-2 md:flex">
-          <ViewPanel className="max-w-2xl">{viewPanelContent}</ViewPanel>
+        <div className="hidden min-w-0 items-center justify-center px-2 md:flex">
+          <ViewPanel className="w-full max-w-2xl">{viewPanelContent}</ViewPanel>
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1 md:ml-0">
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger
