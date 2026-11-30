@@ -432,8 +432,17 @@ const SessionToolRenderer = ({
   }
 
   if (name === "session_subscription") {
-    const sourceId = asString(res?.sourceSessionId) ?? asString(args.sourceSessionId)
     const action = asString(args.action) ?? (res?.subscribed === true ? "subscribe" : "unsubscribe")
+    if (action === "list") {
+      const subscribedTo = Array.isArray(res?.subscribedTo) ? res.subscribedTo.length : null
+      const subscribers = Array.isArray(res?.subscribers) ? res.subscribers.length : null
+      const summary =
+        subscribedTo !== null && subscribers !== null
+          ? `${subscribedTo} subscribed, ${subscribers} subscribers`
+          : "subscriptions"
+      return <CodexBullet verb="Listed" target={summary} />
+    }
+    const sourceId = asString(res?.sourceSessionId) ?? asString(args.sourceSessionId)
     const intermediate = res?.intermediateMessages === true || args.intermediateMessages === true
     const detail = action !== "subscribe" ? "" : intermediate ? "intermediate + final" : "final only"
     return (
@@ -441,16 +450,6 @@ const SessionToolRenderer = ({
         verb={action === "subscribe" ? "Subscribed to" : "Unsubscribed from"}
         target={sourceId !== null ? <SessionIdLink sessionId={sourceId} onOpenSession={onOpenSession} /> : "session"}
         extra={detail !== "" ? <span className="text-muted-foreground text-xs">({detail})</span> : null}
-      />
-    )
-  }
-
-  if (name === "session_wait") {
-    const outcome = asString(res?.outcome)
-    return (
-      <CodexBullet
-        verb="Waited"
-        target={outcome !== null ? `→ ${outcome}` : "for session activity"}
       />
     )
   }
@@ -515,7 +514,6 @@ const SPECIALIZED_TOOLS = new Set([
   "session_message",
   "session_fork",
   "session_subscription",
-  "session_wait",
   "session_list",
   "session_set_title",
   "context_append",
@@ -550,7 +548,6 @@ export const SpecializedToolView = ({
     case "session_message":
     case "session_fork":
     case "session_subscription":
-    case "session_wait":
     case "session_list":
     case "session_set_title":
       return <SessionToolRenderer entry={entry} onOpenSession={onOpenSession} />

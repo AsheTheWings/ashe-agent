@@ -136,6 +136,7 @@ describe("semantic history migrations", () => {
         "0040_subscription_bundled_cursor.sql",
         "0041_coalesced_input_receipts.sql",
         "0042_retry_turn_cause.sql",
+        "0043_subscription_notification_timeout.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -218,6 +219,7 @@ describe("semantic history migrations", () => {
         "0040_subscription_bundled_cursor.sql",
         "0041_coalesced_input_receipts.sql",
         "0042_retry_turn_cause.sql",
+        "0043_subscription_notification_timeout.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)

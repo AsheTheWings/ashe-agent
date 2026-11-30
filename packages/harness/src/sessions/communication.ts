@@ -39,6 +39,21 @@ export interface Reaction {
 export interface SessionSubscriber {
   readonly sessionId: string
   readonly intermediateMessages: boolean
+  readonly notificationTimeoutAt: number | null
+}
+
+/** One active subscription held by a receiver session. */
+export interface SessionSubscription {
+  readonly sourceSessionId: string
+  readonly intermediateMessages: boolean
+  readonly notificationTimeoutAt: number | null
+}
+
+/** One persisted subscription notification deadline. */
+export interface SubscriptionTimeout {
+  readonly receiverSessionId: string
+  readonly sourceSessionId: string
+  readonly notificationTimeoutAt: number
 }
 
 const categories = (value: string): ReadonlyArray<string> => JSON.parse(value) as ReadonlyArray<string>
@@ -65,14 +80,53 @@ export class CommunicationStore {
   /** Every session currently subscribed to `sourceSessionId`, in deterministic order. */
   subscribers(sourceSessionId: string): ReadonlyArray<SessionSubscriber> {
     return this.db
-      .query<{ receiver_session_id: string; messages: string }, [string]>(
-        "SELECT receiver_session_id, messages FROM session_subscriptions WHERE source_session_id = ? ORDER BY receiver_session_id",
+      .query<{ receiver_session_id: string; messages: string; notification_timeout_at: number | null }, [string]>(
+        "SELECT receiver_session_id, messages, notification_timeout_at FROM session_subscriptions WHERE source_session_id = ? ORDER BY receiver_session_id",
       )
       .all(sourceSessionId)
       .map((row) => ({
         sessionId: row.receiver_session_id,
         intermediateMessages: hasIntermediate(categories(row.messages)),
+        notificationTimeoutAt: row.notification_timeout_at,
       }))
+  }
+
+  /** Every source session `receiverSessionId` is currently subscribed to, in deterministic order. */
+  subscriptions(receiverSessionId: string): ReadonlyArray<SessionSubscription> {
+    return this.db
+      .query<{ source_session_id: string; messages: string; notification_timeout_at: number | null }, [string]>(
+        "SELECT source_session_id, messages, notification_timeout_at FROM session_subscriptions WHERE receiver_session_id = ? ORDER BY source_session_id",
+      )
+      .all(receiverSessionId)
+      .map((row) => ({
+        sourceSessionId: row.source_session_id,
+        intermediateMessages: hasIntermediate(categories(row.messages)),
+        notificationTimeoutAt: row.notification_timeout_at,
+      }))
+  }
+
+  /** All active subscription notification deadlines across sessions. */
+  activeNotificationTimeouts(): ReadonlyArray<SubscriptionTimeout> {
+    return this.db
+      .query<{ receiver_session_id: string; source_session_id: string; notification_timeout_at: number }, []>(
+        "SELECT receiver_session_id, source_session_id, notification_timeout_at FROM session_subscriptions WHERE notification_timeout_at IS NOT NULL ORDER BY notification_timeout_at, receiver_session_id, source_session_id",
+      )
+      .all()
+      .map((row) => ({
+        receiverSessionId: row.receiver_session_id,
+        sourceSessionId: row.source_session_id,
+        notificationTimeoutAt: row.notification_timeout_at,
+      }))
+  }
+
+  /** Clears a subscription's notification deadline; returns true when a deadline was present. */
+  clearNotificationTimeout(receiverSessionId: string, sourceSessionId: string): boolean {
+    const result = this.db
+      .query(
+        "UPDATE session_subscriptions SET notification_timeout_at = NULL WHERE receiver_session_id = ? AND source_session_id = ? AND notification_timeout_at IS NOT NULL",
+      )
+      .run(receiverSessionId, sourceSessionId)
+    return result.changes > 0
   }
 
   /**
@@ -87,6 +141,7 @@ export class CommunicationStore {
     runId: string,
     now: number,
     initialBundledPosition = 0,
+    notificationTimeoutAt: number | null = null,
   ) {
     const selected = storedCategories(intermediateMessages)
     this.db
@@ -99,12 +154,12 @@ export class CommunicationStore {
     this.db
       .query(
         `INSERT INTO session_subscriptions
-          (receiver_session_id, source_session_id, messages, created_at, updated_at, last_bundled_position)
-          VALUES (?, ?, ?, ?, ?, ?)
+          (receiver_session_id, source_session_id, messages, created_at, updated_at, last_bundled_position, notification_timeout_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (receiver_session_id, source_session_id)
-          DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at`,
+          DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at, notification_timeout_at = excluded.notification_timeout_at`,
       )
-      .run(receiverSessionId, sourceSessionId, JSON.stringify(selected), now, now, initialBundledPosition)
+      .run(receiverSessionId, sourceSessionId, JSON.stringify(selected), now, now, initialBundledPosition, notificationTimeoutAt)
     this.removePending(receiverSessionId, sourceSessionId, selected, false)
   }
 

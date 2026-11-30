@@ -167,13 +167,13 @@ are client actions, not UserTurns;
 
 ## Session tools
 
-An agent has six direct tools for working with sessions. They are
+An agent has five direct tools for working with sessions. They are
 withheld under the standard `session` permission and are not in the code
 mode inventory.
 
 - `session_message` takes `text`, optionally `sessionId`, retained
   `attachments`, a `selection` patch, and an optional `subscribe` object
-  (`{ intermediateMessages?: boolean }`). Omitting `sessionId` creates a
+  (`{ intermediateMessages?: boolean, notificationTimeoutMs?: number }`). Omitting `sessionId` creates a
   session with the caller's effective title, model, and effort, applies
   the supplied selection, and submits only the supplied text to it. A
   named target receives the text as steered input, and naming the
@@ -186,17 +186,18 @@ mode inventory.
   later fork calls in that response fail without changing the first. An
   ordinary failed tool result does not suppress the fork. The response
   resumes the copied AgentTurn in the branch with no synthetic user input.
-- `session_subscription` takes a source `sessionId`, an `action` of
-  `subscribe` or `unsubscribe`, and an optional `intermediateMessages`
-  boolean (defaulting to `false`). When `false`, subscriptions deliver
-  only final replies; when `true`, they also deliver intermediate agent
-  replies emitted alongside tool calls. Subscriptions start with later
-  messages, keep one configuration per receiver/source pair, and reject a
-  source equal to the receiver.
-- `session_wait` waits for activity without returning message content. Its
-  optional `timeout_ms` defaults to 30,000 ms, is raised to a configured
-  minimum of 10,000 ms, and is rejected above a configured maximum of
-  3,600,000 ms. The normal tool execution budget still applies.
+- `session_subscription` takes an `action` of `subscribe`, `unsubscribe`,
+  or `list`. For `subscribe` and `unsubscribe`, it takes a `sourceSessionId`
+  (rejecting a source equal to the receiver) and, for `subscribe`, an
+  optional `intermediateMessages` boolean (defaulting to `false`) and an
+  optional `notificationTimeoutMs` (1 to 3,600,000 ms). When
+  `intermediateMessages` is `false`, subscriptions deliver only final
+  replies; when `true`, they also deliver intermediate agent replies emitted
+  alongside tool calls. Subscriptions return immediately and inject durable
+  notifications asynchronously as they arrive; if `notificationTimeoutMs`
+  elapses without a publication from the source, a timeout notice is
+  injected while the subscription remains active. For `list`, it returns
+  both `subscribedTo` and `subscribers` for the calling session.
 - `session_list` returns every session's selected and active settings and
   its current working or idle activity, together with the database
   discovery guide described below.

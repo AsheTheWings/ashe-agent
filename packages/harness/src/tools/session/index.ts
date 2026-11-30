@@ -32,21 +32,29 @@ const MessageArgs = Schema.Struct({
       intermediateMessages: Schema.optionalKey(
         Schema.Boolean.annotate({ description: "Also receive intermediate progress updates in addition to final replies (default false)." }),
       ),
-    }).annotate({ description: "Subscribe to replies; {} subscribes to final replies only." }),
+      notificationTimeoutMs: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+          description: "Optional notification timeout in ms; if the target publishes nothing before it elapses, a timeout notice is injected.",
+        }),
+      ),
+    }).annotate({ description: "Subscribe to replies; {} subscribes to final replies only. Notifications are injected asynchronously." }),
   ),
 })
 
 const SubscriptionArgs = Schema.Struct({
-  sourceSessionId: SessionId.annotate({ description: "Source session id." }),
-  action: Schema.Literals(["subscribe", "unsubscribe"]).annotate({ description: "Subscribe or unsubscribe." }),
+  sourceSessionId: Schema.optionalKey(
+    SessionId.annotate({ description: "Source session id; required for subscribe and unsubscribe, omitted for list." }),
+  ),
+  action: Schema.Literals(["subscribe", "unsubscribe", "list"]).annotate({
+    description: "Subscribe, unsubscribe, or list current subscriptions and subscribers.",
+  }),
   intermediateMessages: Schema.optionalKey(
     Schema.Boolean.annotate({ description: "Also receive intermediate updates in addition to final replies (default false)." }),
   ),
-})
-
-const WaitArgs = Schema.Struct({
-  timeout_ms: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "Max wait in ms." }),
+  notificationTimeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+      description: "Optional notification timeout in ms for subscribe; if the source publishes nothing before it elapses, a timeout notice is injected.",
+    }),
   ),
 })
 
@@ -74,15 +82,31 @@ const ForkOutput = Schema.Struct({
   continued: Schema.Boolean,
 })
 
-const SubscriptionOutput = Schema.Struct({
+const SubscriptionEntry = Schema.Struct({
   sourceSessionId: SessionId,
-  subscribed: Schema.Boolean,
   intermediateMessages: Schema.Boolean,
+  notificationTimeoutAt: Schema.NullOr(Schema.Number),
 })
 
-const WaitOutput = Schema.Struct({
-  outcome: Schema.Literals(["steering", "activity", "timeout", "cancelled"]),
+const SubscriberEntry = Schema.Struct({
+  receiverSessionId: SessionId,
+  intermediateMessages: Schema.Boolean,
+  notificationTimeoutAt: Schema.NullOr(Schema.Number),
 })
+
+const SubscriptionOutput = Schema.Union([
+  Schema.Struct({
+    sourceSessionId: SessionId,
+    subscribed: Schema.Boolean,
+    intermediateMessages: Schema.Boolean,
+    notificationTimeoutAt: Schema.NullOr(Schema.Number),
+    note: Schema.String,
+  }),
+  Schema.Struct({
+    subscribedTo: Schema.Array(SubscriptionEntry),
+    subscribers: Schema.Array(SubscriberEntry),
+  }),
+])
 
 const ListOutput = Schema.Struct({
   sessions: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
@@ -97,14 +121,10 @@ const ListOutput = Schema.Struct({
 export interface SessionToolHost {
   readonly databasePath: string
   readonly sqlite3Path: string
-  readonly communicationWaitMinMs: number
-  readonly communicationWaitDefaultMs: number
-  readonly communicationWaitMaxMs: number
   readonly toolPolicy: ToolExecutionPolicy
   message(run: ToolRun, args: typeof MessageArgs.Type): Promise<ToolResult>
   forkSession(run: ToolRun): Promise<ToolResult>
   subscription(run: ToolRun, args: typeof SubscriptionArgs.Type): Promise<ToolResult>
-  wait(run: ToolRun, args: typeof WaitArgs.Type): Promise<ToolResult>
   listSessions(run: ToolRun): ToolResult
   setTitleTool(run: ToolRun, args: typeof SetTitleArgs.Type): ToolResult
 }
@@ -113,7 +133,7 @@ const selectionSubjects = (selection: SelectionPatch | undefined) =>
   selection?.agentTitle === undefined ? [] : [selection.agentTitle]
 
 const observed = async (
-  action: "message" | "subscribe" | "unsubscribe" | "fork" | "wait" | "list" | "set_title",
+  action: "message" | "subscribe" | "unsubscribe" | "fork" | "list" | "set_title",
   call: () => Promise<ToolResult>,
 ): Promise<ToolResult> => {
   const span = startSpan("ashe_agent.communication", { "ashe_agent.communication.action": action })
@@ -130,7 +150,7 @@ const observed = async (
   }
 }
 
-/** The six direct-only session tools. */
+/** The five direct-only session tools. */
 export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
   builtinTool({
     namespace: "session",
@@ -163,27 +183,19 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     namespace: "session",
     name: "subscription",
     permission: "session",
-    description: "Subscribe or unsubscribe to another session's messages.",
+    description:
+      "Subscribe to, unsubscribe from, or list session subscriptions. Returns immediately; notifications are injected asynchronously as they arrive.",
     args: SubscriptionArgs,
     output: SubscriptionOutput,
-    prepare: (args) => {
-      const subjects = [args.sourceSessionId]
+    prepare: (args, run) => {
+      const subjects = args.action === "list" || args.sourceSessionId === undefined ? [run.sessionId] : [args.sourceSessionId]
       return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
     },
-    run: (args, run) => observed(args.action === "subscribe" ? "subscribe" : "unsubscribe", () => host.subscription(run, args)),
-  }),
-  builtinTool({
-    namespace: "session",
-    name: "wait",
-    permission: "session",
-    description: "Wait for incoming session activity or steering.",
-    args: WaitArgs,
-    output: WaitOutput,
-    prepare: (_args, run) => {
-      const subjects = [run.sessionId]
-      return { check: { permission: "session", subjects, patterns: subjects }, plan: undefined }
-    },
-    run: (args, run) => observed("wait", () => host.wait(run, args)),
+    run: (args, run) =>
+      observed(
+        args.action === "subscribe" ? "subscribe" : args.action === "unsubscribe" ? "unsubscribe" : "list",
+        () => host.subscription(run, args),
+      ),
   }),
   builtinTool({
     namespace: "session",

@@ -198,19 +198,6 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
     }
   }
 
-  if (
-    typeof values.communicationWaitMinMs === "number" &&
-    typeof values.communicationWaitDefaultMs === "number" &&
-    typeof values.communicationWaitMaxMs === "number" &&
-    !(values.communicationWaitMinMs <= values.communicationWaitDefaultMs &&
-      values.communicationWaitDefaultMs <= values.communicationWaitMaxMs)
-  ) {
-    issues.push({
-      input: catalog.communicationWaitDefaultMs.env,
-      problem: "must be between the configured minimum and maximum wait",
-    })
-  }
-
   // Sign-in methods are profile-gated: the development password never reaches
   // production, production requires a complete GitHub OAuth app, and
   // development requires a complete GitHub OAuth app, a password file, or both.

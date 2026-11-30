@@ -315,7 +315,6 @@ describe("the agent loop", () => {
         "session_message",
         "session_fork",
         "session_subscription",
-        "session_wait",
         "session_list",
         "session_set_title",
         "context_append",

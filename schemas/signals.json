@@ -247,7 +247,6 @@
         "subscribe",
         "unsubscribe",
         "fork",
-        "wait",
         "list",
         "set_title"
       ],

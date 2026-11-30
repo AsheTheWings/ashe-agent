@@ -44,6 +44,7 @@ import { displayTitle, type FileMetadata } from "../agents/titles.ts"
 import {
   currentDates,
   abnormalIdle,
+  subscriptionTimeout,
   datesChanged,
   forkComponent,
   harnessInstructions,
@@ -303,9 +304,6 @@ export interface HubOptions {
   /** The resolved database file agents inspect with the official SQLite CLI. */
   readonly databasePath?: string
   readonly sqlite3Path?: string
-  readonly communicationWaitMinMs?: number
-  readonly communicationWaitDefaultMs?: number
-  readonly communicationWaitMaxMs?: number
   readonly contentPolicy?: ContentPolicy
   readonly contentReferences?: ContentReferences
   readonly conversion?: ConversionPort | null
@@ -517,7 +515,7 @@ export class SessionHub {
   private stopping = false
   private starting = true
   private readonly context: ContextTurns
-  private readonly activityWaiters = new Map<string, Set<() => void>>()
+  private readonly subscriptionTimers = new Map<string, unknown>()
   private readonly titleAbort = new AbortController()
   private readonly titleGenerations = new Map<string, Promise<void>>()
 
@@ -583,18 +581,6 @@ export class SessionHub {
 
   get sqlite3Path() {
     return this.options.sqlite3Path ?? "/usr/bin/sqlite3"
-  }
-
-  get communicationWaitMinMs() {
-    return this.options.communicationWaitMinMs ?? 10_000
-  }
-
-  get communicationWaitDefaultMs() {
-    return this.options.communicationWaitDefaultMs ?? 30_000
-  }
-
-  get communicationWaitMaxMs() {
-    return this.options.communicationWaitMaxMs ?? 3_600_000
   }
 
   /** The trace context of the session's running turn, the parent of the spans of its work; else the active one. */
@@ -702,6 +688,7 @@ export class SessionHub {
       if (!failed.has(id)) this.reportingFailure(id, "memory_check_failed", () => this.checkMemory(id))
     }
     this.starting = false
+    this.restoreSubscriptionTimeouts()
     this.resumeWaiting(failed)
   }
 
@@ -2000,7 +1987,7 @@ export class SessionHub {
       readonly actorSessionId?: string
       /** The sender's turn that owns an optional atomic subscription operation. */
       readonly actorRunId?: string
-      readonly subscribeTo?: { readonly intermediateMessages: boolean }
+      readonly subscribeTo?: { readonly intermediateMessages: boolean; readonly notificationTimeoutMs?: number }
       /** Leaves activity notification and turn start to the caller after an enclosing transaction commits. */
       readonly deferStart?: boolean
     } = {},
@@ -2034,6 +2021,7 @@ export class SessionHub {
       ...(options.attachments === undefined || options.attachments.length === 0 ? {} : { attachments: options.attachments }),
     }
     let acceptedInputId: string = inputId
+    let scheduledTimeoutAt: number | null = null
     this.commit(sessionId, (append) => {
       if (options.subscribeTo !== undefined) {
         if (
@@ -2043,14 +2031,21 @@ export class SessionHub {
         ) {
           throw invalid("a peer subscription needs its source session and turn")
         }
+        const now = this.now()
+        const timeoutMs =
+          options.subscribeTo.notificationTimeoutMs === undefined
+            ? null
+            : this.validateNotificationTimeoutMs(options.subscribeTo.notificationTimeoutMs)
+        scheduledTimeoutAt = timeoutMs === null ? null : now + timeoutMs
         this.communication.subscribe(
           options.actorSessionId,
           sessionId,
           options.subscribeTo.intermediateMessages,
           options.actorSessionId,
           options.actorRunId,
-          this.now(),
+          now,
           this.conversation.lastItemPosition(sessionId),
+          scheduledTimeoutAt,
         )
       }
       const existingSteer =
@@ -2139,8 +2134,14 @@ export class SessionHub {
         ...(entry.attachments === undefined ? {} : { attachments: entry.attachments }),
       })
     })
+    if (options.subscribeTo !== undefined && options.actorSessionId !== undefined) {
+      if (scheduledTimeoutAt !== null) {
+        this.scheduleSubscriptionTimeout(options.actorSessionId, sessionId, scheduledTimeoutAt)
+      } else {
+        this.clearSubscriptionTimer(options.actorSessionId, sessionId)
+      }
+    }
     if (options.deferStart !== true) {
-      this.notifyActivity(sessionId)
       if (
         sender.kind !== "session" &&
         this.state(sessionId).live === null &&
@@ -2257,15 +2258,10 @@ export class SessionHub {
           ...(current.attachments === undefined || current.attachments.length === 0 ? {} : { attachments: current.attachments }),
         })
       })
-      this.notifyActivity(sessionId)
       return { inputId, disposition: "promoted" }
     }
     this.startSpecificWaiting(sessionId, inputId)
     return { inputId, disposition: "started" }
-  }
-
-  private notifyActivity(sessionId: string) {
-    for (const listener of [...(this.activityWaiters.get(sessionId) ?? [])]) listener()
   }
 
   /** The accepted receipt of one submission, or null when no input accepted it. */
@@ -2282,42 +2278,79 @@ export class SessionHub {
         }
   }
 
-  /**
-   * Waits for this session's next activity without consuming message
-   * content. Registration precedes the pending-input check, so activity at
-   * the boundary is reported; pending steering wins over a running turn.
-   */
-  async awaitActivity(sessionId: string, timeoutMs: number, signal: AbortSignal, clock: ToolExecutionPolicy["clock"]) {
-    return await new Promise<"steering" | "activity" | "timeout" | "cancelled">((resolve) => {
-      let settled = false
-      let timer: unknown = null
-      const finish = (outcome: "steering" | "activity" | "timeout" | "cancelled") => {
-        if (settled) return
-        settled = true
-        if (timer !== null) clock.clearTimeout(timer)
-        signal.removeEventListener("abort", aborted)
-        const waiters = this.activityWaiters.get(sessionId)
-        waiters?.delete(listener)
-        if (waiters?.size === 0) this.activityWaiters.delete(sessionId)
-        resolve(outcome)
-      }
-      const listener = () => {
-        const waiting = this.conversation.waiting(sessionId)
-        finish(waiting.some(isIndependent) ? "steering" : "activity")
-      }
-      const aborted = () => finish("cancelled")
-      let waiters = this.activityWaiters.get(sessionId)
-      if (waiters === undefined) {
-        waiters = new Set()
-        this.activityWaiters.set(sessionId, waiters)
-      }
-      waiters.add(listener)
-      signal.addEventListener("abort", aborted, { once: true })
-      timer = clock.setTimeout(() => finish("timeout"), timeoutMs)
-      const waiting = this.conversation.waiting(sessionId)
-      if (waiting.some(isIndependent)) finish("steering")
-      else if (waiting.length > 0) finish("activity")
+  private subscriptionTimerKey(receiverSessionId: string, sourceSessionId: string) {
+    return `${receiverSessionId}\0${sourceSessionId}`
+  }
+
+  private validateNotificationTimeoutMs(timeoutMs: number): number {
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+      throw invalid("notificationTimeoutMs must be a positive integer")
+    }
+    if (timeoutMs > 3_600_000) {
+      throw invalid(`notificationTimeoutMs ${timeoutMs} ms exceeds the maximum 3600000 ms`)
+    }
+    return timeoutMs
+  }
+
+  private clearSubscriptionTimer(receiverSessionId: string, sourceSessionId: string) {
+    const key = this.subscriptionTimerKey(receiverSessionId, sourceSessionId)
+    const timer = this.subscriptionTimers.get(key)
+    if (timer === undefined) return
+    this.toolPolicy.clock.clearTimeout(timer)
+    this.subscriptionTimers.delete(key)
+  }
+
+  private clearAllSubscriptionTimers() {
+    for (const timer of this.subscriptionTimers.values()) this.toolPolicy.clock.clearTimeout(timer)
+    this.subscriptionTimers.clear()
+  }
+
+  private clearReceiverSubscriptionTimers(receiverSessionId: string) {
+    const prefix = `${receiverSessionId}\0`
+    for (const [key, timer] of this.subscriptionTimers) {
+      if (!key.startsWith(prefix)) continue
+      this.toolPolicy.clock.clearTimeout(timer)
+      this.subscriptionTimers.delete(key)
+    }
+  }
+
+  private scheduleSubscriptionTimeout(receiverSessionId: string, sourceSessionId: string, deadlineAt: number) {
+    this.clearSubscriptionTimer(receiverSessionId, sourceSessionId)
+    if (this.stopping) return
+    const key = this.subscriptionTimerKey(receiverSessionId, sourceSessionId)
+    const delayMs = Math.max(0, deadlineAt - this.now())
+    const timer = this.toolPolicy.clock.setTimeout(() => {
+      this.subscriptionTimers.delete(key)
+      this.fireSubscriptionTimeout(receiverSessionId, sourceSessionId)
+    }, delayMs)
+    this.subscriptionTimers.set(key, timer)
+  }
+
+  private restoreSubscriptionTimeouts() {
+    for (const entry of this.communication.activeNotificationTimeouts()) {
+      this.scheduleSubscriptionTimeout(entry.receiverSessionId, entry.sourceSessionId, entry.notificationTimeoutAt)
+    }
+  }
+
+  private fireSubscriptionTimeout(receiverSessionId: string, sourceSessionId: string) {
+    if (this.stopping) return
+    if (this.store.getSession(receiverSessionId) === null) return
+    let fired = false
+    this.commit(receiverSessionId, () => {
+      if (!this.communication.clearNotificationTimeout(receiverSessionId, sourceSessionId)) return
+      fired = true
+      this.conversation.addWaiting(
+        receiverSessionId,
+        {
+          kind: "notification",
+          inputId: crypto.randomUUID(),
+          component: subscriptionTimeout(sourceSessionId),
+          trigger: "notification",
+        },
+        this.now(),
+      )
     })
+    if (fired && !this.stopping) this.startNext(receiverSessionId)
   }
 
   private unbundledIncomingMessages(sourceSessionId: string, afterPosition: number, receiverSessionId: string) {
@@ -2353,6 +2386,8 @@ export class SessionHub {
   ): ReadonlyArray<string> {
     const deliveries = this.communication.publish({ ...publication, publicationId: crypto.randomUUID() })
     for (const delivery of deliveries) {
+      this.clearSubscriptionTimer(delivery.receiverSessionId, delivery.publication.sourceSessionId)
+      this.communication.clearNotificationTimeout(delivery.receiverSessionId, delivery.publication.sourceSessionId)
       const afterPosition = this.communication.bundledPosition(
         delivery.receiverSessionId,
         delivery.publication.sourceSessionId,
@@ -2423,7 +2458,6 @@ export class SessionHub {
 
   private wakePublished(receivers: ReadonlyArray<string>) {
     for (const receiver of new Set(receivers)) {
-      this.notifyActivity(receiver)
       if (!this.stopping) this.startNext(receiver)
     }
   }
@@ -2472,7 +2506,7 @@ export class SessionHub {
     text: string
     attachments?: ReadonlyArray<RetainedAttachmentRef>
     selection?: SelectionPatch
-    subscribe?: { intermediateMessages?: boolean }
+    subscribe?: { intermediateMessages?: boolean; notificationTimeoutMs?: number }
   }): Promise<ToolResult> {
     if (args.sessionId === run.sessionId) throw invalid("a session cannot message itself")
     if (this.stopping) throw conflict("the server is stopping")
@@ -2509,7 +2543,14 @@ export class SessionHub {
             deferStart: true,
             ...(args.subscribe === undefined
               ? {}
-              : { subscribeTo: { intermediateMessages: args.subscribe.intermediateMessages === true } }),
+              : {
+                  subscribeTo: {
+                    intermediateMessages: args.subscribe.intermediateMessages === true,
+                    ...(args.subscribe.notificationTimeoutMs === undefined
+                      ? {}
+                      : { notificationTimeoutMs: args.subscribe.notificationTimeoutMs }),
+                  },
+                }),
           }).inputId
         })()
       } catch (error) {
@@ -2525,7 +2566,6 @@ export class SessionHub {
       }
       const recipientId = fresh
       if (recipientId === undefined) throw new IntegrityFailure("the fresh session was not created")
-      this.notifyActivity(recipientId)
       this.startNext(recipientId)
       created = true
       return Promise.resolve({
@@ -2554,7 +2594,14 @@ export class SessionHub {
       actorRunId: run.runId,
       ...(args.subscribe === undefined
         ? {}
-        : { subscribeTo: { intermediateMessages: args.subscribe.intermediateMessages === true } }),
+        : {
+            subscribeTo: {
+              intermediateMessages: args.subscribe.intermediateMessages === true,
+              ...(args.subscribe.notificationTimeoutMs === undefined
+                ? {}
+                : { notificationTimeoutMs: args.subscribe.notificationTimeoutMs }),
+            },
+          }),
     }).inputId
     return Promise.resolve({
       outcome: "success",
@@ -2563,43 +2610,74 @@ export class SessionHub {
   }
 
   subscription(run: ToolRun, args: {
-    sourceSessionId: string
-    action: "subscribe" | "unsubscribe"
+    sourceSessionId?: string
+    action: "subscribe" | "unsubscribe" | "list"
     intermediateMessages?: boolean
+    notificationTimeoutMs?: number
   }): Promise<ToolResult> {
+    if (args.action === "list") {
+      return Promise.resolve({
+        outcome: "success",
+        content: JSON.stringify({
+          subscribedTo: this.communication.subscriptions(run.sessionId),
+          subscribers: this.communication.subscribers(run.sessionId).map((subscriber) => ({
+            receiverSessionId: subscriber.sessionId,
+            intermediateMessages: subscriber.intermediateMessages,
+            notificationTimeoutAt: subscriber.notificationTimeoutAt,
+          })),
+        }),
+      })
+    }
+    if (args.sourceSessionId === undefined) {
+      throw invalid(`sourceSessionId is required for ${args.action}`)
+    }
     if (args.sourceSessionId === run.sessionId) throw invalid("a session cannot subscribe to itself")
     this.session(args.sourceSessionId)
     const intermediateMessages = args.action === "subscribe" ? args.intermediateMessages === true : false
+    const timeoutMs =
+      args.action === "subscribe" && args.notificationTimeoutMs !== undefined
+        ? this.validateNotificationTimeoutMs(args.notificationTimeoutMs)
+        : null
+    let notificationTimeoutAt: number | null = null
     this.commit(run.sessionId, () => {
       const now = this.now()
       if (args.action === "subscribe") {
+        notificationTimeoutAt = timeoutMs === null ? null : now + timeoutMs
         this.communication.subscribe(
           run.sessionId,
-          args.sourceSessionId,
+          args.sourceSessionId!,
           intermediateMessages,
           run.sessionId,
           run.runId,
           now,
-          this.conversation.lastItemPosition(args.sourceSessionId),
+          this.conversation.lastItemPosition(args.sourceSessionId!),
+          notificationTimeoutAt,
         )
       } else {
-        this.communication.unsubscribe(run.sessionId, args.sourceSessionId, run.sessionId, run.runId, now)
+        this.communication.unsubscribe(run.sessionId, args.sourceSessionId!, run.sessionId, run.runId, now)
       }
     })
+    if (args.action === "subscribe" && notificationTimeoutAt !== null) {
+      this.scheduleSubscriptionTimeout(run.sessionId, args.sourceSessionId, notificationTimeoutAt)
+    } else {
+      this.clearSubscriptionTimer(run.sessionId, args.sourceSessionId)
+    }
+    const note =
+      args.action === "subscribe"
+        ? notificationTimeoutAt !== null
+          ? "Notifications from this session will be injected asynchronously as they arrive, or a timeout notice will be injected if none arrive before the deadline."
+          : "Notifications from this session will be injected asynchronously as they arrive."
+        : "Unsubscribed; no further notifications will be injected from this session."
     return Promise.resolve({
       outcome: "success",
-      content: JSON.stringify({ sourceSessionId: args.sourceSessionId, subscribed: args.action === "subscribe", intermediateMessages }),
+      content: JSON.stringify({
+        sourceSessionId: args.sourceSessionId,
+        subscribed: args.action === "subscribe",
+        intermediateMessages,
+        notificationTimeoutAt,
+        note,
+      }),
     })
-  }
-
-  async wait(run: ToolRun, args: { timeout_ms?: number }): Promise<ToolResult> {
-    const requested = args.timeout_ms ?? this.communicationWaitDefaultMs
-    if (requested > this.communicationWaitMaxMs) {
-      throw invalid(`the wait timeout ${requested} ms is over the configured maximum ${this.communicationWaitMaxMs} ms`)
-    }
-    const timeoutMs = Math.max(requested, this.communicationWaitMinMs)
-    const outcome = await this.awaitActivity(run.sessionId, timeoutMs, run.signal, run.clock)
-    return { outcome: "success", content: JSON.stringify({ outcome }) }
   }
 
   listSessions(_run: ToolRun): ToolResult {
@@ -3662,7 +3740,6 @@ export class SessionHub {
       }
     }
     const state = this.state(sessionId)
-    this.notifyActivity(sessionId)
     if (!this.stopping && !state.controlled) this.startNext(sessionId)
   }
 
@@ -3783,7 +3860,6 @@ export class SessionHub {
           rememberFailure(error)
         }
       }
-      this.notifyActivity(sessionId)
       if (finalizationFailure === null && !state.controlled) this.startNext(sessionId)
     } finally {
       const settled = state.settled
@@ -4008,6 +4084,7 @@ export class SessionHub {
         this.queue(sessionId, rewindComponent())
         this.queueReconciledNotifications(sessionId)
         this.communication.reconcile(sessionId)
+        this.clearReceiverSubscriptionTimers(sessionId)
         for (const message of reconstructed) {
           const selection = message.selection
           this.conversation.addWaiting(
@@ -4042,6 +4119,7 @@ export class SessionHub {
   /** Stops taking input and interrupts every running turn; their turns stay running for `recover`. */
   async stop() {
     this.stopping = true
+    this.clearAllSubscriptionTimers()
     this.titleAbort.abort()
     this.context.stop()
     const fibers = [...this.states.values()].flatMap((state) => (state.live === null ? [] : [state.live.fiber]))

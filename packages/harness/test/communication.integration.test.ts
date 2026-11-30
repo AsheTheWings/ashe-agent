@@ -626,10 +626,28 @@ describe("session communication through a real WebSocket and provider", () => {
 
   test("cancel and rewind before a batch settles publish no staged fork", async () => {
     const main = new FakeModel()
+    const holdTool = {
+      namespace: "test",
+      name: "hold_for_cancel",
+      spec: {
+        name: "hold_for_cancel",
+        description: "Waits until aborted.",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      },
+      permission: "test",
+      run: (_args: unknown, run: { readonly signal: AbortSignal; readonly started: () => void }) =>
+        new Promise<{ readonly outcome: "success"; readonly content: string }>((_resolve, reject) => {
+          run.started()
+          const done = () => reject(run.signal.reason ?? new Error("aborted"))
+          if (run.signal.aborted) done()
+          else run.signal.addEventListener("abort", done, { once: true })
+        }),
+    }
     const server = new TestServer({}, {
       models: [planned],
       modelPort: main,
       runner: agentRunner({ port: main, models: [planned] }),
+      tools: () => [holdTool],
     })
     try {
       await server.start()
@@ -638,7 +656,7 @@ describe("session communication through a real WebSocket and provider", () => {
       const cancelled = await create(client)
       const rewound = await create(client)
       const forkReply = () => callTools([
-        { name: "session_wait", args: { timeout_ms: 10_000 } },
+        { name: "hold_for_cancel", args: {} },
         { name: "session_fork", args: {} },
       ])
       for (const session of [cancelled, rewound]) {

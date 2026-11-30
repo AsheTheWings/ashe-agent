@@ -150,7 +150,7 @@ export const ATTRIBUTES = {
   },
   "ashe_agent.communication.action": {
     type: "string",
-    values: ["message", "subscribe", "unsubscribe", "fork", "wait", "list", "set_title"] as const,
+    values: ["message", "subscribe", "unsubscribe", "fork", "list", "set_title"] as const,
     description: "The session communication operation.",
   },
   "web.operation": { type: "string", description: "A built-in web operation: sync, renew, command, snapshot, read, or filing." },

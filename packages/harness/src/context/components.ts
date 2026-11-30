@@ -340,6 +340,15 @@ export const abnormalIdle = (
     ].join("\n"),
   )
 
+/** A notification that a subscription's notification timeout elapsed without activity from the source. */
+export const subscriptionTimeout = (sourceSessionId: string): Component =>
+  component(
+    "notification",
+    "session_subscription_timeout",
+    "Subscription Notification Timeout",
+    `No activity was published by subscribed session \`${escapeTags(sourceSessionId)}\` before the notification timeout elapsed. The subscription remains active.`,
+  )
+
 /** The rewind notification component. */
 export const rewindComponent = (): Component =>
   component(

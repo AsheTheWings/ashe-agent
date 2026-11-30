@@ -19,8 +19,7 @@ without running.
 | `execute` | `execute` | `*`; [code mode](code-mode.md) describes the calls a program makes |
 | `session_message` | `session` | the target session id, or `new`, and a requested title |
 | `session_fork` | `session` | the calling session id |
-| `session_subscription` | `session` | the source session id |
-| `session_wait` | `session` | the calling session id |
+| `session_subscription` | `session` | the source session id, or the calling session id for `list` |
 | `session_list` | `session` | the calling session id |
 | `session_set_title` | `session` | the target session id, or the calling session id |
 | `context_append` | none, never checked | none |
