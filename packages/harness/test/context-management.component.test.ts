@@ -6,7 +6,7 @@ import { AIMessageChunk } from "@langchain/core/messages"
 import { ModelCallError } from "../src/agent/model.ts"
 import type { Component } from "../src/context/components.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools, configuredModel, failWith, gate, hold, messageText, say, type Reply } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, failWith, gate, hold, messageText, say, sayWithoutUsage, type Reply } from "./support/agent.ts"
 import { implicitAgent } from "../src/agents/agents.ts"
 import { InstructionsUnreadable } from "../src/agents/setup.ts"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
@@ -158,8 +158,8 @@ describe("context turns", () => {
       await h.turnsEnded(id, 3)
 
       const [, second] = runIds(h, id)
-      expect(ofType(h, id, "CONTEXT_TURN_STARTED")).toEqual([{ type: "CONTEXT_TURN_STARTED", runId: second, trigger: "threshold" }])
-      expect(callText(h.model.calls[3]!.call)).toContain("# Context Turn")
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([{ type: "WORKFLOW_STARTED", runId: second, workflow: "context_management", trigger: "threshold" }])
+      expect(callText(h.model.calls[3]!.call)).toContain("# Context Management")
       expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => [event.entry.number, event.entry.kind])).toEqual([
         [1, "compaction"],
         [2, "open"],
@@ -175,7 +175,7 @@ describe("context turns", () => {
       expect(seeded[0]).toBeNull()
       expect(runIds(h, id)).toContain(seeded[1])
       const types = h.types(id)
-      expect(types.indexOf("CHECKPOINT_WINDOW_SEEDED", types.indexOf("CONTEXT_TURN_STARTED"))).toBeLessThan(
+      expect(types.indexOf("CHECKPOINT_WINDOW_SEEDED", types.indexOf("WORKFLOW_STARTED"))).toBeLessThan(
         bodies(h.events(id)).findIndex((event) => event.type === "INPUT_RECEIVED" && event.text === "held message"),
       )
 
@@ -198,7 +198,7 @@ describe("context turns", () => {
       // The checkpoint and the continuation component form one developer message: no block closes between them.
       const seedToContinuation = continuation.slice(continuation.indexOf("# Session Checkpoint"), continuation.indexOf("# Continuation"))
       expect(seedToContinuation).not.toContain("</developer>")
-      expect(continuation).not.toContain("# Context Turn")
+      expect(continuation).not.toContain("# Context Management")
       expect(continuation).not.toContain("Context in order.")
       expect(continuation).not.toContain("first done")
       expect(existsSync(join(h.sessionDir(id), "memory-draft"))).toBe(false)
@@ -427,7 +427,7 @@ describe("validation", () => {
       const memory = memoryFiles(h, id)
       expect(Object.keys(memory)).toEqual(["keep.md", "unsorted-1-1.md"])
       expect(memory["keep.md"]).toBe(KEEP)
-      expect(memory["unsorted-1-1.md"]).toStartWith('---\ndescription: "Entries #1 to #1, trimmed in one context turn and not yet sorted"\n---\n\n[COMPACTION #1]\n')
+      expect(memory["unsorted-1-1.md"]).toStartWith('---\ndescription: "Entries #1 to #1, trimmed during ContextManagement and not yet sorted"\n---\n\n[COMPACTION #1]\n')
       expect(memory["unsorted-1-1.md"]).toContain(trimmedText)
       const continuation = callText(h.model.last())
       expect(continuation).toContain("with entries #1 to #1 added in `memory/unsorted-1-1.md`")
@@ -565,7 +565,7 @@ describe("the context limit", () => {
   const toolNames = (call: { tools: ReadonlyArray<{ name: string }> }) => call.tools.map((tool) => tool.name)
 
   test("a title's model override supplies the checkpoint window at the next UserTurn", async () => {
-    let checkpointWindowSize: number | undefined
+    let maxCheckpointWindowSize: number | undefined
     const setup: SessionSetup = {
       resolve: (agent) =>
         agent === "small"
@@ -574,7 +574,7 @@ describe("the context limit", () => {
               key: "small",
               model: mid.id,
               overrides:
-                checkpointWindowSize === undefined ? {} : { [mid.id]: { checkpointWindowSize } },
+                maxCheckpointWindowSize === undefined ? {} : { [mid.id]: { maxCheckpointWindowSize } },
             }
           : implicitAgent,
       userInstructions: () => null,
@@ -599,14 +599,14 @@ describe("the context limit", () => {
       h.model.next(blob(30_000), say("large window"))
       h.input(id, "stay below the model window")
       await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "CONTEXT_TURN_STARTED")).toEqual([])
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([])
 
-      checkpointWindowSize = 60_000
+      maxCheckpointWindowSize = 60_000
       await h.restart()
       h.model.next(blob(30_000), say("not reached"))
       h.input(id, "use the configured title window")
-      await eventually(h, id, "CONTEXT_TURN_STARTED")
-      expect(ofType(h, id, "CONTEXT_TURN_STARTED")[0]).toMatchObject({ trigger: "threshold" })
+      await eventually(h, id, "WORKFLOW_STARTED")
+      expect(ofType(h, id, "WORKFLOW_STARTED")[0]).toMatchObject({ workflow: "context_management", trigger: "threshold" })
     } finally {
       await h.cleanup()
     }
@@ -692,7 +692,7 @@ describe("the context limit", () => {
       h.input(id, "go")
       await h.turnsEnded(id, 2)
       const [first] = runIds(h, id)
-      expect(ofType(h, id, "CONTEXT_TURN_STARTED")).toEqual([{ type: "CONTEXT_TURN_STARTED", runId: first, trigger: "limit" }])
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([{ type: "WORKFLOW_STARTED", runId: first, workflow: "context_management", trigger: "limit" }])
       const clearings = ofType(h, id, "TOOL_RESULTS_CLEARED")
       expect(clearings.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(clearings[0].tokensFreed).toBeGreaterThanOrEqual(50_000)
@@ -715,7 +715,7 @@ describe("the context limit", () => {
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)[0]).toBeNull()
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
       const continuation = callText(h.model.last())
-      expect(continuation).toContain(`The previous checkpoint window filled up before its context turn finished; \`[HANDOFF #${handoffs[0].entry.number}]\` summarizes it.`)
+      expect(continuation).toContain(`The previous checkpoint window filled up before ContextManagement finished; \`[HANDOFF #${handoffs[0].entry.number}]\` summarizes it.`)
       expect(continuation).toContain("Task:\n- the handed-off task")
       expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "continuation"])
       const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.inputBoundaryId)
@@ -737,7 +737,7 @@ describe("the context limit", () => {
       h.model.next(overflow(), say("in order"), say("continued"))
       h.input(id, "go")
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "CONTEXT_TURN_STARTED")).toMatchObject([{ trigger: "limit" }])
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "limit" }])
       expect(ofType(h, id, "TOOL_RESULTS_CLEARED")).toMatchObject([{ attempt: 1, tokensFreed: 0 }])
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
     })
@@ -1089,7 +1089,7 @@ describe("developer messages", () => {
         h.input(id, "second")
         await eventually(h, id, "VALIDATION_FAILED")
         await h.calls(5)
-        expect(headingsOf(h, id)).toEqual([["Context Turn"], ["Context Check Failed", "User Instructions Changed"]])
+        expect(headingsOf(h, id)).toEqual([["Context Management"], ["Context Check Failed", "User Instructions Changed"]])
         h.model.next(say("retried"), say("in order again"), say("continued"))
         h.hub.cancel(id)
         await waitFor("context cancel", () =>
@@ -1422,7 +1422,7 @@ describe("research entries", () => {
 
 describe("auxiliary models", () => {
   test("an auxiliary call goes to its configured model with that model's effort, else to the latest turn's model with its effort", async () => {
-    const thinker = configuredModel("test/thinker", { contextLimit: 400_000, efforts: ["low", "high"], settings: { checkpointWindowSize: 120_000 } })
+    const thinker = configuredModel("test/thinker", { contextLimit: 400_000, efforts: ["low", "high"], settings: { maxCheckpointWindowSize: 120_000 } })
     const helper = configuredModel("test/helper", { contextLimit: 400_000, efforts: ["minimal", "medium"], settings: { reasoningEffort: "medium" } })
     for (const configured of [true, false]) {
       await withContext(
@@ -1485,5 +1485,37 @@ describe("later checkpoint windows", () => {
       },
       { setup, now: () => clock },
     )
+  })
+})
+
+describe("provider token usage and ContextManagement trigger", () => {
+  test("a model call without provider token stats is discarded and fails the turn with missing_usage", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      h.model.next(sayWithoutUsage("no usage here"))
+      h.input(id, "hello")
+      await h.turnsEnded(id, 1)
+      expect(ofType(h, id, "MODEL_CALL_DISCARDED")).toHaveLength(1)
+      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "missing_usage" }])
+    })
+  })
+
+  test("provider-reported usage drives the ContextManagement threshold even when local text is small", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      // mid has maxCheckpointWindowSize = 120_000, reserve = 40_000 => triggers past 80_000.
+      h.model.next(say("first", { inputTokens: 82_000, outputTokens: 500 }))
+      h.input(id, "small text")
+      await h.turnsEnded(id, 1)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([])
+      expect(h.hub.observe(id).checkpointWindow.checkpointWindowSize).toBeGreaterThanOrEqual(82_500)
+
+      // Next turn's pre-call check uses provider anchor (82_500 + delta) > 80_000 => starts ContextManagement.
+      h.model.next(say("organized"), say("continued"))
+      h.input(id, "next message")
+      await h.turnsEnded(id, 3)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "threshold" }])
+      expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
+    })
   })
 })

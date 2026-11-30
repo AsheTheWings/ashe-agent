@@ -98,9 +98,12 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   composer) and an optional right-hand **Secondary Window** (`36%` default,
   clamped `24%`–`60%`, persisted in browser storage, separated by the same
   vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
-  appears only when the active view provides secondary content (currently
-  Session insights and Model context breakdown + checkpoint window/snapshot
-  switcher); clicking the Session or Model context `ViewPanel` toggles the
+  appears whenever a session is open: Chat and Session share the **Session
+  inspector** Secondary Window (placing **Timelines** and **Permissions** tabs
+  directly in its `44px` header bar in Chat, plus **Insights** in Session,
+  preloaded on session open), while **Window
+  snapshots** displays the snapshot breakdown and checkpoint window/snapshot
+  switcher; clicking the Session or Window snapshots `ViewPanel` toggles the
   Secondary Window. When open on desktop, the toggle button moves into the
   Secondary Window's `44px` header while the Primary Window header keeps a
   fixed slot reserved so adjacent controls never shift horizontally.
@@ -113,7 +116,7 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
 Every active session keeps a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title, a
 centered inset **`ViewPanel`** slot owned by the active view, the **View**
-selector dropdown (`Chat` and `Session`, displaying `Model context` as the
+selector dropdown (`Chat` and `Session`, displaying `Window snapshots` as the
 active label when inspecting a snapshot), and the reserved Secondary Window
 toggle slot. On narrow mobile viewports (`< 48rem`), `ViewPanel` drops to a
 compact `36px` strip below the primary bar.
@@ -141,28 +144,29 @@ compact `36px` strip below the primary bar.
     placeholder).
   - **Session:** Compact session insights (total/user/agent messages, tool call
     count and most-used tool, compact estimated token count); clicking toggles
-    the **Session insights** Secondary Window.
-  - **Model context:** Input-only compact token count, a stacked horizontal
+    the shared **Session inspector** Secondary Window (**Insights**,
+    **Timelines**, and **Permissions** tabs).
+  - **Window snapshots:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
     messages**, and the snapshot label `Window <N> · <time>` (plus a `Latest`
     reset control when viewing a historical snapshot); clicking toggles the
-    **Model context** Secondary Window showing **Context breakdown** (`est.
+    **Window snapshots** Secondary Window showing **Context breakdown** (`est.
     · ~4 chars/token`), **Checkpoint windows** tabs when multiple windows
     exist, the stacked horizontal bar and 3-group breakdown, and the
     timestamped snapshot switcher.
 
 ### Inspection Views, Timestamps & Cross-View Navigation
 
-Session and Model context render full-width, horizontally padded blocks
+Session and Window snapshots render full-width, horizontally padded blocks
 (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`, `USER-MESSAGE`, `AGENT-MESSAGE` with
 the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`) separated by
 horizontal hairline dividers (`divide-y`) without card backgrounds. Every block
 groups its header details together inline on the left (icon, kind label,
 tool/component metadata, author/model identity where applicable, and compact
 token estimate with exact tooltips) for single-glance lookup. Session blocks include a human-readable full
-date and time in the header; Model context blocks omit per-block timestamps
-(snapshot timing lives in the Model context header). Chat messages reveal
+date and time in the header; Window snapshots blocks omit per-block timestamps
+(snapshot timing lives in the Window snapshots header). Chat messages reveal
 friendly relative timestamps (`Just now`, `5 mins ago`, `2 hours ago`,
 `Yesterday`) on hover/focus alongside message actions, with full date/time on
 tooltip. Switching from Chat to Session keeps the bottom when Chat is at the bottom, or
@@ -173,8 +177,8 @@ and tool blocks live before commitment, and pins new user-role blocks
 (developer, human user, and external agent) near the top with elastic bottom
 room when submitted or arriving near the bottom. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an
 agent message in Chat or an agent message, thought, or tool block in Session
-jumps directly to the Model context snapshot that generated it. In Model
-context, `TOOL-DEFINITIONS` is always the first block and the only collapsible
+jumps directly to the Window snapshots entry that generated it. In Window
+snapshots, `TOOL-DEFINITIONS` is always the first block and the only collapsible
 block (collapsed by default via `Collapsible`); every other block stays
 expanded, maximizing scannable width for traces, developer components
 (including foreign-owner transcripts), diffs, and cleared tool results while
@@ -192,7 +196,7 @@ right-aligned user bubbles (using the secondary-accent surface with the `AA`
 mark, sending session ID, and agent title header for peer-agent messages;
 holding `Ctrl`/`Cmd` switches to a pointer cursor and `Ctrl+click`/`Cmd+click`
 navigates to the sending session, scrolling to the nearest upward user message
-in Chat or the exact tool block in Session and Model context) and no inline
+in Chat or the exact tool block in Session and Window snapshots) and no inline
 thought, tool, continuation, or error blocks.
 
 ### Settings Dialog
@@ -277,13 +281,16 @@ incoming updates when the user has scrolled up.
   internal bottom toolbar with `+` attach, agent selector without an agent
   icon, Model + concrete Thinking Effort menu, and primary Send arrow) sits
   beneath the `AA` mark and `"Start a conversation"` heading. Once conversation
-  history exists (or on Session and Model context views), a sticky bottom
+  history exists (or on Session and Window snapshots views), a sticky bottom
   overlay card (`14px` radius, hairline ring and soft shadow with hover/focus
-  elevation) rests over a 40px eased page fade. When waiting human inputs or
-  session notices (`Retry`/`Resume` or idle `Applies next turn` + `Reset`)
-  exist, `InputComposerBanner` (hosting `PendingInputQueue` and the notice row)
-  docks directly above `InputComposer`, keeping the row below `InputComposer`
-  free of badges. `InputComposer` starts as a single `44px` row (`+` attach,
+  elevation) rests over a 40px eased page fade. When open agent questions,
+  pending permission requests, waiting human inputs, or session notices
+  (`Retry`/`Resume` or idle `Applies next turn` + `Reset`) exist,
+  `InputComposerBanner` (hosting `AgentQuestion`—shown one question at a time
+  with `<n>/<n>` stepping—embedded permission rows, `PendingInputQueue`, and the
+  notice row) emerges flush from the top edge of `InputComposer` inside its
+  corner radius, keeping the row below `InputComposer` free of badges.
+  `InputComposer` starts as a single `44px` row (`+` attach,
   input, ghost return-arrow Send; while a turn runs, a borderless
   rounded-square Stop occupies the action slot when empty and switches to a
   Send split-button when a submission is ready) and transitions into a
@@ -291,10 +298,12 @@ incoming updates when the user has scrolled up.
   wrap or attachments are added. Image and document attachments render as
   `120×120px` cards in a horizontally scrollable strip with edge fades and
   hover remove buttons. A quiet footer row below holds the agent title selector
-  (no icon) and a combined Model + concrete Thinking Effort menu that
-  configures reasoning effort in a nested `Effort` submenu.
+  (no icon), the percentage-colored **Window size** ring (tooltip showing
+  `Window size <pct>% · <current> / <triggerBudget>`; clicking jumps to the
+  latest Window snapshot), and a combined Model + concrete Thinking Effort menu
+  that configures reasoning effort in a nested `Effort` submenu.
 - **Data visualization:** Use a segmented horizontal semantic distribution bar
-  (`--chart-1`–`--chart-5`, `--primary`) in the Model context `ViewPanel`
+  (`--chart-1`–`--chart-5`, `--primary`) in the Window snapshots `ViewPanel`
   and Secondary Window to visualize token distribution across **Harness**,
   **Agent output**, and **User messages**, paired with compact unitless /
   `K` / `M` counters and exact tooltips throughout.
@@ -303,8 +312,7 @@ incoming updates when the user has scrolled up.
 
 - Keep the two-bar header clean and constant; put configuration in Settings.
 - Use `AlertDialog` for destructive confirmations (clearing permission grants,
-  deleting custom themes) and a dedicated confirmation `Dialog` with a
-  destructive impact warning for rewinding turns.
+  deleting custom themes); rewind runs directly without a confirmation dialog.
 - Preserve all security and recovery invariants: no untrusted HTML/SVG
   execution, consent-gated external images, local draft durability, and
   explicit multi-tab draft recovery.

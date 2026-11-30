@@ -20,9 +20,12 @@ import {
   type SemanticEntry,
   type SemanticPageEntry,
   type Turn,
-  type ModelCallContext,
-  type ModelCallContextSummary,
+  type CheckpointWindowSnapshot,
+  type CheckpointWindowSnapshotSummary,
+  type CheckpointWindowSummary,
   type ModelCallUsage,
+  type ResolvedPermissionRule,
+  type SessionTimelines,
   type HistoryOperationResult,
   type MethodName,
   type Model,
@@ -47,10 +50,17 @@ export type SemanticSessionState = {
   readonly revision: string
   readonly turns: ReadonlyArray<Turn>
   readonly entries: ReadonlyArray<SemanticPageEntry>
-  readonly contexts: ReadonlyArray<ModelCallContextSummary>
-  readonly latestModelCallContextId: string | null
+  readonly checkpointWindows: ReadonlyArray<CheckpointWindowSummary>
+  readonly checkpointWindowSnapshots: ReadonlyArray<CheckpointWindowSnapshotSummary>
+  readonly latestCheckpointWindowSnapshotId: string | null
   readonly olderEntriesCursor: string | null
   readonly loadingOlderEntries: boolean
+}
+
+export type SessionPermissionsState = {
+  readonly agentTitle: string
+  readonly rules: ReadonlyArray<ResolvedPermissionRule>
+  readonly hasGrants: boolean
 }
 
 export type ClientState = {
@@ -74,6 +84,8 @@ export type ClientState = {
   readonly projections: Readonly<Record<string, SessionProjection>>
   readonly observations: Readonly<Record<string, SessionObservation>>
   readonly semantic: Readonly<Record<string, SemanticSessionState>>
+  readonly timelines: Readonly<Record<string, SessionTimelines>>
+  readonly permissions: Readonly<Record<string, SessionPermissionsState>>
   /** Question set and permission request ids whose live action this connection owns. */
   readonly owned: { readonly questions: ReadonlyArray<string>; readonly permissions: ReadonlyArray<string> }
 }
@@ -159,6 +171,14 @@ export class SessionClient {
   private readonly observePending = new Set<string>()
   private readonly semanticRefreshInFlight = new Set<string>()
   private readonly semanticRefreshPending = new Set<string>()
+  private readonly timelinesInFlight = new Set<string>()
+  private readonly timelinesPending = new Set<string>()
+  private readonly timelinesScheduled = new Set<string>()
+  private readonly timelinesSeq = new Map<string, number>()
+  private readonly permissionsInFlight = new Set<string>()
+  private readonly permissionsPending = new Map<string, string | undefined>()
+  private readonly permissionsScheduled = new Map<string, string | undefined>()
+  private readonly permissionsSeq = new Map<string, number>()
   private readonly pendingDeltas: Array<SessionEvent> = []
   private cancelDeltaFrame: (() => void) | null = null
   /** Bumped on sign-in and sign-out, so work of an earlier connection ends quietly. */
@@ -183,6 +203,8 @@ export class SessionClient {
       projections: {},
       observations: {},
       semantic: {},
+      timelines: {},
+      permissions: {},
       owned: { questions: [], permissions: [] },
     }))
   }
@@ -345,6 +367,8 @@ export class SessionClient {
       projections: {},
       observations: {},
       semantic: {},
+      timelines: {},
+      permissions: {},
       sessions: [],
       sessionsLoaded: false,
       requestedSelections: {},
@@ -566,6 +590,64 @@ export class SessionClient {
       } else {
         void this.refreshSemanticTail(sessionId).catch(() => {})
       }
+      this.scheduleTimelinesRefresh(sessionId)
+      this.schedulePermissionsRefresh(sessionId)
+    }, 0)
+  }
+
+  private scheduleTimelinesRefresh(sessionId: string) {
+    if (this.timelinesInFlight.has(sessionId)) {
+      this.timelinesPending.add(sessionId)
+      return
+    }
+    if (this.timelinesScheduled.has(sessionId)) return
+    this.timelinesScheduled.add(sessionId)
+    setTimeout(() => {
+      this.timelinesScheduled.delete(sessionId)
+      if (this.timelinesInFlight.has(sessionId)) {
+        this.timelinesPending.add(sessionId)
+        return
+      }
+      this.timelinesInFlight.add(sessionId)
+      void this.refreshTimelines(sessionId)
+        .catch(() => {})
+        .finally(() => {
+          this.timelinesInFlight.delete(sessionId)
+          if (this.timelinesPending.delete(sessionId)) {
+            this.scheduleTimelinesRefresh(sessionId)
+          }
+        })
+    }, 0)
+  }
+
+  private schedulePermissionsRefresh(sessionId: string, agentTitle?: string) {
+    if (this.permissionsInFlight.has(sessionId)) {
+      this.permissionsPending.set(sessionId, agentTitle)
+      return
+    }
+    if (this.permissionsScheduled.has(sessionId)) {
+      this.permissionsScheduled.set(sessionId, agentTitle)
+      return
+    }
+    this.permissionsScheduled.set(sessionId, agentTitle)
+    setTimeout(() => {
+      const requestedTitle = this.permissionsScheduled.get(sessionId)
+      this.permissionsScheduled.delete(sessionId)
+      if (this.permissionsInFlight.has(sessionId)) {
+        this.permissionsPending.set(sessionId, requestedTitle)
+        return
+      }
+      this.permissionsInFlight.add(sessionId)
+      void this.refreshPermissions(sessionId, requestedTitle)
+        .catch(() => {})
+        .finally(() => {
+          this.permissionsInFlight.delete(sessionId)
+          if (this.permissionsPending.has(sessionId)) {
+            const nextTitle = this.permissionsPending.get(sessionId)
+            this.permissionsPending.delete(sessionId)
+            this.schedulePermissionsRefresh(sessionId, nextTitle)
+          }
+        })
     }, 0)
   }
 
@@ -679,12 +761,24 @@ export class SessionClient {
     }
     if (event.event.type === "SESSION_REWOUND") {
       void this.reloadSemantic(event.sessionId).catch(() => {})
+      this.scheduleTimelinesRefresh(event.sessionId)
+      this.schedulePermissionsRefresh(event.sessionId)
     } else if (
       ["RUN_STARTED", "MODEL_CALL_COMMITTED", "TOOL_CALL_RESULT", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED"].includes(
         event.event.type,
       )
     ) {
       this.scheduleSemanticRefresh(event.sessionId)
+    }
+    if (
+      ["TIMELINE_ENTRY", "TIMELINE_ENTRY_REPLACED", "CHECKPOINT_WINDOW_SEEDED", "RUN_FINISHED"].includes(
+        event.event.type,
+      )
+    ) {
+      this.scheduleTimelinesRefresh(event.sessionId)
+    }
+    if (["SELECTION_CHANGED", "PERMISSION_RESOLVED"].includes(event.event.type)) {
+      this.schedulePermissionsRefresh(event.sessionId)
     }
   }
 
@@ -1030,7 +1124,7 @@ export class SessionClient {
         if (!isCurrent()) return
         if (entriesPage.object !== "entries") throw new Error("the harness returned the wrong semantic page")
         const revision = entriesPage.revision
-        const [turnsPage, contextsPage] = await Promise.all([
+        const [turnsPage, checkpointWindowsResult, snapshotsPage] = await Promise.all([
           connection.request("session.semantics.page", {
             sessionId,
             object: "turns",
@@ -1038,17 +1132,15 @@ export class SessionClient {
             direction: "backward",
             limit: 100,
           }),
-          connection.request("session.semantics.page", {
+          connection.request("session.checkpointWindows.list", { sessionId }),
+          connection.request("session.checkpointWindows.snapshots", {
             sessionId,
-            object: "contexts",
-            revision,
             direction: "backward",
             limit: 200,
           }),
         ])
         if (!isCurrent()) return
         if (turnsPage.object !== "turns") throw new Error("the harness returned the wrong turn page")
-        if (contextsPage.object !== "contexts") throw new Error("the harness returned the wrong context page")
         this.set({
           semantic: {
             ...this.state.semantic,
@@ -1056,8 +1148,9 @@ export class SessionClient {
               revision,
               turns: [...turnsPage.items],
               entries: [...entriesPage.items],
-              contexts: [...contextsPage.items],
-              latestModelCallContextId: entriesPage.latestModelCallContextId,
+              checkpointWindows: [...checkpointWindowsResult.checkpointWindows],
+              checkpointWindowSnapshots: [...snapshotsPage.items],
+              latestCheckpointWindowSnapshotId: checkpointWindowsResult.latestSnapshotId ?? entriesPage.latestCheckpointWindowSnapshotId,
               olderEntriesCursor: entriesPage.nextCursor,
               loadingOlderEntries: false,
             },
@@ -1105,7 +1198,7 @@ export class SessionClient {
         if (!isCurrent()) return
         if (latestEntries.object !== "entries") throw new Error("the harness returned the wrong semantic page")
         const revision = latestEntries.revision
-        const [latestTurns, latestContexts] = await Promise.all([
+        const [latestTurns, checkpointWindowsResult, latestSnapshots] = await Promise.all([
           connection.request("session.semantics.page", {
             sessionId,
             object: "turns",
@@ -1113,19 +1206,19 @@ export class SessionClient {
             direction: "backward",
             limit: 60,
           }),
-          connection.request("session.semantics.page", {
+          connection.request("session.checkpointWindows.list", { sessionId }),
+          connection.request("session.checkpointWindows.snapshots", {
             sessionId,
-            object: "contexts",
-            revision,
             direction: "backward",
             limit: 200,
           }),
         ])
         if (!isCurrent()) return
-        if (latestTurns.object !== "turns" || latestContexts.object !== "contexts") {
+        if (latestTurns.object !== "turns") {
           throw new Error("the harness returned the wrong semantic page")
         }
         const current = this.state.semantic[sessionId]
+        const latestSnapshotId = checkpointWindowsResult.latestSnapshotId ?? latestEntries.latestCheckpointWindowSnapshotId
         if (current === undefined || current.entries.length === 0) {
           this.set({
             semantic: {
@@ -1134,8 +1227,9 @@ export class SessionClient {
                 revision,
                 turns: [...latestTurns.items],
                 entries: [...latestEntries.items],
-                contexts: [...latestContexts.items],
-                latestModelCallContextId: latestEntries.latestModelCallContextId,
+                checkpointWindows: [...checkpointWindowsResult.checkpointWindows],
+                checkpointWindowSnapshots: [...latestSnapshots.items],
+                latestCheckpointWindowSnapshotId: latestSnapshotId,
                 olderEntriesCursor: latestEntries.nextCursor,
                 loadingOlderEntries: false,
               },
@@ -1163,10 +1257,10 @@ export class SessionClient {
         for (const turn of current.turns) turnsById.set(turn.id, turn)
         for (const turn of latestTurns.items) turnsById.set(turn.id, turn)
         const mergedTurns = [...turnsById.values()].sort((a, b) => a.position - b.position)
-        const contextsById = new Map<string, ModelCallContextSummary>()
-        for (const ctx of current.contexts) contextsById.set(ctx.id, ctx)
-        for (const ctx of latestContexts.items) contextsById.set(ctx.id, ctx)
-        const mergedContexts = [...contextsById.values()]
+        const snapshotsById = new Map<string, CheckpointWindowSnapshotSummary>()
+        for (const snap of current.checkpointWindowSnapshots) snapshotsById.set(snap.id, snap)
+        for (const snap of latestSnapshots.items) snapshotsById.set(snap.id, snap)
+        const mergedSnapshots = [...snapshotsById.values()]
         this.set({
           semantic: {
             ...this.state.semantic,
@@ -1174,8 +1268,9 @@ export class SessionClient {
               revision,
               turns: mergedTurns,
               entries: mergedEntries,
-              contexts: mergedContexts,
-              latestModelCallContextId: latestEntries.latestModelCallContextId,
+              checkpointWindows: [...checkpointWindowsResult.checkpointWindows],
+              checkpointWindowSnapshots: mergedSnapshots,
+              latestCheckpointWindowSnapshotId: latestSnapshotId,
               olderEntriesCursor,
               loadingOlderEntries: contiguous ? current.loadingOlderEntries : false,
             },
@@ -1303,12 +1398,115 @@ export class SessionClient {
     return (await this.call("session.semantics.body", { sessionId, entryId, contentId })).entry
   }
 
-  async semanticContext(sessionId: string, contextId: string): Promise<ModelCallContext> {
-    return (await this.call("session.semantics.context", { sessionId, contextId })).context
+  async checkpointWindowsList(sessionId: string): Promise<{
+    readonly checkpointWindows: ReadonlyArray<CheckpointWindowSummary>
+    readonly latestSnapshotId: string | null
+  }> {
+    return await this.call("session.checkpointWindows.list", { sessionId })
   }
 
-  async semanticContextForCall(sessionId: string, modelCallId: string): Promise<ModelCallContext> {
-    return (await this.call("session.semantics.context", { sessionId, modelCallId })).context
+  async checkpointWindowSnapshots(
+    sessionId: string,
+    checkpointWindowPosition?: number,
+    limit = 200,
+  ): Promise<ReadonlyArray<CheckpointWindowSnapshotSummary>> {
+    const result = await this.call("session.checkpointWindows.snapshots", {
+      sessionId,
+      ...(checkpointWindowPosition === undefined ? {} : { checkpointWindowPosition }),
+      direction: "backward",
+      limit,
+    })
+    const current = this.state.semantic[sessionId]
+    if (current !== undefined && result.items.length > 0) {
+      const byId = new Map<string, CheckpointWindowSnapshotSummary>()
+      for (const snap of current.checkpointWindowSnapshots) byId.set(snap.id, snap)
+      for (const snap of result.items) byId.set(snap.id, snap)
+      this.set({
+        semantic: {
+          ...this.state.semantic,
+          [sessionId]: {
+            ...current,
+            checkpointWindowSnapshots: [...byId.values()],
+            latestCheckpointWindowSnapshotId: result.latestSnapshotId ?? current.latestCheckpointWindowSnapshotId,
+          },
+        },
+      })
+    }
+    return result.items
+  }
+
+  async checkpointWindowSnapshot(sessionId: string, snapshotId: string): Promise<CheckpointWindowSnapshot> {
+    return (await this.call("session.checkpointWindows.snapshot", { sessionId, snapshotId })).snapshot
+  }
+
+  async checkpointWindowSnapshotForCall(sessionId: string, modelCallId: string): Promise<CheckpointWindowSnapshot> {
+    return (await this.call("session.checkpointWindows.snapshot", { sessionId, modelCallId })).snapshot
+  }
+
+  async refreshTimelines(sessionId: string): Promise<SessionTimelines | null> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return null
+    const seq = (this.timelinesSeq.get(sessionId) ?? 0) + 1
+    this.timelinesSeq.set(sessionId, seq)
+    try {
+      const loaded = await connection.request("session.timelines.get", { sessionId })
+      if (this.connection !== connection || this.state.status !== "connected" || this.timelinesSeq.get(sessionId) !== seq) {
+        return null
+      }
+      this.set({ timelines: { ...this.state.timelines, [sessionId]: loaded } })
+      return loaded
+    } catch (error) {
+      if (error instanceof ConnectionClosed || this.connection !== connection || this.timelinesSeq.get(sessionId) !== seq) {
+        return null
+      }
+      throw error
+    }
+  }
+
+  async refreshPermissions(sessionId: string, agentTitle?: string): Promise<SessionPermissionsState | null> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return null
+    const seq = (this.permissionsSeq.get(sessionId) ?? 0) + 1
+    this.permissionsSeq.set(sessionId, seq)
+    try {
+      const loaded = await connection.request("session.permissions.list", {
+        sessionId,
+        ...(agentTitle === undefined ? {} : { agentTitle }),
+      })
+      if (
+        this.connection !== connection ||
+        this.state.status !== "connected" ||
+        this.permissionsSeq.get(sessionId) !== seq
+      ) {
+        return null
+      }
+      this.set({ permissions: { ...this.state.permissions, [sessionId]: loaded } })
+      return loaded
+    } catch (error) {
+      if (
+        error instanceof ConnectionClosed ||
+        this.connection !== connection ||
+        this.permissionsSeq.get(sessionId) !== seq
+      ) {
+        return null
+      }
+      throw error
+    }
+  }
+
+  async timelines(sessionId: string): Promise<SessionTimelines> {
+    const loaded = await this.call("session.timelines.get", { sessionId })
+    this.set({ timelines: { ...this.state.timelines, [sessionId]: loaded } })
+    return loaded
+  }
+
+  async permissions(sessionId: string, agentTitle?: string): Promise<SessionPermissionsState> {
+    const loaded = await this.call("session.permissions.list", {
+      sessionId,
+      ...(agentTitle === undefined ? {} : { agentTitle }),
+    })
+    this.set({ permissions: { ...this.state.permissions, [sessionId]: loaded } })
+    return loaded
   }
 
   async modelUsage(sessionId: string, modelCallIds: ReadonlyArray<string>): Promise<ReadonlyArray<ModelCallUsage>> {
@@ -1337,7 +1535,9 @@ export class SessionClient {
   }
 
   async clearGrants(sessionId: string, agentTitle: string): Promise<number> {
-    return (await this.call("session.grants.clear", { sessionId, agentTitle })).cleared
+    const cleared = (await this.call("session.grants.clear", { sessionId, agentTitle })).cleared
+    this.schedulePermissionsRefresh(sessionId, agentTitle)
+    return cleared
   }
 
   async historyResult(sessionId: string, operationId: string): Promise<HistoryOperationResult> {

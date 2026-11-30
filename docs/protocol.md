@@ -97,13 +97,24 @@ the next section explains, and then sends any of these:
   typed pending input, its attachment references and requested selection,
   execution/history eligibility, and validated action-attention facts.
   Developer pending work is typed, but its full content stays in Session.
-- `session.semantics.page` returns bounded pages of `turns`, typed `entries`,
-  or successful `contexts` in ascending order, paging either `"forward"`
-  (default) or `"backward"` from the tail; `revision` and `cursor` must agree,
-  and a stale pair is an explicit conflict. `session.semantics.body` and
-  `session.semantics.context` read one omitted body or model call context.
-  `session.modelCalls.usage` returns stored nullable provider counts for at
-  most 100 calls.
+- `session.semantics.page` returns bounded pages of `turns` or typed `entries`
+  in ascending order, paging either `"forward"` (default) or `"backward"` from
+  the tail; `revision` and `cursor` must agree, and a stale pair is an explicit
+  conflict. `session.semantics.body` reads one omitted entry body.
+- `session.checkpointWindows.list` lists the session's checkpoint windows with
+  their snapshot counts and latest snapshot ids;
+  `session.checkpointWindows.snapshots` pages successful
+  `CheckpointWindowSnapshotSummary` entries (optionally filtered by
+  `checkpointWindowPosition`); and `session.checkpointWindows.snapshot` reads
+  one full immutable `CheckpointWindowSnapshot` by `snapshotId` or generating
+  `modelCallId`. `session.modelCalls.usage` returns stored nullable provider
+  counts for at most 100 calls.
+- `session.timelines.get` returns the session's exact agent-visible indexed
+  secondary timelines and untrimmed primary timeline entries (with
+  `createdInCurrentCheckpointWindow`, `resolvedBy`, and `trimmedOpenCount`).
+- `session.permissions.list` returns the active or requested agent title's
+  resolved effective permission rules, where persisted session grants update
+  matching base rules in place alongside a `hasGrants` indicator.
 - `session.history.inspect` returns a pending-aware mutation scope and target.
   `session.rewind` and `session.fork` require its token and a stable
   `operationId`; `session.history.result` resolves that operation, reports it
@@ -144,32 +155,36 @@ the next section explains, and then sends any of these:
 - `session.semantics` returns the session's immutable turns, canonical
   semantic entries (`system-message`, `developer-message`, `user-message`,
   `agent-message`, `agent-thought`, `agent-tool`), and every successful
-  `ModelCallContext`. Each context carries its ordered semantic items
-  (including synthesized `transcript` and `attachments` developer components, cleared-result
-  state, and projected media), offered tool definitions, and measurement, so
-  an owner client can inspect the session's model context without database
-  access or presentation assumptions.
-- `session.semantics.page` reads turns, typed entries or successful
-  `contexts` in bounded cursor pages under one history revision. A stale
-  revision, a cursor without its revision, or a cursor of another
-  collection fails explicitly. An entry whose retained body exceeds the
-  inline bound carries a body reference; context summaries always carry
-  theirs. `session.semantics.body` and `session.semantics.context` read
-  the full immutable body (`session.semantics.context` resolves by either
-  `contextId` or generating `modelCallId`). The page result also names
-  the latest successful model call context (`latestModelCallContextId`).
+  `CheckpointWindowSnapshot` under `snapshots`. Each snapshot carries its
+  ordered semantic items (including synthesized `transcript` and `attachments`
+  developer components, cleared-result state, and projected media), offered
+  tool definitions, and measurement, so an owner client can inspect the
+  session's checkpoint window snapshots without database access or presentation
+  assumptions.
+- `session.semantics.page` reads `turns` or typed `entries` in bounded cursor
+  pages under one history revision. A stale revision, a cursor without its
+  revision, or a cursor of another collection fails explicitly. An entry whose
+  retained body exceeds the inline bound carries a body reference;
+  `session.semantics.body` reads the full immutable body. The page result also
+  names the latest successful snapshot (`latestCheckpointWindowSnapshotId`).
+- `session.checkpointWindows.list`, `session.checkpointWindows.snapshots`, and
+  `session.checkpointWindows.snapshot` expose checkpoint windows and their
+  retained snapshots (resolving a full snapshot by `snapshotId` or generating
+  `modelCallId`).
 - `session.modelCalls.usage` returns stored nullable provider input,
   output, total, reasoning, and cached token counts by `modelCallId`,
-  separately from the context measurement. Missing counts stay null and are
+  separately from the snapshot measurement. Missing counts stay null and are
   never estimated.
 - `session.observe` returns a coherent cursor-bound owner snapshot: the
   ordered pending user and developer input with requested selection patches
-  and attachment references, active execution, retry eligibility (`canRetry`
-  and `retryReason`), rewind and fork eligibility, context/restore state,
-  selection, latest successful boundary and validated live attention hints.
-  `OBSERVATION_CHANGED` names its canonical revision; any session event is
-  an invalidation, and the snapshot itself creates no model input or agent
-  wakeup.
+  and attachment references, active execution (`activeWorkflow`: `"none"` or
+  `"context_management"`), retry eligibility (`canRetry` and `retryReason`),
+  rewind and fork eligibility, restore state, selection, current
+  `checkpointWindow` state (`position`, `checkpointWindowSize`,
+  `maxCheckpointWindowSize`, `reserve`, `latestSnapshotId`), and validated live
+  attention hints. `OBSERVATION_CHANGED` names its canonical revision; any
+  session event is an invalidation, and the snapshot itself creates no model
+  input or agent wakeup.
 - `session.grants.list` returns persisted always-approval rules for a
   session across title scopes, and `session.grants.clear` removes one
   title's rules.
@@ -291,7 +306,7 @@ cover what AG-UI does not:
 | `SESSION_CREATED` | The session's first event: its `sessionDir`, agent, model, reasoning effort, and fork source. |
 | `SESSION_TITLE_UPDATED` | The session's `title` (nullable) and `titleSource` (`auto`, `agent`, or `user`) changed. |
 | `SELECTION_CHANGED` | A new immutable applied selection revision, with its title, nullable model and effort, and revision id. |
-| `CHECKPOINT_WINDOW_SEEDED` | A checkpoint window's construction, with its number and each seed component's type, heading, and text; `runId` is null for the first window and names the context turn that built a later one. |
+| `CHECKPOINT_WINDOW_SEEDED` | A checkpoint window's construction, with its `checkpointWindow` position and each seed component's type, heading, and text; `runId` is null for the first window and names the workflow run that built a later one. |
 | `INPUT_WAITING` | A message stored as waiting input, with its id, text, mode, and sender: the user or the session whose agent submitted it. |
 | `INPUT_WAITING_UPDATED` | A waiting human input was edited, coalesced, or promoted, carrying its updated `inputId`, `text`, `mode`, attachments, and selection. |
 | `INPUT_WAITING_REMOVED` | A waiting human input was deleted before admission, naming its `inputId`. |
@@ -302,10 +317,10 @@ cover what AG-UI does not:
 | `SESSION_ERROR` | An error that ends nothing, such as unreadable user instructions, with a code, a message, and the run it arose in. |
 | `TIMELINE_ENTRY` | A timeline entry recorded in a run: its number, kind, fields, and for a `done` entry the entries it resolves. |
 | `TIMELINE_ENTRY_REPLACED` | A compaction entry's text replaced, keeping its number and place. |
-| `CONTEXT_TURN_STARTED` | The run is a context turn, with its trigger: `threshold` when the reserve ran short, `limit` at the context limit. |
-| `TOOL_RESULTS_CLEARED` | A context turn's clearing, its attempt from 1 to 3, and the estimated tokens it freed. |
-| `VALIDATION_FAILED` | A context turn's check of `research/` and `memory-draft/` found violations, with its attempt and each violation. |
-| `CHECKPOINT_WINDOW_FAILED` | A context turn could not build the next checkpoint window, and the session keeps its current one. |
+| `WORKFLOW_STARTED` | A session workflow started (`workflow: "context_management"`), with its trigger (`threshold` when the reserve ran short, `limit` at the context limit) and `runId`. |
+| `TOOL_RESULTS_CLEARED` | A context management clearing, its attempt from 1 to 3, and the estimated tokens it freed. |
+| `VALIDATION_FAILED` | A context management check of `research/` and `memory-draft/` found violations, with its attempt and each violation. |
+| `CHECKPOINT_WINDOW_FAILED` | Context management could not build the next checkpoint window, and the session keeps its current one. |
 | `ACTION_ASSIGNED` | A declared client action assigned to one executor, with its action id and name. |
 | `ACTION_SETTLED` | That action's one terminal outcome. |
 | `QUESTIONS_ASKED` | A `context_ask_question` call's question set, with its id, the tool call, the questions, and `feedback` on the session's previous set. |
@@ -324,7 +339,7 @@ cover what AG-UI does not:
 `membership` is the ordered content identities admitted with the UserTurn,
 and `userMessageIds` holds the user messages its starting input carries.
 The cause is `continuation` for the run that starts a checkpoint window
-after a context turn, `retry` for one started by `session.retry`, `user`
+after a context management workflow, `retry` for one started by `session.retry`, `user`
 for one whose starting input holds a user message, and `notification` for
 one a developer message started on its own, such as a memory restored
 component.

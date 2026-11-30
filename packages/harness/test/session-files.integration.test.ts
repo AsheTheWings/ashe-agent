@@ -385,7 +385,7 @@ describe("snapshots and restores", () => {
       const draft = join(h.sessionDir(running), "memory-draft", "notes.md")
       h.model.next(blob(5_000), hold(new Promise(() => {})))
       h.input(running, "long")
-      await waitFor("the context turn", () => (ofType(h.events(running), "CONTEXT_TURN_STARTED").length > 0 ? true : undefined))
+      await waitFor("ContextManagement workflow", () => (ofType(h.events(running), "WORKFLOW_STARTED").length > 0 ? true : undefined))
       writeFileSync(draft, "---\ndescription: Notes\n---\n")
       expect(h.hub.isRunning(running)).toBe(true)
       h.input(running, "after restart", "queue")
@@ -411,7 +411,7 @@ describe("snapshots and restores", () => {
       expect(types.indexOf("RUN_STARTED", types.indexOf("RUN_INTERRUPTED"))).toBeGreaterThan(types.indexOf("RUN_INTERRUPTED"))
       expect(h.hub.store.files.pendingRestore(restoring)).toBeNull()
       const restored = h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n")).find((text) => text.includes("# Memory Restored"))!
-      expect(restored).toContain("These files in `memory/` changed outside a context turn: `memory/stray.md`.")
+      expect(restored).toContain("These files in `memory/` changed outside ContextManagement: `memory/stray.md`.")
       expect(ofType(h.events(mismatched), "RUN_STARTED").at(-1)).toMatchObject({ cause: "notification", userMessageIds: [] })
       expect(readdirSync(join(h.sessionDir(mismatched), "memory"))).toEqual(["timeline.md"])
     })
@@ -465,7 +465,7 @@ describe("memory generations", () => {
       chmodSync(join(generation(), "a.md"), 0o644)
       writeFileSync(join(generation(), "a.md"), "changed")
       await turn(h, id, "t1")
-      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside a context turn: `memory/a.md`.")
+      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory/a.md`.")
       expect(readFileSync(join(memory, "a.md"), "utf8")).toBe("A")
       expect(lstatSync(join(memory, "a.md")).mode & 0o777).toBe(0o444)
 
@@ -473,7 +473,7 @@ describe("memory generations", () => {
       writeFileSync(join(generation(), "added.md"), "added")
       chmodSync(generation(), 0o555)
       await turn(h, id, "t2")
-      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside a context turn: `memory/added.md`.")
+      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory/added.md`.")
       expect(readdirSync(memory).sort()).toEqual(["a.md", "b.md"])
 
       const elsewhere = mkdtempSync(join(tmpdir(), "ashe-agent-elsewhere-"))
@@ -481,7 +481,7 @@ describe("memory generations", () => {
         unlinkSync(memory)
         symlinkSync(elsewhere, memory)
         await turn(h, id, "t3")
-        expect(restoredPaths()).toStartWith("These files in `memory/` changed outside a context turn: `memory`.")
+        expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory`.")
         expect(readlinkSync(memory)).toBe(generation())
         expect(readdirSync(elsewhere)).toEqual([])
       } finally {
@@ -511,7 +511,7 @@ describe("memory generations", () => {
       chmodSync(generation(), 0o000)
       await turn(h, id, "t1")
       expect(restores()).toBe(2)
-      expect(lastText(h)).toContain("changed outside a context turn: `memory`.")
+      expect(lastText(h)).toContain("changed outside ContextManagement: `memory`.")
 
       unlinkSync(memory)
       mkdirSync(join(memory, "inner"), { recursive: true })

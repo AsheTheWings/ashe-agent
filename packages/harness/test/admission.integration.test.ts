@@ -117,7 +117,7 @@ const errors = (view: SessionView) =>
 describe("admission through a real WebSocket and loopback provider", () => {
   test("a null final model fails before configured compaction work reaches the provider", async () => {
     const api = fakeResponsesApi()
-    const planned = configuredModel("test/planned", { settings: { checkpointWindowSize: 120_000 } })
+    const planned = configuredModel("test/planned", { settings: { maxCheckpointWindowSize: 120_000 } })
     const server = new TestServer({}, realOptions(api.baseUrl, [planned], { auxiliaryModels: { compaction: planned.id } }))
     try {
       await server.start()
@@ -144,18 +144,18 @@ describe("admission through a real WebSocket and loopback provider", () => {
     const planned = configuredModel("test/planned", {
       temperatureCapable: true,
       efforts: ["low", "high"],
-      settings: { temperature: 0.1, checkpointWindowSize: 120_000 },
+      settings: { temperature: 0.1, maxCheckpointWindowSize: 120_000 },
     })
     const firstAgents: Agents = {
       planner: {
         model: planned.id,
-        models: { [planned.id]: { temperature: 0.2, checkpointWindowSize: 120_000, reasoningEffort: "high" } },
+        models: { [planned.id]: { temperature: 0.2, maxCheckpointWindowSize: 120_000, reasoningEffort: "high" } },
       },
     }
     const secondAgents: Agents = {
       planner: {
         model: planned.id,
-        models: { [planned.id]: { temperature: 0.7, checkpointWindowSize: 60_000, reasoningEffort: "high" } },
+        models: { [planned.id]: { temperature: 0.7, maxCheckpointWindowSize: 60_000, reasoningEffort: "high" } },
       },
     }
     const dir = temporaryDir()
@@ -186,7 +186,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
       const before = api.captured.length
       await view.client.request("session.input", { sessionId: id, text: `restart marker ${filler(30_000)}` })
       await waitFor("the reloaded checkpoint window", () =>
-        view.events.some((event) => event.event.type === "CONTEXT_TURN_STARTED") ? true : undefined,
+        view.events.some((event) => event.event.type === "WORKFLOW_STARTED") ? true : undefined,
       )
       const turn = await waitFor("the restarted UserTurn request", () =>
         api.captured.slice(before).find(({ body }) => body.instructions === REQUEST_INSTRUCTIONS),

@@ -6,8 +6,8 @@ import type { AppendInput } from "./entries.ts"
 /** The context tools that no permission rule applies to. */
 export const UNCHECKED_CONTEXT_TOOLS: ReadonlyArray<string> = ["context_append", "context_get_open_items"]
 
-/** The tools every model call of a context turn offers, as far as the session offers them. */
-export const CONTEXT_TURN_TOOLS: ReadonlyArray<string> = [
+/** The tools every model call of ContextManagement offers, as far as the session offers them. */
+export const CONTEXT_MANAGEMENT_TOOLS: ReadonlyArray<string> = [
   "context_append",
   "context_get_open_items",
   "shell_exec_command",
@@ -34,7 +34,7 @@ Each text field holds 1 to 120 characters. Write each entry so it makes sense wi
 const OPEN_ITEMS_DESCRIPTION =
   "Lists this session's open and problem entries that no `done` entry has resolved, oldest first, wherever they are: those still in the primary timeline and those trimmed into secondary timelines."
 
-const ASK_DESCRIPTION = `Asks the user one to three short questions and waits for the answers. Ask when a choice is the user's to make and later work depends on it; otherwise make a reasonable choice and state it. Never ask for secrets: answers are recorded in the primary timeline. Not available in a context turn.
+const ASK_DESCRIPTION = `Asks the user one to three short questions and waits for the answers. Ask when a choice is the user's to make and later work depends on it; otherwise make a reasonable choice and state it. Never ask for secrets: answers are recorded in the primary timeline. Not available during ContextManagement.
 
 Give each question 2 or 3 mutually exclusive options, the recommended one first with "(Recommended)" ending its label. The user may select one, add a note, answer only in a note, or skip; never add an "Other" option. Write each question and option so it makes sense on its own later.
 
@@ -85,7 +85,7 @@ export type AskArgs = typeof AskArgs.Type
 export interface ContextToolPort {
   readonly append: (run: ToolRun, entries: ReadonlyArray<AppendInput>) => ToolResult
   readonly openItems: (run: ToolRun) => ToolResult
-  /** A result that ends the call before its authorization, such as a refusal in a context turn, or null to go on. */
+  /** A result that ends the call before its authorization, such as a refusal during ContextManagement, or null to go on. */
   readonly refuseAsk: (run: ToolRun, args: AskArgs) => ToolResult | null
   readonly ask: (run: ToolRun, args: AskArgs) => Promise<ToolResult>
 }

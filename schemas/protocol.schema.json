@@ -1455,8 +1455,7 @@
                   "type": "string",
                   "enum": [
                     "turns",
-                    "entries",
-                    "contexts"
+                    "entries"
                   ]
                 },
                 "revision": {
@@ -1578,7 +1577,126 @@
             "method": {
               "type": "string",
               "enum": [
-                "session.semantics.context"
+                "session.checkpointWindows.list"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.checkpointWindows.snapshots"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "checkpointWindowPosition": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "forward",
+                    "backward"
+                  ]
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 200
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.checkpointWindows.snapshot"
               ]
             },
             "params": {
@@ -1590,14 +1708,14 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "contextId": {
+                    "snapshotId": {
                       "type": "string",
                       "minLength": 1
                     }
                   },
                   "required": [
                     "sessionId",
-                    "contextId"
+                    "snapshotId"
                   ],
                   "additionalProperties": false
                 },
@@ -1654,6 +1772,55 @@
             "method": {
               "type": "string",
               "enum": [
+                "session.timelines.get"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "session.modelCalls.usage"
               ]
             },
@@ -1676,6 +1843,59 @@
               "required": [
                 "sessionId",
                 "modelCallIds"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.permissions.list"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "agentTitle": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
               ],
               "additionalProperties": false
             }
@@ -4066,7 +4286,7 @@
                             }
                           ]
                         },
-                        "window": {
+                        "checkpointWindow": {
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 9007199254740991
@@ -4103,7 +4323,7 @@
                       "required": [
                         "type",
                         "runId",
-                        "window",
+                        "checkpointWindow",
                         "components"
                       ],
                       "additionalProperties": false
@@ -4236,12 +4456,22 @@
                         "type": {
                           "type": "string",
                           "enum": [
-                            "CONTEXT_TURN_STARTED"
+                            "WORKFLOW_STARTED"
                           ]
                         },
                         "runId": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "workflow": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "context_management"
+                              ]
+                            }
+                          ]
                         },
                         "trigger": {
                           "type": "string",
@@ -4254,6 +4484,7 @@
                       "required": [
                         "type",
                         "runId",
+                        "workflow",
                         "trigger"
                       ],
                       "additionalProperties": false
@@ -6456,7 +6687,7 @@
                 }
               ]
             },
-            "window": {
+            "checkpointWindow": {
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
@@ -6493,7 +6724,7 @@
           "required": [
             "type",
             "runId",
-            "window",
+            "checkpointWindow",
             "components"
           ],
           "additionalProperties": false
@@ -6626,12 +6857,22 @@
             "type": {
               "type": "string",
               "enum": [
-                "CONTEXT_TURN_STARTED"
+                "WORKFLOW_STARTED"
               ]
             },
             "runId": {
               "type": "string",
               "minLength": 1
+            },
+            "workflow": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "context_management"
+                  ]
+                }
+              ]
             },
             "trigger": {
               "type": "string",
@@ -6644,6 +6885,7 @@
           "required": [
             "type",
             "runId",
+            "workflow",
             "trigger"
           ],
           "additionalProperties": false
@@ -7571,6 +7813,11 @@
                 "minimum": 1,
                 "maximum": 9007199254740991
               },
+              "maxCheckpointWindowSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
               "imageInput": {
                 "type": "boolean"
               },
@@ -7598,6 +7845,7 @@
               "id",
               "name",
               "contextLimit",
+              "maxCheckpointWindowSize",
               "imageInput",
               "pdfInput",
               "reasoningEfforts",
@@ -10277,7 +10525,7 @@
                           }
                         ]
                       },
-                      "window": {
+                      "checkpointWindow": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9007199254740991
@@ -10314,7 +10562,7 @@
                     "required": [
                       "type",
                       "runId",
-                      "window",
+                      "checkpointWindow",
                       "components"
                     ],
                     "additionalProperties": false
@@ -10447,12 +10695,22 @@
                       "type": {
                         "type": "string",
                         "enum": [
-                          "CONTEXT_TURN_STARTED"
+                          "WORKFLOW_STARTED"
                         ]
                       },
                       "runId": {
                         "type": "string",
                         "minLength": 1
+                      },
+                      "workflow": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "context_management"
+                            ]
+                          }
+                        ]
                       },
                       "trigger": {
                         "type": "string",
@@ -10465,6 +10723,7 @@
                     "required": [
                       "type",
                       "runId",
+                      "workflow",
                       "trigger"
                     ],
                     "additionalProperties": false
@@ -11942,8 +12201,12 @@
             "canFork": {
               "type": "boolean"
             },
-            "contextWorkflowActive": {
-              "type": "boolean"
+            "activeWorkflow": {
+              "type": "string",
+              "enum": [
+                "none",
+                "context_management"
+              ]
             },
             "restorePending": {
               "type": "boolean"
@@ -11956,7 +12219,7 @@
             "retryReason",
             "canRewind",
             "canFork",
-            "contextWorkflowActive",
+            "activeWorkflow",
             "restorePending"
           ],
           "additionalProperties": false
@@ -11968,16 +12231,56 @@
             "minLength": 1
           }
         },
-        "latestModelCallContextId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
+        "checkpointWindow": {
+          "type": "object",
+          "properties": {
+            "position": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
             },
-            {
-              "type": "null"
+            "checkpointWindowSize": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reserve": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "latestSnapshotId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
-          ]
+          },
+          "required": [
+            "position",
+            "checkpointWindowSize",
+            "maxCheckpointWindowSize",
+            "reserve",
+            "latestSnapshotId"
+          ],
+          "additionalProperties": false
         },
         "attention": {
           "type": "array",
@@ -12029,7 +12332,7 @@
         "pending",
         "execution",
         "userTurnIds",
-        "latestModelCallContextId",
+        "checkpointWindow",
         "attention"
       ],
       "additionalProperties": false
@@ -13730,7 +14033,7 @@
             ]
           }
         },
-        "contexts": {
+        "snapshots": {
           "type": "array",
           "items": {
             "type": "object",
@@ -13747,7 +14050,7 @@
                 "type": "string",
                 "minLength": 1
               },
-              "windowPosition": {
+              "checkpointWindowPosition": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
@@ -14393,7 +14696,7 @@
               "id",
               "modelCallId",
               "turnId",
-              "windowPosition",
+              "checkpointWindowPosition",
               "committedAt",
               "tools",
               "items",
@@ -14407,7 +14710,7 @@
         "sessionId",
         "turns",
         "entries",
-        "contexts"
+        "snapshots"
       ],
       "additionalProperties": false
     },
@@ -14422,8 +14725,7 @@
           "type": "string",
           "enum": [
             "turns",
-            "entries",
-            "contexts"
+            "entries"
           ]
         },
         "revision": {
@@ -14595,7 +14897,7 @@
                 }
               ]
             },
-            "latestModelCallContextId": {
+            "latestCheckpointWindowSnapshotId": {
               "anyOf": [
                 {
                   "type": "string",
@@ -14612,7 +14914,7 @@
             "revision",
             "items",
             "nextCursor",
-            "latestModelCallContextId"
+            "latestCheckpointWindowSnapshotId"
           ],
           "additionalProperties": false
         },
@@ -16099,7 +16401,7 @@
                 }
               ]
             },
-            "latestModelCallContextId": {
+            "latestCheckpointWindowSnapshotId": {
               "anyOf": [
                 {
                   "type": "string",
@@ -16116,127 +16418,7 @@
             "revision",
             "items",
             "nextCursor",
-            "latestModelCallContextId"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "object": {
-              "type": "string",
-              "enum": [
-                "contexts"
-              ]
-            },
-            "revision": {
-              "type": "string",
-              "minLength": 1
-            },
-            "items": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "modelCallId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "turnId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "windowPosition": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 9007199254740991
-                  },
-                  "committedAt": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "itemCount": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "toolCount": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "body": {
-                    "type": "object",
-                    "properties": {
-                      "contentId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "referenceId": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "byteLength": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 9007199254740991
-                      }
-                    },
-                    "required": [
-                      "contentId",
-                      "referenceId",
-                      "byteLength"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "required": [
-                  "id",
-                  "modelCallId",
-                  "turnId",
-                  "windowPosition",
-                  "committedAt",
-                  "itemCount",
-                  "toolCount",
-                  "body"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "nextCursor": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "latestModelCallContextId": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "object",
-            "revision",
-            "items",
-            "nextCursor",
-            "latestModelCallContextId"
+            "latestCheckpointWindowSnapshotId"
           ],
           "additionalProperties": false
         }
@@ -17689,7 +17871,237 @@
       ],
       "additionalProperties": false
     },
-    "session.semantics.context.params": {
+    "session.checkpointWindows.list.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.checkpointWindows.list.result": {
+      "type": "object",
+      "properties": {
+        "checkpointWindows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "position": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "snapshotCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "latestSnapshotId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "latestCommittedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "position",
+              "snapshotCount",
+              "latestSnapshotId",
+              "createdAt",
+              "latestCommittedAt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "latestSnapshotId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "checkpointWindows",
+        "latestSnapshotId"
+      ],
+      "additionalProperties": false
+    },
+    "session.checkpointWindows.snapshots.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkpointWindowPosition": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "forward",
+            "backward"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.checkpointWindows.snapshots.result": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "modelCallId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "turnId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "checkpointWindowPosition": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "committedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "itemCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "toolCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "body": {
+                "type": "object",
+                "properties": {
+                  "contentId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "referenceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "byteLength": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "contentId",
+                  "referenceId",
+                  "byteLength"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "modelCallId",
+              "turnId",
+              "checkpointWindowPosition",
+              "committedAt",
+              "itemCount",
+              "toolCount",
+              "body"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latestSnapshotId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "latestSnapshotId"
+      ],
+      "additionalProperties": false
+    },
+    "session.checkpointWindows.snapshot.params": {
       "anyOf": [
         {
           "type": "object",
@@ -17698,14 +18110,14 @@
               "type": "string",
               "minLength": 1
             },
-            "contextId": {
+            "snapshotId": {
               "type": "string",
               "minLength": 1
             }
           },
           "required": [
             "sessionId",
-            "contextId"
+            "snapshotId"
           ],
           "additionalProperties": false
         },
@@ -17729,10 +18141,10 @@
         }
       ]
     },
-    "session.semantics.context.result": {
+    "session.checkpointWindows.snapshot.result": {
       "type": "object",
       "properties": {
-        "context": {
+        "snapshot": {
           "type": "object",
           "properties": {
             "id": {
@@ -17747,7 +18159,7 @@
               "type": "string",
               "minLength": 1
             },
-            "windowPosition": {
+            "checkpointWindowPosition": {
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
@@ -18393,7 +18805,7 @@
             "id",
             "modelCallId",
             "turnId",
-            "windowPosition",
+            "checkpointWindowPosition",
             "committedAt",
             "tools",
             "items",
@@ -18403,7 +18815,119 @@
         }
       },
       "required": [
-        "context"
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "session.timelines.get.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.timelines.get.result": {
+      "type": "object",
+      "properties": {
+        "currentCheckpointWindowPosition": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "secondaryTimelines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "description"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "primaryTimeline": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "done",
+                  "decision",
+                  "problem",
+                  "compaction",
+                  "research",
+                  "answer",
+                  "handoff"
+                ]
+              },
+              "rendered": {
+                "type": "string"
+              },
+              "checkpointWindowPosition": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "createdInCurrentCheckpointWindow": {
+                "type": "boolean"
+              },
+              "resolvedBy": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "number",
+              "kind",
+              "rendered",
+              "checkpointWindowPosition",
+              "createdInCurrentCheckpointWindow",
+              "resolvedBy"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "trimmedOpenCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "currentCheckpointWindowPosition",
+        "secondaryTimelines",
+        "primaryTimeline",
+        "trimmedOpenCount"
       ],
       "additionalProperties": false
     },
@@ -18525,6 +19049,73 @@
       },
       "required": [
         "usage"
+      ],
+      "additionalProperties": false
+    },
+    "session.permissions.list.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agentTitle": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.permissions.list.result": {
+      "type": "object",
+      "properties": {
+        "agentTitle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "permission": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ]
+              },
+              "granted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "permission",
+              "pattern",
+              "action",
+              "granted"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "hasGrants": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentTitle",
+        "rules",
+        "hasGrants"
       ],
       "additionalProperties": false
     },

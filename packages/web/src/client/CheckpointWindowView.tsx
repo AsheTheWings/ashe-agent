@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useState } from "react"
 import { BrainIcon, ChevronRightIcon, LayersIcon, Loader2Icon, WrenchIcon } from "lucide-react"
 import type {
+  CheckpointWindowSnapshot,
+  CheckpointWindowSnapshotItem,
   ContextMediaProjection,
-  ModelCallContext,
-  ModelCallContextItem,
   OfferedToolDefinition,
   SemanticEntry,
   SemanticPageEntry,
@@ -21,7 +21,7 @@ import {
   SemanticEntryContent,
   useAutoHydrateSemanticBody,
 } from "./SessionView.tsx"
-import { estimateContextItemTokens, estimateToolDefinitionTokens, formatTokens, formatTokensTooltip } from "./stats.ts"
+import { estimateCheckpointWindowItemTokens, estimateToolDefinitionTokens, formatTokens, formatTokensTooltip } from "./stats.ts"
 import { formatBytes } from "./types.ts"
 
 const CLEARED_RESULT_TEXT = "[Result cleared to free context. Run the call again if you need it.]"
@@ -53,15 +53,15 @@ const MediaProjectionList = ({ items }: { readonly items: ReadonlyArray<ContextM
   )
 }
 
-const ContextItemRow = memo(({
-  contextId,
+const CheckpointWindowItemRow = memo(({
+  snapshotId,
   item,
   index,
   matchedPageEntry,
   onOpenSession,
 }: {
-  readonly contextId: string
-  readonly item: ModelCallContextItem
+  readonly snapshotId: string
+  readonly item: CheckpointWindowSnapshotItem
   readonly index: number
   readonly matchedPageEntry: SemanticPageEntry | undefined
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
@@ -81,7 +81,7 @@ const ContextItemRow = memo(({
 
   const fallbackSystemKey =
     item.kind === "system-message" && resolvedEntry === undefined && sessionId !== null
-      ? `${sessionId}:${item.contentId}:${contextId}`
+      ? `${sessionId}:${item.contentId}:${snapshotId}`
       : null
   const [fallbackSystemText, setFallbackSystemText] = useState<string | null>(() =>
     fallbackSystemKey !== null ? (systemBlobCache.get(fallbackSystemKey) ?? null) : null,
@@ -102,7 +102,7 @@ const ContextItemRow = memo(({
     }
     let cancelled = false
     void client
-      .downloadContent(sessionId, item.contentId, contextId)
+      .downloadContent(sessionId, item.contentId, snapshotId)
       .then((blob) => blob.text())
       .then((text) => {
         if (cancelled) return
@@ -115,9 +115,9 @@ const ContextItemRow = memo(({
     return () => {
       cancelled = true
     }
-  }, [attempt, client, contextId, fallbackSystemKey, item, sessionId])
+  }, [attempt, client, snapshotId, fallbackSystemKey, item, sessionId])
 
-  const itemTokens = estimateContextItemTokens(item)
+  const itemTokens = estimateCheckpointWindowItemTokens(item)
   const metaTag = (
     <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
       <span>#{index + 1}</span>
@@ -181,7 +181,7 @@ const ContextItemRow = memo(({
 
   if (item.kind === "system-message" && resolvedEntry === undefined) {
     const syntheticSystem: SemanticEntry = {
-      id: `system:${contextId}`,
+      id: `system:${snapshotId}`,
       contentId: item.contentId,
       position: index + 1,
       turnId: null,
@@ -340,12 +340,12 @@ const ToolDefinitionsBlock = memo(({ tools }: { readonly tools: ReadonlyArray<Of
   )
 })
 
-export const ModelContextView = ({
-  context,
+export const CheckpointWindowView = ({
+  snapshot,
   entries = [],
   onOpenSession,
 }: {
-  readonly context: ModelCallContext | null
+  readonly snapshot: CheckpointWindowSnapshot | null
   readonly entries?: ReadonlyArray<SemanticPageEntry>
   readonly onOpenSession?: (sessionId: string) => void
 }) => {
@@ -354,13 +354,13 @@ export const ModelContextView = ({
     [entries],
   )
 
-  if (context === null) {
+  if (snapshot === null) {
     return (
       <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 px-6 py-20 text-center sm:px-10 lg:px-12 xl:px-16">
         <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
           <LayersIcon className="size-5" />
         </div>
-        <p className="text-sm font-medium text-foreground">No model context yet</p>
+        <p className="text-sm font-medium text-foreground">No window snapshots yet</p>
         <p className="max-w-sm text-xs">No successful model request is retained for this session yet.</p>
       </div>
     )
@@ -369,17 +369,17 @@ export const ModelContextView = ({
   return (
     <div className="w-full px-6 sm:px-10 lg:px-12 xl:px-16">
       <ol className="divide-y divide-border">
-        <ToolDefinitionsBlock key={`tools:${context.id}`} tools={context.tools} />
-        {context.items.map((item, index) => {
+        <ToolDefinitionsBlock key={`tools:${snapshot.id}`} tools={snapshot.tools} />
+        {snapshot.items.map((item, index) => {
           const sourceId =
             item.kind === "developer-message"
               ? (item.component === null ? (item.sourceEntryIds[0] ?? null) : null)
               : item.sourceEntryId
           const matchedPageEntry = sourceId !== null ? pageEntryById.get(sourceId) : undefined
           return (
-            <ContextItemRow
+            <CheckpointWindowItemRow
               key={`${item.kind}:${sourceId ?? index}:${index}`}
-              contextId={context.id}
+              snapshotId={snapshot.id}
               item={item}
               index={index}
               matchedPageEntry={matchedPageEntry}

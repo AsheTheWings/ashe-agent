@@ -5,6 +5,7 @@ import {
   BrainIcon,
   CheckCircle2Icon,
   CheckIcon,
+  ChevronDownIcon,
   CircleDotIcon,
   LayersIcon,
   Loader2Icon,
@@ -13,7 +14,13 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react"
-import type { ModelCallContext, ModelCallContextSummary, SemanticPageEntry } from "@ashe-agent/protocol"
+import type {
+  CheckpointWindowSnapshot,
+  CheckpointWindowSnapshotSummary,
+  CheckpointWindowState,
+  CheckpointWindowSummary,
+  SemanticPageEntry,
+} from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -29,11 +36,11 @@ import { findLatestActivity } from "@/session/live-views.ts"
 import { SecondaryWindowIcon, SidebarPaneIcon } from "./icons.tsx"
 import { NotificationBar, type NotificationEntry } from "./NotificationBar.tsx"
 import {
-  computeModelContextStats,
+  computeCheckpointWindowStats,
   computeSessionStats,
   formatTokens,
   formatTokensTooltip,
-  type ModelContextSegment,
+  type CheckpointWindowSegment,
 } from "./stats.ts"
 import {
   DROPDOWN_VIEWS,
@@ -306,16 +313,16 @@ export const SessionStatsBar = ({
   </div>
 )
 
-const ModelContextDistributionBar = ({
+const CheckpointWindowDistributionBar = ({
   segments,
   className,
 }: {
-  readonly segments: ReadonlyArray<ModelContextSegment>
+  readonly segments: ReadonlyArray<CheckpointWindowSegment>
   readonly className?: string
 }) => (
   <div
     className={cn("bg-muted flex overflow-hidden rounded-full border border-border/60", className)}
-    aria-label="Context breakdown"
+    aria-label="Window size breakdown"
   >
     {segments.map((segment) => (
       <span
@@ -331,81 +338,99 @@ const ModelContextDistributionBar = ({
   </div>
 )
 
-/** Secondary-window panel body for Model context breakdown and 2D Checkpoint Window × Snapshot navigation. */
-export const ModelContextInsightsPanel = ({
-  context,
-  contexts = [],
-  latestContextId = null,
+/** Secondary-window panel body for checkpoint window breakdown and 2D Checkpoint Window × Snapshot navigation. */
+export const CheckpointWindowInsightsPanel = ({
+  snapshot,
+  checkpointWindows = [],
+  snapshots = [],
+  latestSnapshotId = null,
   isHistorical = false,
-  onSelectContext,
+  onSelectCheckpointWindow,
+  onSelectSnapshot,
   entries,
   usage,
 }: {
-  readonly context: ModelCallContext | null
-  readonly contexts?: ReadonlyArray<ModelCallContextSummary>
-  readonly latestContextId?: string | null
+  readonly snapshot: CheckpointWindowSnapshot | null
+  readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
+  readonly snapshots?: ReadonlyArray<CheckpointWindowSnapshotSummary>
+  readonly latestSnapshotId?: string | null
   readonly isHistorical?: boolean
-  readonly onSelectContext?: ((contextId: string | null) => void) | undefined
+  readonly onSelectCheckpointWindow?: ((checkpointWindowPosition: number) => void) | undefined
+  readonly onSelectSnapshot?: ((snapshotId: string | null) => void) | undefined
   readonly entries: ReadonlyArray<SemanticPageEntry>
   readonly usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
 }) => {
-  const stats = useMemo(() => computeModelContextStats(context, entries, usage), [context, entries, usage])
+  const stats = useMemo(() => computeCheckpointWindowStats(snapshot, entries, usage), [snapshot, entries, usage])
 
   const windows = useMemo(() => {
-    const grouped = new Map<number, Array<ModelCallContextSummary>>()
-    for (const snapshot of contexts) {
-      const bucket = grouped.get(snapshot.windowPosition) ?? []
-      bucket.push(snapshot)
-      grouped.set(snapshot.windowPosition, bucket)
+    const grouped = new Map<number, Array<CheckpointWindowSnapshotSummary>>()
+    for (const item of snapshots) {
+      const bucket = grouped.get(item.checkpointWindowPosition) ?? []
+      bucket.push(item)
+      grouped.set(item.checkpointWindowPosition, bucket)
     }
-    return [...grouped.entries()]
-      .sort((a, b) => b[0] - a[0])
-      .map(([windowPosition, items]) => ({
-        windowPosition,
-        snapshots: [...items].reverse(),
-      }))
-  }, [contexts])
+    const positions = new Set<number>([
+      ...checkpointWindows.map((win) => win.position),
+      ...grouped.keys(),
+    ])
+    const summaryByPosition = new Map<number, CheckpointWindowSummary>(
+      checkpointWindows.map((win) => [win.position, win]),
+    )
+    return [...positions]
+      .sort((a, b) => b - a)
+      .map((checkpointWindowPosition) => {
+        const items = grouped.get(checkpointWindowPosition) ?? []
+        const summary = summaryByPosition.get(checkpointWindowPosition)
+        return {
+          checkpointWindowPosition,
+          snapshotCount: summary?.snapshotCount ?? items.length,
+          latestSnapshotId: summary?.latestSnapshotId ?? items.at(-1)?.id ?? null,
+          snapshots: [...items].reverse(),
+        }
+      })
+  }, [checkpointWindows, snapshots])
 
-  const [browsedWindow, setBrowsedWindow] = useState<number | null>(null)
-  const activeWindow = stats?.windowPosition ?? windows[0]?.windowPosition ?? null
+  const [browsedCheckpointWindow, setBrowsedCheckpointWindow] = useState<number | null>(null)
+  const activeCheckpointWindow = stats?.checkpointWindowPosition ?? windows[0]?.checkpointWindowPosition ?? null
 
   useEffect(() => {
-    setBrowsedWindow(null)
-  }, [stats?.contextId])
+    setBrowsedCheckpointWindow(null)
+  }, [stats?.snapshotId])
 
-  const selectedWindowPosition = browsedWindow ?? activeWindow
+  const selectedCheckpointWindowPosition = browsedCheckpointWindow ?? activeCheckpointWindow
   const visibleSnapshots = useMemo(
-    () => windows.find((entry) => entry.windowPosition === selectedWindowPosition)?.snapshots ?? [],
-    [selectedWindowPosition, windows],
+    () =>
+      windows.find((entry) => entry.checkpointWindowPosition === selectedCheckpointWindowPosition)?.snapshots ?? [],
+    [selectedCheckpointWindowPosition, windows],
   )
 
   if (stats === null) {
     return (
       <p className="text-muted-foreground text-xs">
-        No retained model context yet.
+        No retained window snapshots yet.
       </p>
     )
   }
 
   return (
-    <div data-slot="model-context-insights-panel" className="flex flex-col gap-4">
+    <div data-slot="checkpoint-window-insights-panel" className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-foreground">
-            Checkpoint window {stats.windowPosition} · {formatTokens(stats.windowTokens)}
+            Window {stats.checkpointWindowPosition} · {formatTokens(stats.checkpointWindowTokens)}
           </p>
           <p className="text-muted-foreground text-[11px] tabular-nums">
             {formatHumanDateTime(stats.committedAt)}
             {stats.coverage === "partial" ? ` · partial (${stats.unavailableCount} unmeasured)` : ""}
           </p>
         </div>
-        {isHistorical && onSelectContext !== undefined && (
+        {isHistorical && onSelectSnapshot !== undefined && (
           <Button
             type="button"
             size="xs"
             variant="outline"
             className="h-6 shrink-0 gap-1 px-2 text-[11px]"
-            onClick={() => onSelectContext(null)}
+            onClick={() => onSelectSnapshot(null)}
           >
             <RotateCcwIcon className="size-3" />
             Latest
@@ -417,11 +442,11 @@ export const ModelContextInsightsPanel = ({
         <div className="flex flex-col gap-2.5 border-t pt-3">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
-              Context breakdown
+              Window breakdown
             </span>
             <span className="text-muted-foreground text-[10px]">est. · ~4 chars/token</span>
           </div>
-          <ModelContextDistributionBar segments={stats.segments} className="h-3.5 w-full" />
+          <CheckpointWindowDistributionBar segments={stats.segments} className="h-3.5 w-full" />
           <div className="flex flex-col gap-2 pt-1">
             {stats.groups.map((group) => (
               <div key={group.id} className="flex flex-col gap-1">
@@ -491,12 +516,12 @@ export const ModelContextInsightsPanel = ({
         </div>
       )}
 
-      {contexts.length > 1 && onSelectContext !== undefined && (
+      {(windows.length > 1 || visibleSnapshots.length > 1) && onSelectSnapshot !== undefined && (
         <div className="flex flex-col gap-2 border-t pt-3">
           {windows.length > 1 && (
             <div className="flex flex-col gap-1.5">
               <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
-                Checkpoint windows
+                Windows
               </span>
               <div
                 role="tablist"
@@ -505,19 +530,28 @@ export const ModelContextInsightsPanel = ({
                 className="flex flex-wrap gap-1"
               >
                 {windows.map((entry) => {
-                  const selected = entry.windowPosition === selectedWindowPosition
-                  const hasLatest = entry.snapshots.some((snapshot) => snapshot.id === latestContextId)
+                  const selected = entry.checkpointWindowPosition === selectedCheckpointWindowPosition
+                  const hasLatest =
+                    latestSnapshotId !== null &&
+                    (entry.latestSnapshotId === latestSnapshotId ||
+                      entry.snapshots.some((item) => item.id === latestSnapshotId))
                   return (
                     <button
-                      key={entry.windowPosition}
+                      key={entry.checkpointWindowPosition}
                       type="button"
                       role="tab"
                       aria-selected={selected}
                       onClick={() => {
-                        setBrowsedWindow(entry.windowPosition)
-                        const newestInWindow = entry.snapshots[0]
-                        if (newestInWindow !== undefined && entry.windowPosition !== activeWindow) {
-                          onSelectContext(newestInWindow.id === latestContextId ? null : newestInWindow.id)
+                        setBrowsedCheckpointWindow(entry.checkpointWindowPosition)
+                        if (onSelectCheckpointWindow !== undefined) {
+                          onSelectCheckpointWindow(entry.checkpointWindowPosition)
+                        } else if (
+                          entry.latestSnapshotId !== null &&
+                          entry.checkpointWindowPosition !== activeCheckpointWindow
+                        ) {
+                          onSelectSnapshot(
+                            entry.latestSnapshotId === latestSnapshotId ? null : entry.latestSnapshotId,
+                          )
                         }
                       }}
                       className={cn(
@@ -527,8 +561,8 @@ export const ModelContextInsightsPanel = ({
                           : "border-border/60 text-muted-foreground",
                       )}
                     >
-                      <span>Window {entry.windowPosition}</span>
-                      <span className="opacity-70">({entry.snapshots.length})</span>
+                      <span>Window {entry.checkpointWindowPosition}</span>
+                      <span className="opacity-70">({entry.snapshotCount})</span>
                       {hasLatest && <span className="bg-primary size-1.5 rounded-full" aria-hidden="true" />}
                     </button>
                   )
@@ -539,18 +573,18 @@ export const ModelContextInsightsPanel = ({
 
           <div className="flex flex-col gap-1.5">
             <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
-              Snapshots{windows.length > 1 && selectedWindowPosition !== null ? ` · Window ${selectedWindowPosition}` : ""}
+              Snapshots{windows.length > 1 && selectedCheckpointWindowPosition !== null ? ` · Window ${selectedCheckpointWindowPosition}` : ""}
             </span>
-            <div data-slot="model-context-snapshots" className="flex flex-col gap-0.5">
-              {visibleSnapshots.map((snapshot, index) => {
-                const selected = snapshot.id === stats.contextId
-                const isLatest = snapshot.id === latestContextId
+            <div data-slot="checkpoint-window-snapshots" className="flex flex-col gap-0.5">
+              {visibleSnapshots.map((item, index) => {
+                const selected = item.id === stats.snapshotId
+                const isLatest = item.id === latestSnapshotId
                 const callOrdinal = visibleSnapshots.length - index
                 return (
                   <button
-                    key={snapshot.id}
+                    key={item.id}
                     type="button"
-                    onClick={() => onSelectContext(isLatest ? null : snapshot.id)}
+                    onClick={() => onSelectSnapshot(isLatest ? null : item.id)}
                     className={cn(
                       "hover:bg-accent/70 focus-visible:bg-accent/70 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-xs outline-none transition-colors",
                       selected && "bg-accent/60 font-medium text-foreground",
@@ -558,7 +592,7 @@ export const ModelContextInsightsPanel = ({
                   >
                     <span className="flex min-w-0 items-center gap-1.5 tabular-nums">
                       <span className="text-foreground">#{callOrdinal}</span>
-                      <span className="text-muted-foreground">· {formatCompactTime(snapshot.committedAt)}</span>
+                      <span className="text-muted-foreground">· {formatCompactTime(item.committedAt)}</span>
                       {isLatest && (
                         <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
                           Latest
@@ -566,7 +600,7 @@ export const ModelContextInsightsPanel = ({
                       )}
                     </span>
                     <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
-                      <span>{snapshot.itemCount} blocks</span>
+                      <span>{item.itemCount} blocks</span>
                       {selected ? (
                         <CheckIcon className="text-ring size-3 shrink-0" />
                       ) : (
@@ -584,33 +618,40 @@ export const ModelContextInsightsPanel = ({
   )
 }
 
-/** Compact Model context stats trigger rendered inside ViewPanel (or standalone ModelContextStatsBar). */
-const ModelContextStatsContent = ({
-  context,
+/** Compact Window snapshots stats trigger rendered inside ViewPanel (or standalone CheckpointWindowStatsBar). */
+const CheckpointWindowStatsContent = ({
+  snapshot,
+  checkpointWindows = [],
   isHistorical = false,
-  onSelectContext,
+  onSelectCheckpointWindow,
+  onSelectSnapshot,
   entries,
   usage,
   secondaryWindowOpen = false,
   onToggleSecondaryWindow,
 }: {
-  readonly context: ModelCallContext | null
+  readonly snapshot: CheckpointWindowSnapshot | null
+  readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
   readonly isHistorical?: boolean
-  readonly onSelectContext?: ((contextId: string | null) => void) | undefined
+  readonly onSelectCheckpointWindow?: ((checkpointWindowPosition: number) => void) | undefined
+  readonly onSelectSnapshot?: ((snapshotId: string | null) => void) | undefined
   readonly entries: ReadonlyArray<SemanticPageEntry>
   readonly usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
   readonly secondaryWindowOpen?: boolean
   readonly onToggleSecondaryWindow?: (() => void) | undefined
 }) => {
-  const stats = useMemo(() => computeModelContextStats(context, entries, usage), [context, entries, usage])
+  const stats = useMemo(() => computeCheckpointWindowStats(snapshot, entries, usage), [snapshot, entries, usage])
 
   if (stats === null) {
     return (
       <span className="text-muted-foreground flex h-full flex-1 items-center px-2.5">
-        No retained model context yet
+        No retained window snapshots yet
       </span>
     )
   }
+
+  const sortedWindows = [...checkpointWindows].sort((a, b) => b.position - a.position)
+  const canSwitchWindows = sortedWindows.length > 1 && onSelectCheckpointWindow !== undefined
 
   return (
     <div className="flex h-full min-w-0 flex-1 items-stretch">
@@ -630,7 +671,7 @@ const ModelContextStatsContent = ({
             }
           >
             <LayersIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span>{formatTokens(stats.windowTokens)}</span>
+            <span>{formatTokens(stats.checkpointWindowTokens)}</span>
             {stats.coverage === "partial" && (
               <span className="text-warning inline-flex items-center gap-0.5 text-[11px] font-normal">
                 <AlertTriangleIcon className="size-3" />
@@ -639,7 +680,7 @@ const ModelContextStatsContent = ({
             )}
           </TooltipTrigger>
           <TooltipContent>
-            {formatTokensTooltip(stats.windowTokens)}
+            Window size: {formatTokensTooltip(stats.checkpointWindowTokens)}
             {stats.coverage === "partial" ? ` · ${stats.unavailableCount} unmeasured` : ""}
           </TooltipContent>
         </Tooltip>
@@ -648,7 +689,7 @@ const ModelContextStatsContent = ({
           <>
             <span className="bg-border h-3.5 w-px shrink-0" aria-hidden="true" />
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <ModelContextDistributionBar segments={stats.segments} className="h-2 min-w-16 max-w-44 flex-1" />
+              <CheckpointWindowDistributionBar segments={stats.segments} className="h-2 min-w-16 max-w-44 flex-1" />
               <span className="text-muted-foreground hidden truncate text-[11px] xl:inline">
                 {stats.groups
                   .map((group) => `${group.label} ${Math.round(group.share * 100)}%`)
@@ -665,20 +706,57 @@ const ModelContextStatsContent = ({
             }
           >
             <span className="hidden sm:inline">
-              Window {stats.windowPosition} · {formatCompactTime(stats.committedAt)}
+              {!canSwitchWindows ? `Window ${stats.checkpointWindowPosition} · ` : ""}
+              {formatCompactTime(stats.committedAt)}
             </span>
           </TooltipTrigger>
           <TooltipContent>{formatHumanDateTime(stats.committedAt)}</TooltipContent>
         </Tooltip>
       </button>
 
-      {isHistorical && onSelectContext !== undefined && (
+      {canSwitchWindows && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label="Switch checkpoint window"
+                data-slot="checkpoint-window-switcher"
+                className="hover:bg-accent/70 focus-visible:bg-accent/70 text-foreground flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] font-medium tabular-nums outline-none transition-colors"
+              />
+            }
+          >
+            <span>Window {stats.checkpointWindowPosition}</span>
+            <ChevronDownIcon className="text-muted-foreground size-3 shrink-0" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={6} className="min-w-44 rounded-xl p-1 shadow-lg">
+            {sortedWindows.map((win) => {
+              const selected = win.position === stats.checkpointWindowPosition
+              return (
+                <DropdownMenuItem
+                  key={win.position}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+                  onClick={() => onSelectCheckpointWindow(win.position)}
+                >
+                  <span>
+                    Window {win.position}{" "}
+                    <span className="text-muted-foreground">({win.snapshotCount})</span>
+                  </span>
+                  {selected && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                </DropdownMenuItem>
+              )
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+
+      {isHistorical && onSelectSnapshot !== undefined && (
         <Tooltip>
           <TooltipTrigger
             render={
               <button
                 type="button"
-                onClick={() => onSelectContext(null)}
+                onClick={() => onSelectSnapshot(null)}
                 className="hover:bg-accent/70 focus-visible:bg-accent/70 text-brand flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] font-medium outline-none transition-colors"
               />
             }
@@ -686,35 +764,41 @@ const ModelContextStatsContent = ({
             <RotateCcwIcon className="size-3 shrink-0" />
             <span>Latest</span>
           </TooltipTrigger>
-          <TooltipContent>Return to latest model context snapshot</TooltipContent>
+          <TooltipContent>Return to latest window snapshot</TooltipContent>
         </Tooltip>
       )}
     </div>
   )
 }
 
-/** Standalone Model context stats strip. */
-export const ModelContextStatsBar = ({
-  context,
+/** Standalone Window snapshots stats strip. */
+export const CheckpointWindowStatsBar = ({
+  snapshot,
+  checkpointWindows = [],
   isHistorical = false,
-  onSelectContext,
+  onSelectCheckpointWindow,
+  onSelectSnapshot,
   entries,
   usage,
 }: {
-  readonly context: ModelCallContext | null
+  readonly snapshot: CheckpointWindowSnapshot | null
+  readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
   readonly isHistorical?: boolean
-  readonly onSelectContext?: ((contextId: string | null) => void) | undefined
+  readonly onSelectCheckpointWindow?: ((checkpointWindowPosition: number) => void) | undefined
+  readonly onSelectSnapshot?: ((snapshotId: string | null) => void) | undefined
   readonly entries: ReadonlyArray<SemanticPageEntry>
   readonly usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
 }) => (
   <div
-    data-slot="model-context-stats-bar"
+    data-slot="checkpoint-window-stats-bar"
     className="bg-muted/30 relative flex h-9 shrink-0 items-stretch border-b text-xs"
   >
-    <ModelContextStatsContent
-      context={context}
+    <CheckpointWindowStatsContent
+      snapshot={snapshot}
+      checkpointWindows={checkpointWindows}
       isHistorical={isHistorical}
-      onSelectContext={onSelectContext}
+      onSelectCheckpointWindow={onSelectCheckpointWindow}
+      onSelectSnapshot={onSelectSnapshot}
       entries={entries}
       usage={usage}
     />
@@ -740,9 +824,76 @@ export const ViewPanel = ({
   </div>
 )
 
+/** Compact circular progress indicator for current checkpoint window size, placed in the composer footer. */
+export const CheckpointWindowSizeRing = ({
+  checkpointWindow,
+  onClick,
+}: {
+  readonly checkpointWindow: CheckpointWindowState | null | undefined
+  readonly onClick: () => void
+}) => {
+  if (checkpointWindow === null || checkpointWindow === undefined) return null
+  if (checkpointWindow.maxCheckpointWindowSize === null) return null
+
+  const maxSize = checkpointWindow.maxCheckpointWindowSize
+  const triggerBudget = maxSize > checkpointWindow.reserve ? maxSize - checkpointWindow.reserve : maxSize
+  const currentSize = checkpointWindow.checkpointWindowSize
+  const rawPct = (currentSize / triggerBudget) * 100
+  const pct = Math.min(100, Math.max(0, Math.round(rawPct)))
+  const radius = 6.5
+  const circumference = 2 * Math.PI * radius
+  const dashOffset = circumference * (1 - pct / 100)
+  const toneClass =
+    pct >= 90 ? "text-destructive" : pct >= 70 ? "text-warning" : "text-positive"
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-slot="checkpoint-window-size-ring"
+            aria-label={`Window size ${pct}% (${formatTokens(currentSize)} of ${formatTokens(triggerBudget)}). Click to inspect latest window snapshot.`}
+            onClick={onClick}
+            className="text-muted-foreground hover:bg-accent/70 hover:text-foreground focus-visible:ring-ring/50 inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs outline-none transition-colors focus-visible:ring-2"
+          />
+        }
+      >
+        <svg viewBox="0 0 18 18" className="size-3.5 -rotate-90 shrink-0" aria-hidden="true">
+          <circle
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            className="text-muted-foreground/25"
+          />
+          <circle
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            className={cn("transition-[stroke-dashoffset,color] duration-200", toneClass)}
+          />
+        </svg>
+        <span className="tabular-nums text-[11px]">{pct}%</span>
+      </TooltipTrigger>
+      <TooltipContent className="tabular-nums">
+        Window size {pct}% · {formatTokens(currentSize)} / {formatTokens(triggerBudget)}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
  * Primary workspace header bar (`44px` on desktop) hosting session title, view-owned `ViewPanel`,
- * View switcher (`w-28`), and reserved Secondary Window toggle slot (`w-12`), plus a conditional
+ * View switcher (`w-36`), and reserved Secondary Window toggle slot (`w-12`), plus a conditional
  * `NotificationBar` aligned to the exact same right-hand columns.
  */
 export const WorkspaceHeader = ({
@@ -754,10 +905,12 @@ export const WorkspaceHeader = ({
   onReveal,
   notifications,
   semanticEntries,
-  modelContext,
-  isHistoricalContext = false,
-  onSelectContext,
-  modelContextUsage,
+  checkpointWindowSnapshot,
+  checkpointWindows = [],
+  isHistoricalSnapshot = false,
+  onSelectCheckpointWindow,
+  onSelectSnapshot,
+  checkpointWindowUsage,
   sidebarPinned,
   onToggleSidebar,
   onSidebarPeekStart,
@@ -777,10 +930,12 @@ export const WorkspaceHeader = ({
   readonly onReveal?: (target: string) => void
   readonly notifications: ReadonlyArray<NotificationEntry>
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
-  readonly modelContext: ModelCallContext | null
-  readonly isHistoricalContext?: boolean
-  readonly onSelectContext?: ((contextId: string | null) => void) | undefined
-  readonly modelContextUsage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
+  readonly checkpointWindowSnapshot: CheckpointWindowSnapshot | null
+  readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
+  readonly isHistoricalSnapshot?: boolean
+  readonly onSelectCheckpointWindow?: ((checkpointWindowPosition: number) => void) | undefined
+  readonly onSelectSnapshot?: ((snapshotId: string | null) => void) | undefined
+  readonly checkpointWindowUsage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
   readonly sidebarPinned: boolean
   readonly onToggleSidebar: () => void
   readonly onSidebarPeekStart?: () => void
@@ -828,12 +983,14 @@ export const WorkspaceHeader = ({
         onToggleSecondaryWindow={onToggleSecondaryWindow}
       />
     ) : (
-      <ModelContextStatsContent
-        context={modelContext}
-        isHistorical={isHistoricalContext}
-        onSelectContext={onSelectContext}
+      <CheckpointWindowStatsContent
+        snapshot={checkpointWindowSnapshot}
+        checkpointWindows={checkpointWindows}
+        isHistorical={isHistoricalSnapshot}
+        onSelectCheckpointWindow={onSelectCheckpointWindow}
+        onSelectSnapshot={onSelectSnapshot}
         entries={semanticEntries}
-        usage={modelContextUsage}
+        usage={checkpointWindowUsage}
         secondaryWindowOpen={secondaryWindowOpen}
         onToggleSecondaryWindow={onToggleSecondaryWindow}
       />
@@ -844,7 +1001,7 @@ export const WorkspaceHeader = ({
       data-slot="workspace-header"
       className="bg-background absolute inset-x-0 top-0 z-20"
     >
-      <header className="bg-background flex h-11 items-center gap-2 border-b px-3 md:grid md:grid-cols-[minmax(10.5rem,1fr)_minmax(0,42rem)_minmax(10.5rem,1fr)]">
+      <header className="bg-background flex h-11 items-center gap-2 border-b px-3 md:grid md:grid-cols-[minmax(12.5rem,1fr)_minmax(0,42rem)_minmax(12.5rem,1fr)]">
         <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none">
           <Tooltip>
             <TooltipTrigger
@@ -934,7 +1091,7 @@ export const WorkspaceHeader = ({
                       <button
                         type="button"
                         aria-label="View"
-                        className="hover:bg-accent/70 data-[popup-open]:bg-accent/70 focus-visible:ring-ring/50 inline-flex h-7 w-28 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground outline-none transition-colors focus-visible:ring-2"
+                        className="hover:bg-accent/70 data-[popup-open]:bg-accent/70 focus-visible:ring-ring/50 inline-flex h-7 w-36 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground outline-none transition-colors focus-visible:ring-2"
                       />
                     }
                   />

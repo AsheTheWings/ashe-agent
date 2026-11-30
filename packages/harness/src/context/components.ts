@@ -385,7 +385,7 @@ export const memoryRestored = (generation: number, paths: ReadonlyArray<string> 
     "Memory Restored",
     paths === null
       ? "`memory/` may differ from what turns in your history wrote there; it holds the secondary timelines as last checked."
-      : `These files in \`memory/\` changed outside a context turn: ${paths.map((path) => `\`${escapeTags(path)}\``).join(", ")}. The harness put back the secondary timelines as last checked; they change only through \`memory-draft/\` in a context turn.`,
+      : `These files in \`memory/\` changed outside ContextManagement: ${paths.map((path) => `\`${escapeTags(path)}\``).join(", ")}. The harness put back the secondary timelines as last checked; they change only through \`memory-draft/\` during ContextManagement.`,
     { memoryRestoreGeneration: generation },
   )
 
@@ -408,19 +408,18 @@ export const currentDates = (now: number, userZone: string, serverZone = Intl.Da
 export const sameDates = (a: Dates, b: Dates) =>
   a.serverDate === b.serverDate && a.serverZone === b.serverZone && a.userDate === b.userDate && a.userZone === b.userZone
 
-/** What started a context turn: the reserve running short, or the context limit. */
+/** What started ContextManagement: the reserve running short, or the checkpoint window limit. */
 export type ContextTrigger = "threshold" | "limit"
 
 /** A list item of `lines` under a bullet, indented one level. */
 const subList = (lines: ReadonlyArray<string>) => lines.map((line) => `  - ${line}`).join("\n")
 
 /**
- * The context turn notification component: what makes the rest of the turn
- * a context turn, the state to record, the research and memory violations
- * found at its start, a draft over the file limit, and how the context
- * turn ends.
+ * The ContextManagement notification component: what starts the workflow,
+ * the state to record, the research and memory violations found at its
+ * start, a draft over the file limit, and how ContextManagement ends.
  */
-export const contextTurnComponent = (options: {
+export const contextManagementComponent = (options: {
   readonly trigger: ContextTrigger
   readonly reserve: number
   readonly violations: ReadonlyArray<string>
@@ -429,8 +428,8 @@ export const contextTurnComponent = (options: {
 }): Component => {
   const opening =
     options.trigger === "threshold"
-      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so the rest of this turn is a context turn. Leave the task until the next checkpoint window and put your context in order:`
-      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and the rest of this turn is a context turn. Only `context_append`, `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this turn, so organize first and inspect only what you need."
+      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Leave the task until the next checkpoint window and put your context in order:`
+      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Only `context_append`, `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
   const steps = [
     "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for what remains, and what the checkpoint will not show.",
     "- Make any change to the secondary timelines in `memory-draft/`, a writable copy of `memory/` that replaces it once the check passes.",
@@ -439,9 +438,9 @@ export const contextTurnComponent = (options: {
   ]
   return component(
     "notification",
-    "context_turn",
-    "Context Turn",
-    `${opening}\n\n${steps.join("\n")}\n\n## Ending the Context Turn\n\nWhen the work is done, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and the context turn continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
+    "context_management",
+    "Context Management",
+    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nWhen the work is done, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
   )
 }
 
@@ -488,7 +487,7 @@ export const validationFailed = (attempt: number, attempts: number, violations: 
     "notification",
     "validation_failed",
     "Context Check Failed",
-    `\`research/\` and \`memory-draft/\` failed check ${attempt} of ${attempts}, so the context turn continues. Fix each problem, then reply in one line without calling a tool:\n\n${violations.map((line) => `- ${escapeTags(line)}`).join("\n")}\n\nAfter a third failed check, \`memory-draft/\` replaces \`memory/\` if its secondary timelines pass; otherwise \`memory/\` stays as it was when this context turn started, with the trimmed entries added in one unsorted file. Problems left in \`research/\` wait for a later context turn.`,
+    `\`research/\` and \`memory-draft/\` failed check ${attempt} of ${attempts}, so ContextManagement continues. Fix each problem, then reply in one line without calling a tool:\n\n${violations.map((line) => `- ${escapeTags(line)}`).join("\n")}\n\nAfter a third failed check, \`memory-draft/\` replaces \`memory/\` if its secondary timelines pass; otherwise \`memory/\` stays as it was when ContextManagement started, with the trimmed entries added in one unsorted file. Problems left in \`research/\` wait for a later ContextManagement run.`,
   )
 
 /**
@@ -505,14 +504,14 @@ export const continuationComponent = (options: {
     "continuation",
     "Continuation",
     [
-      "This checkpoint window continues the session after a context turn. Continue the task from the checkpoint, or tell the user it is done.",
+      "This checkpoint window continues the session after ContextManagement. Continue the task from the checkpoint, or tell the user it is done.",
       ...(options.handoff === undefined
         ? []
-        : [`The previous checkpoint window filled up before its context turn finished; \`[HANDOFF #${options.handoff}]\` summarizes it.`]),
+        : [`The previous checkpoint window filled up before ContextManagement finished; \`[HANDOFF #${options.handoff}]\` summarizes it.`]),
       ...(options.unsorted === undefined
         ? []
         : [
-            `The secondary timelines failed three checks, so \`memory/\` kept its earlier state, with entries #${options.unsorted.first} to #${options.unsorted.last} added in \`${escapeTags(options.unsorted.path)}\`. Sort them into secondary timelines in a later context turn.`,
+            `The secondary timelines failed three checks, so \`memory/\` kept its earlier state, with entries #${options.unsorted.first} to #${options.unsorted.last} added in \`${escapeTags(options.unsorted.path)}\`. Sort them into secondary timelines in a later ContextManagement run.`,
           ]),
     ].join("\n\n"),
   )

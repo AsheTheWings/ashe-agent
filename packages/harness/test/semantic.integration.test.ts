@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AIMessage, AIMessageChunk, mapChatMessagesToStoredMessages } from "@langchain/core/messages"
 import { Schema } from "effect"
-import { SemanticHistory } from "@ashe-agent/protocol"
+import { SemanticHistory, SessionEventBody } from "@ashe-agent/protocol"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../src/content/attachments.ts"
 import { SessionStore } from "../src/sessions/store.ts"
 import { openDatabase } from "../src/store/database.ts"
@@ -137,6 +137,7 @@ describe("semantic history migrations", () => {
         "0041_coalesced_input_receipts.sql",
         "0042_retry_turn_cause.sql",
         "0043_subscription_notification_timeout.sql",
+        "0044_workflow_started.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -220,6 +221,7 @@ describe("semantic history migrations", () => {
         "0041_coalesced_input_receipts.sql",
         "0042_retry_turn_cause.sql",
         "0043_subscription_notification_timeout.sql",
+        "0044_workflow_started.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -235,6 +237,95 @@ describe("semantic history migrations", () => {
         model_call_unavailable: "model call unavailable",
       })
       expect(db.query<{ kind: string }, []>("SELECT typeof(body) AS kind FROM window_items LIMIT 1").get()).toEqual({ kind: "text" })
+    } finally {
+      db.close()
+    }
+  })
+
+  test("migration 0044 normalizes CONTEXT_TURN_STARTED and CHECKPOINT_WINDOW_SEEDED event bodies and reruns cleanly", () => {
+    const db = openDatabase(path("workflow-started.db"))
+    try {
+      applyMigrations(db, migrations.slice(0, 43))
+      db.run("PRAGMA foreign_keys = ON")
+      const now = 1_700_000_000_000
+      const store = new SessionStore(db, runDir)
+      store.createSession(
+        {
+          id: "s-44",
+          agent: null,
+          model: "test/alpha",
+          reasoningEffort: null,
+          modelOverrides: {},
+          permission: null,
+          createdAt: now,
+        },
+        null,
+      )
+      db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)").run(
+        "s-44",
+        2,
+        now,
+        JSON.stringify({ type: "CONTEXT_TURN_STARTED", runId: "run-1", trigger: "threshold" }),
+      )
+      db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)").run(
+        "s-44",
+        3,
+        now + 1,
+        JSON.stringify({
+          type: "CHECKPOINT_WINDOW_SEEDED",
+          runId: null,
+          window: 1,
+          components: [{ type: "seed", heading: "Window", text: "Seed body" }],
+        }),
+      )
+      db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)").run(
+        "s-44",
+        4,
+        now + 2,
+        JSON.stringify({
+          type: "CHECKPOINT_WINDOW_SEEDED",
+          runId: "run-1",
+          checkpointWindow: 2,
+          components: [{ type: "seed", heading: "Window 2", text: "Second seed" }],
+        }),
+      )
+
+      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0044_workflow_started.sql"])
+      const rows = db
+        .query<{ seq: number; body: string }, [string]>("SELECT seq, body FROM events WHERE session_id = ? AND seq >= 2 ORDER BY seq ASC")
+        .all("s-44")
+      expect(rows).toHaveLength(3)
+
+      const first = JSON.parse(rows[0]!.body) as Record<string, unknown>
+      expect(first).toEqual({
+        type: "WORKFLOW_STARTED",
+        runId: "run-1",
+        trigger: "threshold",
+        workflow: "context_management",
+      })
+      expect(Schema.decodeUnknownExit(SessionEventBody)(first)._tag).toBe("Success")
+
+      const second = JSON.parse(rows[1]!.body) as Record<string, unknown>
+      expect(second).toEqual({
+        type: "CHECKPOINT_WINDOW_SEEDED",
+        runId: null,
+        checkpointWindow: 1,
+        components: [{ type: "seed", heading: "Window", text: "Seed body" }],
+      })
+      expect("window" in second).toBe(false)
+      expect(Schema.decodeUnknownExit(SessionEventBody)(second)._tag).toBe("Success")
+
+      const third = JSON.parse(rows[2]!.body) as Record<string, unknown>
+      expect(third).toEqual({
+        type: "CHECKPOINT_WINDOW_SEEDED",
+        runId: "run-1",
+        checkpointWindow: 2,
+        components: [{ type: "seed", heading: "Window 2", text: "Second seed" }],
+      })
+      expect(Schema.decodeUnknownExit(SessionEventBody)(third)._tag).toBe("Success")
+
+      expect(applyMigrations(db, migrations)).toEqual([])
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
     } finally {
       db.close()
     }
@@ -575,27 +666,27 @@ describe("model request boundaries on real persistence", () => {
       const run = h.hub.store.turns(id)[0]!.runId
       const original = h.hub.semantics(id)
       expect(Schema.decodeUnknownExit(SemanticHistory)(original)._tag).toBe("Success")
-      expect(original.contexts).toHaveLength(2)
+      expect(original.snapshots).toHaveLength(2)
       expect(original.turns).toHaveLength(1)
       expect(original.entries.some((entry) =>
         entry.kind === "agent-tool" &&
         entry.tool.result?.content.some((part) => part.kind === "text" && part.text === "echoed boundary")
       )).toBe(true)
-      expect(original.contexts.every((context) => context.items[0]?.kind === "system-message")).toBe(true)
+      expect(original.snapshots.every((snapshot) => snapshot.items[0]?.kind === "system-message")).toBe(true)
 
       const fork = h.hub.fork(id, run).id
       await h.restart()
       const copied = h.hub.semantics(fork)
       expect(Schema.decodeUnknownExit(SemanticHistory)(copied)._tag).toBe("Success")
-      expect(copied.contexts.map((context) => context.modelCallId)).toEqual(
-        original.contexts.map((context) => context.modelCallId),
+      expect(copied.snapshots.map((snapshot) => snapshot.modelCallId)).toEqual(
+        original.snapshots.map((snapshot) => snapshot.modelCallId),
       )
 
       h.model.next(say("rewound"))
       await h.hub.rewind(id, run, undefined, h.sender)
       await waitFor("the rewound turn to settle", () => (!h.hub.isRunning(id) ? true : undefined))
-      expect(h.hub.semantics(id).contexts).toHaveLength(1)
-      expect(h.hub.semantics(fork).contexts).toHaveLength(2)
+      expect(h.hub.semantics(id).snapshots).toHaveLength(1)
+      expect(h.hub.semantics(fork).snapshots).toHaveLength(2)
     } finally {
       await h.cleanup()
     }
@@ -636,7 +727,12 @@ describe("model request boundaries on real persistence", () => {
     const h = new AgentHarness()
     try {
       const id = h.create()
-      h.model.next(callTools([{ name: "echo", args: { text: "x" } }]), say("done"), failWith(new Error("provider reset")), say("recovered"))
+      h.model.next(
+        callTools([{ name: "echo", args: { text: "x" } }], { inputTokens: 1_000, outputTokens: 1 }),
+        say("done", { inputTokens: 1_000, outputTokens: 1 }),
+        failWith(new Error("provider reset")),
+        say("recovered"),
+      )
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       const successful = h.hub.store.conversation.successfulManifests(id)

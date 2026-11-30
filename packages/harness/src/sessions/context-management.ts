@@ -28,7 +28,7 @@ import {
 import { checkpointComponent, recentTranscript, trimPlan, type SecondaryTimeline } from "../context/checkpoint.ts"
 import {
   continuationComponent,
-  contextTurnComponent,
+  contextManagementComponent,
   timelinesTrimmed,
   validationFailed,
   type Component,
@@ -59,7 +59,7 @@ import { answerEntries, questionProblems } from "../context/questions.ts"
 import { CONTEXT_TOOLS, contextTools, type AskArgs } from "../context/tools.ts"
 import { memoryViolations, overCount, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
 import type { AuxiliaryModels, AuxiliaryTask } from "../inputs/shapes.ts"
-import { callSettings, checkpointWindowSize, type CallSettings, type ConfiguredModel } from "../models/registry.ts"
+import { callSettings, maxCheckpointWindowSize, type CallSettings, type ConfiguredModel } from "../models/registry.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { countOne, endSpan, recordDuration, startSpan, traced, tracedAsync, withSpan, type SpanNotes } from "../telemetry/signals.ts"
 import type { Item } from "./conversation.ts"
@@ -114,8 +114,8 @@ interface ResearchCall {
   readonly promise: Promise<string | null>
 }
 
-/** What a running context turn holds in memory; a server stop ends the context turn, which needs none of it then. */
-interface ContextTurn {
+/** What a running ContextManagement workflow holds in memory; a server stop ends it, which needs none of it then. */
+interface ContextManagementWorkflow {
   readonly id: string
   readonly sessionId: string
   readonly startTurnId: string
@@ -175,13 +175,13 @@ const untilAborted = <A>(promise: Promise<A>, signal: AbortSignal): Promise<A> =
 
 /**
  * The context management of every session: the `context` tools, chat
- * boundaries and their compaction calls, context turns with their
- * clearings, research calls, trims, validations, handoffs, and the
- * construction of the next checkpoint window, and questions waiting for
+ * boundaries and their compaction calls, the multi-turn ContextManagement
+ * workflow with its clearings, research calls, trims, validations, handoffs,
+ * and construction of the next checkpoint window, and questions waiting for
  * their answers.
  */
-export class ContextTurns {
-  private readonly turns = new Map<string, ContextTurn>()
+export class ContextManagement {
+  private readonly turns = new Map<string, ContextManagementWorkflow>()
   /** The active context workflow of each participating turn. */
   private readonly byTurn = new Map<string, string>()
   /** Running compaction calls, by session and boundary. */
@@ -217,12 +217,12 @@ export class ContextTurns {
     return this.host.store.conversation
   }
 
-  /** Whether the turn `runId` is a context turn now. */
-  isContextTurn(runId: string) {
+  /** Whether the turn `runId` belongs to an active ContextManagement workflow. */
+  isContextManagement(runId: string) {
     return this.byTurn.has(runId)
   }
 
-  /** How many clearings the context turn `runId` made. */
+  /** How many clearings the ContextManagement workflow for `runId` made. */
   clearings(runId: string) {
     const workflow = this.byTurn.get(runId)
     return workflow === undefined ? 0 : (this.turns.get(workflow)?.clearings ?? 0)
@@ -231,6 +231,46 @@ export class ContextTurns {
   /** The session's active context workflow, if any. */
   activeWorkflow(sessionId: string) {
     return [...this.turns.values()].find((state) => state.sessionId === sessionId) ?? null
+  }
+
+  /** The exact secondary timelines and untrimmed primary timeline currently visible to the agent. */
+  timelines(sessionId: string) {
+    const currentCheckpointWindow = this.conversation.currentWindow(sessionId)
+    const currentCheckpointWindowPosition = currentCheckpointWindow?.position ?? 1
+    const entries = this.timeline.entries(sessionId)
+    const render = this.render(entries)
+    const resolvedByMap = new Map<number, number>()
+    for (const entry of entries) {
+      if (entry.kind === "done") {
+        for (const target of entry.resolves) {
+          if (!resolvedByMap.has(target)) resolvedByMap.set(target, entry.number)
+        }
+      }
+    }
+    const open = new Set(openItems(entries).map((entry) => entry.number))
+    const trimmedOpenCount = entries.filter((entry) => entry.trimmed && open.has(entry.number)).length
+    const fileState = this.store.files
+    const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)
+    const secondaryTimelines = generation.map((file) => ({
+      path: `memory/${file.name}`,
+      description: frontmatterDescription(this.conversation.content(file.sha256) ?? "")?.description ?? "",
+    }))
+    const primaryTimeline = entries
+      .filter((entry) => !entry.trimmed)
+      .map((entry) => ({
+        number: entry.number,
+        kind: entry.kind,
+        rendered: render(entry),
+        checkpointWindowPosition: entry.windowPosition,
+        createdInCurrentCheckpointWindow: entry.windowPosition === currentCheckpointWindowPosition,
+        resolvedBy: resolvedByMap.get(entry.number) ?? null,
+      }))
+    return {
+      currentCheckpointWindowPosition,
+      secondaryTimelines,
+      primaryTimeline,
+      trimmedOpenCount,
+    }
   }
 
   /** The workflow association a queued context input carries. */
@@ -247,7 +287,7 @@ export class ContextTurns {
    */
   stop() {
     this.background.abort()
-    for (const state of this.turns.values()) endSpan(state.span, { "ashe_agent.context_turn.constructed": state.constructed }, "interrupted")
+    for (const state of this.turns.values()) endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed }, "interrupted")
   }
 
   /** Discards the session's running summary calls, after a rewind or fork changed its history. */
@@ -258,7 +298,7 @@ export class ContextTurns {
       this.turns.delete(state.id)
       for (const turnId of state.turnIds) this.byTurn.delete(turnId)
       state.controller.abort()
-      endSpan(state.span, { "ashe_agent.context_turn.constructed": state.constructed }, "canceled")
+      endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed }, "canceled")
     }
   }
 
@@ -311,7 +351,7 @@ export class ContextTurns {
   // Questions.
 
   private refuseAsk(run: ToolRun, args: AskArgs): ToolResult | null {
-    if (this.byTurn.has(run.runId)) return failed("`context_ask_question` is not available in a context turn. Finish the context turn first.")
+    if (this.byTurn.has(run.runId)) return failed("`context_ask_question` is not available during ContextManagement. Finish ContextManagement first.")
     const problems = questionProblems(args)
     if (problems.length > 0) return failed(`The questions were not asked: ${problems.join("; ")}.`)
     if (args.feedback !== undefined && !this.store.hasEvent(run.sessionId, "QUESTIONS_ASKED")) {
@@ -669,7 +709,7 @@ export class ContextTurns {
    * once more; a call that fails again ends the turn. A cancel ends the
    * wait at once, leaving the calls to finish in the background.
    */
-  private async compactionStep(sessionId: string, state: ContextTurn, turnSignal: AbortSignal) {
+  private async compactionStep(sessionId: string, state: ContextManagementWorkflow, turnSignal: AbortSignal) {
     if (state.compactionWaited) return
     state.compactionWaited = true
     const signal = AbortSignal.any([state.controller.signal, turnSignal])
@@ -702,7 +742,7 @@ export class ContextTurns {
   }
 
   /** The context turn's validation `attempt`, traced, counting a failure. */
-  private validation(sessionId: string, state: ContextTurn, attempt: number) {
+  private validation(sessionId: string, state: ContextManagementWorkflow, attempt: number) {
     const attributes = { "ashe_agent.validation.attempt": attempt }
     return traced("ashe_agent.validation", attributes, state.trace, "internal", (notes) => {
       const violations = this.validate(sessionId)
@@ -714,7 +754,7 @@ export class ContextTurns {
   }
 
   /** Queues one of the workflow's own developer inputs for its next turn. */
-  private queueOwn(state: ContextTurn, component: Component) {
+  private queueOwn(state: ContextManagementWorkflow, component: Component) {
     this.conversation.addWaiting(
       state.sessionId,
       {
@@ -735,7 +775,7 @@ export class ContextTurns {
     return state
   }
 
-  private recordOf(state: ContextTurn): ContextWorkflowRecord {
+  private recordOf(state: ContextManagementWorkflow): ContextWorkflowRecord {
     return {
       id: state.id,
       sessionId: state.sessionId,
@@ -755,7 +795,7 @@ export class ContextTurns {
   }
 
   /** Persists the workflow's mutable state; the caller's transaction holds the write. */
-  private save(state: ContextTurn) {
+  private save(state: ContextManagementWorkflow) {
     this.store.saveContextWorkflow(this.recordOf(state))
   }
 
@@ -783,8 +823,12 @@ export class ContextTurns {
     const controller = new AbortController()
     signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true })
     const parent = this.host.trace(sessionId)
-    const span = startSpan("ashe_agent.context_turn", { "ashe_agent.context_turn.trigger": trigger }, parent)
-    const state: ContextTurn = {
+    const span = startSpan(
+      "ashe_agent.workflow",
+      { "ashe_agent.workflow.kind": "context_management", "ashe_agent.workflow.trigger": trigger },
+      parent,
+    )
+    const state: ContextManagementWorkflow = {
       id,
       sessionId,
       startTurnId: turn.runId,
@@ -810,7 +854,7 @@ export class ContextTurns {
     const fileState = this.store.files
     this.host.files.writeDraft(sessionId, fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)))
     const violations = this.validate(sessionId)
-    const component = contextTurnComponent({
+    const component = contextManagementComponent({
       trigger,
       reserve: RESERVE,
       violations: [...violations.research, ...violations.memory.filter((line) => line !== overCount(violations.count))],
@@ -818,10 +862,10 @@ export class ContextTurns {
       maxFiles: MEMORY_FILES_MAX,
     })
     this.host.commit(sessionId, (append) => {
-      this.store.markContextTurn(sessionId, turn.runId, id, startItem)
+      this.store.markContextWorkflow(sessionId, turn.runId, id, startItem)
       this.store.createContextWorkflow(this.recordOf(state))
       this.queueOwn(state, component)
-      append({ type: "CONTEXT_TURN_STARTED", runId: turn.runId, trigger })
+      append({ type: "WORKFLOW_STARTED", runId: turn.runId, workflow: "context_management", trigger })
     })
     this.startResearch(session, state)
     const open = this.timeline.openBoundary(sessionId)
@@ -887,7 +931,7 @@ export class ContextTurns {
    * Starts a research call for each of the research `files` created or
    * changed against the baseline whose current digest no call covers.
    */
-  private startResearch(session: SessionRecord, state: ContextTurn, files: ReadonlyArray<StoredFile> = this.host.files.readResearch(session.id)) {
+  private startResearch(session: SessionRecord, state: ContextManagementWorkflow, files: ReadonlyArray<StoredFile> = this.host.files.readResearch(session.id)) {
     const sessionId = session.id
     const baseline = new Map(this.conversation.baseline(sessionId, this.conversation.currentWindow(sessionId)!.position).map((file) => [file.name, file.sha256]))
     const names = new Set(files.map((file) => file.name))
@@ -912,7 +956,7 @@ export class ContextTurns {
   }
 
   /** Runs one research call, resolving to its summary, or to null when it failed. */
-  private async research(session: SessionRecord, input: string, state: ContextTurn): Promise<string | null> {
+  private async research(session: SessionRecord, input: string, state: ContextManagementWorkflow): Promise<string | null> {
     try {
       const { model, settings } = this.auxiliary("research", session)
       const signal = state.controller.signal
@@ -947,7 +991,7 @@ export class ContextTurns {
    * needed and retrying each failed one once, and sets the checkpoint
    * window's baseline to the research files the calls saw.
    */
-  private async researchStep(session: SessionRecord, turn: TurnRecord, state: ContextTurn) {
+  private async researchStep(session: SessionRecord, turn: TurnRecord, state: ContextManagementWorkflow) {
     const sessionId = session.id
     const files = this.host.files.readResearch(sessionId)
     this.startResearch(session, state, files)
@@ -1068,14 +1112,14 @@ export class ContextTurns {
    * as an idle does, without a timelines trimmed component, validates once,
    * and falls back when that fails.
    */
-  private async handoff(session: SessionRecord, turn: TurnRecord, state: ContextTurn) {
+  private async handoff(session: SessionRecord, turn: TurnRecord, state: ContextManagementWorkflow) {
     const sessionId = session.id
     const { model, settings } = this.auxiliary("handoff", session)
     const entries = this.timeline.entries(sessionId)
     const render = this.render(entries)
     const timeline = entries.filter((entry) => !entry.trimmed).map(render)
     const budget =
-      checkpointWindowSize(model, session.modelOverrides[model.id]) -
+      maxCheckpointWindowSize(model, session.modelOverrides[model.id]) -
       estimateText(HANDOFF_PROMPT.text) -
       estimateText(timeline.join("\n\n")) -
       SUMMARY_MAX_OUTPUT_TOKENS
@@ -1168,7 +1212,7 @@ export class ContextTurns {
       if (moved.length === 0) return null
       const first = moved[0]!.number
       const last = moved.at(-1)!.number
-      const description = `Entries #${first} to #${last}, trimmed in one context turn and not yet sorted`
+      const description = `Entries #${first} to #${last}, trimmed during ContextManagement and not yet sorted`
       // A double-quoted YAML string, since ` #` would start a comment.
       const data = Buffer.from(`---\ndescription: ${JSON.stringify(description)}\n---\n\n${moved.map(this.render(entries)).join("\n\n")}\n`, "utf8")
       return { first, last, description, file: { name: `unsorted-${first}-${last}.md`, data, sha256: sha256(data) } satisfies StoredFile }
@@ -1206,19 +1250,19 @@ export class ContextTurns {
   private construct(
     session: SessionRecord,
     turn: TurnRecord,
-    state: ContextTurn,
+    state: ContextManagementWorkflow,
     extras: { readonly handoff?: number; readonly unsorted?: { readonly first: number; readonly last: number; readonly path: string } },
   ) {
-    const cause = { "ashe_agent.checkpoint_window.cause": "context_turn" } as const
+    const cause = { "ashe_agent.checkpoint_window.cause": "context_management" } as const
     traced("ashe_agent.checkpoint_window_construction", cause, state.trace, "checkpoint_window_failed", (notes) =>
-      this.constructWindow(session, turn, state, extras, notes),
+      this.constructCheckpointWindow(session, turn, state, extras, notes),
     )
   }
 
-  private constructWindow(
+  private constructCheckpointWindow(
     session: SessionRecord,
     turn: TurnRecord,
-    state: ContextTurn,
+    state: ContextManagementWorkflow,
     extras: { readonly handoff?: number; readonly unsorted?: { readonly first: number; readonly last: number; readonly path: string } },
     notes: SpanNotes,
   ) {
@@ -1274,21 +1318,21 @@ export class ContextTurns {
           now,
         )
         this.save(state)
-        append({ type: "CHECKPOINT_WINDOW_SEEDED", runId: turn.runId, window: window.position, components: seed.components.map(wire) })
+        append({ type: "CHECKPOINT_WINDOW_SEEDED", runId: turn.runId, checkpointWindow: window.position, components: seed.components.map(wire) })
       })
     } catch (error) {
       state.constructed = false
       throw error
     }
-    recordDuration("ashe_agent.checkpoint_window.size", seedTokens(sources.harness, seed.components), { "ashe_agent.checkpoint_window.cause": "context_turn" })
+    recordDuration("ashe_agent.checkpoint_window.size", seedTokens(sources.harness, seed.components), { "ashe_agent.checkpoint_window.cause": "context_management" })
   }
 
   /** Ends a workflow exactly once, settling its draft only when it did not complete construction. */
-  private finish(state: ContextTurn, settle: boolean) {
+  private finish(state: ContextManagementWorkflow, settle: boolean) {
     this.turns.delete(state.id)
     for (const turnId of state.turnIds) this.byTurn.delete(turnId)
     state.controller.abort()
-    endSpan(state.span, { "ashe_agent.context_turn.constructed": state.constructed })
+    endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed })
     if (settle) this.settleDraft(state.sessionId, state.turnIds)
     else this.host.files.removeDraft(state.sessionId)
     this.host.commit(state.sessionId, () => {

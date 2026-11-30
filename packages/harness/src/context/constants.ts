@@ -33,9 +33,9 @@ export const SEED_ALLOWANCE =
 
 /** The allowance of the tool definitions a model call offers: names, descriptions, and parameter schemas. */
 export const TOOL_DEFINITIONS_ALLOWANCE = 8_000
-/** The part of the checkpoint window size whose shortfall starts a context turn. */
+/** The part of the maximum checkpoint window size whose shortfall starts ContextManagement. */
 export const RESERVE = 40_000
-/** The least a checkpoint window size may leave after the seed, the tool definitions, and the reserve. */
+/** The least a maximum checkpoint window size may leave after the seed, the tool definitions, and the reserve. */
 export const WORKING_MARGIN = 100_000
 
 /** The characters of a new session id. */
@@ -80,9 +80,9 @@ export const RESEARCH_INPUT_CLIP = 16_000
 
 /** The memory files a memory draft holds at most. */
 export const MEMORY_FILES_MAX = 64
-/** The validations a context turn fails before it falls back. */
+/** The validations ContextManagement fails before it falls back. */
 export const VALIDATION_ATTEMPTS = 3
-/** The shares of the clearable results' tokens that a context turn's first, second, and third clearings free. */
+/** The shares of the clearable results' tokens that ContextManagement's first, second, and third clearings free. */
 export const CLEARING_SHARES = [0.25, 0.5, 1] as const
 /** The characters a handoff transcript's tool output keeps from each end at its first shortening level. */
 export const HANDOFF_TOOL_OUTPUT_CLIP = 2_000

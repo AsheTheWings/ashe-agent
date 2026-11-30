@@ -124,10 +124,10 @@ Each model entry declares its input kinds, any of `text`, `image`, and
 `pdf`; whether it accepts a temperature; and the reasoning efforts it
 lists, if it reasons. Native PDF support is declared explicitly and is
 never inferred from image support. Its settings, each optional, are the
-`checkpointWindowSize`, the `temperature`, and the `reasoningEffort`. A
+`maxCheckpointWindowSize`, the `temperature`, and the `reasoningEffort`. A
 setting the capabilities do not allow is refused, such as an effort the
 model does not list or a temperature for a model that accepts none, and
-so is a `checkpointWindowSize` above `limit.context`. `name` is shown to
+so is a `maxCheckpointWindowSize` above `limit.context`. `name` is shown to
 clients; it defaults to the id.
 
 `defaultModel` is the model a session starts with when neither its agent
@@ -158,8 +158,8 @@ startup. Changing them requires a restart.
 
 ### The working margin
 
-A model's checkpoint window size for an agent is the agent's
-`checkpointWindowSize` override for the model, else the model entry's
+A model's max checkpoint window size for an agent is the agent's
+`maxCheckpointWindowSize` override for the model, else the model entry's
 setting, else `limit.context` capped at 480,000 tokens. After the seed's
 allowance of 106,000 tokens, 8,000 for tool definitions, and a reserve of
 40,000, each model and agent pair must leave a working margin of at

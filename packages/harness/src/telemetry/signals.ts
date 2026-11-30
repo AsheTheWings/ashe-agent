@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 10
+export const SIGNAL_CATALOG_VERSION = 11
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -25,6 +25,7 @@ export const ERROR_CLASSES = [
   "unsupported_version",
   "internal",
   "model_call_failed",
+  "missing_usage",
   "context_overflow",
   "turn_failed",
   "canceled",
@@ -63,11 +64,12 @@ export const isErrorClass = (code: string): code is ErrorClass => (ERROR_CLASSES
 
 export const TURN_STATUSES = ["finished", "failed", "canceled", "interrupted"] as const
 export const TOOL_OUTCOMES = ["success", "failed", "canceled", "declined", "interrupted"] as const
+export const WORKFLOW_KINDS = ["context_management"] as const
 export const CONTEXT_TRIGGERS = ["threshold", "limit"] as const
 export const VALIDATION_RESULTS = ["passed", "failed"] as const
 export const QUESTION_OUTCOMES = ["answered", "message", "canceled"] as const
 export const ACTION_OUTCOMES = ["completed", "canceled", "timedOut", "disconnected", "failed"] as const
-export const CHECKPOINT_WINDOW_CAUSES = ["creation", "context_turn"] as const
+export const CHECKPOINT_WINDOW_CAUSES = ["creation", "context_management"] as const
 export const SIGN_IN_OUTCOMES = ["signed_in", "denied", "not_owner", "github_failed", "unknown_state", "wrong_password", "sign_in_throttled"] as const
 export const SUBSCRIPTION_SUPPRESSION_REASONS = ["reentry"] as const
 
@@ -92,14 +94,19 @@ export const ATTRIBUTES = {
     description: "The configured MCP server of each colliding tool, in the order of `ashe_agent.mcp.collision.tools`.",
   },
   "ashe_agent.mcp.collision.tools": { type: "string[]", description: "The colliding tools' names as their MCP servers list them." },
-  "ashe_agent.context_turn.trigger": {
+  "ashe_agent.workflow.kind": {
+    type: "string",
+    values: WORKFLOW_KINDS,
+    description: "Which multi-turn session workflow ran.",
+  },
+  "ashe_agent.workflow.trigger": {
     type: "string",
     values: CONTEXT_TRIGGERS,
-    description: "What started a context turn: the reserve running short, or the context limit.",
+    description: "What started ContextManagement: the reserve running short, or the checkpoint window limit.",
   },
-  "ashe_agent.context_turn.constructed": { type: "boolean", description: "Whether a context turn built the next checkpoint window." },
-  "ashe_agent.clearing.attempt": { type: "int", description: "Which of a context turn's three clearings ran, from 1." },
-  "ashe_agent.validation.attempt": { type: "int", description: "Which of a context turn's validations ran, from 1." },
+  "ashe_agent.workflow.constructed": { type: "boolean", description: "Whether ContextManagement built the next checkpoint window." },
+  "ashe_agent.clearing.attempt": { type: "int", description: "Which of ContextManagement's three clearings ran, from 1." },
+  "ashe_agent.validation.attempt": { type: "int", description: "Which of ContextManagement's validations ran, from 1." },
   "ashe_agent.validation.result": { type: "string", values: VALIDATION_RESULTS, description: "Whether a validation passed." },
   "ashe_agent.question.outcome": {
     type: "string",
@@ -111,7 +118,7 @@ export const ATTRIBUTES = {
   "ashe_agent.checkpoint_window.cause": {
     type: "string",
     values: CHECKPOINT_WINDOW_CAUSES,
-    description: "Why a checkpoint window was built: session creation or a context turn.",
+    description: "Why a checkpoint window was built: session creation or ContextManagement.",
   },
   "ashe_agent.sign_in.outcome": {
     type: "string",
@@ -155,7 +162,7 @@ export const ATTRIBUTES = {
   },
   "web.operation": { type: "string", description: "A built-in web operation: sync, renew, command, snapshot, read, or filing." },
   "web.outcome": { type: "string", description: "The bounded outcome class of a built-in web operation." },
-  "web.view": { type: "string", values: ["chat", "session", "model-context"] as const, description: "The selected built-in web view." },
+  "web.view": { type: "string", values: ["chat", "session", "checkpoint-window"] as const, description: "The selected built-in web view." },
   "web.error_type": { type: "string", description: "A bounded renderer or content failure class." },
   "web.revision_gap": { type: "boolean", description: "Whether a web-state update required snapshot reconciliation." },
   "web.queue_depth": { type: "int", description: "The bounded number of queued browser diagnostics." },
@@ -191,14 +198,14 @@ export const SPANS = {
     description: "One client action, from assignment to settlement.",
     attributes: ["ashe_agent.action.name", "ashe_agent.action.outcome", "error.type"],
   },
-  "ashe_agent.context_turn": {
-    description: "One context turn, from its context turn component to the end of its turn.",
-    attributes: ["ashe_agent.context_turn.trigger", "ashe_agent.context_turn.constructed", "error.type"],
+  "ashe_agent.workflow": {
+    description: "One multi-turn session workflow, from its start to completion or settlement.",
+    attributes: ["ashe_agent.workflow.kind", "ashe_agent.workflow.trigger", "ashe_agent.workflow.constructed", "error.type"],
   },
-  "ashe_agent.clearing": { description: "One tool result clearing of a context turn.", attributes: ["ashe_agent.clearing.attempt"] },
+  "ashe_agent.clearing": { description: "One tool result clearing during ContextManagement.", attributes: ["ashe_agent.clearing.attempt"] },
   "ashe_agent.compaction_call": { description: "One compaction call for a chat boundary.", attributes: ["ashe_agent.model", "error.type"] },
   "ashe_agent.research_call": { description: "One research call for a research file.", attributes: ["ashe_agent.model", "error.type"] },
-  "ashe_agent.handoff_call": { description: "One handoff call of a context turn.", attributes: ["ashe_agent.model", "error.type"] },
+  "ashe_agent.handoff_call": { description: "One handoff call during ContextManagement.", attributes: ["ashe_agent.model", "error.type"] },
   "ashe_agent.question_wait": {
     description: "One `context_ask_question` call waiting for its answer.",
     attributes: ["ashe_agent.question.outcome", "error.type"],
@@ -212,7 +219,7 @@ export const SPANS = {
     attributes: ["error.type"],
   },
   "ashe_agent.validation": {
-    description: "One validation of a context turn's research files and memory draft.",
+    description: "One validation of ContextManagement's research files and memory draft.",
     attributes: ["ashe_agent.validation.attempt", "ashe_agent.validation.result"],
   },
   "ashe_agent.memory_check": { description: "Checking a session's memory against its current generation.", attributes: ["error.type"] },
@@ -279,7 +286,7 @@ export const METRICS = {
   "ashe_agent.validation.failures": {
     kind: "counter",
     unit: "{validation}",
-    description: "Failed validations of context turns.",
+    description: "Failed validations during ContextManagement.",
     attributes: ["ashe_agent.validation.attempt"],
   },
   "ashe_agent.conversion.duration": {

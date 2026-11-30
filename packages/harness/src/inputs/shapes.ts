@@ -117,7 +117,7 @@ export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, ma
 
 /** A model's own settings, which agents may override. */
 const settingsFields = {
-  checkpointWindowSize: Schema.optionalKey(PositiveInt),
+  maxCheckpointWindowSize: Schema.optionalKey(PositiveInt),
   temperature: Schema.optionalKey(Temperature),
   reasoningEffort: Schema.optionalKey(Schema.NonEmptyString),
 }

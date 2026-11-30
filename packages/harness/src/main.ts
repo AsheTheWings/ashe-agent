@@ -260,6 +260,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
             models,
             imageTokens: inputs.contentImageTokens,
             pdfTokens: inputs.contentPdfDocumentTokens,
+            pagesPerWindow: inputs.contentPdfPagesPerWindow,
             contentPolicy,
           }),
         }),

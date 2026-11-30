@@ -1,9 +1,10 @@
 import { AIMessage, type AIMessageChunk } from "@langchain/core/messages"
-import type { ModelCallContextItem, SessionEventBody } from "@ashe-agent/protocol"
+import type { CheckpointWindowSnapshotItem, SessionEventBody } from "@ashe-agent/protocol"
 import { context as otelContext } from "@opentelemetry/api"
 import { Effect } from "effect"
 import { RESERVE } from "../context/constants.ts"
 import { allowanceMessage, toolDefinitionsIssue } from "../context/seed.ts"
+import { itemTokens, projectedItemMedia } from "../context/sizes.ts"
 import { callSettings, type ConfiguredModel } from "../models/registry.ts"
 import type { TurnContext, TurnOutcome, TurnRunner } from "../sessions/hub.ts"
 import { endSpan, recordDuration, startSpan, withSpan, type ErrorClass } from "../telemetry/signals.ts"
@@ -22,6 +23,7 @@ export interface AgentOptions {
   readonly models: ReadonlyArray<ConfiguredModel>
   readonly imageTokens?: number
   readonly pdfTokens?: number
+  readonly pagesPerWindow?: number
   readonly contentPolicy?: ContentPolicy
 }
 
@@ -520,7 +522,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     const renderedMessages: Array<{ readonly sourceEntryIds: ReadonlyArray<string>; readonly rendered: string }> = []
     const harnessDigest = contentDigest(window.harness)
     context.storeContent(harnessDigest, window.harness)
-    const contextItems: Array<ModelCallContextItem> = [
+    const contextItems: Array<CheckpointWindowSnapshotItem> = [
       {
         kind: "system-message",
         sourceEntryId: window.systemEntryId ?? null,
@@ -553,11 +555,13 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
         )
       }
     }
-    // The context limit, checked before each model call: an estimate reaching the checkpoint window size.
-    const measurement = measureCall(REQUEST_INSTRUCTIONS, messages, specs, {
+    // Pre-call checkpoint window size: provider-anchored usage plus estimated delta since last call,
+    // falling back to the local measurement on call 1, after a model switch, or after clearing.
+    const estimatorOptions = {
       ...(options.imageTokens === undefined ? {} : { imageTokens: options.imageTokens }),
       ...(options.pdfTokens === undefined ? {} : { pdfTokens: options.pdfTokens }),
-    }, {
+    }
+    const measurement = measureCall(REQUEST_INSTRUCTIONS, messages, specs, estimatorOptions, {
       instruction: contentDigest(REQUEST_INSTRUCTIONS),
       messages: renderedMessageEvidence({
         harness: window.harness,
@@ -571,12 +575,32 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
       }),
       tools: specs.map((spec) => contentDigest(JSON.stringify(spec))),
     })
-    const estimate = measurement.knownSubtotal
-    if (estimate >= context.checkpointWindowSize) {
+    const currentClearedCount = window.items.filter((item) => item.kind === "result" && item.cleared === true).length
+    const anchor = context.checkpointWindowAnchor(window.position)
+    const checkpointWindowSize =
+      anchor !== null && anchor.modelId === turn.model && anchor.clearedCount === currentClearedCount
+        ? anchor.providerInputTokens +
+          anchor.providerOutputTokens +
+          window.items
+            .filter((item) => item.position > anchor.maxEntryPosition)
+            .reduce(
+              (sum, item) =>
+                sum +
+                itemTokens(item, estimatorOptions, (candidate) =>
+                  projectedItemMedia(
+                    candidate,
+                    { image: model.imageInput, pdf: model.pdfInput },
+                    options.pagesPerWindow,
+                  ),
+                ),
+              0,
+            )
+        : measurement.knownSubtotal
+    if (checkpointWindowSize >= context.maxCheckpointWindowSize) {
       if ((await context.limitReached(signal)) !== "retry") return { status: "finished" }
       continue
     }
-    if (!context.isContextTurn() && context.checkpointWindowSize - estimate < RESERVE) {
+    if (context.activeWorkflow() === "none" && context.maxCheckpointWindowSize - checkpointWindowSize < RESERVE) {
       context.reserveReached(signal)
       return { status: "finished" }
     }
@@ -633,6 +657,24 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
       throw new TurnFailure(`the model call failed: ${error instanceof Error ? error.message : String(error)}`, "model_failed")
     }
     const { message, invalid } = finalMessage(chunks)
+    const usage = (message as unknown as {
+      readonly usage_metadata?: { readonly input_tokens?: unknown; readonly output_tokens?: unknown }
+    }).usage_metadata
+    const hasValidUsage =
+      usage !== undefined &&
+      typeof usage.input_tokens === "number" &&
+      Number.isFinite(usage.input_tokens) &&
+      usage.input_tokens >= 0 &&
+      typeof usage.output_tokens === "number" &&
+      Number.isFinite(usage.output_tokens) &&
+      usage.output_tokens >= 0
+    if (!hasValidUsage) {
+      events.discard("failed")
+      throw new TurnFailure(
+        `the model ${turn.model} returned no provider token usage; provider token stats are required`,
+        "missing_usage",
+      )
+    }
     events.commitMessage(message, inputBoundaryId)
     for (const call of message.tool_calls ?? []) {
       const raw = invalid.get(call.id!)
@@ -645,17 +687,17 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
 
     const calls = (message.tool_calls ?? []).filter((call) => !invalid.has(call.id!))
     if (calls.length === 0 && invalid.size === 0) {
-      // A step boundary after a reply without tool calls: eligible input ends the turn; a context turn's idle may go on.
+      // A step boundary after a reply without tool calls: eligible input ends the turn; ContextManagement idle may go on.
       const continues = context.deliver()
       const text = typeof message.content === "string"
         ? message.content
         : message.content.flatMap((part) => (typeof part === "object" && part.type === "text" ? [part.text] : [])).join("")
       const entryId = events.assistantEntry()
-      if (!context.isContextTurn() && entryId !== null && text !== "") {
+      if (context.activeWorkflow() === "none" && entryId !== null && text !== "") {
         context.publishAssistant(entryId, text, continues ? "agent_intermediate" : "agent_final")
       }
       if (continues) return { status: "finished" }
-      if (!context.isContextTurn()) return { status: "finished" }
+      if (context.activeWorkflow() === "none") return { status: "finished" }
       await context.idle(signal)
       return { status: "finished" }
     }

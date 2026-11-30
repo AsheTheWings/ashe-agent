@@ -97,7 +97,7 @@
                   ],
                   "additionalProperties": false
                 },
-                "checkpointWindowSize": {
+                "maxCheckpointWindowSize": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 9007199254740991
@@ -333,7 +333,7 @@
             "additionalProperties": {
               "type": "object",
               "properties": {
-                "checkpointWindowSize": {
+                "maxCheckpointWindowSize": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 9007199254740991

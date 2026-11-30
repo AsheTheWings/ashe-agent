@@ -97,9 +97,9 @@ beforeAll(async () => {
           selection: summary.selection,
           activeSelection: null,
           pending: [],
-          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
+          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, activeWorkflow: "none", restorePending: false },
           userTurnIds: [],
-          latestModelCallContextId: null,
+          checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
           attention: [],
         })
         else respond({})

@@ -1,9 +1,9 @@
 import {
   estimateStructured,
   estimateText,
+  type CheckpointWindowSnapshot,
+  type CheckpointWindowSnapshotItem,
   type ContextMediaProjection,
-  type ModelCallContext,
-  type ModelCallContextItem,
   type OfferedToolDefinition,
   type SemanticEntry,
   type SemanticPageEntry,
@@ -170,11 +170,11 @@ export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): 
   }
 }
 
-export type ModelContextGroupId = "harness" | "agent-output" | "user-messages"
+export type CheckpointWindowGroupId = "harness" | "agent-output" | "user-messages"
 
-export type ModelContextSegment = {
+export type CheckpointWindowSegment = {
   readonly id: string
-  readonly groupId: ModelContextGroupId
+  readonly groupId: CheckpointWindowGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
@@ -182,14 +182,14 @@ export type ModelContextSegment = {
   readonly colorToken: string
 }
 
-export type ModelContextGroup = {
-  readonly id: ModelContextGroupId
+export type CheckpointWindowGroup = {
+  readonly id: CheckpointWindowGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
   readonly share: number
   readonly colorToken: string
-  readonly subgroups: ReadonlyArray<ModelContextSegment>
+  readonly subgroups: ReadonlyArray<CheckpointWindowSegment>
 }
 
 export type ProviderUsageEntry = {
@@ -197,19 +197,19 @@ export type ProviderUsageEntry = {
   readonly metrics: ReadonlyArray<{ readonly key: string; readonly value: string; readonly numeric: number | null }>
 }
 
-export type ModelContextStats = {
-  readonly contextId: string
-  readonly windowPosition: number
+export type CheckpointWindowStats = {
+  readonly snapshotId: string
+  readonly checkpointWindowPosition: number
   readonly committedAt: number
   readonly itemCount: number
   readonly toolCount: number
-  readonly windowTokens: number
-  readonly windowTokensSource: "provider" | "estimated"
+  readonly checkpointWindowTokens: number
+  readonly checkpointWindowTokensSource: "provider" | "estimated"
   readonly knownSubtotal: number
   readonly coverage: "complete" | "partial"
   readonly unavailableCount: number
-  readonly groups: ReadonlyArray<ModelContextGroup>
-  readonly segments: ReadonlyArray<ModelContextSegment>
+  readonly groups: ReadonlyArray<CheckpointWindowGroup>
+  readonly segments: ReadonlyArray<CheckpointWindowSegment>
   readonly providerInputTokens: number | null
   readonly providerOutputTokens: number | null
   readonly providerTotalTokens: number | null
@@ -293,8 +293,8 @@ export const estimateToolDefinitionTokens = (tool: OfferedToolDefinition): numbe
     parameters: tool.parameters,
   })
 
-/** Estimates tokens contributed by one ModelCallContext item (0 for opaque thoughts). */
-export const estimateContextItemTokens = (item: ModelCallContextItem): number => {
+/** Estimates tokens contributed by one CheckpointWindowSnapshot item (0 for opaque thoughts). */
+export const estimateCheckpointWindowItemTokens = (item: CheckpointWindowSnapshotItem): number => {
   switch (item.kind) {
     case "system-message":
     case "developer-message":
@@ -310,21 +310,21 @@ export const estimateContextItemTokens = (item: ModelCallContextItem): number =>
 }
 
 /**
- * Computes model call context size (provider-reported when available) and the
+ * Computes checkpoint window snapshot size (provider-reported when available) and the
  * estimated 3-group semantic distribution (`Harness`, `Agent output`, `User messages`).
  */
-export const computeModelContextStats = (
-  context: ModelCallContext | null,
+export const computeCheckpointWindowStats = (
+  snapshot: CheckpointWindowSnapshot | null,
   semanticEntries: ReadonlyArray<SemanticPageEntry>,
   usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>,
-): ModelContextStats | null => {
-  if (context === null) return null
+): CheckpointWindowStats | null => {
+  if (snapshot === null) return null
 
   const entryById = new Map<string, SemanticEntry>(semanticEntries.map((item) => [item.entry.id, item.entry]))
   const usageByCallId = new Map<string, ParsedCallUsage>()
   for (const row of usage) usageByCallId.set(row.modelCallId, parseUsageRow(row))
 
-  const currentUsage = usageByCallId.get(context.modelCallId) ?? null
+  const currentUsage = usageByCallId.get(snapshot.modelCallId) ?? null
 
   let systemTokens = 0
   let toolDefTokens = 0
@@ -338,11 +338,11 @@ export const computeModelContextStats = (
   const opaqueThoughtCallIds = new Set<string>()
   let hasOpaqueReplay = false
 
-  for (const tool of context.tools) {
+  for (const tool of snapshot.tools) {
     toolDefTokens += estimateToolDefinitionTokens(tool)
   }
 
-  for (const item of context.items) {
+  for (const item of snapshot.items) {
     switch (item.kind) {
       case "system-message":
         systemTokens += byteTokens(item.byteLength)
@@ -427,7 +427,7 @@ export const computeModelContextStats = (
       ? `${developerSummary} +${developerLabels.size - 3}`
       : developerSummary || undefined
 
-  const harnessSubgroups: Array<ModelContextSegment> = [
+  const harnessSubgroups: Array<CheckpointWindowSegment> = [
     {
       id: "harness:system",
       groupId: "harness" as const,
@@ -440,7 +440,7 @@ export const computeModelContextStats = (
       id: "harness:tool-definitions",
       groupId: "harness" as const,
       label: "Tool definitions",
-      detail: `${context.tools.length} offered tool${context.tools.length === 1 ? "" : "s"}`,
+      detail: `${snapshot.tools.length} offered tool${snapshot.tools.length === 1 ? "" : "s"}`,
       tokens: toolDefTokens,
       share: shareOf(toolDefTokens),
       colorToken: COLORS.toolDefinitions,
@@ -471,7 +471,7 @@ export const computeModelContextStats = (
         ? "opaque reasoning unmeasured"
         : undefined
 
-  const groups: Array<ModelContextGroup> = [
+  const groups: Array<CheckpointWindowGroup> = [
     {
       id: "harness" as const,
       label: "Harness",
@@ -499,7 +499,7 @@ export const computeModelContextStats = (
     },
   ]
 
-  const segments: Array<ModelContextSegment> = [
+  const segments: Array<CheckpointWindowSegment> = [
     ...harnessSubgroups.filter((segment) => segment.tokens > 0),
     ...(agentOutputTokens > 0
       ? [{
@@ -531,16 +531,16 @@ export const computeModelContextStats = (
   const providerCachedTokens = currentUsage?.cachedTokens ?? null
 
   return {
-    contextId: context.id,
-    windowPosition: context.windowPosition,
-    committedAt: context.committedAt,
-    itemCount: context.items.length,
-    toolCount: context.tools.length,
-    windowTokens: providerInputTokens ?? context.measurement.knownSubtotal,
-    windowTokensSource: providerInputTokens !== null ? "provider" : "estimated",
-    knownSubtotal: context.measurement.knownSubtotal,
-    coverage: context.measurement.coverage,
-    unavailableCount: context.measurement.unavailable.length,
+    snapshotId: snapshot.id,
+    checkpointWindowPosition: snapshot.checkpointWindowPosition,
+    committedAt: snapshot.committedAt,
+    itemCount: snapshot.items.length,
+    toolCount: snapshot.tools.length,
+    checkpointWindowTokens: providerInputTokens ?? snapshot.measurement.knownSubtotal,
+    checkpointWindowTokensSource: providerInputTokens !== null ? "provider" : "estimated",
+    knownSubtotal: snapshot.measurement.knownSubtotal,
+    coverage: snapshot.measurement.coverage,
+    unavailableCount: snapshot.measurement.unavailable.length,
     groups,
     segments,
     providerInputTokens,

@@ -460,7 +460,7 @@ describe("telemetry", () => {
     const spans = telemetry.spans().filter((span) => !before.has(span))
     const names = new Set(spans.map((span) => span.name))
     for (const name of [
-      "ashe_agent.context_turn",
+      "ashe_agent.workflow",
       "ashe_agent.clearing",
       "ashe_agent.compaction_call",
       "ashe_agent.research_call",
@@ -479,7 +479,7 @@ describe("telemetry", () => {
       expect(names).toContain(name)
     }
     const turns = new Set(spans.filter((span) => span.name === "ashe_agent.turn").map((span) => span.spanContext().spanId))
-    for (const span of spans.filter((candidate) => candidate.name === "ashe_agent.context_turn")) expect(turns).toContain(span.parentSpanContext!.spanId)
+    for (const span of spans.filter((candidate) => candidate.name === "ashe_agent.workflow")) expect(turns).toContain(span.parentSpanContext!.spanId)
     expect(spans.filter((span) => span.name === "ashe_agent.clearing").map((span) => span.attributes["ashe_agent.clearing.attempt"])).toEqual([1, 2, 3])
     expect(spans.filter((span) => span.name === "ashe_agent.validation").map((span) => span.attributes["ashe_agent.validation.result"])).toEqual(
       expect.arrayContaining(["failed", "passed"]),
@@ -535,9 +535,9 @@ describe("telemetry", () => {
       ).toBe(false)
       await h.calls(4)
       await h.restart()
-      const turn = await waitFor("the context turn span", () => fresh().find((span) => span.name === "ashe_agent.context_turn"), 10_000)
-      expect(turn.attributes["error.type"]).toBe("interrupted")
-      expect(turn.attributes["ashe_agent.context_turn.constructed"]).toBe(false)
+      const workflowSpan = await waitFor("the workflow span", () => fresh().find((span) => span.name === "ashe_agent.workflow"), 10_000)
+      expect(workflowSpan.attributes["error.type"]).toBe("interrupted")
+      expect(workflowSpan.attributes["ashe_agent.workflow.constructed"]).toBe(false)
     } finally {
       await h.cleanup()
     }

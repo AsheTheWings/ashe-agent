@@ -16,7 +16,7 @@ are optional:
 | Field | Meaning |
 | --- | --- |
 | `model` | The `<provider>/<model>` id the agent's sessions start with when a request names no model. |
-| `models` | Overrides of each model's `checkpointWindowSize`, `temperature`, and `reasoningEffort`, keyed by model id. |
+| `models` | Overrides of each model's `maxCheckpointWindowSize`, `temperature`, and `reasoningEffort`, keyed by model id. |
 | `permission` | Rules in the [permissions](permissions.md) shape, layered after the global rules. |
 
 ```json

@@ -22,8 +22,8 @@ const SERVER_URL = "ws://server.test/v1/ws"
 const SESSION = "s1"
 const START = 1_800_000_000_000
 const models: Array<Model> = [
-  { id: "alpha", name: "Alpha", contextLimit: 200_000, imageInput: false, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
-  { id: "beta", name: "Beta", contextLimit: 480_000, imageInput: true, pdfInput: true, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
+  { id: "alpha", name: "Alpha", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
+  { id: "beta", name: "Beta", contextLimit: 480_000, maxCheckpointWindowSize: 480_000, imageInput: true, pdfInput: true, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
 ]
 const selection = { agentTitle: "untitled", modelSettings: { modelId: "alpha", reasoningEffort: null } }
 const summary = {
@@ -184,6 +184,29 @@ class FakeServer {
         return { result: { session: { ...summary, id: "forked" } } }
       case "session.answerQuestion":
         return { result: {} }
+      case "session.checkpointWindows.list":
+        return { result: { checkpointWindows: [{ position: 1, createdAt: START, snapshotCount: 0, latestSnapshotId: null, latestCommittedAt: null }], latestSnapshotId: null } }
+      case "session.checkpointWindows.snapshots":
+        return { result: { items: [], nextCursor: null, latestSnapshotId: null } }
+      case "session.timelines.get":
+        return {
+          result: {
+            currentCheckpointWindowPosition: 1,
+            secondaryTimelines: [],
+            primaryTimeline: [],
+            trimmedOpenCount: 0,
+          },
+        }
+      case "session.permissions.list":
+        return {
+          result: {
+            agentTitle: (request.params.agentTitle as string | undefined) ?? "untitled",
+            rules: [{ permission: "shell", pattern: "*", action: "ask", granted: false }],
+            hasGrants: false,
+          },
+        }
+      case "session.grants.clear":
+        return { result: { cleared: 1 } }
       default:
         return { error: { code: ErrorCode.methodNotFound, message: `unscripted ${request.method}` } }
     }
@@ -867,7 +890,7 @@ describe("session client", () => {
     const pending = () => projection(client).pending.map((input) => input.text)
     const events: Array<SessionEventBody> = [
       created,
-      { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, window: 1, components: [] },
+      { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, checkpointWindow: 1, components: [] },
       { type: "INPUT_RECEIVED", inputId: "i1", text: "start", mode: "steer", sender },
       { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, settingsRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] },
       entry(1, "open", { Text: "Write the parser" }),
@@ -898,8 +921,8 @@ describe("session client", () => {
       entry(4, "done", { Text: "Parser written" }, [1]),
       { type: "SESSION_ERROR", code: "user_instructions_unreadable", message: "AGENTS.md cannot be read; the known user instructions stay", runId: "r1" },
       { type: "INPUT_WAITING", inputId: "i2", text: "held one", mode: "steer", sender },
-      { type: "CONTEXT_TURN_STARTED", runId: "r1", trigger: "threshold" },
-      developer("r1", "Context Turn"),
+      { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" },
+      developer("r1", "Context Management"),
       { type: "TOOL_RESULTS_CLEARED", runId: "r1", attempt: 1, tokensFreed: 5_000 },
       { type: "INPUT_WAITING", inputId: "i3", text: "held two", mode: "steer", sender },
     ]
@@ -915,18 +938,18 @@ describe("session client", () => {
       "entry:#3 answer",
       "entry:#4 done",
       "error:AGENTS.md cannot be read; the known user instructions stay",
-      "mark:context_turn",
-      "developer:Context Turn",
+      "mark:workflow",
+      "developer:Context Management",
       "mark:clearing",
     ])
 
-    // The context turn builds the next checkpoint window; its continuation turn takes both held messages.
+    // The context management workflow builds the next checkpoint window; its continuation turn takes both held messages.
     let seq = events.length + later.length
     const push = (...bodies: Array<SessionEventBody>) => {
       for (const body of bodies) socket.push(++seq, body)
     }
     push(
-      { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", window: 2, components: [] },
+      { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", checkpointWindow: 2, components: [] },
       { type: "RUN_FINISHED", threadId: SESSION, runId: "r1", outcome: { type: "success" } },
     )
     const continuationStart = seq + 1
@@ -938,13 +961,13 @@ describe("session client", () => {
       { type: "RUN_FINISHED", threadId: SESSION, runId: "r2", outcome: { type: "success" } },
     )
     expect(pending()).toEqual([])
-    expect(texts(projection(client)).slice(11)).toEqual(["mark:window", "developer:Continuation", "user:held one|held two", "mark:continuation"])
+    expect(texts(projection(client)).slice(11)).toEqual(["mark:checkpoint_window", "developer:Continuation", "user:held one|held two", "mark:continuation"])
 
     // A rerun without an edit holds both messages again, under new ids, until both are received.
     push({ type: "SESSION_REWOUND", runId: "r2", firstRemovedSeq: continuationStart, clearedInputIds: [] })
     push({ type: "INPUT_WAITING", inputId: "i4", text: "held one", mode: "steer", sender }, { type: "INPUT_WAITING", inputId: "i5", text: "held two", mode: "steer", sender })
     expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i4", "i5"])
-    expect(texts(projection(client)).slice(11)).toEqual(["mark:window"])
+    expect(texts(projection(client)).slice(11)).toEqual(["mark:checkpoint_window"])
     const rerunStart = seq + 1
     push({ type: "INPUT_RECEIVED", inputId: "i4", text: "held one", mode: "steer", sender })
     expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i5"])
@@ -988,14 +1011,22 @@ describe("session client", () => {
     server.answer = (request) => {
       if (request.method === "session.semantics.page") {
         pageCalls += 1
-        const object = request.params.object as "entries" | "turns" | "contexts"
+        const object = request.params.object as "entries" | "turns"
         if (object === "entries" && pageCalls === 1) {
-          return { result: { object: "entries", revision: "rev-1", items: [], nextCursor: null, latestModelCallContextId: null } }
+          return { result: { object: "entries", revision: "rev-1", items: [], nextCursor: null, latestCheckpointWindowSnapshotId: null } }
         }
         if (object === "turns" && request.params.revision === "rev-1") {
           return { error: { code: ErrorCode.conflict, message: "the semantic page revision is stale; restart from the current revision" } }
         }
-        return { result: { object, revision: "rev-2", items: [], nextCursor: null, latestModelCallContextId: "ctx-2" } }
+        return { result: { object, revision: "rev-2", items: [], nextCursor: null, latestCheckpointWindowSnapshotId: "snap-2" } }
+      }
+      if (request.method === "session.checkpointWindows.list") {
+        return {
+          result: {
+            checkpointWindows: [{ position: 1, createdAt: START, snapshotCount: 1, latestSnapshotId: "snap-2", latestCommittedAt: START }],
+            latestSnapshotId: "snap-2",
+          },
+        }
       }
       return prevAnswer?.(request)
     }
@@ -1003,7 +1034,7 @@ describe("session client", () => {
     await client.reloadSemantic(SESSION)
     expect(client.store.getState().error).toBeNull()
     expect(client.store.getState().semantic[SESSION]?.revision).toBe("rev-2")
-    expect(client.store.getState().semantic[SESSION]?.latestModelCallContextId).toBe("ctx-2")
+    expect(client.store.getState().semantic[SESSION]?.latestCheckpointWindowSnapshotId).toBe("snap-2")
   })
 
   test("subscribe with inline tail replay folds events in one update and loadOlderSemanticEntries prepends across revision conflicts", async () => {
@@ -1051,7 +1082,7 @@ describe("session client", () => {
         }
       }
       if (request.method === "session.semantics.page") {
-        const object = request.params.object as "entries" | "turns" | "contexts"
+        const object = request.params.object as "entries" | "turns"
         if (object === "entries") {
           if (request.params.cursor === undefined) {
             return {
@@ -1060,7 +1091,7 @@ describe("session client", () => {
                 revision: olderConflictSent ? "rev-2" : "rev-1",
                 items: [entry("e3", 3, "newer")],
                 nextCursor: "entries:3",
-                latestModelCallContextId: null,
+                latestCheckpointWindowSnapshotId: null,
               },
             }
           }
@@ -1074,11 +1105,11 @@ describe("session client", () => {
               revision: "rev-2",
               items: [entry("e1", 1, "oldest"), entry("e2", 2, "middle")],
               nextCursor: null,
-              latestModelCallContextId: null,
+              latestCheckpointWindowSnapshotId: null,
             },
           }
         }
-        return { result: { object, revision: "rev-1", items: [], nextCursor: null, latestModelCallContextId: null } }
+        return { result: { object, revision: "rev-1", items: [], nextCursor: null, latestCheckpointWindowSnapshotId: null } }
       }
       return prevAnswer(request)
     }
@@ -1274,6 +1305,49 @@ describe("GitHub browser sign-in", () => {
     expect(texts(projection(client))).toEqual(["user:greet me", `agent:${"a".repeat(60)}!:running`])
     expect(projection(client).lastSeq).toBe(66)
     unsub()
+    client.signOut()
+  })
+
+  test("opening a session preloads and caches both timelines and permissions and refreshes them on updates", async () => {
+    const waitFor = async (what: string, condition: () => boolean) => {
+      const deadline = Date.now() + 2_000
+      while (!condition()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+    const { server, client } = await signedIn()
+    await client.open(SESSION)
+    await waitFor("preloaded timelines and permissions", () => {
+      const state = client.store.getState()
+      return state.timelines[SESSION] !== undefined && state.permissions[SESSION] !== undefined
+    })
+    expect(client.store.getState().timelines[SESSION]).toEqual({
+      currentCheckpointWindowPosition: 1,
+      secondaryTimelines: [],
+      primaryTimeline: [],
+      trimmedOpenCount: 0,
+    })
+    expect(client.store.getState().permissions[SESSION]).toEqual({
+      agentTitle: "untitled",
+      rules: [{ permission: "shell", pattern: "*", action: "ask", granted: false }],
+      hasGrants: false,
+    })
+    const socket = server.last()
+    const beforeTimelines = socket.methods().filter((m) => m === "session.timelines.get").length
+    socket.push(1, {
+      type: "TIMELINE_ENTRY",
+      runId: "r1",
+      entry: { number: 1, kind: "open", fields: { Text: "track task" }, resolves: [] },
+    })
+    await waitFor("refreshed timelines after TIMELINE_ENTRY", () =>
+      socket.methods().filter((m) => m === "session.timelines.get").length > beforeTimelines,
+    )
+    const beforePerms = socket.methods().filter((m) => m === "session.permissions.list").length
+    await client.clearGrants(SESSION, "untitled")
+    await waitFor("refreshed permissions after clearGrants", () =>
+      socket.methods().filter((m) => m === "session.permissions.list").length > beforePerms,
+    )
     client.signOut()
   })
 })

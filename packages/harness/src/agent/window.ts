@@ -1,5 +1,5 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages"
-import type { ContextMediaProjection, ModelCallContextItem, RepresentationRef, SemanticDeveloperComponent } from "@ashe-agent/protocol"
+import type { CheckpointWindowSnapshotItem, ContextMediaProjection, RepresentationRef, SemanticDeveloperComponent } from "@ashe-agent/protocol"
 import { developerBlock, systemBlock } from "../context/components.ts"
 import type { Item } from "../sessions/conversation.ts"
 import type { AttachmentBriefEntry, ProjectedAttachment } from "../content/media.ts"
@@ -427,7 +427,7 @@ export const renderWindow = (
   pdfInput = false,
   projectedResults?: ReadonlyMap<string, ToolContent>,
   observeMessage?: (sourceEntryIds: ReadonlyArray<string>, rendered: string) => void,
-  observeContext?: (item: ModelCallContextItem) => void,
+  observeContext?: (item: CheckpointWindowSnapshotItem) => void,
   thoughtEntryIds?: ReadonlyMap<string, string>,
 ): Array<BaseMessage> => {
   const messages: Array<BaseMessage> = []

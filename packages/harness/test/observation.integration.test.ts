@@ -245,27 +245,27 @@ describe("harness identity and owner observation", () => {
         say("after"),
       )
       await client.request("session.input", { sessionId, text: "start context" })
-      await view.waitFor("the context turn", (value) =>
-        value.events.some((event) => event.event.type === "CONTEXT_TURN_STARTED"),
+      await view.waitFor("ContextManagement workflow", (value) =>
+        value.events.some((event) => event.event.type === "WORKFLOW_STARTED"),
       )
       const during = await client.request("session.observe", { sessionId })
-      expect(during.result.execution.contextWorkflowActive).toBe(true)
+      expect(during.result.execution.activeWorkflow).toBe("context_management")
       expect(during.result.execution.activity).toBe("working")
       expect(during.result.execution.activeTurnId).toBeString()
       const sequences = view.events.map((event) => event.seq)
       expect(sequences).toEqual(sequences.map((_, index) => index + 1))
       expect(during.result.cursor).toBe(sequences.at(-1))
-      const contextEvent = view.events.find((event) => event.event.type === "CONTEXT_TURN_STARTED")
-      if (contextEvent === undefined || contextEvent.event.type !== "CONTEXT_TURN_STARTED") {
-        throw new Error("the context turn did not start")
+      const workflowEvent = view.events.find((event) => event.event.type === "WORKFLOW_STARTED")
+      if (workflowEvent === undefined || workflowEvent.event.type !== "WORKFLOW_STARTED") {
+        throw new Error("ContextManagement did not start")
       }
-      const contextRunId = contextEvent.event.runId
+      const workflowRunId = workflowEvent.event.runId
       paused.open()
-      await view.waitFor("the context completion", (value) =>
-        value.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === contextRunId),
+      await view.waitFor("ContextManagement completion", (value) =>
+        value.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === workflowRunId),
       )
       const after = await client.request("session.observe", { sessionId })
-      expect(after.result.execution.contextWorkflowActive).toBe(false)
+      expect(after.result.execution.activeWorkflow).toBe("none")
     } finally {
       await server.cleanup()
     }

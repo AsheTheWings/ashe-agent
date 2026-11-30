@@ -79,9 +79,9 @@ describe("web observer", () => {
               selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
               activeSelection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
               pending: [],
-              execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
+              execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
               userTurnIds: ["r1"],
-              latestModelCallContextId: null,
+              checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
               attention: [],
             })
           } else respond({})

@@ -31,7 +31,7 @@ export interface ConfiguredModel {
 export const configuredModels = (providers: Providers): ReadonlyArray<ConfiguredModel> =>
   Object.entries(providers).flatMap(([provider, entry]) =>
     Object.entries(entry.models).map(([upstream, model]) => {
-      const { checkpointWindowSize, temperature, reasoningEffort } = model
+      const { maxCheckpointWindowSize, temperature, reasoningEffort } = model
       return {
         id: `${provider}/${upstream}`,
         provider,
@@ -43,7 +43,7 @@ export const configuredModels = (providers: Providers): ReadonlyArray<Configured
         temperatureCapable: model.capabilities.temperature === true,
         efforts: model.capabilities.reasoning?.efforts ?? [],
         settings: {
-          ...(checkpointWindowSize === undefined ? {} : { checkpointWindowSize }),
+          ...(maxCheckpointWindowSize === undefined ? {} : { maxCheckpointWindowSize }),
           ...(temperature === undefined ? {} : { temperature }),
           ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         },
@@ -52,13 +52,13 @@ export const configuredModels = (providers: Providers): ReadonlyArray<Configured
   )
 
 /**
- * A model's checkpoint window size for an agent: the agent's override, else
- * the model entry's setting, else its context limit capped at 480,000.
+ * A model's maximum checkpoint window size for an agent: the agent's override,
+ * else the model entry's setting, else its context limit capped at 480,000.
  */
-export const checkpointWindowSize = (model: ConfiguredModel, overrides: ModelOverrides | undefined): number =>
-  overrides?.checkpointWindowSize ?? model.settings.checkpointWindowSize ?? Math.min(model.contextLimit, CHECKPOINT_WINDOW_CAP)
+export const maxCheckpointWindowSize = (model: ConfiguredModel, overrides: ModelOverrides | undefined): number =>
+  overrides?.maxCheckpointWindowSize ?? model.settings.maxCheckpointWindowSize ?? Math.min(model.contextLimit, CHECKPOINT_WINDOW_CAP)
 
-/** What a checkpoint window size leaves after the seed, the tool definitions, and the reserve. */
+/** What a maximum checkpoint window size leaves after the seed, the tool definitions, and the reserve. */
 export const workingMargin = (size: number) => size - SEED_ALLOWANCE - TOOL_DEFINITIONS_ALLOWANCE - RESERVE
 
 /** The reasoning and temperature a model call sends. */
@@ -147,8 +147,8 @@ const settingProblems = (model: ConfiguredModel, settings: ModelOverrides): Read
   ...(settings.reasoningEffort !== undefined && !model.efforts.includes(settings.reasoningEffort)
     ? [`sets the reasoning effort ${JSON.stringify(settings.reasoningEffort)}, which ${model.id} does not list`]
     : []),
-  ...(settings.checkpointWindowSize !== undefined && settings.checkpointWindowSize > model.contextLimit
-    ? [`sets a checkpointWindowSize of ${settings.checkpointWindowSize}, above the ${model.contextLimit} tokens of ${model.id}'s limit.context`]
+  ...(settings.maxCheckpointWindowSize !== undefined && settings.maxCheckpointWindowSize > model.contextLimit
+    ? [`sets a maxCheckpointWindowSize of ${settings.maxCheckpointWindowSize}, above the ${model.contextLimit} tokens of ${model.id}'s limit.context`]
     : []),
 ]
 
@@ -186,7 +186,7 @@ export const modelConfigIssues = (config: ModelConfig): ReadonlyArray<ConfigIssu
       else for (const problem of settingProblems(model, overrides)) issues.push({ key: "agents", problem: `${label} ${problem}` })
     }
     for (const model of models) {
-      const margin = workingMargin(checkpointWindowSize(model, agent.models?.[model.id]))
+      const margin = workingMargin(maxCheckpointWindowSize(model, agent.models?.[model.id]))
       if (margin < WORKING_MARGIN) {
         issues.push({
           key: agent === agents[0]![1] ? "providers" : "agents",

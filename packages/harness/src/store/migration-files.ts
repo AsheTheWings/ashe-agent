@@ -41,6 +41,7 @@ import m0040 from "../../migrations/0040_subscription_bundled_cursor.sql" with {
 import m0041 from "../../migrations/0041_coalesced_input_receipts.sql" with { type: "text" }
 import m0042 from "../../migrations/0042_retry_turn_cause.sql" with { type: "text" }
 import m0043 from "../../migrations/0043_subscription_notification_timeout.sql" with { type: "text" }
+import m0044 from "../../migrations/0044_workflow_started.sql" with { type: "text" }
 
 /**
  * The migration directory `packages/harness/migrations`, embedded so a
@@ -91,4 +92,5 @@ export const migrationFiles: ReadonlyArray<{ readonly file: string; readonly sql
   { file: "0041_coalesced_input_receipts.sql", sql: m0041 },
   { file: "0042_retry_turn_cause.sql", sql: m0042 },
   { file: "0043_subscription_notification_timeout.sql", sql: m0043 },
+  { file: "0044_workflow_started.sql", sql: m0044 },
 ]

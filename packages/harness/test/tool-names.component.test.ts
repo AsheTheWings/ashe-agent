@@ -152,8 +152,8 @@ describe("tool names", () => {
       const { handlers } = sessionHandlers(h.hub)
       expect(await handlers["models.list"]!({}, {} as RequestContext)).toEqual({
         models: [
-          { id: "test/alpha", name: "test/alpha", contextLimit: 300_000, imageInput: false, pdfInput: false, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
-          { id: "test/beta", name: "Beta", contextLimit: 400_000, imageInput: true, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
+          { id: "test/alpha", name: "test/alpha", contextLimit: 300_000, maxCheckpointWindowSize: 300_000, imageInput: false, pdfInput: false, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
+          { id: "test/beta", name: "Beta", contextLimit: 400_000, maxCheckpointWindowSize: 400_000, imageInput: true, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
         ],
         defaultModel: "test/alpha",
       })

@@ -155,13 +155,13 @@ components before its first user message. Each delivered developer
 message has a `DEVELOPER_MESSAGE` event; [model context](model-context.md)
 explains the components.
 
-During a context workflow, external user messages and unrelated
+During a context management workflow, external user messages and unrelated
 notifications wait for its continuation turn, which takes eligible held
 steering input before held queued input; only memory restored components
-join the context turn itself. When a context turn ends abnormally without a
-continuation turn, held input stays paused until `session.retry`, a new human
-`session.input`, or `session.input.sendNow`. A question and permission decision
-are client actions, not UserTurns;
+join the workflow itself. When a context management workflow ends abnormally
+without a continuation turn, held input stays paused until `session.retry`, a new
+human `session.input`, or `session.input.sendNow`. A question and permission
+decision are client actions, not UserTurns;
 [model context](model-context.md#questions) and
 [permissions](permissions.md) explain their domain behavior.
 
@@ -383,7 +383,7 @@ conflict without accepting new work.
 
 Sessions, their events, and their session grants survive a server
 restart. On start, the server first settles the memory draft of each
-context turn a stop left running, then
+context management workflow a stop left running, then
 ends each turn a stopped server left running: it withdraws the turn's
 unanswered permission requests with `PERMISSION_WITHDRAWN` events, gives
 each of its tool calls without a result an `interrupted` result saying

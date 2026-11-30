@@ -305,7 +305,7 @@ export const SettingsDialog = ({
                       <Kbd>Esc</Kbd>
                     </div>
                     <div className="flex items-center justify-between gap-4 py-3">
-                      <span className="text-foreground/90">Inspect model context</span>
+                      <span className="text-foreground/90">Inspect window snapshot</span>
                       <span className="text-muted-foreground text-xs">
                         <Kbd>{clickMod}+Click</Kbd> on agent output
                       </span>

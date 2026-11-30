@@ -20,10 +20,10 @@ checkpoint window is built when the session is created: its harness
 instructions, from `packages/harness/src/context/harness.md`, and its
 seed, the developer components that open it. Each checkpoint window also
 retains its harness instructions as a canonical `system-message` semantic
-entry, referenced by each model call context's leading `system-message`
+entry, referenced by each snapshot's leading `system-message`
 item.
 Every model call of a turn sends the whole window, rendered for the
-turn's model. A context turn builds each later checkpoint window, as
+turn's model. A context management workflow builds each later checkpoint window, as
 [later checkpoint windows](#later-checkpoint-windows) explains.
 
 Creation fails, naming what is too large, its estimated tokens, and its
@@ -106,22 +106,24 @@ describing what was loaded or omitted for the active model.
 [Content](content.md) owns the routing, derived representations, and failure
 behavior.
 
-Each model call records its request payload and semantic `ModelCallContext`
-(ordered `system-message`, `developer-message`, `user-message`,
-`agent-thought`, `agent-message`, and `agent-tool` items plus offered tool
-definitions). Foreign-owner turns and call-time attachment briefs appear in
-the model call context as synthesized `developer-message` `component` entries
-(`transcript` and `attachments`), while the fixed
-one-line provider `instructions` field and auxiliary calls stay internal to
-harness wire storage. Only a successfully committed session call's context is
-exposed to clients; a failed, cancelled, or interrupted attempt cannot replace
-the last successful context. A measurement names its purpose,
+Each model call records its request payload and semantic
+`CheckpointWindowSnapshot` (ordered `system-message`, `developer-message`,
+`user-message`, `agent-thought`, `agent-message`, and `agent-tool` items plus
+offered tool definitions). Foreign-owner turns and call-time attachment briefs
+appear in the snapshot as synthesized `developer-message` `component` entries
+(`transcript` and `attachments`), while the fixed one-line provider
+`instructions` field and auxiliary calls stay internal to harness wire storage.
+Only a successfully committed session call's snapshot is exposed to clients; a
+failed, cancelled, or interrupted attempt cannot replace the last successful
+snapshot. Every completed session model call must report provider input and
+output token usage; a response that omits token usage is discarded uncommitted
+and fails the turn with `missing_usage`. A measurement names its purpose,
 execution or analysis, and the representation identities of its instructions,
 messages, attachments, and tool definitions. Opaque encrypted or signed
 provider reasoning replay state contributes unavailable coverage, while
 plaintext-only reasoning items are measured directly. Provider input, output,
 total, reasoning, and cached token usage are persisted separately on the model
-call; product state, not either number, decides correctness or readiness.
+call.
 
 When adjoining developer components or user messages become one provider
 message, that message's measurement names every source representation. The
@@ -232,19 +234,25 @@ transcript component.
 
 ## Sizes
 
-Each model and agent pair has a checkpoint window size, which
-[configuration](configuration.md) explains with the working margin it
-must leave. The harness seed has allowances in estimated tokens: 4,000
-for the harness instructions, 12,000 for the user instructions, 4,000
-each for the skill and code mode catalogs, 2,000 for the session facts,
-and 80,000 for the session checkpoint, of which 60,000 are its timelines
-allowance and 20,000 its recent transcript allowance. The tool
-definitions a model call offers, names, descriptions, and parameter
-schemas, have an allowance of 8,000. The reserve, 40,000, is the part of
-the checkpoint window size whose shortfall starts a context turn. Each
-image in a call's input is estimated at 1,500 tokens by default; a native
-PDF is estimated at 2,000 with provider page expansion recorded as
+Each model and agent pair has a max checkpoint window size
+(`maxCheckpointWindowSize`), which [configuration](configuration.md) explains
+with the working margin it must leave. The harness seed has allowances in
+estimated tokens: 4,000 for the harness instructions, 12,000 for the user
+instructions, 4,000 each for the skill and code mode catalogs, 2,000 for the
+session facts, and 80,000 for the session checkpoint, of which 60,000 are its
+timelines allowance and 20,000 its recent transcript allowance. The tool
+definitions a model call offers, names, descriptions, and parameter schemas,
+have an allowance of 8,000. The reserve, 40,000, is the part of
+`maxCheckpointWindowSize` whose shortfall starts the context management
+workflow. Each image in a call's input is estimated at 1,500 tokens by default;
+a native PDF is estimated at 2,000 with provider page expansion recorded as
 unavailable coverage.
+
+Before each model call, the harness computes the current `checkpointWindowSize`
+by anchoring on the latest committed same-model call in the active checkpoint
+window when no clearing has occurred since (`providerInputTokens +
+providerOutputTokens + estimatedDeltaItems`), falling back to the call's
+estimated `knownSubtotal` when no eligible anchor exists.
 
 ## Timelines
 
@@ -305,7 +313,7 @@ The assigned web client may complete a waiting call with the
 message remains ordinary input and joins the next UserTurn; the server
 does not infer completion from steering, and queued input leaves the
 action open. A cancel, timeout, disconnect, or server stop cancels the
-action and ends the call without entries. A context turn refuses the
+action and ends the call without entries. Context management refuses the
 call. The broker itself does not validate question semantics; the tool
 validates the argument and answer domains before writing timeline state.
 
@@ -314,8 +322,8 @@ validates the argument and answer domains before writing timeline state.
 A chat boundary opens at a user message when none is open. Its size is
 the estimated tokens of the session's items from that message on, across
 checkpoint windows, leaving out seed components and the items of a
-context turn from its context turn component on. It closes when its size
-reaches 60,000, and the next user message opens another.
+context management workflow from its context management component on. It
+closes when its size reaches 60,000, and the next user message opens another.
 
 Media in a boundary is counted after the turn model's capability projection:
 a native PDF window counts as one PDF, a PDF lowered to page images counts the
@@ -335,8 +343,8 @@ compaction entry, recording the prompt's revision, the first 12 hex
 digits of its SHA-256.
 
 A compaction entry covers the messages its call summarized. When a
-context turn starts, a call runs for the open boundary unless its entry
-covers all its messages, so a lone user message gets an entry too; a
+context management workflow starts, a call runs for the open boundary unless
+its entry covers all its messages, so a lone user message gets an entry too; a
 later call for a boundary that gained messages replaces its entry's text
 in place. Trimming a compaction entry closes its boundary, so a trimmed
 entry keeps its latest text. A rewind or fork that commits while a
@@ -344,7 +352,7 @@ session's compaction call runs discards the call's output, and a rewind
 that removes part of a boundary reopens it with its entry's text as it
 stood before the removed turns.
 
-A context turn's first trim, or its first validation when no trim comes
+The workflow's first trim, or its first validation when no trim comes
 first, waits for the session's running compaction calls and runs each
 call still due once more. When that call fails too, the turn ends with a
 `compaction_failed` error naming the boundary's first user message, and
@@ -353,9 +361,9 @@ the session keeps its checkpoint window.
 ## Research entries
 
 Each checkpoint window has a research baseline: the research files when
-a context turn built it, empty for the first window, and after each idle
+context management built it, empty for the first window, and after each idle
 that appends research entries, the files those entries saw. When a
-context turn starts, the server starts
+context management workflow starts, the server starts
 a research call for each file created or changed against the baseline,
 on the `research` auxiliary model with the versioned prompt
 `packages/harness/src/context/prompts/research.md`. A call receives the
@@ -371,23 +379,23 @@ per file, in file name order, holding `FileName`, `Change` as `created`
 or `changed`, and `Summary`, the output on one line cut at a word
 boundary to 240 code points with `…`.
 
-## Context turns
+## Context management workflow
 
-Before a model call that leaves less than the reserve within the
-checkpoint window size, the server ends the current AgentTurn and admits
-the context component as a new UserTurn, whose AgentTurn is marked by
-`CONTEXT_TURN_STARTED`. The context workflow spans those turn aggregates.
-The server writes `memory-draft/` as a copy of
-the current memory generation, and the component asks the agent to
-record its state with `context_append`, to file entries in
-`memory-draft/`, and to fix the research and memory problems it lists.
-Research and compaction calls start with it. Until its first clearing, a
-context turn offers the same tools as before.
+A session tracks its `activeWorkflow` (`"none"` or `"context_management"`).
+Before a model call whose `checkpointWindowSize` leaves less than the reserve
+within `maxCheckpointWindowSize` while `activeWorkflow` is `"none"`, the server
+ends the current AgentTurn and admits the context management component as a new
+UserTurn, starting the multi-turn `context_management` workflow and emitting
+`WORKFLOW_STARTED`. The server writes `memory-draft/` as a copy of the current
+memory generation, and the component asks the agent to record its state with
+`context_append`, to file entries in `memory-draft/`, and to fix the research
+and memory problems it lists. Research and compaction calls start with it.
 
-User messages and unrelated notification components that arrive during a
-context workflow wait for its continuation turn, except the workflow's own
-components and memory restored components. The continuation joins held
-steering input before held queued input, or becomes a developer-only turn.
+User messages and unrelated notification components that arrive while
+`activeWorkflow` is `"context_management"` wait for its continuation turn,
+except the workflow's own components and memory restored components. The
+continuation joins held steering input before held queued input, or becomes a
+developer-only turn.
 
 A reply without tool calls is an idle. Each idle appends research
 entries first. Then, when the primary timeline is over its allowance,
@@ -398,7 +406,7 @@ section's heading and explanation, the line counting trimmed open items
 when the trim leaves any, and the remaining entries. A trim delivers a
 timelines trimmed component naming the trimmed range, with the stored
 text of each trimmed compaction or research entry written or replaced in
-the current checkpoint window, and the context turn goes on.
+the current checkpoint window, and the workflow continues.
 
 An idle that trims nothing validates `research/` and `memory-draft/`:
 
@@ -414,28 +422,28 @@ An idle that trims nothing validates `research/` and `memory-draft/`:
 When validation passes, the draft becomes the next memory generation and
 the server builds the next checkpoint window. When it fails, a context
 check failed component lists each violation, `VALIDATION_FAILED`
-records them, and the context turn goes on. After the third failure,
+records them, and the workflow continues. After the third failure,
 the server falls back: a draft whose secondary timelines pass is
-published; otherwise, when the context turn trimmed entries, the current
+published; otherwise, when the workflow trimmed entries, the current
 generation is published with them added as
 `unsorted-<first>-<last>.md`; otherwise memory keeps its current
 generation. When the memory it publishes or keeps lists secondary
-timelines the draft did not, the context turn first trims further, into
+timelines the draft did not, the workflow first trims further, into
 the unsorted file, until the primary timeline fits beside them. The next
 checkpoint window is built either way.
 
-A context turn that ends without building the next checkpoint window,
-by cancel, failure, or server stop, settles its draft as the fallback
+A context management workflow that ends without building the next checkpoint
+window, by cancel, failure, or server stop, settles its draft as the fallback
 does, without trimming further, since no checkpoint window follows. It
 discards its research calls, and its held input starts a turn as queued
 input does, after recovery when the server restarted.
 
 ## The context limit
 
-A turn reaches the context limit when a model call's estimated input
-reaches the checkpoint window size, or when the provider fails the call
-as exceeding the context window. A turn that is no context turn becomes
-one at the limit, after a first clearing.
+A turn reaches the context limit when `checkpointWindowSize` reaches
+`maxCheckpointWindowSize`, or when the provider fails the call as exceeding the
+context window. When `activeWorkflow` is `"none"`, it transitions to
+`"context_management"` at the limit after a first clearing.
 
 A clearing replaces the oldest tool results of the checkpoint window,
 other than `context` tool results, with
@@ -443,7 +451,7 @@ other than `context` tool results, with
 keeping their calls, until 25%, then 50%, then all of the clearable
 results' tokens before the first clearing are freed. Each emits
 `TOOL_RESULTS_CLEARED`, and the model call is retried. From its first
-model call, a context turn offers only `context_append`,
+model call, the context management workflow offers only `context_append`,
 `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`,
 `file_read`, and `file_patch`, as far as the session offers them. All
 other tools are withheld, including before a first clearing. A call to a
@@ -455,11 +463,11 @@ Reaching the limit after the third clearing runs a handoff call on the
 `packages/harness/src/context/prompts/handoff.md`. It receives the
 primary timeline and a transcript of the checkpoint window without its
 seed, rendered as a transcript component renders it. A transcript over
-its budget, the handoff model's checkpoint window size less the prompt,
+its budget, the handoff model's `maxCheckpointWindowSize` less the prompt,
 the primary timeline, and 8,000 output tokens, is shortened oldest
 exchange first: tool outputs cut to 2,000 characters from each end, then
 left out, then user text only. Its output, at most 8,000 tokens, becomes
-a `handoff` entry. The context turn then ends as an idle does, without a
+a `handoff` entry. The workflow then ends as an idle does, without a
 timelines trimmed component: research entries, a trim, one validation,
 and the fallback when it fails. A handoff call that fails, stops at its
 output limit, or has no transcript that fits ends the turn with a
@@ -478,15 +486,15 @@ cannot be read keeps the instructions the current window knows, with a
 `SESSION_ERROR` event. A component over its allowance fails the
 construction with `CHECKPOINT_WINDOW_FAILED` and a
 `checkpoint_window_failed` error, and the session keeps its checkpoint
-window. A built window belongs to the context turn, records its research
+window. A built window belongs to the workflow turn, records its research
 baseline, and emits `CHECKPOINT_WINDOW_SEEDED`.
 
 The session checkpoint holds the secondary timelines with their
 descriptions, the untrimmed primary timeline entries with the count of
 trimmed open items, and the recent transcript. The recent transcript is
 the items after the old window's last user message and before its
-context turn, whole items newest first within its allowance, in their
-order; it is left out when the last of those items other than a
+context management workflow, whole items newest first within its allowance, in
+their order; it is left out when the last of those items other than a
 developer component is a user message. The section explanations are
 the files in `packages/harness/src/context/checkpoint/`.
 
@@ -501,5 +509,5 @@ The continuation component names the handoff entry after a handoff and
 the unsorted file after a fallback. A rewind to a continuation turn
 reruns it in its checkpoint window with its continuation component, and
 an edit replaces all its user messages with the edit. A rewind that
-removes a context turn removes the window it built, and the next
+removes a context management workflow removes the window it built, and the next
 delivery reconciles every source against the window before it.

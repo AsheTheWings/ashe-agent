@@ -172,13 +172,23 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.semantics.page": async (params) =>
       hub.semanticPage(params.sessionId, params.object, params.revision, params.cursor, params.limit, params.direction),
     "session.semantics.body": async (params) => hub.semanticBody(params.sessionId, params.entryId, params.contentId),
-    "session.semantics.context": async (params) =>
-      hub.semanticContext(
+    "session.checkpointWindows.list": async (params) => hub.checkpointWindowsList(params.sessionId),
+    "session.checkpointWindows.snapshots": async (params) =>
+      hub.checkpointWindowSnapshots(params.sessionId, {
+        checkpointWindowPosition: params.checkpointWindowPosition,
+        cursor: params.cursor,
+        direction: params.direction,
+        limit: params.limit,
+      }),
+    "session.checkpointWindows.snapshot": async (params) =>
+      hub.checkpointWindowSnapshot(
         params.sessionId,
-        "contextId" in params ? { contextId: params.contextId } : { modelCallId: params.modelCallId },
+        "snapshotId" in params ? { snapshotId: params.snapshotId } : { modelCallId: params.modelCallId },
       ),
+    "session.timelines.get": async (params) => hub.timelines(params.sessionId),
     "session.modelCalls.usage": async (params) => hub.modelCallUsage(params.sessionId, params.modelCallIds),
     "session.observe": async (params) => hub.observe(params.sessionId),
+    "session.permissions.list": async (params) => hub.permissionsList(params.sessionId, params.agentTitle),
     "session.grants.list": async (params) => ({ grants: [...hub.store.grantsForSession(params.sessionId)] }),
     "session.grants.clear": async (params) => ({
       cleared: hub.store.clearGrants(params.sessionId, params.agentTitle),
