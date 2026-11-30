@@ -93,7 +93,7 @@ describe("the seed and reconciliation", () => {
         const id = h.create()
         expect(id).toMatch(/^[a-z0-9]{12}$/)
         const seeded = ofType(h.events(id), "CHECKPOINT_WINDOW_SEEDED")[0]
-        expect(seeded).toMatchObject({ runId: null, window: 1 })
+        expect(seeded).toMatchObject({ runId: null, checkpointWindow: 1 })
         expect(seeded.components.map((component: any) => [component.type, component.heading])).toEqual([
           ["seed", "User Instructions"],
           ["seed", "Skill Catalog"],
@@ -869,7 +869,7 @@ describe("fork and rewind", () => {
       h.input(id, "t4")
       await h.turnsEnded(id, 4)
       expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Scratch Lost", "# Memory Restored"])
-      expect(texts(h.model.last()).at(-1)).toContain("changed outside a context turn: `memory`.")
+      expect(texts(h.model.last()).at(-1)).toContain("changed outside ContextManagement: `memory`.")
 
       const fork = h.hub.fork(id, first!).id
       expect(h.hub.isRunning(fork)).toBe(false)
@@ -889,7 +889,7 @@ describe("fork and rewind", () => {
       h.hub.rewind(id, fourth, undefined, h.sender)
       await h.turnsEnded(id, 4)
       expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Rewind", "# Scratch Lost", "# Memory Restored"])
-      expect(texts(h.model.last()).at(-1)).not.toContain("changed outside a context turn")
+      expect(texts(h.model.last()).at(-1)).not.toContain("changed outside ContextManagement")
 
       // Rewinding past that rewind delivers the rewind component once and nothing it carried.
       h.model.next(say("r3 again"))

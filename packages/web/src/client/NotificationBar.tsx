@@ -112,7 +112,7 @@ const NotificationEntryRow = ({
 
         <div
           data-slot="notification-primary-action-slot"
-          className="flex w-28 shrink-0 items-center justify-center"
+          className="flex w-36 shrink-0 items-center justify-center"
         >
           {entry.actionLabel !== undefined && entry.onAction !== undefined && (
             <Button

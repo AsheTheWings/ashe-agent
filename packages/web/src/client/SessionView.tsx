@@ -619,7 +619,7 @@ const SessionBlock = memo(({
               </TooltipTrigger>
               <TooltipContent>
                 {formatTokensTooltip(tokenCount, true)}
-                {inspectCallId !== null ? ` · ${formatPrimaryClickModifier()}+click block to inspect model context` : ""}
+                {inspectCallId !== null ? ` · ${formatPrimaryClickModifier()}+click block to inspect window snapshot` : ""}
               </TooltipContent>
             </Tooltip>
           </span>

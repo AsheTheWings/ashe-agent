@@ -69,7 +69,7 @@ turn (with peer-agent messages styled on a distinct secondary-accent surface
 with the `AA` mark, sending session ID, and agent title header, showing a
 pointer cursor while `Ctrl` (or `Cmd` on macOS) is held and navigating to the
 sending session on `Ctrl+click`/`Cmd+click`, scrolled to the nearest upward
-user message in Chat or the exact tool block in Session and Model context),
+user message in Chat or the exact tool block in Session and Window snapshots),
 and agent output inline with safe GitHub Flavored Markdown
 rendering, keeping thoughts, tools, developer blocks, continuation marks,
 timeline entries, errors, and answered question cards out of the
@@ -91,24 +91,30 @@ message, and tool blocks live before commitment, and automatically hydrating
 large retained bodies as they enter the viewport. Both Chat and Session open
 tail-first from bounded backward semantic pages plus tail event subscription
 so large sessions open immediately at the bottom and prepend older history on
-scroll-up without jumping. Model context displays the selected `ModelCallContext`
-request-input snapshot with the same padded layout, grouped inline headers
-(without per-block timestamps), a single collapsible `TOOL-DEFINITIONS` block
-first (collapsed by default), formatted payloads, and automatic hydration.
+scroll-up without jumping. Window snapshots displays the selected
+`CheckpointWindowSnapshot` request-input snapshot with the same padded layout,
+grouped inline headers (without per-block timestamps), a single collapsible
+`TOOL-DEFINITIONS` block first (collapsed by default), formatted payloads, and
+automatic hydration.
 
 Switching from Chat to Session keeps the bottom when Chat is stuck to the
 bottom, or anchors Session's scroll position instantly to the focused user
 message when Chat is scrolled up, without moving Chat's saved scroll position on
 return. Selection-safe `Ctrl+click` (`Cmd+click` on macOS) on an agent message
-in Chat or an agent message, thought, or tool block in Session opens the Model
-context snapshot that generated it.
+in Chat or an agent message, thought, or tool block in Session opens the Window
+snapshots view at the snapshot that generated it.
 
 Every open session uses a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title, a
 centered inset `ViewPanel` owned by the active view, the view selector dropdown
-(`Chat` and `Session`, displaying `Model context` as the active trigger label
+(`Chat` and `Session`, displaying `Window snapshots` as the active trigger label
 when inspecting a snapshot), and a reserved right-hand slot for
-the Secondary Window toggle button so adjacent controls never shift. On narrow
+the Secondary Window toggle button so adjacent controls never shift. In the
+docked composer footer immediately to the right of the agent title dropdown, a
+compact **Window size** progress ring displays current checkpoint window usage
+against the trigger budget (`maxCheckpointWindowSize - reserve`) with the
+percentage and token ratio in its tooltip; clicking it opens the latest snapshot
+in Window snapshots. On narrow
 mobile viewports (`< 48rem`), `ViewPanel` drops to a `36px` strip beneath the
 primary bar. Whenever actionable alerts, errors, or retryable stops exist
 across sessions (including connection/app errors, active and cross-session
@@ -130,18 +136,33 @@ appear in `NotificationBar` and never overlay the page.
 - **Session:** summarizes high-value session insights—total, user, and agent
   message counts, tool call count and most-used tool, and compact estimated
   token total (`754`, `4.7K`, `1.2M` with exact tooltips); clicking toggles the
-  **Session insights** Secondary Window.
-- **Model context:** summarizes the selected snapshot's input token total,
+  Secondary Window.
+- **Window snapshots:** summarizes the selected snapshot's input token total,
   coverage, a stacked horizontal distribution bar grouped into **Harness**
   (System message, Tool definitions, Developer messages, Tool results),
   **Agent output**, and **User messages**, and the snapshot label
-  `Window <N> · <time>` (plus a `Latest` reset control when viewing a historical
-  snapshot); clicking toggles the **Model context** Secondary Window showing
-  **Context breakdown**, **Checkpoint windows** tabs (when multiple windows
-  exist), and the timestamped **Snapshots** switcher within the selected window.
+  `Window <N> · <time>` (an inline window switcher dropdown when multiple
+  checkpoint windows exist, plus a `Latest` reset control when viewing a
+  historical snapshot); clicking toggles the **Window snapshots** Secondary
+  Window showing **Window breakdown**, **Windows** tabs (when multiple
+  checkpoint windows exist), and the timestamped **Snapshots** switcher within
+  the selected checkpoint window.
 
-`Alt+I` toggles between Chat and Session (or returns from Model context to the
-last non-context view) even when the composer has focus, `Alt+.` toggles the
+In Chat and Session, the Secondary Window places its tabs directly inside its
+`44px` header bar beside the close button (`Timelines` and `Permissions` in
+Chat; `Insights`, `Timelines`, and `Permissions` in Session). Opening a session
+preloads and caches both **Timelines** and **Permissions** in client state so
+tabs render immediately when opened and refresh in place as events arrive.
+**Timelines** displays the exact agent-visible indexed secondary timelines and
+untrimmed primary timeline entries (with a `Created in this window` divider
+separating earlier-window entries from current-window entries, or a centered
+empty message when none exist). **Permissions** shows pending approval requests
+alongside the resolved effective permission rules for the active agent title,
+where persisted session grants update matching base rules in place, with a reset
+action when grants are active.
+
+`Alt+I` toggles between Chat and Session (or returns from Window snapshots to
+the last non-snapshot view) even when the composer has focus, `Alt+.` toggles the
 Secondary Window when the active view provides secondary content, `Alt+S`
 toggles Settings, `Alt+N` opens a new session, and `Escape` closes dialogs, the
 Secondary Window, or returns to Chat. Each session remembers its last view in
@@ -195,9 +216,15 @@ replaces it once a submission is ready, and `Enter` vs `Ctrl+Enter` selects
 Steer or Queue according to the **Shortcuts & Input** preference (with a
 split-button delivery selector beside Send when a submission is ready).
 
-An attached `InputComposerBanner` docks directly above `InputComposer` when
-pending human inputs or session notices exist, keeping the row below
-`InputComposer` free of badges:
+An attached `InputComposerBanner` emerges directly from the top edge of
+`InputComposer` when open agent questions, pending permission requests, waiting
+human inputs, or session notices exist, keeping the row below `InputComposer`
+free of badges:
+- `AgentQuestion` presents an open question set one question at a time with an
+  `<n>/<n>` step indicator, previous/next stepping, toggleable option choices
+  with descriptions, and a per-question note input.
+- Pending permission requests render inline with **Allow once**, **Always
+  allow**, and **Reject** actions when owned by the connected browser.
 - `PendingInputQueue` lists harness-backed waiting human inputs (with `Steer`
   pinned above `Queue`, inline edit/delete controls, a `Paused` indicator when
   the queue is frozen after an abnormal stop, and a `Send now` action on the
@@ -208,9 +235,9 @@ pending human inputs or session notices exist, keeping the row below
   pending draft selection. When idle with pending draft selection changes, the
   banner shows `Applies next turn` with a `Reset` button.
 
-Requests for agent, model, or effort stay local until Send, Retry, or a
-confirmed rewind. An omitted field inherits the applied selection; an
-explicit null model and null effort remain distinct.
+Requests for agent, model, or effort stay local until Send, Retry, or a rewind.
+An omitted field inherits the applied selection; an explicit null model and
+null effort remain distinct.
 
 Send detaches an immutable snapshot and its submission identity before the
 network call. The next draft is committed in the same browser storage
@@ -235,10 +262,10 @@ developer content stays in Session.
 ## History and questions
 
 Rewind, inline edit, and fork controls appear only in Chat and use the
-harness-issued history scope. Rewind previews the target and later history
-and warns that it reruns immediately without rolling back external effects.
-Clicking Edit transforms the user bubble in place with Cancel and Save
-controls to edit and rerun. Long user messages fold at 300px
+harness-issued history scope. Rewind immediately removes the target turn and
+later history and reruns the target turn's original input with any pending
+selection. Clicking Edit transforms the user bubble in place with Cancel and
+Save controls to edit and rerun. Long user messages fold at 300px
 with a bottom fade and an inline Show more / Show less toggle. Sending a
 message (or receiving a user-role block—developer, user, or external agent—while
 near the bottom in Session) expands elastic room at the bottom so the new block
@@ -247,10 +274,10 @@ bottom-tracking once the response fills the viewport. A stale scope
 keeps the edit and does not retarget another boundary. A fork opens an
 idle Chat view and copies neither the source draft nor synthetic input.
 
-Questions and permission requests stay inline in Chat. Only the browser
-whose connection owns the assigned action can answer. A steering message
-resolves that browser's question as replied-by-message after input
-acceptance; Queue leaves it open. Plain message text never approves a
+Open questions and permission requests appear in `InputComposerBanner` above the
+composer. Only the browser whose connection owns the assigned action can answer.
+A steering message resolves that browser's question as replied-by-message after
+input acceptance; Queue leaves it open. Plain message text never approves a
 permission request.
 
 Session permission grants are managed under **Settings → Session**, which

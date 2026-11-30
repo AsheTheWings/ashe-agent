@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import {
   AgentProfile,
   Count,
+  EntryKind,
   Id,
   InputMode,
   MessageSender,
@@ -10,6 +11,7 @@ import {
   Seq,
   SessionTitleSource,
   Timestamp,
+  WorkflowKind,
 } from "./shared.ts"
 import { RetainedAttachmentRef } from "./owner.ts"
 
@@ -263,7 +265,7 @@ export const DeveloperMessage = event("DEVELOPER_MESSAGE", {
  */
 export const CheckpointWindowSeeded = event("CHECKPOINT_WINDOW_SEEDED", {
   runId: Schema.NullOr(Id),
-  window: Count,
+  checkpointWindow: Count,
   components: Schema.Array(DeveloperComponent),
 })
 
@@ -276,9 +278,6 @@ export const SessionError = event("SESSION_ERROR", {
   message: Schema.String,
   runId: Schema.optionalKey(Id),
 })
-
-/** The kinds of timeline entries: four the agent appends and four the harness writes. */
-export const EntryKind = Schema.Literals(["open", "done", "decision", "problem", "compaction", "research", "answer", "handoff"])
 
 /** A timeline entry as recorded: its number in the session's one sequence, its kind, its fields, and what a done entry resolves. */
 export const TimelineEntry = Schema.Struct({
@@ -303,26 +302,27 @@ export const TimelineEntryReplaced = event("TIMELINE_ENTRY_REPLACED", {
   text: Schema.String,
 })
 
-/** The rest of the run is a context turn, started by the reserve running short or by the context limit. */
-export const ContextTurnStarted = event("CONTEXT_TURN_STARTED", {
+/** A multi-turn workflow started on the session, triggered by the reserve running short or by the checkpoint window limit. */
+export const WorkflowStarted = event("WORKFLOW_STARTED", {
   runId: Id,
+  workflow: WorkflowKind,
   trigger: Schema.Literals(["threshold", "limit"]),
 })
 
-/** A context turn's clearing `attempt`, 1 to 3, replaced tool results with placeholders, freeing an estimate of tokens. */
+/** A ContextManagement workflow's clearing `attempt`, 1 to 3, replaced tool results with placeholders, freeing an estimate of tokens. */
 export const ToolResultsCleared = event("TOOL_RESULTS_CLEARED", {
   runId: Id,
   attempt: Seq,
   tokensFreed: Count,
 })
 
-/** A checkpoint window construction after a context turn failed; the session keeps its current checkpoint window. */
+/** A checkpoint window construction after ContextManagement failed; the session keeps its current checkpoint window. */
 export const CheckpointWindowFailed = event("CHECKPOINT_WINDOW_FAILED", {
   runId: Id,
   message: Schema.String,
 })
 
-/** A context turn's check `attempt` of `research/` and `memory-draft/` found violations. */
+/** A ContextManagement workflow's check `attempt` of `research/` and `memory-draft/` found violations. */
 export const ValidationFailed = event("VALIDATION_FAILED", {
   runId: Id,
   attempt: Seq,
@@ -451,7 +451,7 @@ export const SessionEventBody = Schema.Union([
   SessionError,
   TimelineEntryRecorded,
   TimelineEntryReplaced,
-  ContextTurnStarted,
+  WorkflowStarted,
   ToolResultsCleared,
   CheckpointWindowFailed,
   ValidationFailed,

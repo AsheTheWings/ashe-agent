@@ -54,9 +54,9 @@ export class RoutedModel implements ModelPort {
   }
 }
 
-/** A model whose checkpoint window is `size` tokens, so a context turn starts once an estimate passes `size` less 40,000. */
+/** A model whose max checkpoint window is `size` tokens, so ContextManagement starts once size passes `size` less 40,000. */
 export const windowModel = (id: string, size: number, efforts: ReadonlyArray<string> = []) =>
-  configuredModel(id, { contextLimit: 400_000, efforts, settings: { checkpointWindowSize: size } })
+  configuredModel(id, { contextLimit: 400_000, efforts, settings: { maxCheckpointWindowSize: size } })
 
 /** Text of `tokens` estimated tokens. */
 export const filler = (tokens: number, letter = "x") => letter.repeat(tokens * 4)

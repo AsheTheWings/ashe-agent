@@ -26,7 +26,7 @@ const titleSetup = (
       ...implicitAgent,
       key: "planner",
       model: modelId,
-      overrides: { [modelId]: { temperature: settings.temperature(), checkpointWindowSize: settings.window() } },
+      overrides: { [modelId]: { temperature: settings.temperature(), maxCheckpointWindowSize: settings.window() } },
       permission: settings.permission(),
     }
   },
@@ -51,7 +51,7 @@ const titleSetup = (
 
 describe("configuration readiness on real persistence", () => {
   test("a null model records a failed turn before boundary auxiliary work", async () => {
-    const mid = configuredModel("test/mid", { contextLimit: 400_000, settings: { checkpointWindowSize: 120_000 } })
+    const mid = configuredModel("test/mid", { contextLimit: 400_000, settings: { maxCheckpointWindowSize: 120_000 } })
     const { h, aux } = contextHarness({ auxiliaryModels: { compaction: mid.id } })
     try {
       const id = h.create({ model: null })
@@ -71,7 +71,7 @@ describe("configuration readiness on real persistence", () => {
       contextLimit: 400_000,
       temperatureCapable: true,
       efforts: ["low", "high"],
-      settings: { temperature: 0.1, checkpointWindowSize: 120_000 },
+      settings: { temperature: 0.1, maxCheckpointWindowSize: 120_000 },
     })
     let temperature = 0.2
     let window = 120_000
@@ -102,8 +102,8 @@ describe("configuration readiness on real persistence", () => {
         say("unused"),
       )
       h.input(id, filler(8_000))
-      await waitFor("the reloaded context window", () =>
-        ofType(h.events(id), "CONTEXT_TURN_STARTED").length > 0 ? true : undefined,
+      await waitFor("the reloaded checkpoint window", () =>
+        ofType(h.events(id), "WORKFLOW_STARTED").length > 0 ? true : undefined,
       )
       expect(h.model.calls[before]!.call).toMatchObject({
         model: model.id,

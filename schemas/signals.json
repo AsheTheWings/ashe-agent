@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -21,6 +21,7 @@
         "unsupported_version",
         "internal",
         "model_call_failed",
+        "missing_usage",
         "context_overflow",
         "turn_failed",
         "canceled",
@@ -112,25 +113,32 @@
       "type": "string[]",
       "description": "The colliding tools' names as their MCP servers list them."
     },
-    "ashe_agent.context_turn.trigger": {
+    "ashe_agent.workflow.kind": {
+      "type": "string",
+      "values": [
+        "context_management"
+      ],
+      "description": "Which multi-turn session workflow ran."
+    },
+    "ashe_agent.workflow.trigger": {
       "type": "string",
       "values": [
         "threshold",
         "limit"
       ],
-      "description": "What started a context turn: the reserve running short, or the context limit."
+      "description": "What started ContextManagement: the reserve running short, or the checkpoint window limit."
     },
-    "ashe_agent.context_turn.constructed": {
+    "ashe_agent.workflow.constructed": {
       "type": "boolean",
-      "description": "Whether a context turn built the next checkpoint window."
+      "description": "Whether ContextManagement built the next checkpoint window."
     },
     "ashe_agent.clearing.attempt": {
       "type": "int",
-      "description": "Which of a context turn's three clearings ran, from 1."
+      "description": "Which of ContextManagement's three clearings ran, from 1."
     },
     "ashe_agent.validation.attempt": {
       "type": "int",
-      "description": "Which of a context turn's validations ran, from 1."
+      "description": "Which of ContextManagement's validations ran, from 1."
     },
     "ashe_agent.validation.result": {
       "type": "string",
@@ -168,9 +176,9 @@
       "type": "string",
       "values": [
         "creation",
-        "context_turn"
+        "context_management"
       ],
-      "description": "Why a checkpoint window was built: session creation or a context turn."
+      "description": "Why a checkpoint window was built: session creation or ContextManagement."
     },
     "ashe_agent.sign_in.outcome": {
       "type": "string",
@@ -265,7 +273,7 @@
       "values": [
         "chat",
         "session",
-        "model-context"
+        "checkpoint-window"
       ],
       "description": "The selected built-in web view."
     },
@@ -299,6 +307,7 @@
     "unsupported_version",
     "internal",
     "model_call_failed",
+    "missing_usage",
     "context_overflow",
     "turn_failed",
     "canceled",
@@ -378,16 +387,17 @@
         "error.type"
       ]
     },
-    "ashe_agent.context_turn": {
-      "description": "One context turn, from its context turn component to the end of its turn.",
+    "ashe_agent.workflow": {
+      "description": "One multi-turn session workflow, from its start to completion or settlement.",
       "attributes": [
-        "ashe_agent.context_turn.trigger",
-        "ashe_agent.context_turn.constructed",
+        "ashe_agent.workflow.kind",
+        "ashe_agent.workflow.trigger",
+        "ashe_agent.workflow.constructed",
         "error.type"
       ]
     },
     "ashe_agent.clearing": {
-      "description": "One tool result clearing of a context turn.",
+      "description": "One tool result clearing during ContextManagement.",
       "attributes": [
         "ashe_agent.clearing.attempt"
       ]
@@ -407,7 +417,7 @@
       ]
     },
     "ashe_agent.handoff_call": {
-      "description": "One handoff call of a context turn.",
+      "description": "One handoff call during ContextManagement.",
       "attributes": [
         "ashe_agent.model",
         "error.type"
@@ -434,7 +444,7 @@
       ]
     },
     "ashe_agent.validation": {
-      "description": "One validation of a context turn's research files and memory draft.",
+      "description": "One validation of ContextManagement's research files and memory draft.",
       "attributes": [
         "ashe_agent.validation.attempt",
         "ashe_agent.validation.result"
@@ -576,7 +586,7 @@
     "ashe_agent.validation.failures": {
       "kind": "counter",
       "unit": "{validation}",
-      "description": "Failed validations of context turns.",
+      "description": "Failed validations during ContextManagement.",
       "attributes": [
         "ashe_agent.validation.attempt"
       ]

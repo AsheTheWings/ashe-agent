@@ -2,11 +2,13 @@ import type { Database } from "bun:sqlite"
 import { AIMessage, mapChatMessagesToStoredMessages, mapStoredMessagesToChatMessages, type StoredMessage } from "@langchain/core/messages"
 import type {
   AgentTool,
+  CheckpointWindowSnapshot,
+  CheckpointWindowSnapshotItem,
+  CheckpointWindowSnapshotSummary,
+  CheckpointWindowSummary,
   ContextMediaProjection,
   InputMode,
   MessageSender,
-  ModelCallContext,
-  ModelCallContextItem,
   OfferedToolDefinition,
   RepresentationRef,
   SemanticEntry,
@@ -655,7 +657,7 @@ export class Conversation {
     const request = call.request as {
       readonly providerInput?: { readonly contentId?: string }
       readonly contributions?: ReadonlyArray<{ readonly rendered?: { readonly contentId?: string } }>
-      readonly items?: ReadonlyArray<ModelCallContextItem>
+      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
     }
     if (request.providerInput?.contentId !== undefined) rendered.add(request.providerInput.contentId)
     for (const contribution of request.contributions ?? []) {
@@ -903,25 +905,25 @@ export class Conversation {
     return this.hydrateSemanticRows(sessionId, [row])[0] ?? null
   }
 
-  private parseContextRow(row: {
+  private parseSnapshotRow(row: {
     readonly manifest_id: string
     readonly model_call_id: string
     readonly turn_id: string
     readonly window_position: number
     readonly committed_at: number
     readonly body: Uint8Array
-  }): ModelCallContext | null {
+  }): CheckpointWindowSnapshot | null {
     const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
-      readonly measurement?: ModelCallContext["measurement"]
+      readonly measurement?: CheckpointWindowSnapshot["measurement"]
       readonly tools?: ReadonlyArray<OfferedToolDefinition>
-      readonly items?: ReadonlyArray<ModelCallContextItem>
+      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
     }
     if (request.measurement === undefined || request.items === undefined) return null
     return {
       id: row.manifest_id,
       modelCallId: row.model_call_id,
       turnId: row.turn_id,
-      windowPosition: row.window_position,
+      checkpointWindowPosition: row.window_position,
       committedAt: row.committed_at,
       tools: [...(request.tools ?? [])],
       items: [...request.items],
@@ -929,8 +931,119 @@ export class Conversation {
     }
   }
 
-  /** One successful model call context by identity, or null when this session does not own it. */
-  semanticContext(sessionId: string, contextId: string): ModelCallContext | null {
+  /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
+  checkpointWindowsList(sessionId: string): ReadonlyArray<CheckpointWindowSummary> {
+    const windows = this.db
+      .query<{ position: number; created_at: number }, [string]>(
+        `SELECT position, created_at FROM checkpoint_windows
+          WHERE session_id = ? ORDER BY position ASC`,
+      )
+      .all(sessionId)
+    return windows.map((win) => {
+      const counts = this.db
+        .query<{ n: number }, [string, number]>(
+          `SELECT count(*) AS n FROM model_calls m
+            JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+            WHERE m.session_id = ? AND m.window_position = ? AND m.outcome = 'success'`,
+        )
+        .get(sessionId, win.position)
+      const latest = this.db
+        .query<{ manifest_id: string; committed_at: number }, [string, number]>(
+          `SELECT r.manifest_id, coalesce(m.ended_at, m.started_at, r.created_at) AS committed_at
+            FROM model_calls m
+            JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+            WHERE m.session_id = ? AND m.window_position = ? AND m.outcome = 'success'
+            ORDER BY m.started_at DESC, m.rowid DESC LIMIT 1`,
+        )
+        .get(sessionId, win.position)
+      return {
+        position: win.position,
+        snapshotCount: counts?.n ?? 0,
+        latestSnapshotId: latest?.manifest_id ?? null,
+        createdAt: win.created_at,
+        latestCommittedAt: latest?.committed_at ?? null,
+      }
+    })
+  }
+
+  /**
+   * Latest committed model call anchor in `checkpointWindowPosition` for
+   * provider-usage-based checkpoint window size calculation.
+   */
+  latestCommittedCallAnchor(
+    sessionId: string,
+    checkpointWindowPosition: number,
+  ): {
+    readonly modelCallId: string
+    readonly modelId: string | null
+    readonly providerInputTokens: number
+    readonly providerOutputTokens: number
+    readonly maxEntryPosition: number
+    readonly clearedCount: number
+  } | null {
+    const row = this.db
+      .query<{
+        model_call_id: string
+        model_id: string | null
+        provider_input_tokens: number | null
+        provider_output_tokens: number | null
+        body: Uint8Array
+      }, [string, number]>(
+        `SELECT m.model_call_id, s.model_id, m.provider_input_tokens, m.provider_output_tokens, c.data AS body
+          FROM model_calls m
+          JOIN turns t ON t.session_id = m.session_id AND t.run_id = m.turn_id
+          JOIN session_settings s ON s.session_id = t.session_id AND s.revision = t.settings_revision
+          JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+          JOIN contents c ON c.sha256 = r.body_ref
+          WHERE m.session_id = ? AND m.window_position = ? AND m.outcome = 'success'
+          ORDER BY m.started_at DESC, m.rowid DESC LIMIT 1`,
+      )
+      .get(sessionId, checkpointWindowPosition)
+    if (row === null || row.provider_input_tokens === null || row.provider_output_tokens === null) return null
+    const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
+      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
+    }
+    let clearedCount = 0
+    const entryIds = new Set<string>()
+    for (const item of request.items ?? []) {
+      if (item.kind === "agent-tool") {
+        if (item.resultCleared) clearedCount += 1
+        entryIds.add(item.sourceEntryId)
+      } else if (item.kind === "developer-message") {
+        for (const id of item.sourceEntryIds) entryIds.add(id)
+      } else if (item.sourceEntryId !== null) {
+        entryIds.add(item.sourceEntryId)
+      }
+    }
+    const outputMax =
+      this.db
+        .query<{ p: number | null }, [string, string]>(
+          `SELECT max(position) AS p FROM session_entries
+            WHERE session_id = ? AND model_call_id = ? AND kind IN ('agent-message', 'agent-thought')`,
+        )
+        .get(sessionId, row.model_call_id)?.p ?? 0
+    let inputMax = 0
+    if (entryIds.size > 0) {
+      inputMax =
+        this.db
+          .query<{ p: number | null }, [string, string]>(
+            `SELECT max(position) AS p FROM session_entries
+              WHERE session_id = ? AND entry_id IN (SELECT value FROM json_each(?))`,
+          )
+          .get(sessionId, JSON.stringify([...entryIds]))?.p ?? 0
+    }
+    return {
+      modelCallId: row.model_call_id,
+      modelId: row.model_id,
+      providerInputTokens: row.provider_input_tokens,
+      providerOutputTokens: row.provider_output_tokens,
+      maxEntryPosition: Math.max(outputMax, inputMax),
+      clearedCount,
+    }
+  }
+
+  /** One successful checkpoint window snapshot by identity, or null when this session does not own it. */
+  checkpointWindowSnapshot(sessionId: string, snapshotId: string): CheckpointWindowSnapshot | null {
     const row = this.db
       .query<{
         manifest_id: string
@@ -948,12 +1061,12 @@ export class Conversation {
          WHERE m.session_id = ? AND m.outcome = 'success' AND r.manifest_id = ?
          LIMIT 1`,
       )
-      .get(sessionId, contextId)
-    return row === null ? null : this.parseContextRow(row)
+      .get(sessionId, snapshotId)
+    return row === null ? null : this.parseSnapshotRow(row)
   }
 
-  /** One successful model call context by generating model call identity, or null when this session does not own it. */
-  semanticContextForCall(sessionId: string, modelCallId: string): ModelCallContext | null {
+  /** One successful checkpoint window snapshot by generating model call identity, or null when this session does not own it. */
+  checkpointWindowSnapshotForCall(sessionId: string, modelCallId: string): CheckpointWindowSnapshot | null {
     const row = this.db
       .query<{
         manifest_id: string
@@ -972,27 +1085,23 @@ export class Conversation {
          LIMIT 1`,
       )
       .get(sessionId, modelCallId)
-    return row === null ? null : this.parseContextRow(row)
+    return row === null ? null : this.parseSnapshotRow(row)
   }
 
-  /** One bounded SQL page of successful model call context summaries in ascending order. */
-  semanticContextsPage(
+  /** One bounded SQL page of successful checkpoint window snapshot summaries in ascending order. */
+  checkpointWindowSnapshotsPage(
     sessionId: string,
-    options: { readonly direction: "forward" | "backward"; readonly cursorOffset: number | null; readonly limit: number },
+    options: {
+      readonly checkpointWindowPosition?: number | undefined
+      readonly direction: "forward" | "backward"
+      readonly cursorOffset: number | null
+      readonly limit: number
+    },
   ): {
-    readonly items: ReadonlyArray<{
-      readonly id: string
-      readonly modelCallId: string
-      readonly turnId: string
-      readonly windowPosition: number
-      readonly committedAt: number
-      readonly itemCount: number
-      readonly toolCount: number
-      readonly body: { readonly contentId: string; readonly referenceId: string; readonly byteLength: number }
-    }>
+    readonly items: ReadonlyArray<CheckpointWindowSnapshotSummary>
     readonly nextOffset: number | null
   } {
-    type ContextSummaryRow = {
+    type SnapshotSummaryRow = {
       manifest_id: string
       model_call_id: string
       turn_id: string
@@ -1002,13 +1111,20 @@ export class Conversation {
       byte_length: number
       body: Uint8Array
     }
+    const hasWindow = options.checkpointWindowPosition !== undefined
+    const whereClause = hasWindow
+      ? "WHERE m.session_id = ? AND m.outcome = 'success' AND m.window_position = ?"
+      : "WHERE m.session_id = ? AND m.outcome = 'success'"
+    const filterParams: ReadonlyArray<string | number> = hasWindow
+      ? [sessionId, options.checkpointWindowPosition!]
+      : [sessionId]
     const baseQuery = `SELECT r.manifest_id, m.model_call_id, m.turn_id, m.window_position,
            coalesce(m.ended_at, m.started_at, r.created_at) AS committed_at,
            r.body_ref, length(c.data) AS byte_length, c.data AS body
          FROM model_calls m
          JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
          JOIN contents c ON c.sha256 = r.body_ref
-         WHERE m.session_id = ? AND m.outcome = 'success'`
+         ${whereClause}`
 
     let startOffset: number
     let fetchLimit: number
@@ -1020,12 +1136,12 @@ export class Conversation {
     } else {
       const total =
         this.db
-          .query<{ n: number }, [string]>(
+          .query<{ n: number }, Array<string | number>>(
             `SELECT count(*) AS n FROM model_calls m
                JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
-               WHERE m.session_id = ? AND m.outcome = 'success'`,
+               ${whereClause}`,
           )
-          .get(sessionId)?.n ?? 0
+          .get(...filterParams)?.n ?? 0
       const endOffset = options.cursorOffset === null ? total : Math.min(total, options.cursorOffset)
       startOffset = Math.max(0, endOffset - options.limit)
       fetchLimit = Math.max(0, endOffset - startOffset)
@@ -1035,22 +1151,22 @@ export class Conversation {
     if (fetchLimit === 0) return { items: [], nextOffset: null }
 
     const rows = this.db
-      .query<ContextSummaryRow, [string, number, number]>(
+      .query<SnapshotSummaryRow, Array<string | number>>(
         `${baseQuery} ORDER BY m.started_at ASC, m.rowid ASC LIMIT ? OFFSET ?`,
       )
-      .all(sessionId, fetchLimit, startOffset)
+      .all(...filterParams, fetchLimit, startOffset)
 
     const hasMoreForward = options.direction === "forward" && rows.length > options.limit
     const sliced = options.direction === "forward" ? rows.slice(0, options.limit) : rows
     const items = sliced.flatMap((row) => {
-      const parsed = this.parseContextRow(row)
+      const parsed = this.parseSnapshotRow(row)
       if (parsed === null) return []
       return [
         {
           id: parsed.id,
           modelCallId: parsed.modelCallId,
           turnId: parsed.turnId,
-          windowPosition: parsed.windowPosition,
+          checkpointWindowPosition: parsed.checkpointWindowPosition,
           committedAt: parsed.committedAt,
           itemCount: parsed.items.length,
           toolCount: parsed.tools.length,
@@ -1145,8 +1261,8 @@ export class Conversation {
       }))
   }
 
-  /** Successful model call contexts with their ordered semantic items and offered tools. */
-  semanticContexts(sessionId: string): ReadonlyArray<ModelCallContext> {
+  /** Successful checkpoint window snapshots with their ordered semantic items and offered tools. */
+  checkpointWindowSnapshots(sessionId: string): ReadonlyArray<CheckpointWindowSnapshot> {
     return this.db
       .query<{
         manifest_id: string
@@ -1165,23 +1281,9 @@ export class Conversation {
          ORDER BY m.started_at, m.rowid`,
       )
       .all(sessionId)
-      .flatMap((row): Array<ModelCallContext> => {
-        const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
-          readonly measurement?: ModelCallContext["measurement"]
-          readonly tools?: ReadonlyArray<OfferedToolDefinition>
-          readonly items?: ReadonlyArray<ModelCallContextItem>
-        }
-        if (request.measurement === undefined || request.items === undefined) return []
-        return [{
-          id: row.manifest_id,
-          modelCallId: row.model_call_id,
-          turnId: row.turn_id,
-          windowPosition: row.window_position,
-          committedAt: row.committed_at,
-          tools: [...(request.tools ?? [])],
-          items: [...request.items],
-          measurement: request.measurement,
-        }]
+      .flatMap((row): Array<CheckpointWindowSnapshot> => {
+        const parsed = this.parseSnapshotRow(row)
+        return parsed === null ? [] : [parsed]
       })
   }
 
@@ -1610,7 +1712,7 @@ export class Conversation {
           readonly representation?: { readonly contentId?: string }
           readonly rendered?: { readonly contentId?: string }
         }>
-        readonly items?: ReadonlyArray<ModelCallContextItem>
+        readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
       }
       if (request.providerInput?.contentId === contentId) return true
       if (
@@ -1669,7 +1771,7 @@ export class Conversation {
           readonly byteLength?: number
         }
       }>
-      readonly items?: ReadonlyArray<ModelCallContextItem>
+      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
     }
     try {
       request = JSON.parse(Buffer.from(body.body).toString("utf8")) as typeof request

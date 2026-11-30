@@ -104,9 +104,9 @@ export type DeveloperItem = {
 
 /** A mark of context work or of what started a turn. */
 export type Mark =
-  | { readonly mark: "context_turn"; readonly trigger: "threshold" | "limit" }
+  | { readonly mark: "workflow"; readonly workflow: "context_management"; readonly trigger: "threshold" | "limit" }
   | { readonly mark: "clearing"; readonly attempt: number; readonly tokensFreed: number }
-  | { readonly mark: "window"; readonly window: number }
+  | { readonly mark: "checkpoint_window"; readonly checkpointWindow: number }
   | { readonly mark: "continuation" }
   | { readonly mark: "developer_turn" }
   | { readonly mark: "validation_failed"; readonly attempt: number; readonly violations: ReadonlyArray<string> }
@@ -580,7 +580,7 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
     case "DEVELOPER_MESSAGE":
       return append(projection, { kind: "developer", id: `developer:${seq}`, seq, runId: event.runId, components: event.components })
     case "CHECKPOINT_WINDOW_SEEDED":
-      return event.runId === null ? projection : mark(projection, seq, event.runId, { mark: "window", window: event.window })
+      return event.runId === null ? projection : mark(projection, seq, event.runId, { mark: "checkpoint_window", checkpointWindow: event.checkpointWindow })
     case "CHECKPOINT_WINDOW_FAILED":
       return append(projection, { kind: "error", id: `error:${seq}`, seq, code: "checkpoint_window_failed", text: event.message })
     case "TIMELINE_ENTRY": {
@@ -599,8 +599,8 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
         (item) => item.kind === "entry" && item.entry.number === event.number,
         (item) => (item.kind === "entry" ? { ...item, entry: { ...item.entry, fields: { ...item.entry.fields, Text: event.text } } } : item),
       )
-    case "CONTEXT_TURN_STARTED":
-      return mark(projection, seq, event.runId, { mark: "context_turn", trigger: event.trigger })
+    case "WORKFLOW_STARTED":
+      return mark(projection, seq, event.runId, { mark: "workflow", workflow: event.workflow, trigger: event.trigger })
     case "TOOL_RESULTS_CLEARED":
       return mark(projection, seq, event.runId, { mark: "clearing", attempt: event.attempt, tokensFreed: event.tokensFreed })
     case "VALIDATION_FAILED":

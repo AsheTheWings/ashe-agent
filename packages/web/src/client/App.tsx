@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowDownIcon } from "lucide-react"
 import { Toaster, toast } from "sonner"
-import type { ModelCallContext, SemanticPageEntry } from "@ashe-agent/protocol"
+import type { CheckpointWindowSnapshot, SemanticPageEntry } from "@ashe-agent/protocol"
 import { useClient, useClientState } from "../app/client-context.tsx"
 import { SIGN_IN_RETURN_PATH_KEY, SignIn } from "../app/sign-in.tsx"
 import { useTheme } from "../app/theme/useTheme.ts"
@@ -14,13 +14,15 @@ import type { AgentTurnItem, ErrorItem, SessionProjection, UserItem } from "../s
 import { emptyProjection } from "../session/projection.ts"
 import { buildChatProjection, buildSessionEntries } from "../session/live-views.ts"
 import { useSessionScroll, type PinTarget } from "../hooks/use-session-scroll.ts"
-import { RewindDialog, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
+import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
 import { ChatView, type ParentSessionNavigation } from "./ChatView.tsx"
+import { CheckpointWindowView } from "./CheckpointWindowView.tsx"
 import { DraftStore, type Draft } from "./drafts.ts"
 import {
   ActivityPreview,
-  ModelContextInsightsPanel,
-  ModelContextStatsBar,
+  CheckpointWindowInsightsPanel,
+  CheckpointWindowSizeRing,
+  CheckpointWindowStatsBar,
   NotificationBar,
   SessionInsightsPanel,
   SessionStatsBar,
@@ -35,8 +37,12 @@ import {
   isActionableSubmissionState,
   type InputComposerNotificationReport,
 } from "./InputComposer.tsx"
-import { ModelContextView } from "./ModelContextView.tsx"
 import { VerticalResizeHandle } from "./ResizeHandle.tsx"
+import {
+  SessionInspectorBody,
+  SessionInspectorHeaderTabs,
+  type InspectorTab,
+} from "./SessionInspectorPanel.tsx"
 import { SessionView } from "./SessionView.tsx"
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog.tsx"
 import { Sidebar } from "./Sidebar.tsx"
@@ -72,15 +78,19 @@ import { isDegradedWebState, UncertainOperation, useWebState, WebStateClient } f
 
 export {
   ActivityPreview,
+  AgentQuestion,
   ChatView,
+  CheckpointWindowInsightsPanel,
+  CheckpointWindowSizeRing,
+  CheckpointWindowStatsBar,
+  CheckpointWindowView,
   InputComposer,
   InputComposerBanner,
-  ModelContextInsightsPanel,
-  ModelContextStatsBar,
-  ModelContextView,
   NotificationBar,
   PendingInputQueue,
   SessionInsightsPanel,
+  SessionInspectorBody,
+  SessionInspectorHeaderTabs,
   SessionStatsBar,
   SessionView,
   setDraftFailureReporter,
@@ -266,7 +276,7 @@ export const evaluateAutoClearRead = ({
   const shouldClearRead =
     webLive &&
     pageVisible &&
-    currentView !== "model-context" &&
+    currentView !== "checkpoint-window" &&
     sessionState.unread &&
     !nextCursor.suppressed
   return { nextCursor, shouldClearRead }
@@ -418,17 +428,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       setAutoReadResetTick((tick) => tick + 1)
     }
   }, [])
-  const [rewindItem, setRewindItem] = useState<UserItem | null>(null)
-  const rewindOperation = useRef(randomId())
-  const [modelContext, setModelContext] = useState<{
-    context: ModelCallContext
+  const [checkpointWindowSnapshotState, setCheckpointWindowSnapshotState] = useState<{
+    snapshot: CheckpointWindowSnapshot
     usage: ReadonlyArray<{ modelCallId: string; providerUsage: unknown }>
   } | null>(null)
-  const [selectedModelContext, setSelectedModelContext] = useState<
-    | { readonly sessionId: string; readonly contextId: string }
+  const [selectedCheckpointWindowSnapshot, setSelectedCheckpointWindowSnapshot] = useState<
+    | { readonly sessionId: string; readonly snapshotId: string }
     | { readonly sessionId: string; readonly modelCallId: string }
     | null
   >(null)
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("timelines")
   const scroller = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
@@ -540,7 +549,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       ? viewCaughtUp
       : currentView === "session"
         ? semanticLoaded || sessionViewEntries.length > 0
-        : modelContext !== null)
+        : checkpointWindowSnapshotState !== null)
 
   const scrollMemoryKey = active === null ? null : `${active}:${currentView}`
   const contentVersion =
@@ -548,7 +557,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       ? `${active ?? ""}:chat:${chatProjection?.items.length ?? 0}:${projection?.lastSeq ?? 0}`
       : currentView === "session"
         ? `${active ?? ""}:session:${sessionViewEntries.length}:${semantic?.revision ?? ""}:${projection?.lastSeq ?? 0}`
-        : `${active ?? ""}:mc:${modelContext?.context.id ?? ""}`
+        : `${active ?? ""}:cw:${checkpointWindowSnapshotState?.snapshot.id ?? ""}`
 
   const alignPendingSessionAnchor = useCallback((): boolean => {
     const anchorRequest = currentView === "session" ? pendingSessionAnchorRef.current : null
@@ -575,7 +584,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     contentRef: scrollContentRef,
     composerDockRef,
     memoryKey: scrollMemoryKey,
-    enabled: active !== null && currentView !== "model-context",
+    enabled: active !== null && currentView !== "checkpoint-window",
     contentReady,
     pinTarget,
     onPinSettled: clearPinTarget,
@@ -639,8 +648,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const inspectModelCall = useCallback(
     (modelCallId: string) => {
       if (active === null) return
-      setSelectedModelContext({ sessionId: active, modelCallId })
-      switchView(active, "model-context")
+      setSelectedCheckpointWindowSnapshot({ sessionId: active, modelCallId })
+      switchView(active, "checkpoint-window")
     },
     [active, switchView],
   )
@@ -841,67 +850,73 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
   }, [active, chatProjection, contentReady, currentView, pinTarget, scrollController, sessionViewEntries])
 
+  const latestCheckpointWindowSnapshotId =
+    semantic?.latestCheckpointWindowSnapshotId ?? observation?.checkpointWindow.latestSnapshotId ?? null
+
   useEffect(() => {
-    if (currentView !== "model-context" || modelContext === null) return
+    if (currentView !== "checkpoint-window" || checkpointWindowSnapshotState === null) return
     if (pendingParentNavigationRef.current !== null && pendingParentNavigationRef.current.sessionId === active) return
     requestAnimationFrame(() => {
       const el = scroller.current
       if (el !== null) el.scrollTop = el.scrollHeight
     })
-  }, [active, modelContext, currentView])
+  }, [active, checkpointWindowSnapshotState, currentView])
 
   useEffect(() => {
-    setSelectedModelContext(null)
+    setSelectedCheckpointWindowSnapshot(null)
   }, [active])
 
   useEffect(() => {
     if (active === null) {
-      setModelContext(null)
+      setCheckpointWindowSnapshotState(null)
       return
     }
-    const pinned = selectedModelContext !== null && selectedModelContext.sessionId === active ? selectedModelContext : null
-    const latestId = semantic?.latestModelCallContextId ?? null
+    const pinned =
+      selectedCheckpointWindowSnapshot !== null && selectedCheckpointWindowSnapshot.sessionId === active
+        ? selectedCheckpointWindowSnapshot
+        : null
+    const latestId = latestCheckpointWindowSnapshotId
     if (pinned === null && latestId === null) {
-      setModelContext(null)
+      setCheckpointWindowSnapshotState(null)
       return
     }
     let cancelled = false
     const request =
       pinned !== null
-        ? "contextId" in pinned
-          ? client.semanticContext(active, pinned.contextId)
-          : client.semanticContextForCall(active, pinned.modelCallId)
-        : client.semanticContext(active, latestId!)
+        ? "snapshotId" in pinned
+          ? client.checkpointWindowSnapshot(active, pinned.snapshotId)
+          : client.checkpointWindowSnapshotForCall(active, pinned.modelCallId)
+        : client.checkpointWindowSnapshot(active, latestId!)
     void request
-      .then(async (context) => {
+      .then(async (snapshot) => {
         if (cancelled) return
-        const replayedOpaqueCallIds = context.items.flatMap((item) =>
+        const replayedOpaqueCallIds = snapshot.items.flatMap((item) =>
           item.kind === "agent-thought" && item.opaque && item.modelCallId !== null ? [item.modelCallId] : [],
         )
-        const callIds = [...new Set([context.modelCallId, ...replayedOpaqueCallIds])].slice(0, 100)
+        const callIds = [...new Set([snapshot.modelCallId, ...replayedOpaqueCallIds])].slice(0, 100)
         const usage = await client.modelUsage(active, callIds).catch(() => [])
-        if (!cancelled) setModelContext({ context, usage })
+        if (!cancelled) setCheckpointWindowSnapshotState({ snapshot, usage })
       })
       .catch(() => {
         if (!cancelled) {
           if (pinned !== null) {
-            setSelectedModelContext(null)
-            toast.error("That model context snapshot is no longer retained.")
+            setSelectedCheckpointWindowSnapshot(null)
+            toast.error("That window snapshot is no longer retained.")
           } else {
-            setModelContext(null)
+            setCheckpointWindowSnapshotState(null)
           }
         }
       })
     return () => {
       cancelled = true
     }
-  }, [active, client, selectedModelContext, semantic?.latestModelCallContextId])
+  }, [active, client, latestCheckpointWindowSnapshotId, selectedCheckpointWindowSnapshot])
 
-  const lastNonContextViewRef = useRef<"chat" | "session">("chat")
+  const lastNonSnapshotViewRef = useRef<"chat" | "session">("chat")
 
   useEffect(() => {
-    if (currentView !== "model-context") {
-      lastNonContextViewRef.current = currentView
+    if (currentView !== "checkpoint-window") {
+      lastNonSnapshotViewRef.current = currentView
     }
   }, [currentView])
 
@@ -914,8 +929,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         event.preventDefault()
         if (active === null) return
         const nextView =
-          currentView === "model-context"
-            ? lastNonContextViewRef.current
+          currentView === "checkpoint-window"
+            ? lastNonSnapshotViewRef.current
             : currentView === "chat"
               ? "session"
               : "chat"
@@ -935,7 +950,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       if (altOnly && (event.code === "Period" || event.key === ".")) {
         const hasSecondary =
           active !== null &&
-          (currentView === "session" || (currentView === "model-context" && modelContext !== null))
+          (currentView === "chat" ||
+            currentView === "session" ||
+            (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null))
         if (hasSecondary) {
           event.preventDefault()
           setSecondaryWindowOpen((open) => !open)
@@ -943,14 +960,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         return
       }
       if (event.key === "Escape" && !event.defaultPrevented) {
-        if (rewindItem !== null) {
-          event.preventDefault()
-          setRewindItem(null)
-          return
-        }
         const target = event.target as HTMLElement | null
         if (target?.closest("select, [role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu'], details[open]")) return
-        if (secondaryWindowOpen && active !== null && (currentView === "session" || (currentView === "model-context" && modelContext !== null))) {
+        if (
+          secondaryWindowOpen &&
+          active !== null &&
+          (currentView === "chat" ||
+            currentView === "session" ||
+            (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null))
+        ) {
           event.preventDefault()
           setSecondaryWindowOpen(false)
           return
@@ -960,7 +978,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       }
       const target = event.target as HTMLElement | null
       if (!shortcuts.typeToFocus || event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return
-      if (settingsOpen || rewindItem !== null) return
+      if (settingsOpen) return
       if (target?.closest("input, textarea, select, button, a, [contenteditable='true'], [role='dialog'], [role='alertdialog']")) return
       const composer = document.querySelector<HTMLTextAreaElement>("[aria-label='Message']")
       if (composer === null) return
@@ -977,7 +995,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
     window.addEventListener("keydown", key)
     return () => window.removeEventListener("keydown", key)
-  }, [active, currentView, modelContext, rewindItem, secondaryWindowOpen, setSessionView, settingsOpen, shortcuts, switchView])
+  }, [
+    active,
+    checkpointWindowSnapshotState,
+    currentView,
+    secondaryWindowOpen,
+    setSessionView,
+    settingsOpen,
+    shortcuts,
+    switchView,
+  ])
 
   useEffect(() => {
     saveShortcutPreferences(shortcuts)
@@ -1295,13 +1322,18 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       return cleanup ?? undefined
     }
 
-    if (currentView === "model-context") {
+    if (currentView === "checkpoint-window") {
       if (semantic === undefined) return
-      if (semantic.latestModelCallContextId === null) {
+      if (semantic.latestCheckpointWindowSnapshotId === null) {
         clearPending()
         return
       }
-      if (modelContext === null || modelContext.context.id !== semantic.latestModelCallContextId) return
+      if (
+        checkpointWindowSnapshotState === null ||
+        checkpointWindowSnapshotState.snapshot.id !== semantic.latestCheckpointWindowSnapshotId
+      ) {
+        return
+      }
       const matched = findParentMessageSemanticEntry(
         semantic.entries,
         pendingParentNavigation.targetSessionId,
@@ -1311,7 +1343,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       clearPending()
       return cleanup ?? undefined
     }
-  }, [active, currentView, modelContext, pendingParentNavigation, projection, semantic, viewCaughtUp])
+  }, [active, checkpointWindowSnapshotState, currentView, pendingParentNavigation, projection, semantic, viewCaughtUp])
 
   useEffect(() => {
     if (pendingFirstMessageSessionId === null) return
@@ -1648,44 +1680,89 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     web.status,
   ])
 
-  const isHistoricalModelContext =
-    selectedModelContext !== null &&
-    selectedModelContext.sessionId === active &&
-    modelContext !== null &&
-    modelContext.context.id !== (semantic?.latestModelCallContextId ?? null)
+  const isHistoricalSnapshot =
+    selectedCheckpointWindowSnapshot !== null &&
+    selectedCheckpointWindowSnapshot.sessionId === active &&
+    checkpointWindowSnapshotState !== null &&
+    checkpointWindowSnapshotState.snapshot.id !== latestCheckpointWindowSnapshotId
 
-  const handleSelectContext = useCallback(
-    (contextId: string | null) => {
+  const handleSelectSnapshot = useCallback(
+    (snapshotId: string | null) => {
       if (active === null) return
-      if (contextId === null || contextId === semantic?.latestModelCallContextId) {
-        setSelectedModelContext(null)
+      if (snapshotId === null || snapshotId === latestCheckpointWindowSnapshotId) {
+        setSelectedCheckpointWindowSnapshot(null)
       } else {
-        setSelectedModelContext({ sessionId: active, contextId })
+        setSelectedCheckpointWindowSnapshot({ sessionId: active, snapshotId })
       }
     },
-    [active, semantic?.latestModelCallContextId],
+    [active, latestCheckpointWindowSnapshotId],
   )
 
-  const secondaryWindow = useMemo<{ readonly title: string; readonly content: React.ReactNode } | null>(() => {
+  const handleSelectCheckpointWindow = useCallback(
+    (checkpointWindowPosition: number) => {
+      if (active === null) return
+      const knownSummary = semantic?.checkpointWindows.find((win) => win.position === checkpointWindowPosition)
+      if (knownSummary?.latestSnapshotId !== null && knownSummary?.latestSnapshotId !== undefined) {
+        handleSelectSnapshot(knownSummary.latestSnapshotId)
+      }
+      void client
+        .checkpointWindowSnapshots(active, checkpointWindowPosition)
+        .then((items) => {
+          const latestInWindow = items.at(-1)
+          if (latestInWindow !== undefined && (knownSummary?.latestSnapshotId ?? null) === null) {
+            handleSelectSnapshot(latestInWindow.id)
+          }
+        })
+        .catch(() => {})
+    },
+    [active, client, handleSelectSnapshot, semantic?.checkpointWindows],
+  )
+
+  const effectiveInspectorTab: InspectorTab =
+    currentView === "chat" && inspectorTab === "insights" ? "timelines" : inspectorTab
+
+  const secondaryWindow = useMemo<{
+    readonly title: string
+    readonly header?: React.ReactNode
+    readonly content: React.ReactNode
+  } | null>(() => {
     if (active === null) return null
-    if (currentView === "session") {
+    if (currentView === "chat" || currentView === "session") {
       return {
-        title: "Session insights",
-        content: <SessionInsightsPanel entries={semantic?.entries ?? []} />,
+        title: "Session inspector",
+        header: (
+          <SessionInspectorHeaderTabs
+            mode={currentView}
+            tab={effectiveInspectorTab}
+            onTabChange={setInspectorTab}
+            pendingPermissions={projection?.permissions.length ?? 0}
+          />
+        ),
+        content: (
+          <SessionInspectorBody
+            sessionId={active}
+            mode={currentView}
+            tab={effectiveInspectorTab}
+            projection={projection}
+            semanticEntries={semantic?.entries ?? []}
+          />
+        ),
       }
     }
-    if (currentView === "model-context" && modelContext !== null) {
+    if (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null) {
       return {
-        title: "Model context",
+        title: "Window snapshots",
         content: (
-          <ModelContextInsightsPanel
-            context={modelContext.context}
-            contexts={semantic?.contexts ?? []}
-            latestContextId={semantic?.latestModelCallContextId ?? null}
-            isHistorical={isHistoricalModelContext}
-            onSelectContext={handleSelectContext}
+          <CheckpointWindowInsightsPanel
+            snapshot={checkpointWindowSnapshotState.snapshot}
+            checkpointWindows={semantic?.checkpointWindows ?? []}
+            snapshots={semantic?.checkpointWindowSnapshots ?? []}
+            latestSnapshotId={latestCheckpointWindowSnapshotId}
+            isHistorical={isHistoricalSnapshot}
+            onSelectCheckpointWindow={handleSelectCheckpointWindow}
+            onSelectSnapshot={handleSelectSnapshot}
             entries={semantic?.entries ?? []}
-            usage={modelContext.usage}
+            usage={checkpointWindowSnapshotState.usage}
           />
         ),
       }
@@ -1693,13 +1770,17 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     return null
   }, [
     active,
+    checkpointWindowSnapshotState,
     currentView,
-    handleSelectContext,
-    isHistoricalModelContext,
-    modelContext,
-    semantic?.contexts,
+    effectiveInspectorTab,
+    handleSelectCheckpointWindow,
+    handleSelectSnapshot,
+    isHistoricalSnapshot,
+    latestCheckpointWindowSnapshotId,
+    projection,
+    semantic?.checkpointWindowSnapshots,
+    semantic?.checkpointWindows,
     semantic?.entries,
-    semantic?.latestModelCallContextId,
   ])
 
   const hasSecondaryContent = secondaryWindow !== null
@@ -1948,10 +2029,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 onReveal={reveal}
                 notifications={notifications}
                 semanticEntries={semantic?.entries ?? []}
-                modelContext={modelContext?.context ?? null}
-                isHistoricalContext={isHistoricalModelContext}
-                onSelectContext={handleSelectContext}
-                modelContextUsage={modelContext?.usage ?? []}
+                checkpointWindowSnapshot={checkpointWindowSnapshotState?.snapshot ?? null}
+                checkpointWindows={semantic?.checkpointWindows ?? []}
+                isHistoricalSnapshot={isHistoricalSnapshot}
+                onSelectCheckpointWindow={handleSelectCheckpointWindow}
+                onSelectSnapshot={handleSelectSnapshot}
+                checkpointWindowUsage={checkpointWindowSnapshotState?.usage ?? []}
                 sidebarPinned={sidebarPinned}
                 onToggleSidebar={handleToggleSidebar}
                 onSidebarPeekStart={openSidebarPeek}
@@ -2026,8 +2109,37 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         onLoadOlder={() => void client.loadOlderSemanticEntries(active)}
                         ensureAnchorVisible={ensureAnchorVisible}
                         onRewind={(item) => {
-                          rewindOperation.current = randomId()
-                          setRewindItem(item)
+                          if (item.runId === null) return
+                          const operationId = randomId()
+                          const selection = draft === null ? {} : draft.selection
+                          pendingPinRef.current = true
+                          void client
+                            .rewind(
+                              item.runId,
+                              undefined,
+                              operationId,
+                              Object.keys(selection).length === 0 ? undefined : selection,
+                            )
+                            .then(() => {
+                              if (draft !== null) {
+                                const cleared = { ...draft, selection: {}, updatedAt: Date.now() }
+                                setDrafts((current) => ({ ...current, [active]: cleared }))
+                                if (authority !== null && draftsStore !== null) {
+                                  draftsStore.save(authority, active, {
+                                    text: cleared.text,
+                                    mode: cleared.mode,
+                                    selection: {},
+                                    attachments: cleared.attachments,
+                                  })
+                                }
+                              }
+                            })
+                            .catch(async (failure: unknown) => {
+                              const result = await client.historyResult(active, operationId).catch(() => null)
+                              if (result?.kind === "observed") return
+                              pendingPinRef.current = false
+                              toast.error(failure instanceof Error ? failure.message : "Rewind failed")
+                            })
                         }}
                         onEdit={async (item, text) => {
                           if (item.runId === null) return false
@@ -2090,9 +2202,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         onInspectModelCall={inspectModelCall}
                       />
                     )}
-                    {currentView === "model-context" && (
-                      <ModelContextView
-                        context={modelContext?.context ?? null}
+                    {currentView === "checkpoint-window" && (
+                      <CheckpointWindowView
+                        snapshot={checkpointWindowSnapshotState?.snapshot ?? null}
                         entries={semantic?.entries ?? []}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
                       />
@@ -2100,7 +2212,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   </div>
 
                   <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full pt-6">
-                    {scrollController.showScrollBottom && currentView !== "model-context" && (
+                    {scrollController.showScrollBottom && currentView !== "checkpoint-window" && (
                       <button
                         type="button"
                         aria-label="Scroll to latest"
@@ -2125,6 +2237,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       onNotificationsChange={setComposerNotifications}
                       onRetry={() => void handleRetrySession(active)}
                       retrying={retryingSessionId === active}
+                      checkpointWindowControl={
+                        <CheckpointWindowSizeRing
+                          checkpointWindow={observation?.checkpointWindow}
+                          onClick={() => {
+                            setSelectedCheckpointWindowSnapshot(null)
+                            switchView(active, "checkpoint-window")
+                          }}
+                        />
+                      }
                       onMessageSent={() => {
                         clearAutoReadSuppression(active)
                         pendingPinRef.current = true
@@ -2134,56 +2255,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 </>
               )}
             </div>
-
-            <RewindDialog
-              item={rewindItem}
-              removedTurns={(chatProjection?.items ?? []).flatMap((item) =>
-                item.kind === "user" && rewindItem !== null && item.seq >= rewindItem.seq
-                  ? item.messages.map((message) => message.text)
-                  : [],
-              )}
-              pendingInputs={(projection?.pending ?? []).map((input) => input.text)}
-              attachments={(semantic?.entries ?? []).flatMap((entry) =>
-                entry.entry.kind === "user-message" && rewindItem !== null && entry.entry.turnId === rewindItem.runId
-                  ? entry.entry.parts.flatMap((part) => (part.kind === "attachment" ? [part.name] : []))
-                  : [],
-              )}
-              onCancel={() => setRewindItem(null)}
-              onSubmit={(text) => {
-                if (rewindItem === null) return
-                const selection = draft === null ? {} : draft.selection
-                void client
-                  .rewind(
-                    rewindItem.runId!,
-                    text,
-                    rewindOperation.current,
-                    Object.keys(selection).length === 0 ? undefined : selection,
-                  )
-                  .then(() => {
-                    setRewindItem(null)
-                    if (draft !== null) {
-                      const cleared = { ...draft, selection: {}, updatedAt: Date.now() }
-                      setDrafts((current) => ({ ...current, [active]: cleared }))
-                      if (authority !== null && draftsStore !== null) {
-                        draftsStore.save(authority, active, {
-                          text: cleared.text,
-                          mode: cleared.mode,
-                          selection: {},
-                          attachments: cleared.attachments,
-                        })
-                      }
-                    }
-                  })
-                  .catch(async (failure: unknown) => {
-                    const result = await client.historyResult(active, rewindOperation.current).catch(() => null)
-                    if (result?.kind === "observed") {
-                      setRewindItem(null)
-                      return
-                    }
-                    toast.error(failure instanceof Error ? failure.message : "Rewind failed; the edit is kept")
-                  })
-              }}
-            />
             </section>
 
             {showSecondaryWindow && !isMobileViewport && (
@@ -2210,7 +2281,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   className="bg-background border-border hidden min-w-[280px] flex-col overflow-hidden border-s md:flex"
                 >
                   <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
-                    <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
+                    {secondaryWindow.header ?? (
+                      <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
+                    )}
                     <div
                       data-slot="secondary-window-toggle-slot"
                       className="flex h-7 w-12 shrink-0 items-center justify-center"
@@ -2237,7 +2310,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       </Tooltip>
                     </div>
                   </div>
-                  <div className="scrollbar-compact min-h-0 flex-1 overflow-y-auto p-4">
+                  <div className="scrollbar-compact flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
                     {secondaryWindow.content}
                   </div>
                 </aside>
@@ -2253,10 +2326,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   {secondaryWindow !== null && (
                     <>
                       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
-                        <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
+                        {secondaryWindow.header ?? (
+                          <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
+                        )}
                         <div
                           data-slot="secondary-window-toggle-slot"
-                          className="flex h-7 w-12 shrink-0 items-center justify-center"
+                          className="flex h-7 w-8 shrink-0 items-center justify-center"
                         >
                           <Button
                             type="button"
@@ -2271,7 +2346,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           </Button>
                         </div>
                       </div>
-                      <div className="scrollbar-compact min-h-0 flex-1 overflow-y-auto p-4">
+                      <div className="scrollbar-compact flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
                         {secondaryWindow.content}
                       </div>
                     </>

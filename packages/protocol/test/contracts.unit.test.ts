@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import {
   AgentTool,
+  CheckpointWindowSnapshot,
   Measurement,
-  ModelCallContext,
   ModelCallDiscarded,
   OwnerIdentity,
   SelectionPatch,
@@ -28,7 +28,7 @@ describe("selection contracts", () => {
   test("the selection patch is closed to derived and provider settings", () => {
     expect(decodes(SelectionPatch, { temperature: 0.2 })).toBe(false)
     expect(decodes(SelectionPatch, { modelSettings: { temperature: 0.2 } })).toBe(false)
-    expect(decodes(SelectionPatch, { checkpointWindowSize: 200_000 })).toBe(false)
+    expect(decodes(SelectionPatch, { maxCheckpointWindowSize: 200_000 })).toBe(false)
   })
 
   test("generated protocol schemas close request and params objects", () => {
@@ -43,9 +43,9 @@ describe("selection contracts", () => {
     expect(input.properties?.selection.additionalProperties).toBe(false)
     expect(input.properties?.selection.properties.modelSettings.additionalProperties).toBe(false)
     expect(input.properties?.selection.properties).not.toHaveProperty("temperature")
-    expect(input.properties?.selection.properties).not.toHaveProperty("checkpointWindowSize")
+    expect(input.properties?.selection.properties).not.toHaveProperty("maxCheckpointWindowSize")
     expect(input.properties?.selection.properties.modelSettings.properties).not.toHaveProperty("temperature")
-    expect(input.properties?.selection.properties.modelSettings.properties).not.toHaveProperty("checkpointWindowSize")
+    expect(input.properties?.selection.properties.modelSettings.properties).not.toHaveProperty("maxCheckpointWindowSize")
     expect(schema.$defs["session.semantics.params"]?.additionalProperties).toBe(false)
     expect(schema.$defs["session.semantics.result"]?.additionalProperties).toBe(false)
   })
@@ -92,12 +92,12 @@ describe("owned semantic content", () => {
     expect(decodes(AgentTool, { ...tool, providerCallId: null })).toBe(true)
   })
 
-  test("a successful model call context retains ordered semantic items and offered definitions", () => {
-    const context = {
-      id: "context-1",
+  test("a successful checkpoint window snapshot retains ordered semantic items and offered definitions", () => {
+    const snapshot = {
+      id: "snapshot-1",
       modelCallId: "mc-1",
       turnId: "turn-1",
-      windowPosition: 1,
+      checkpointWindowPosition: 1,
       committedAt: 3,
       tools: [
         {
@@ -144,7 +144,7 @@ describe("owned semantic content", () => {
         unavailable: [],
       },
     }
-    expect(decodes(ModelCallContext, context)).toBe(true)
+    expect(decodes(CheckpointWindowSnapshot, snapshot)).toBe(true)
   })
 
   test("partial measurement identifies unavailable coverage instead of counting it as zero", () => {

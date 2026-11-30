@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createElement, type ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import type { ModelCallContext, SemanticPageEntry, SessionObservation } from "@ashe-agent/protocol"
+import type { CheckpointWindowSnapshot, SemanticPageEntry, SessionObservation } from "@ashe-agent/protocol"
 import { ClientProvider } from "../src/app/client-context.tsx"
 import { SessionClient } from "../src/session/client.ts"
 import {
@@ -10,6 +10,10 @@ import {
   applyLocalReadCommand,
   autoClearReadKey,
   ChatView,
+  CheckpointWindowInsightsPanel,
+  CheckpointWindowSizeRing,
+  CheckpointWindowStatsBar,
+  CheckpointWindowView,
   evaluateAutoClearRead,
   findParentMessageChatAnchor,
   findParentMessageSemanticEntry,
@@ -17,12 +21,11 @@ import {
   InputComposer,
   InputComposerBanner,
   isEmptyChatStage,
-  ModelContextInsightsPanel,
-  ModelContextStatsBar,
-  ModelContextView,
   NotificationBar,
   PendingInputQueue,
   SessionInsightsPanel,
+  SessionInspectorBody,
+  SessionInspectorHeaderTabs,
   SessionStatsBar,
   SessionView,
 } from "../src/client/App.tsx"
@@ -33,7 +36,7 @@ import { isDegradedWebState, type WebStateView } from "../src/client/web-state-c
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import type { Draft } from "../src/client/drafts.ts"
-import { computeModelContextStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
+import { computeCheckpointWindowStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import { formatAgentLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
 import { applyEvents, emptyProjection, type SessionProjection } from "../src/session/projection.ts"
 
@@ -93,9 +96,9 @@ const observation: SessionObservation = {
   selection: { agentTitle: "untitled", modelSettings: { modelId: "model-a", reasoningEffort: null } },
   activeSelection: projection.activeSelection,
   pending: [],
-  execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, contextWorkflowActive: false, restorePending: false },
+  execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
   userTurnIds: ["r1"],
-  latestModelCallContextId: null,
+  checkpointWindow: { position: 1, checkpointWindowSize: 12_000, maxCheckpointWindowSize: 200_000, reserve: 40_000, latestSnapshotId: null },
   attention: [],
 }
 
@@ -200,7 +203,7 @@ describe("owned three-view rendering", () => {
       items: [
         ...projection.items,
         { kind: "mark", id: "mk1", seq: 5, runId: "r1", mark: "continuation" },
-        { kind: "mark", id: "mk2", seq: 6, runId: "r1", mark: "context_turn", trigger: "threshold" },
+        { kind: "mark", id: "mk2", seq: 6, runId: "r1", mark: "workflow", workflow: "context_management", trigger: "threshold" },
         { kind: "notice", id: "nt1", seq: 7, text: "internal notice" },
         { kind: "entry", id: "en1", seq: 8, runId: "r1", entry: { number: 1, kind: "open", fields: { Text: "timeline item" }, resolves: [] }, resolvedBy: null },
         {
@@ -233,7 +236,7 @@ describe("owned three-view rendering", () => {
     expect(strictHtml).not.toContain("internal notice")
     expect(strictHtml).not.toContain("timeline item")
     expect(strictHtml).not.toContain("Already answered?")
-    expect(strictHtml).toContain("Still open?")
+    expect(strictHtml).not.toContain("Still open?")
 
     const loadingHtml = render(createElement(ChatView, { projection: { ...projection, items: [] }, observation: undefined, onRewind: () => {}, onFork: () => {} }))
     expect(loadingHtml).not.toContain("Start a conversation")
@@ -437,12 +440,12 @@ describe("owned three-view rendering", () => {
     expect(liveHtml).toContain("Live streamed session text")
   })
 
-  test("ModelContextView renders semantic context items, transcripts, cleared tool results, and 3-group stacked stats", () => {
-    const context: ModelCallContext = {
+  test("CheckpointWindowView renders semantic snapshot items, transcripts, cleared tool results, and 3-group stacked stats", () => {
+    const snapshot: CheckpointWindowSnapshot = {
       id: "ctx1",
       modelCallId: "m2",
       turnId: "r1",
-      windowPosition: 1,
+      checkpointWindowPosition: 1,
       committedAt: 1,
       tools: [
         { name: "file_patch", description: "Apply a patch", parameters: { type: "object" } },
@@ -477,7 +480,7 @@ describe("owned three-view rendering", () => {
         content: { id: "e0-sys", kind: "text", text: "Harness rules for the session" },
       },
     }
-    const html = render(createElement(ModelContextView, { context, entries: [systemEntry, ...sampleEntries] }))
+    const html = render(createElement(CheckpointWindowView, { snapshot, entries: [systemEntry, ...sampleEntries] }))
     expect(html).not.toContain("INSTRUCTION")
     expect(html).not.toContain("PROVIDER-MESSAGE")
     expect(html).toContain("TOOL-DEFINITIONS")
@@ -496,15 +499,15 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("AA")
     expect(html).toContain("~100")
 
-    // Provider inputTokens is the window size; opaque thoughts are bounded by prior reasoningTokens and input gap.
+    // Provider inputTokens is the checkpoint window size; opaque thoughts are bounded by prior reasoningTokens and input gap.
     const usage = [
       { modelCallId: "m1", providerUsage: { inputTokens: 200, outputTokens: 525, totalTokens: 725, reasoningTokens: 500, cachedTokens: null } },
       { modelCallId: "m2", providerUsage: { inputTokens: 720, outputTokens: 30, totalTokens: 750, reasoningTokens: null, cachedTokens: null } },
     ]
-    const stats = computeModelContextStats(context, [systemEntry, ...sampleEntries], usage)
+    const stats = computeCheckpointWindowStats(snapshot, [systemEntry, ...sampleEntries], usage)
     expect(stats).not.toBeNull()
-    expect(stats?.windowTokens).toBe(720)
-    expect(stats?.windowTokensSource).toBe("provider")
+    expect(stats?.checkpointWindowTokens).toBe(720)
+    expect(stats?.checkpointWindowTokensSource).toBe("provider")
     expect(stats?.groups.map((group) => group.label)).toEqual(["Harness", "Agent output", "User messages"])
     expect(stats?.groups[0]?.subgroups.map((sub) => sub.label)).toEqual([
       "System message",
@@ -518,7 +521,18 @@ describe("owned three-view rendering", () => {
     expect(stats?.providerInputTokens).toBe(720)
     expect(stats?.providerOutputTokens).toBe(30)
 
-    const barHtml = render(createElement(ModelContextStatsBar, { context, entries: [systemEntry, ...sampleEntries], usage }))
+    const barHtml = render(
+      createElement(CheckpointWindowStatsBar, {
+        snapshot,
+        checkpointWindows: [
+          { position: 1, createdAt: 1, snapshotCount: 1, latestSnapshotId: "ctx1", latestCommittedAt: 1 },
+          { position: 2, createdAt: 2, snapshotCount: 1, latestSnapshotId: "ctx2", latestCommittedAt: 2 },
+        ],
+        onSelectCheckpointWindow: () => {},
+        entries: [systemEntry, ...sampleEntries],
+        usage,
+      }),
+    )
     expect(barHtml).toContain("720")
     expect(barHtml).not.toContain("tokens")
     expect(barHtml).not.toContain("30 out")
@@ -526,6 +540,7 @@ describe("owned three-view rendering", () => {
     expect(barHtml).toContain("Agent output")
     expect(barHtml).toContain("partial")
     expect(barHtml).toContain("Window 1")
+    expect(barHtml).toContain('data-slot="checkpoint-window-switcher"')
 
     expect(formatTokens(754)).toBe("754")
     expect(formatTokens(754, true)).toBe("~754")
@@ -553,8 +568,8 @@ describe("owned three-view rendering", () => {
     expect(html).not.toContain("javascript:alert")
   })
 
-  test("ModelContextView has an explicit empty state and ActivityPreview persists when idle", () => {
-    expect(render(createElement(ModelContextView, { context: null }))).toContain("No successful model request is retained")
+  test("CheckpointWindowView has an explicit empty state and ActivityPreview persists when idle", () => {
+    expect(render(createElement(CheckpointWindowView, { snapshot: null }))).toContain("No successful model request is retained")
     const activeHtml = render(createElement(ActivityPreview, { projection, onReveal: () => {} }))
     expect(activeHtml).toContain("thinking about the task")
     expect(activeHtml).toContain("file_patch")
@@ -622,8 +637,8 @@ describe("owned three-view rendering", () => {
     // Full collapsed bar carries the destructive tint seamlessly across the non-button bell indicator.
     expect(collapsedHtml).toMatch(/data-slot="notification-bar"[^>]*bg-destructive\/5/)
     expect(collapsedHtml).toContain('<span data-slot="notification-bar-indicator"')
-    // Primary action slot and trailing slot share the fixed alignment widths (w-28 and w-12).
-    expect(collapsedHtml).toMatch(/data-slot="notification-primary-action-slot"[^>]*w-28/)
+    // Primary action slot and trailing slot share the fixed alignment widths (w-36 and w-12).
+    expect(collapsedHtml).toMatch(/data-slot="notification-primary-action-slot"[^>]*w-36/)
     expect(collapsedHtml).toMatch(/data-slot="notification-trailing-slot"[^>]*w-12/)
     // Dismiss button sits immediately to the right of the primary action button.
     expect(collapsedHtml.indexOf(">Retry</button>")).toBeLessThan(collapsedHtml.indexOf('aria-label="Dismiss notification"'))
@@ -648,8 +663,8 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: [],
-        modelContext: null,
-        modelContextUsage: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
@@ -661,7 +676,7 @@ describe("owned three-view rendering", () => {
     expect(idleHeader).not.toContain("Working")
     expect(idleHeader).not.toContain("Needs you")
     expect(idleHeader).toContain('aria-label="View"')
-    expect(idleHeader).toMatch(/aria-label="View"[^>]*w-28/)
+    expect(idleHeader).toMatch(/aria-label="View"[^>]*w-36/)
     expect(idleHeader).not.toContain("lucide-chevron-down")
     expect(idleHeader).toMatch(/data-slot="secondary-window-toggle-slot"[^>]*w-12/)
     expect(idleHeader).not.toContain('data-slot="secondary-window-toggle"')
@@ -674,8 +689,8 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [{ id: "err-1", kind: "notice", tone: "destructive", timestamp: 1, message: "Connection failed" }],
         semanticEntries: [],
-        modelContext: null,
-        modelContextUsage: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
@@ -693,8 +708,8 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: sampleEntries,
-        modelContext: null,
-        modelContextUsage: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 0,
@@ -715,8 +730,8 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: [],
-        modelContext: null,
-        modelContextUsage: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
         sidebarPinned: true,
         onToggleSidebar: () => {},
         attentionCount: 1,
@@ -756,6 +771,7 @@ describe("owned three-view rendering", () => {
           id: "model-a",
           name: "Model A",
           contextLimit: 200_000,
+          maxCheckpointWindowSize: 200_000,
           imageInput: false,
           pdfInput: false,
           reasoningEfforts: ["low", "medium", "high"],
@@ -863,7 +879,7 @@ describe("owned three-view rendering", () => {
     expect(baseRouteHtml).toContain(">Send<")
   })
 
-  test("formats sub-minute times, Untitled labels, and 2D Checkpoint Window tabs in ModelContextInsightsPanel", () => {
+  test("formats sub-minute times, Untitled labels, 2D Checkpoint Window tabs, Window size ring, and inspector header tabs", () => {
     const now = 1_700_000_000_000
     expect(formatFriendlyRelativeTime(now - 55_000, now)).toBe("Just now")
     expect(formatRelativeTime(now - 55_000, now)).toBe("Just now")
@@ -875,33 +891,38 @@ describe("owned three-view rendering", () => {
     expect(formatAgentLabel("reviewer")).toBe("reviewer")
 
     const insightsPanelHtml = render(
-      createElement(ModelContextInsightsPanel, {
-        context: {
+      createElement(CheckpointWindowInsightsPanel, {
+        snapshot: {
           id: "ctx2",
           modelCallId: "m2",
           turnId: "r2",
-          windowPosition: 2,
+          checkpointWindowPosition: 2,
           committedAt: 2,
           tools: [{ name: "file_patch", description: "Patch", parameters: { type: "object" } }],
           items: [{ kind: "user-message", sourceEntryId: "e2", byteLength: 20, attachments: [] }],
           measurement: { method: "ashe-agent-estimator", methodVersion: 1, purpose: "analysis", coverage: "complete", knownSubtotal: 50, contributions: [], unavailable: [] },
         },
-        contexts: [
-          { id: "ctx1", modelCallId: "m1", turnId: "r1", windowPosition: 1, committedAt: 1, itemCount: 3, toolCount: 1, body: { contentId: "c-ctx1", referenceId: "ctx1", byteLength: 120 } },
-          { id: "ctx2", modelCallId: "m2", turnId: "r2", windowPosition: 2, committedAt: 2, itemCount: 1, toolCount: 1, body: { contentId: "c-ctx2", referenceId: "ctx2", byteLength: 200 } },
+        checkpointWindows: [
+          { position: 1, createdAt: 1, snapshotCount: 1, latestSnapshotId: "ctx1", latestCommittedAt: 1 },
+          { position: 2, createdAt: 2, snapshotCount: 1, latestSnapshotId: "ctx2", latestCommittedAt: 2 },
         ],
-        latestContextId: "ctx2",
-        onSelectContext: () => {},
+        snapshots: [
+          { id: "ctx1", modelCallId: "m1", turnId: "r1", checkpointWindowPosition: 1, committedAt: 1, itemCount: 3, toolCount: 1, body: { contentId: "c-ctx1", referenceId: "ctx1", byteLength: 120 } },
+          { id: "ctx2", modelCallId: "m2", turnId: "r2", checkpointWindowPosition: 2, committedAt: 2, itemCount: 1, toolCount: 1, body: { contentId: "c-ctx2", referenceId: "ctx2", byteLength: 200 } },
+        ],
+        latestSnapshotId: "ctx2",
+        onSelectCheckpointWindow: () => {},
+        onSelectSnapshot: () => {},
         entries: sampleEntries,
         usage: [],
       }),
     )
-    expect(insightsPanelHtml).toContain('data-slot="model-context-insights-panel"')
+    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-insights-panel"')
     expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-tabs"')
-    expect(insightsPanelHtml).toContain("Checkpoint windows")
+    expect(insightsPanelHtml).toContain("Windows")
     expect(insightsPanelHtml).toContain("Window 2")
     expect(insightsPanelHtml).toContain("Window 1")
-    expect(insightsPanelHtml).toContain('data-slot="model-context-snapshots"')
+    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-snapshots"')
     expect(insightsPanelHtml).toContain("System message")
     expect(insightsPanelHtml).toContain("Tool definitions")
     expect(insightsPanelHtml).toContain(">1 offered tool<")
@@ -910,6 +931,130 @@ describe("owned three-view rendering", () => {
     expect(insightsPanelHtml).toContain("Agent output")
     expect(insightsPanelHtml).toContain("User messages")
     expect(insightsPanelHtml).toContain("~4 chars/token")
+
+    const ringHtml = render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(CheckpointWindowSizeRing, {
+          checkpointWindow: {
+            position: 1,
+            checkpointWindowSize: 80_000,
+            maxCheckpointWindowSize: 200_000,
+            reserve: 40_000,
+            latestSnapshotId: "ctx2",
+          },
+          onClick: () => {},
+        }),
+      ),
+    )
+    expect(ringHtml).toContain('data-slot="checkpoint-window-size-ring"')
+    expect(ringHtml).toContain("Window size 50%")
+    expect(ringHtml).toContain(">50%<")
+    expect(ringHtml).not.toContain("Max window size")
+
+    const chatTabsHtml = render(
+      createElement(SessionInspectorHeaderTabs, {
+        mode: "chat",
+        tab: "timelines",
+        onTabChange: () => {},
+        pendingPermissions: 2,
+      }),
+    )
+    expect(chatTabsHtml).toContain('data-slot="secondary-window-tabs"')
+    expect(chatTabsHtml).not.toContain("Insights")
+    expect(chatTabsHtml).toContain("Timelines")
+    expect(chatTabsHtml).toContain("Permissions")
+    expect(chatTabsHtml).toContain(">2<")
+
+    const sessionTabsHtml = render(
+      createElement(SessionInspectorHeaderTabs, {
+        mode: "session",
+        tab: "insights",
+        onTabChange: () => {},
+        pendingPermissions: 0,
+      }),
+    )
+    expect(sessionTabsHtml).toContain("Insights")
+    expect(sessionTabsHtml).toContain("Timelines")
+    expect(sessionTabsHtml).toContain("Permissions")
+
+    const inspectorBodyHtml = render(
+      createElement(SessionInspectorBody, {
+        sessionId: "s1",
+        mode: "session",
+        tab: "insights",
+        projection,
+        semanticEntries: sampleEntries,
+      }),
+    )
+    expect(inspectorBodyHtml).toContain('data-slot="session-insights-panel"')
+
+    // Uncached timelines/permissions omit instant loading text to avoid fast-RPC flashes.
+    const uncachedTimelinesHtml = render(
+      createElement(SessionInspectorBody, {
+        sessionId: "s1",
+        mode: "chat",
+        tab: "timelines",
+        projection,
+        semanticEntries: sampleEntries,
+      }),
+    )
+    expect(uncachedTimelinesHtml).toContain('data-slot="timelines-loading"')
+    expect(uncachedTimelinesHtml).not.toContain("Loading timelines")
+    expect(uncachedTimelinesHtml).not.toContain("No timelines yet.")
+
+    // Preloaded/cached timelines and permissions render immediately when the tab opens.
+    const preloadedClient = fakeClient()
+    preloadedClient.store.setState({
+      timelines: {
+        s1: {
+          currentCheckpointWindowPosition: 1,
+          secondaryTimelines: [],
+          primaryTimeline: [],
+          trimmedOpenCount: 0,
+        },
+      },
+      permissions: {
+        s1: {
+          agentTitle: "untitled",
+          rules: [{ permission: "shell", pattern: "git status*", action: "allow", granted: true }],
+          hasGrants: true,
+        },
+      },
+    })
+    preloadedClient.store.getInitialState = preloadedClient.store.getState
+    const preloadedTimelinesHtml = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: preloadedClient,
+        children: createElement(SessionInspectorBody, {
+          sessionId: "s1",
+          mode: "chat",
+          tab: "timelines",
+          projection,
+          semanticEntries: sampleEntries,
+        }),
+      }),
+    )
+    expect(preloadedTimelinesHtml).toContain('data-slot="timelines-empty"')
+    expect(preloadedTimelinesHtml).toContain("No timelines yet.")
+    expect(preloadedTimelinesHtml).not.toContain("Loading timelines")
+
+    const preloadedPermissionsHtml = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: preloadedClient,
+        children: createElement(SessionInspectorBody, {
+          sessionId: "s1",
+          mode: "chat",
+          tab: "permissions",
+          projection,
+          semanticEntries: sampleEntries,
+        }),
+      }),
+    )
+    expect(preloadedPermissionsHtml).toContain('data-slot="permissions-tab"')
+    expect(preloadedPermissionsHtml).toContain("git status*")
+    expect(preloadedPermissionsHtml).not.toContain("Loading permissions")
   })
 
   test("auto-clears unread on visible chat/session views while preserving local and cross-tab Mark unread", () => {
@@ -936,11 +1081,11 @@ describe("owned three-view rendering", () => {
     })
     expect(afterTurn.shouldClearRead).toBe(true)
 
-    // Model context view and hidden tabs do not auto-clear unread.
+    // Window snapshots view and hidden tabs do not auto-clear unread.
     expect(
       evaluateAutoClearRead({
         activeSessionId: "s1",
-        currentView: "model-context",
+        currentView: "checkpoint-window",
         webLive: true,
         pageVisible: true,
         sessionState: { unread: true, readGeneration: 2 },
@@ -1247,13 +1392,13 @@ describe("owned three-view rendering", () => {
     const parentSessionHtml = render(createElement(SessionView, { entries: [parentSendEntry] }))
     expect(parentSessionHtml).toContain('data-entry-id="e-send-1"')
 
-    const parentModelContextHtml = render(
-      createElement(ModelContextView, {
-        context: {
+    const parentSnapshotHtml = render(
+      createElement(CheckpointWindowView, {
+        snapshot: {
           id: "ctx-parent",
           modelCallId: "m3",
           turnId: "r2",
-          windowPosition: 1,
+          checkpointWindowPosition: 1,
           committedAt: 6,
           tools: [],
           items: [
@@ -1264,7 +1409,7 @@ describe("owned three-view rendering", () => {
         entries: [parentSendEntry],
       }),
     )
-    expect(parentModelContextHtml).toContain('data-source-entry-id="e-send-1"')
+    expect(parentSnapshotHtml).toContain('data-source-entry-id="e-send-1"')
 
     expect(hasUnknownWebSession([{ id: "s1" }], { s1: {} })).toBe(false)
     expect(hasUnknownWebSession([{ id: "s1" }], { s1: {}, s2: {} })).toBe(true)
@@ -1388,6 +1533,70 @@ describe("owned three-view rendering", () => {
     )
     expect(cancelledBanner).toContain("Last turn cancelled")
     expect(cancelledBanner).toContain(">Resume<")
+
+    // AgentQuestion renders inside InputComposerBanner showing one question at a time with <n>/<n> stepping.
+    const questionClient = fakeClient()
+    questionClient.store.setState({ owned: { questions: ["qs-multi"], permissions: [] } })
+    questionClient.store.getInitialState = questionClient.store.getState
+    const questionBanner = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: questionClient,
+        children: createElement(InputComposerBanner, {
+          openQuestions: [
+            {
+              kind: "questions",
+              id: "qs-multi",
+              seq: 10,
+              runId: "r1",
+              toolCallId: "tc-q",
+              feedback: null,
+              open: true,
+              answers: null,
+              questions: [
+                {
+                  id: "q1",
+                  header: "TEST FOCUS",
+                  question: "Which interaction should this question test first?",
+                  options: [
+                    { label: "Pick an option (Recommended)", description: "Select an option row" },
+                    { label: "Answer in a note", description: "Type a free-text note" },
+                  ],
+                },
+                {
+                  id: "q2",
+                  header: "LAYOUT",
+                  question: "How should these two questions appear?",
+                  options: [
+                    { label: "One at a time", description: "Step with 1/2" },
+                    { label: "Stacked list", description: "Show both together" },
+                  ],
+                },
+              ],
+            },
+          ],
+          inputs: [],
+          editingInputId: null,
+          busyInputId: null,
+          isRunning: false,
+          canRetry: false,
+          retryReason: null,
+          pendingSelectionSummary: null,
+          onSendNow: () => {},
+          onEdit: () => {},
+          onDelete: () => {},
+        }),
+      }),
+    )
+    expect(questionBanner).toContain('data-slot="input-composer-banner"')
+    expect(questionBanner).toContain("rounded-t-[12px]")
+    expect(questionBanner).toContain("border-b-0")
+    expect(questionBanner).toContain('data-slot="agent-question"')
+    expect(questionBanner).toContain('data-slot="agent-question-progress"')
+    expect(questionBanner).toContain(">1/2<")
+    expect(questionBanner).toContain("Which interaction should this question test first?")
+    expect(questionBanner).toContain("Select an option row")
+    expect(questionBanner).toContain(">Next<")
+    expect(questionBanner).not.toContain("How should these two questions appear?")
   })
 
   test("ChatView omits run errors and session errors from the chat transcript", () => {

@@ -10,6 +10,7 @@ import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
 import type { ConversionPort } from "../../src/content/conversion.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
+import { measureCall } from "../../src/agent/measurement.ts"
 import { builtinTool, type Tool, type ToolClock } from "../../src/agent/tools.ts"
 import type { AuxiliaryModels, ModelOverrides, Permission } from "../../src/inputs/shapes.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
@@ -96,28 +97,31 @@ const chunk = (fields: AIMessageChunkFields) =>
 // The declared field type omits usage, which streamed chunks carry.
 const usageChunk = (options: {
   readonly inputTokens: number
+  readonly outputTokens?: number
   readonly reasoningTokens?: number
   readonly cachedTokens?: number
-}): AIMessageChunk =>
-  new AIMessageChunk({
+}): AIMessageChunk => {
+  const outputTokens = options.outputTokens ?? 1
+  return new AIMessageChunk({
     content: [],
     response_metadata: { model_provider: "openai" },
     usage_metadata: {
       input_tokens: options.inputTokens,
-      output_tokens: 1,
-      total_tokens: options.inputTokens + 1,
+      output_tokens: outputTokens,
+      total_tokens: options.inputTokens + outputTokens,
       ...(options.cachedTokens === undefined ? {} : { input_token_details: { cache_read: options.cachedTokens } }),
       ...(options.reasoningTokens === undefined ? {} : { output_token_details: { reasoning: options.reasoningTokens } }),
     },
   } as unknown as AIMessageChunkFields)
+}
 
 /** A reply of text, optionally after reasoning carrying encrypted content, reporting `inputTokens`. */
 export const say =
   (
     text: string,
-    options: { reasoning?: string; inputTokens?: number; reasoningTokens?: number; cachedTokens?: number } = {},
+    options: { reasoning?: string; inputTokens?: number; outputTokens?: number; reasoningTokens?: number; cachedTokens?: number } = {},
   ): Reply =>
-  async function* () {
+  async function* (call) {
     if (options.reasoning !== undefined) {
       yield chunk({
         content: [{ type: "reasoning", reasoning: options.reasoning, index: 0 }],
@@ -126,24 +130,37 @@ export const say =
     }
     yield chunk({ content: [{ type: "text", text, index: 0 }] })
     yield usageChunk({
-      inputTokens: options.inputTokens ?? 1_000,
+      inputTokens: options.inputTokens ?? measureCall(call.instructions, call.messages, call.tools).knownSubtotal,
+      ...(options.outputTokens === undefined ? {} : { outputTokens: options.outputTokens }),
       ...(options.reasoningTokens === undefined ? {} : { reasoningTokens: options.reasoningTokens }),
       ...(options.cachedTokens === undefined ? {} : { cachedTokens: options.cachedTokens }),
     })
   }
 
+/** A reply of text that omits provider usage metadata, for testing mandatory usage enforcement. */
+export const sayWithoutUsage = (text: string): Reply =>
+  async function* () {
+    yield chunk({ content: [{ type: "text", text, index: 0 }] })
+  }
+
 let callCount = 0
 
 /** A reply calling tools, each given a unique id `call_<name>_<n>` unless it names one. */
-export const callTools = (calls: ReadonlyArray<{ name: string; args: unknown; id?: string }>, options: { inputTokens?: number } = {}): Reply =>
-  async function* () {
-    for (const [index, call] of calls.entries()) {
+export const callTools = (
+  calls: ReadonlyArray<{ name: string; args: unknown; id?: string }>,
+  options: { inputTokens?: number; outputTokens?: number } = {},
+): Reply =>
+  async function* (call) {
+    for (const [index, toolCall] of calls.entries()) {
       yield chunk({
         content: [],
-        tool_call_chunks: [{ type: "tool_call_chunk", index, id: call.id ?? `call_${call.name}_${nextCall()}`, name: call.name, args: JSON.stringify(call.args) }],
+        tool_call_chunks: [{ type: "tool_call_chunk", index, id: toolCall.id ?? `call_${toolCall.name}_${nextCall()}`, name: toolCall.name, args: JSON.stringify(toolCall.args) }],
       })
     }
-    yield usageChunk({ inputTokens: options.inputTokens ?? 1_000 })
+    yield usageChunk({
+      inputTokens: options.inputTokens ?? measureCall(call.instructions, call.messages, call.tools).knownSubtotal,
+      ...(options.outputTokens === undefined ? {} : { outputTokens: options.outputTokens }),
+    })
   }
 
 const nextCall = () => (callCount += 1)

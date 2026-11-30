@@ -92,12 +92,29 @@ export const Activity = Schema.Literals(["working", "idle"])
 
 export type Activity = typeof Activity.Type
 
+/** The kinds of multi-turn workflows a session can run. */
+export const WorkflowKind = Schema.Literals(["context_management"])
+
+export type WorkflowKind = typeof WorkflowKind.Type
+
+/** The session's active multi-turn workflow, or `none` when no workflow is running. */
+export const ActiveWorkflow = Schema.Literals(["none", "context_management"])
+
+export type ActiveWorkflow = typeof ActiveWorkflow.Type
+
+/** The kinds of timeline entries: four the agent appends and four the harness writes. */
+export const EntryKind = Schema.Literals(["open", "done", "decision", "problem", "compaction", "research", "answer", "handoff"])
+
+export type EntryKind = typeof EntryKind.Type
+
 /** A configured model: its `<provider>/<model>` id, display name, capabilities, and reasoning effort setting. */
 export const Model = Schema.Struct({
   id: Id,
   name: Schema.String,
   /** The model's context window, in tokens. */
   contextLimit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  /** The model's default maximum checkpoint window size, in tokens. */
+  maxCheckpointWindowSize: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   imageInput: Schema.Boolean,
   /** Whether the model accepts native PDF input. */
   pdfInput: Schema.Boolean,

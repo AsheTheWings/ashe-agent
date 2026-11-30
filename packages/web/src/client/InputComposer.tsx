@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -31,8 +31,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { ProtocolError } from "@/session/connection.ts"
 import { agentNamed, defaultEffort } from "@/session/efforts.ts"
-import type { PendingInput, SessionProjection } from "@/session/projection.ts"
-import { reportDraftFailure } from "./blocks.tsx"
+import type { PendingInput, QuestionsItem, SessionProjection } from "@/session/projection.ts"
+import { AgentQuestion, Permissions, reportDraftFailure } from "./blocks.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
 import {
@@ -575,7 +575,7 @@ export const PendingInputQueue = ({
             }
           }}
           className={cn(
-            "hover:bg-accent/40 flex h-9 cursor-pointer items-center gap-2 px-2.5 transition-colors select-none",
+            "hover:bg-accent/40 flex h-9 cursor-pointer items-center gap-2 px-3 transition-colors select-none",
             !embedded && "rounded-[12px]",
           )}
         >
@@ -638,7 +638,7 @@ export const PendingInputQueue = ({
             type="button"
             aria-expanded={true}
             onClick={() => setExpanded(false)}
-            className="hover:bg-accent/40 flex h-8 w-full cursor-pointer items-center justify-between gap-2 border-b border-border/60 px-2.5 text-left transition-colors select-none"
+            className="hover:bg-accent/40 flex h-8 w-full cursor-pointer items-center justify-between gap-2 border-b border-border/60 px-3 text-left transition-colors select-none"
           >
             <span className="text-muted-foreground flex items-center gap-1.5 font-medium">
               <span>Pending inputs</span>
@@ -667,7 +667,7 @@ export const PendingInputQueue = ({
                   data-slot="pending-input-queue-row"
                   data-mode={entry.mode}
                   className={cn(
-                    "hover:bg-accent/35 flex min-h-9 items-center gap-2 px-2.5 py-1.5 transition-colors",
+                    "hover:bg-accent/35 flex min-h-9 items-center gap-2 px-3 py-1.5 transition-colors",
                     isEditing && "bg-accent/45",
                   )}
                 >
@@ -693,8 +693,10 @@ export const PendingInputQueue = ({
   )
 }
 
-/** Unified docked banner directly above InputComposer combining PendingInputQueue and session notices. */
+/** Unified banner emerging from the top of InputComposer hosting AgentQuestion, Permissions, PendingInputQueue, and session notices. */
 export const InputComposerBanner = ({
+  openQuestions = [],
+  hasPermissions = false,
   inputs,
   editingInputId,
   busyInputId,
@@ -708,7 +710,10 @@ export const InputComposerBanner = ({
   onDelete,
   onRetry,
   onResetSelection,
+  className,
 }: {
+  readonly openQuestions?: ReadonlyArray<QuestionsItem>
+  readonly hasPermissions?: boolean
   readonly inputs: ReadonlyArray<PendingInput>
   readonly editingInputId: string | null
   readonly busyInputId: string | null
@@ -722,11 +727,14 @@ export const InputComposerBanner = ({
   readonly onDelete: (entry: PendingInput) => void
   readonly onRetry?: (() => void) | undefined
   readonly onResetSelection?: (() => void) | undefined
+  readonly className?: string | undefined
 }) => {
+  const visibleQuestions = openQuestions.filter((item) => item.open && item.questions.length > 0)
+  const showQuestions = visibleQuestions.length > 0
   const showQueue = inputs.length > 0
   const showRetry = canRetry && retryReason !== null && onRetry !== undefined
   const showSelectionOnly = !showRetry && pendingSelectionSummary !== null
-  if (!showQueue && !showRetry && !showSelectionOnly) return null
+  if (!showQuestions && !hasPermissions && !showQueue && !showRetry && !showSelectionOnly) return null
 
   const retryLabel = retryReason === "failed" ? "Retry" : "Resume"
   const retryText =
@@ -739,8 +747,17 @@ export const InputComposerBanner = ({
   return (
     <div
       data-slot="input-composer-banner"
-      className="bg-popover/95 text-popover-foreground border-border/80 overflow-hidden rounded-[12px] border text-xs shadow-xs divide-y divide-border/60"
+      className={cn(
+        "bg-muted/55 dark:bg-card text-card-foreground border-border/80 mx-3 overflow-hidden rounded-t-[12px] rounded-b-none border border-b-0 text-xs divide-y divide-border/60",
+        className,
+      )}
     >
+      {visibleQuestions.map((item) => (
+        <AgentQuestion key={item.id} item={item} />
+      ))}
+
+      {hasPermissions && <Permissions embedded />}
+
       {showQueue && (
         <PendingInputQueue
           embedded
@@ -760,7 +777,7 @@ export const InputComposerBanner = ({
           data-slot="input-composer-session-notice"
           data-reason={retryReason}
           className={cn(
-            "flex min-h-9 items-center gap-2 px-2.5 py-1.5",
+            "flex min-h-9 items-center gap-2 px-3 py-1.5",
             retryReason === "failed" && "bg-destructive/5",
           )}
         >
@@ -807,7 +824,7 @@ export const InputComposerBanner = ({
       {showSelectionOnly && (
         <div
           data-slot="input-composer-selection-notice"
-          className="flex min-h-8 items-center justify-between gap-2 px-2.5 py-1 text-[11px]"
+          className="flex min-h-8 items-center justify-between gap-2 px-3 py-1 text-[11px]"
         >
           <span className="text-muted-foreground min-w-0 flex-1 truncate">
             Applies next turn · <span className="text-foreground/90">{pendingSelectionSummary}</span>
@@ -845,6 +862,7 @@ export const InputComposer = ({
   retrying = false,
   onCreateSession,
   onCreateSessionError,
+  checkpointWindowControl,
   variant = "docked",
 }: {
   readonly sessionId: string | null
@@ -867,6 +885,7 @@ export const InputComposer = ({
     readonly initialText?: string
   }) => Promise<string>
   readonly onCreateSessionError?: (failure: unknown) => void
+  readonly checkpointWindowControl?: ReactNode
   readonly variant?: "docked" | "centered"
 }) => {
   const client = useClient()
@@ -1489,6 +1508,15 @@ export const InputComposer = ({
     }
   }, [observation, stopping])
 
+  const openQuestions = useMemo(
+    () =>
+      (projection?.items ?? []).filter(
+        (item): item is Extract<typeof item, { kind: "questions" }> => item.kind === "questions" && item.open,
+      ),
+    [projection?.items],
+  )
+  const hasPermissions = (projection?.permissions.length ?? 0) > 0
+
   if (draft === null) return null
 
   const attachButton = (
@@ -1697,6 +1725,8 @@ export const InputComposer = ({
 
   const bannerEl = (
     <InputComposerBanner
+      openQuestions={openQuestions}
+      hasPermissions={hasPermissions}
       inputs={userPending}
       editingInputId={editingEntry?.inputId ?? null}
       busyInputId={busyQueueInputId}
@@ -1710,12 +1740,13 @@ export const InputComposer = ({
       onDelete={(entry) => void deleteQueueEntry(entry)}
       onRetry={onRetry}
       onResetSelection={() => save({ selection: {} })}
+      className={centered ? "mx-3.5" : undefined}
     />
   )
 
   if (centered) {
     return (
-      <div data-slot="composer-centered-host" className="flex w-full max-w-[42rem] flex-col gap-1.5">
+      <div data-slot="composer-centered-host" className="flex w-full max-w-[42rem] flex-col">
         {bannerEl}
         <div
           data-slot="composer-card"
@@ -1724,7 +1755,7 @@ export const InputComposer = ({
           data-dragging={draggingFiles ? "true" : "false"}
           {...cardDropProps}
           className={cn(
-            "composer-card bg-popover text-popover-foreground flex flex-col gap-y-2 rounded-[16px] px-3.5 pt-3.5 pb-2.5 transition-shadow duration-150",
+            "composer-card bg-popover text-popover-foreground relative z-10 flex flex-col gap-y-2 rounded-[16px] px-3.5 pt-3.5 pb-2.5 transition-shadow duration-150",
             draggingFiles && "bg-accent/25",
           )}
         >
@@ -1762,76 +1793,79 @@ export const InputComposer = ({
 
   return (
     <div className="composer-dock-host pointer-events-auto px-4 pb-2.5">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
-        {bannerEl}
+      <div className="mx-auto flex w-full max-w-3xl flex-col">
+        <div className="flex flex-col">
+          {bannerEl}
 
-        <div
-          data-slot="composer-card"
-          data-variant="docked"
-          data-multiline={isMultiline ? "true" : "false"}
-          data-dragging={draggingFiles ? "true" : "false"}
-          {...cardDropProps}
-          className={cn(
-            "composer-card bg-popover text-popover-foreground flex flex-col gap-y-2 rounded-[14px] p-2 transition-shadow duration-150",
-            draggingFiles && "bg-accent/25",
-          )}
-        >
-          {fileInputEl}
-          {editingEntry !== null && (
-            <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px]">
-              <span className="text-muted-foreground flex items-center gap-1.5">
-                <PencilIcon className="size-3 shrink-0" />
-                <span>Editing {editingEntry.mode === "steer" ? "steer" : "queued"} input</span>
-              </span>
-              <button
-                type="button"
-                onClick={cancelEditQueueEntry}
-                className="text-muted-foreground hover:text-foreground cursor-pointer font-medium transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {attachmentsEl}
+          <div
+            data-slot="composer-card"
+            data-variant="docked"
+            data-multiline={isMultiline ? "true" : "false"}
+            data-dragging={draggingFiles ? "true" : "false"}
+            {...cardDropProps}
+            className={cn(
+              "composer-card bg-popover text-popover-foreground relative z-10 flex flex-col gap-y-2 rounded-[14px] p-2 transition-shadow duration-150",
+              draggingFiles && "bg-accent/25",
+            )}
+          >
+            {fileInputEl}
+            {editingEntry !== null && (
+              <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px]">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <PencilIcon className="size-3 shrink-0" />
+                  <span>Editing {editingEntry.mode === "steer" ? "steer" : "queued"} input</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelEditQueueEntry}
+                  className="text-muted-foreground hover:text-foreground cursor-pointer font-medium transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+            {attachmentsEl}
 
-          {isMultiline ? (
-            <>
-              <textarea
-                ref={textarea}
-                aria-label="Message"
-                rows={1}
-                className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] w-full resize-none overflow-y-auto bg-transparent px-2 py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
-                placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
-                value={draft.text}
-                onChange={(event) => save({ text: event.target.value })}
-                onKeyDown={handleComposerKeyDown}
-              />
-              <div className="flex h-7 items-center justify-between gap-2">
+            {isMultiline ? (
+              <>
+                <textarea
+                  ref={textarea}
+                  aria-label="Message"
+                  rows={1}
+                  className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] w-full resize-none overflow-y-auto bg-transparent px-2 py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
+                  placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
+                  value={draft.text}
+                  onChange={(event) => save({ text: event.target.value })}
+                  onKeyDown={handleComposerKeyDown}
+                />
+                <div className="flex h-7 items-center justify-between gap-2">
+                  {attachButton}
+                  {rightActions}
+                </div>
+              </>
+            ) : (
+              <div className="flex items-end gap-2">
                 {attachButton}
+                <textarea
+                  ref={textarea}
+                  aria-label="Message"
+                  rows={1}
+                  className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
+                  placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
+                  value={draft.text}
+                  onChange={(event) => save({ text: event.target.value })}
+                  onKeyDown={handleComposerKeyDown}
+                />
                 {rightActions}
               </div>
-            </>
-          ) : (
-            <div className="flex items-end gap-2">
-              {attachButton}
-              <textarea
-                ref={textarea}
-                aria-label="Message"
-                rows={1}
-                className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
-                placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
-                value={draft.text}
-                onChange={(event) => save({ text: event.target.value })}
-                onKeyDown={handleComposerKeyDown}
-              />
-              {rightActions}
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex flex-wrap items-center gap-1.5">
             {agentPicker}
+            {checkpointWindowControl}
           </div>
 
           <div className="ml-auto flex items-center">

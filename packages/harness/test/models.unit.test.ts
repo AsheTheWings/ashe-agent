@@ -3,7 +3,7 @@ import { displayTitle, parseTitleFile } from "../src/agents/titles.ts"
 import { WORKING_MARGIN } from "../src/context/constants.ts"
 import { resolveInputs, type FileRead, type Sources } from "../src/inputs/resolve.ts"
 import { isTitle, type Providers } from "../src/inputs/shapes.ts"
-import { callSettings, checkpointWindowSize, configuredModels, workingMargin, type ConfiguredModel } from "../src/models/registry.ts"
+import { callSettings, configuredModels, maxCheckpointWindowSize, workingMargin, type ConfiguredModel } from "../src/models/registry.ts"
 import { compileRules, whollyDenied } from "../src/permissions/rules.ts"
 
 const dirs = { home: "/home/owner", configHome: "/home/owner/.config", stateHome: "/home/owner/.local/state", cacheHome: "/home/owner/.cache" }
@@ -146,17 +146,17 @@ describe("settings and capabilities", () => {
 describe("checkpoint window sizes and the working margin", () => {
   test("the size is the agent's override, else the entry's setting, else the context limit capped at 480,000", () => {
     const large: ConfiguredModel = { ...thinker, contextLimit: 1_000_000, settings: {} }
-    expect(checkpointWindowSize(large, undefined)).toBe(480_000)
-    expect(checkpointWindowSize({ ...thinker, settings: {} }, undefined)).toBe(400_000)
-    expect(checkpointWindowSize({ ...large, settings: { checkpointWindowSize: 600_000 } }, undefined)).toBe(600_000)
-    expect(checkpointWindowSize({ ...large, settings: { checkpointWindowSize: 600_000 } }, { checkpointWindowSize: 300_000 })).toBe(300_000)
+    expect(maxCheckpointWindowSize(large, undefined)).toBe(480_000)
+    expect(maxCheckpointWindowSize({ ...thinker, settings: {} }, undefined)).toBe(400_000)
+    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, undefined)).toBe(600_000)
+    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, { maxCheckpointWindowSize: 300_000 })).toBe(300_000)
   })
 
-  test("a checkpointWindowSize above limit.context is refused", () => {
-    expect(problems({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, checkpointWindowSize: 400_001 } } } } })).toEqual([
-      "ASHE_AGENT_PROVIDERS: the model main/thinker sets a checkpointWindowSize of 400001, above the 400000 tokens of main/thinker's limit.context",
+  test("a maxCheckpointWindowSize above limit.context is refused", () => {
+    expect(problems({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, maxCheckpointWindowSize: 400_001 } } } } })).toEqual([
+      "ASHE_AGENT_PROVIDERS: the model main/thinker sets a maxCheckpointWindowSize of 400001, above the 400000 tokens of main/thinker's limit.context",
     ])
-    expect(problems({ agents: { helper: { models: { "main/thinker": { checkpointWindowSize: 400_000 } } } } })).toEqual([])
+    expect(problems({ agents: { helper: { models: { "main/thinker": { maxCheckpointWindowSize: 400_000 } } } } })).toEqual([])
   })
 
   test("the working margin is the size less the seed, tool definitions, and reserve allowances", () => {
@@ -170,7 +170,7 @@ describe("checkpoint window sizes and the working margin", () => {
     expect(problems(small(253_999))).toEqual([
       "ASHE_AGENT_PROVIDERS: the model main/thinker with the implicit agent leaves a working margin of 99999 tokens, below 100000",
     ])
-    expect(problems({ agents: { helper: { models: { "main/sampler": { checkpointWindowSize: 253_000 } } } } })).toEqual([
+    expect(problems({ agents: { helper: { models: { "main/sampler": { maxCheckpointWindowSize: 253_000 } } } } })).toEqual([
       "ASHE_AGENT_AGENTS: the model main/sampler with the agent helper leaves a working margin of 99000 tokens, below 100000",
     ])
   })

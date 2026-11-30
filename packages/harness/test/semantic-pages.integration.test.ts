@@ -114,46 +114,73 @@ describe("bounded semantic reads", () => {
         length: 1,
       })).error?.code).toBe(-32004)
 
-      const contexts = await client.request("session.semantics.page", { sessionId, object: "contexts", limit: 10 })
-      expect(contexts.result.items.length).toBeGreaterThan(0)
-      const contextPage = await client.request("session.semantics.page", { sessionId, object: "contexts", limit: 1 })
-      const nextContextPage = await client.request("session.semantics.page", {
+      const windowsList = await client.request("session.checkpointWindows.list", { sessionId })
+      expect(windowsList.error).toBeUndefined()
+      expect(windowsList.result.checkpointWindows).toHaveLength(1)
+      expect(windowsList.result.checkpointWindows[0].position).toBe(1)
+      expect(windowsList.result.checkpointWindows[0].snapshotCount).toBeGreaterThan(0)
+
+      const snapshots = await client.request("session.checkpointWindows.snapshots", {
         sessionId,
-        object: "contexts",
-        revision: contextPage.result.revision,
-        cursor: contextPage.result.nextCursor,
+        checkpointWindowPosition: 1,
+        limit: 10,
+      })
+      expect(snapshots.result.items.length).toBeGreaterThan(0)
+      const snapshotPage = await client.request("session.checkpointWindows.snapshots", {
+        sessionId,
+        direction: "forward",
         limit: 1,
       })
-      expect(nextContextPage.result.items[0].id).not.toBe(contextPage.result.items[0].id)
-      expect(contexts.result.latestModelCallContextId).toBeString()
-      const latest = contexts.result.items.find(
-        (item: { id: string }) => item.id === contexts.result.latestModelCallContextId,
-      )
-      const full = await client.request("session.semantics.context", {
+      const nextSnapshotPage = await client.request("session.checkpointWindows.snapshots", {
         sessionId,
-        contextId: latest.id,
+        direction: "forward",
+        cursor: snapshotPage.result.nextCursor,
+        limit: 1,
       })
-      expect(full.result.context.items.length).toBeGreaterThan(0)
-      expect(full.result.context.items[0]).toMatchObject({
+      expect(nextSnapshotPage.result.items[0].id).not.toBe(snapshotPage.result.items[0].id)
+      expect(snapshots.result.latestSnapshotId).toBeString()
+      const latest = snapshots.result.items.find(
+        (item: { id: string }) => item.id === snapshots.result.latestSnapshotId,
+      )
+      const full = await client.request("session.checkpointWindows.snapshot", {
+        sessionId,
+        snapshotId: latest.id,
+      })
+      expect(full.result.snapshot.items.length).toBeGreaterThan(0)
+      expect(full.result.snapshot.items[0]).toMatchObject({
         kind: "system-message",
         sourceEntryId: systemEntry.entry.id,
       })
-      expect(full.result.context.tools.length).toBeGreaterThan(0)
+      expect(full.result.snapshot.tools.length).toBeGreaterThan(0)
 
-      const byCall = await client.request("session.semantics.context", {
+      const byCall = await client.request("session.checkpointWindows.snapshot", {
         sessionId,
-        modelCallId: full.result.context.modelCallId,
+        modelCallId: full.result.snapshot.modelCallId,
       })
       expect(byCall.error).toBeUndefined()
-      expect(byCall.result.context.id).toBe(full.result.context.id)
+      expect(byCall.result.snapshot.id).toBe(full.result.snapshot.id)
+
+      const timelines = await client.request("session.timelines.get", { sessionId })
+      expect(timelines.error).toBeUndefined()
+      expect(timelines.result).toMatchObject({
+        currentCheckpointWindowPosition: 1,
+        secondaryTimelines: [],
+        primaryTimeline: [],
+        trimmedOpenCount: 0,
+      })
+
+      const permissions = await client.request("session.permissions.list", { sessionId })
+      expect(permissions.error).toBeUndefined()
+      expect(permissions.result.rules.length).toBeGreaterThan(0)
+      expect(permissions.result.hasGrants).toBe(false)
 
       const usage = await client.request("session.modelCalls.usage", {
         sessionId,
-        modelCallIds: [full.result.context.modelCallId],
+        modelCallIds: [full.result.snapshot.modelCallId],
       })
       expect(usage.result.usage).toEqual([
         {
-          modelCallId: full.result.context.modelCallId,
+          modelCallId: full.result.snapshot.modelCallId,
           providerUsage: { inputTokens: 1_234, outputTokens: 1, totalTokens: 1_235, reasoningTokens: 42, cachedTokens: 600 },
         },
       ])
@@ -167,11 +194,11 @@ describe("bounded semantic reads", () => {
       const branchId = forked.result.session.id
       expect((await client.request("session.modelCalls.usage", {
         sessionId: branchId,
-        modelCallIds: contexts.result.items.map((item: { modelCallId: string }) => item.modelCallId),
+        modelCallIds: snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId),
       })).result.usage).toEqual(
         (await client.request("session.modelCalls.usage", {
           sessionId,
-          modelCallIds: contexts.result.items.map((item: { modelCallId: string }) => item.modelCallId),
+          modelCallIds: snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId),
         })).result.usage,
       )
       expect((await client.request("session.semantics.page", {
@@ -192,7 +219,7 @@ describe("bounded semantic reads", () => {
       })).error).toBeUndefined()
       expect((await afterRestart.request("session.modelCalls.usage", {
         sessionId,
-        modelCallIds: [full.result.context.modelCallId],
+        modelCallIds: [full.result.snapshot.modelCallId],
       })).result.usage).toEqual(usage.result.usage)
       expect((await afterRestart.request("content.capture", {
         sessionId,
@@ -221,30 +248,30 @@ describe("bounded semantic reads", () => {
         offset: 0,
         length: 1,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.semantics.context", {
+      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
         sessionId: otherSession,
-        contextId: full.result.context.id,
+        snapshotId: full.result.snapshot.id,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.semantics.context", {
+      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
         sessionId: otherSession,
-        modelCallId: full.result.context.modelCallId,
+        modelCallId: full.result.snapshot.modelCallId,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.semantics.context", {
+      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
         sessionId,
         modelCallId: "missing-model-call",
       })).error?.code).toBe(-32004)
       const liveDb = new Database(server.databasePath)
       liveDb.run(
         "UPDATE model_calls SET provider_input_tokens = NULL, provider_output_tokens = NULL, provider_total_tokens = NULL, provider_reasoning_tokens = NULL, provider_cached_tokens = NULL WHERE session_id = ? AND model_call_id = ?",
-        [sessionId, full.result.context.modelCallId],
+        [sessionId, full.result.snapshot.modelCallId],
       )
       liveDb.close()
       expect((await afterRestart.request("session.modelCalls.usage", {
         sessionId,
-        modelCallIds: [full.result.context.modelCallId],
+        modelCallIds: [full.result.snapshot.modelCallId],
       })).result.usage).toEqual([
         {
-          modelCallId: full.result.context.modelCallId,
+          modelCallId: full.result.snapshot.modelCallId,
           providerUsage: { inputTokens: null, outputTokens: null, totalTokens: null, reasoningTokens: null, cachedTokens: null },
         },
       ])
@@ -264,7 +291,7 @@ describe("bounded semantic reads", () => {
           ? true
           : undefined,
       )
-      const survivingCalls = contexts.result.items.map((item: { modelCallId: string }) => item.modelCallId)
+      const survivingCalls = snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId)
       const usageBeforeRewind = (await afterRestart.request("session.modelCalls.usage", {
         sessionId,
         modelCallIds: survivingCalls,
@@ -444,15 +471,14 @@ describe("bounded semantic reads", () => {
       expect(tailTurn.result.items[0].position).toBe(2)
       expect(tailTurn.result.nextCursor).toBe("turns:2")
 
-      const tailContext = await client.request("session.semantics.page", {
+      const tailSnapshot = await client.request("session.checkpointWindows.snapshots", {
         sessionId,
-        object: "contexts",
         direction: "backward",
         limit: 1,
       })
-      expect(tailContext.error).toBeUndefined()
-      expect(tailContext.result.items).toHaveLength(1)
-      expect(tailContext.result.nextCursor).toBe("contexts:1")
+      expect(tailSnapshot.error).toBeUndefined()
+      expect(tailSnapshot.result.items).toHaveLength(1)
+      expect(tailSnapshot.result.nextCursor).toBe("snapshots:1")
 
       // Inline compact replay returns compacted events directly; tail replay on finished idle session returns 0 events.
       const compactSub = await client.request("session.subscribe", { sessionId, replay: "compact" })

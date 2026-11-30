@@ -1,5 +1,7 @@
 import {
   AlertTriangleIcon,
+  CheckIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   DownloadIcon,
   HelpCircleIcon,
@@ -12,9 +14,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible.tsx"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog.tsx"
-import { Textarea } from "@/components/ui/textarea.tsx"
-import type { PendingPermission, QuestionsItem, UserItem } from "@/session/projection.ts"
+import { Input } from "@/components/ui/input.tsx"
+import type { PendingPermission, QuestionsItem } from "@/session/projection.ts"
 import { PlainText } from "./markdown.tsx"
 
 let renderFailureReporter: (() => void) | null = null
@@ -167,101 +168,196 @@ export const PatchDiffPre = ({ patch }: { readonly patch: string }) => (
   </pre>
 )
 
-export const Questions = ({ item }: { readonly item: QuestionsItem }) => {
+export const AgentQuestion = ({ item }: { readonly item: QuestionsItem }) => {
   const client = useClient()
   const owned = useClientState((state) => state.owned.questions.includes(item.id))
   const [answers, setAnswers] = useState<Record<string, string>>({})
-  if (!item.open) {
-    return (
-      <DisclosureCard
-        summary={
-          <>
-            <HelpCircleIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="text-muted-foreground">Questions answered</span>
-          </>
-        }
-      >
-        <ul className="flex flex-col gap-2 text-xs">
-          {item.questions.map((question) => (
-            <li key={question.id} className="flex flex-col gap-0.5">
-              <span className="font-medium text-foreground">
-                {question.header}: <span className="font-normal text-muted-foreground">{question.question}</span>
-              </span>
-              <span className="text-foreground">
-                {item.answers?.find((answer) => answer.id === question.id)?.selection ?? "Skipped"}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </DisclosureCard>
-    )
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [index, setIndex] = useState(0)
+
+  useEffect(() => {
+    setIndex(0)
+  }, [item.id])
+
+  if (!item.open || item.questions.length === 0) return null
+
+  const total = item.questions.length
+  const safeIndex = Math.min(index, total - 1)
+  const question = item.questions[safeIndex]!
+  const isLast = safeIndex === total - 1
+
+  const submitAnswers = () => {
+    void client
+      .answerQuestion(
+        item.id,
+        item.questions.map((candidate) => {
+          const selection = answers[candidate.id]
+          const note = notes[candidate.id]?.trim()
+          return {
+            id: candidate.id,
+            ...(selection === undefined ? {} : { selection }),
+            ...(note ? { note } : {}),
+          }
+        }),
+      )
+      .catch(() => {})
   }
+
   return (
     <section
-      className="bg-card flex flex-col gap-3.5 rounded-xl border border-primary/30 p-4 shadow-xs"
+      data-slot="agent-question"
       data-attention="question"
+      className="flex flex-col"
     >
-      <div className="flex items-center gap-2 text-xs font-medium text-primary">
-        <HelpCircleIcon className="size-4" />
-        <span>Agent question</span>
+      <div className="flex min-h-9 items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <HelpCircleIcon className="text-primary size-3.5 shrink-0" />
+          <span className="font-medium text-foreground">Agent question</span>
+          {question.header.trim() !== "" && (
+            <>
+              <span className="text-muted-foreground/60" aria-hidden="true">·</span>
+              <span className="text-muted-foreground truncate text-[11px] font-medium uppercase tracking-wide">
+                {question.header}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {total > 1 && (
+            <button
+              type="button"
+              aria-label="Previous question"
+              disabled={safeIndex === 0}
+              onClick={() => setIndex((current) => Math.max(0, current - 1))}
+              className="text-muted-foreground hover:bg-accent/70 hover:text-foreground focus-visible:ring-ring/50 inline-flex size-6 items-center justify-center rounded-md outline-none transition-colors disabled:opacity-35 focus-visible:ring-2"
+            >
+              <ChevronLeftIcon className="size-3.5" />
+            </button>
+          )}
+          <span
+            data-slot="agent-question-progress"
+            className="text-muted-foreground px-1 font-mono text-[11px] tabular-nums"
+          >
+            {safeIndex + 1}/{total}
+          </span>
+          {total > 1 && (
+            <button
+              type="button"
+              aria-label="Next question"
+              disabled={isLast}
+              onClick={() => setIndex((current) => Math.min(total - 1, current + 1))}
+              className="text-muted-foreground hover:bg-accent/70 hover:text-foreground focus-visible:ring-ring/50 inline-flex size-6 items-center justify-center rounded-md outline-none transition-colors disabled:opacity-35 focus-visible:ring-2"
+            >
+              <ChevronRightIcon className="size-3.5" />
+            </button>
+          )}
+        </div>
       </div>
-      {item.feedback !== null && <PlainText text={item.feedback} className="text-xs text-muted-foreground" />}
-      {item.questions.map((question) => (
+
+      <div className="flex flex-col gap-2.5 px-3 py-2.5">
+        {item.feedback !== null && (
+          <PlainText text={item.feedback} className="text-muted-foreground text-xs leading-snug" />
+        )}
+
         <fieldset key={question.id} className="flex flex-col gap-2">
-          <legend className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {question.header}
-          </legend>
-          <p className="text-sm text-foreground">{question.question}</p>
-          <div className="flex flex-wrap gap-1.5">
+          <legend className="sr-only">{question.header}</legend>
+          <p className="text-[13px] font-medium leading-snug text-foreground">{question.question}</p>
+
+          <div className="flex flex-col gap-1.5">
             {question.options.map((option) => {
               const selected = answers[question.id] === option.label
               return (
-                <Button
+                <button
                   key={option.label}
                   type="button"
-                  size="sm"
-                  variant={selected ? "default" : "outline"}
+                  disabled={!owned}
                   aria-pressed={selected}
-                  onClick={() => setAnswers({ ...answers, [question.id]: option.label })}
-                  title={option.description}
+                  onClick={() =>
+                    setAnswers((current) => {
+                      if (current[question.id] === option.label) {
+                        const { [question.id]: _, ...rest } = current
+                        return rest
+                      }
+                      return { ...current, [question.id]: option.label }
+                    })
+                  }
+                  className={cn(
+                    "focus-visible:ring-ring/50 flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-start outline-none transition-colors disabled:opacity-60 focus-visible:ring-2",
+                    selected
+                      ? "border-primary/60 bg-primary/10 text-foreground"
+                      : "border-border/70 bg-background/60 hover:bg-accent/55 text-foreground",
+                  )}
                 >
-                  {option.label}
-                </Button>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border transition-colors",
+                      selected
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-muted-foreground/45 bg-transparent",
+                    )}
+                  >
+                    {selected && <CheckIcon className="size-2.5 stroke-[3]" />}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="text-xs font-medium leading-snug text-foreground">{option.label}</span>
+                    {option.description.trim() !== "" && (
+                      <span className="text-muted-foreground text-[11px] leading-snug">{option.description}</span>
+                    )}
+                  </span>
+                </button>
               )
             })}
           </div>
         </fieldset>
-      ))}
-      {owned ? (
-        <div className="flex justify-end pt-1">
-          <Button
-            type="button"
-            size="sm"
-            onClick={() =>
-              void client
-                .answerQuestion(
-                  item.id,
-                  item.questions.map((question) => ({
-                    id: question.id,
-                    ...(answers[question.id] === undefined ? {} : { selection: answers[question.id] }),
-                  })),
-                )
-                .catch(() => {})
-            }
-          >
-            Send answers
-          </Button>
-        </div>
-      ) : (
-        <p className="text-muted-foreground text-xs">This question belongs to another connected browser.</p>
-      )}
+
+        {owned ? (
+          <div className="flex items-center gap-2 pt-0.5">
+            <Input
+              type="text"
+              value={notes[question.id] ?? ""}
+              onChange={(event) => setNotes((current) => ({ ...current, [question.id]: event.target.value }))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault()
+                  if (event.metaKey || event.ctrlKey || isLast) {
+                    submitAnswers()
+                  } else {
+                    setIndex((current) => Math.min(total - 1, current + 1))
+                  }
+                }
+              }}
+              maxLength={2000}
+              placeholder="Add a note or custom answer…"
+              aria-label={`Note for ${question.header}`}
+              className="bg-background/70 h-8 min-w-0 flex-1 text-[13px]"
+            />
+            {isLast ? (
+              <Button type="button" size="sm" className="h-8 shrink-0 px-3 text-xs" onClick={submitAnswers}>
+                {total > 1 ? "Send answers" : "Send answer"}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 shrink-0 px-3 text-xs"
+                onClick={() => setIndex((current) => Math.min(total - 1, current + 1))}
+              >
+                Next
+              </Button>
+            )}
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-xs">This question belongs to another connected browser.</p>
+        )}
+      </div>
     </section>
   )
 }
 
 const NO_PERMISSIONS: ReadonlyArray<PendingPermission> = []
 
-export const Permissions = () => {
+export const Permissions = ({ embedded = false }: { readonly embedded?: boolean } = {}) => {
   const client = useClient()
   const permissions = useClientState((state) =>
     state.activeSessionId === null ? NO_PERMISSIONS : (state.projections[state.activeSessionId]?.permissions ?? NO_PERMISSIONS),
@@ -269,15 +365,23 @@ export const Permissions = () => {
   const owned = useClientState((state) => state.owned.permissions)
   if (permissions.length === 0) return null
   return (
-    <div className="flex flex-col gap-2" data-attention="permission">
+    <div
+      className={cn(embedded ? "divide-y divide-border/60" : "flex flex-col gap-2")}
+      data-attention="permission"
+    >
       {permissions.map((permission) =>
         owned.includes(permission.requestId) ? (
           <div
             key={permission.requestId}
-            className="bg-warning-background/40 border-warning/40 flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm"
+            className={cn(
+              "flex flex-wrap items-center gap-2",
+              embedded
+                ? "bg-warning-background/25 min-h-9 px-3 py-2 text-xs"
+                : "bg-warning-background/40 border-warning/40 rounded-xl border p-3 text-sm",
+            )}
           >
-            <ShieldAlertIcon className="text-warning size-4 shrink-0" />
-            <Badge variant="outline" className="font-mono text-xs">{permission.permission}</Badge>
+            <ShieldAlertIcon className="text-warning size-3.5 shrink-0" />
+            <Badge variant="outline" className="font-mono text-[11px]">{permission.permission}</Badge>
             <span className="min-w-0 flex-1 truncate font-mono text-xs">{permission.subjects.join(", ")}</span>
             <div className="flex items-center gap-1.5">
               <Button type="button" size="xs" variant="default" onClick={() => void client.answerPermission(permission.requestId, "once").catch(() => {})}>
@@ -292,90 +396,14 @@ export const Permissions = () => {
             </div>
           </div>
         ) : (
-          <p key={permission.requestId} className="text-muted-foreground text-xs">
+          <p
+            key={permission.requestId}
+            className={cn("text-muted-foreground text-xs", embedded && "px-3 py-2")}
+          >
             Waiting on another connected browser for {permission.permission}.
           </p>
         ),
       )}
     </div>
-  )
-}
-
-export const RewindDialog = ({
-  item,
-  attachments,
-  removedTurns,
-  pendingInputs,
-  onCancel,
-  onSubmit,
-}: {
-  readonly item: UserItem | null
-  readonly attachments: ReadonlyArray<string>
-  readonly removedTurns: ReadonlyArray<string>
-  readonly pendingInputs: ReadonlyArray<string>
-  readonly onCancel: () => void
-  readonly onSubmit: (text: string) => void
-}) => {
-  const [text, setText] = useState("")
-  useEffect(() => {
-    if (item !== null) {
-      setText(item.messages.map((message) => message.text).join("\n\n"))
-    }
-  }, [item])
-
-  return (
-    <Dialog open={item !== null} onOpenChange={(open) => { if (!open) onCancel() }}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Rewind this turn</DialogTitle>
-          <DialogDescription>
-            Edit the prompt and rerun from here. This removes this turn and every later turn and pending message; external effects and workspace files are not rolled back.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-3">
-          <Alert variant="destructive">
-            <AlertTriangleIcon className="size-4" />
-            <AlertDescription className="text-xs">
-              <p className="font-medium">Removes {removedTurns.length} turn(s):</p>
-              <ul className="mt-1 list-inside list-disc space-y-0.5">
-                {removedTurns.slice(0, 5).map((turn, index) => (
-                  <li key={index} className="truncate">{turn}</li>
-                ))}
-                {removedTurns.length > 5 && <li>…and {removedTurns.length - 5} more</li>}
-              </ul>
-              {pendingInputs.length > 0 && (
-                <>
-                  <p className="mt-1.5 font-medium">Pending inputs removed:</p>
-                  <ul className="mt-0.5 list-inside list-disc space-y-0.5">
-                    {pendingInputs.map((input, index) => (
-                      <li key={index} className="truncate">{input}</li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </AlertDescription>
-          </Alert>
-
-          <Textarea
-            autoFocus
-            className="min-h-28 text-sm"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
-
-          {attachments.length > 0 && (
-            <p className="text-muted-foreground text-xs">
-              Original attachments stay attached and cannot be replaced here: {attachments.join(", ")}
-            </p>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button type="button" onClick={() => onSubmit(text)}>Confirm rewind</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

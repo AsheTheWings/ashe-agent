@@ -701,7 +701,7 @@ export class SessionStore {
   }
 
   /** Records that the turn `runId` participates in a context workflow from the session item `startItem`. */
-  markContextTurn(sessionId: string, runId: string, workflowId: string, startItem: number) {
+  markContextWorkflow(sessionId: string, runId: string, workflowId: string, startItem: number) {
     this.db
       .query("UPDATE turns SET context_workflow_id = ?, context_start_item = ? WHERE session_id = ? AND run_id = ?")
       .run(workflowId, startItem, sessionId, runId)

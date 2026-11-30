@@ -14,7 +14,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session/projection.ts"
-import { Permissions, Questions } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
 import {
@@ -636,12 +635,8 @@ export const ChatView = ({
         if (item.kind === "agent") {
           return <AgentBlock key={item.id} item={item} now={now} modHeld={modHeld} onInspectModelCall={onInspectModelCall} />
         }
-        if (item.kind === "questions" && item.open) {
-          return <Questions key={item.id} item={item} />
-        }
         return null
       })}
-      <Permissions />
       <div
         aria-hidden="true"
         data-slot="chat-extra-space"

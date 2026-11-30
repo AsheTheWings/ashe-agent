@@ -40,18 +40,18 @@ turn.
 tool definitions, lifecycle outcome, provider replay payload, and nullable
 provider usage counts (`input`, `output`, `total`, `reasoning`, `cached`).
 `request_manifests` freezes the request's wire payload (`providerInput` and
-fixed `instructions`) alongside its ordered semantic `ModelCallContext` items
-and offered tools before a request; only session calls with a successful
-outcome are exposed as a `ModelCallContext`. Successful compaction, research,
-and handoff requests record wire manifests internally without appearing in
-client-facing session contexts. `agent_tools`
+fixed `instructions`) alongside its ordered semantic `CheckpointWindowSnapshot`
+items and offered tools before a request; only session calls with a successful
+outcome are exposed as a `CheckpointWindowSnapshot`. Successful compaction,
+research, and handoff requests record wire manifests internally without
+appearing in client-facing checkpoint window snapshots. `agent_tools`
 holds one lifecycle row per owned tool invocation, with its provider call id,
 structured arguments, start and settlement times, result, and outcome. Its
 model call and parent invocation have session-scoped foreign keys; migrated
 legacy rows without a recorded call carry an explicit unavailable marker.
 `request_manifest_rendered` retains the immutable rendered provider input and
-retained system-instruction or media content referenced by `ModelCallContext`
-items.
+retained system-instruction or media content referenced by
+`CheckpointWindowSnapshot` items.
 `context_result_replacements` records a clearing as a replacement over the
 retained result.
 
@@ -77,7 +77,7 @@ representation's kind, media type, digest, byte length, optional filename,
 source page, transformation, and bounded renderer metadata alongside its
 bytes. Attachment references resolve their original and derived representations, entry
 references resolve the retained entry content, and manifest references resolve
-retained provider messages and `ModelCallContext` system/media content.
+retained provider messages and `CheckpointWindowSnapshot` system/media content.
 
 `content_references` binds a history-owned tool result to the full captured
 bytes in the session's `references/` directory. `attachment_representations`
@@ -87,7 +87,7 @@ owns when each is written and reused.
 
 A rewind deletes the removed turns' rows, and the foreign keys delete
 every row they own with them, so the conversation is again what the kept
-turns and creation made: a removed context turn's checkpoint window,
+turns and creation made: a removed context management workflow's checkpoint window,
 clearings, trims, compaction texts, model calls, and manifests go, so the
 kept results are uncleared and each compaction entry has its earlier text
 again. Original user attachments come from their retained identities, and
@@ -124,11 +124,12 @@ A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
 - `references/`: full captured tool output retained by history. Bytes are
   named by their reference id and removed only when no kept entry owns
   them; a fork copies the source's referenced bytes.
-- `memory-draft/`: during a context turn, a writable copy of the current
-  memory generation, which replaces it when validation passes. A context
-  turn that ends early settles it, and a server start settles the draft
-  of a context turn a stop left running and removes every other draft;
-  [model context](model-context.md#context-turns) explains how.
+- `memory-draft/`: during a context management workflow, a writable copy of the
+  current memory generation, which replaces it when validation passes. A
+  workflow that ends early settles it, and a server start settles the draft of
+  a context management workflow a stop left running and removes every other
+  draft; [model context](model-context.md#context-management-workflow) explains
+  how.
 
 Creating or forking a session records it only after its directory,
 first memory generation, and scratch target exist; a failure removes

@@ -167,14 +167,26 @@ beforeAll(async () => {
           selection: summary.selection,
           activeSelection: null,
           pending: [],
-          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, contextWorkflowActive: false, restorePending: false },
+          execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, activeWorkflow: "none", restorePending: false },
           userTurnIds: [],
-          latestModelCallContextId: null,
+          checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
           attention: [],
         })
         else if (request.method === "session.semantics.page") {
           const object = (request.params as { object?: string }).object ?? "entries"
-          respond({ object, revision: "rev-artifact", items: [], nextCursor: null, latestModelCallContextId: null })
+          respond({ object, revision: "rev-artifact", items: [], nextCursor: null, latestCheckpointWindowSnapshotId: null })
+        }
+        else if (request.method === "session.checkpointWindows.list") {
+          respond({ checkpointWindows: [{ position: 1, createdAt: 1, snapshotCount: 0, latestSnapshotId: null, latestCommittedAt: null }], latestSnapshotId: null })
+        }
+        else if (request.method === "session.checkpointWindows.snapshots") {
+          respond({ items: [], nextCursor: null, latestSnapshotId: null })
+        }
+        else if (request.method === "session.timelines.get") {
+          respond({ currentCheckpointWindowPosition: 1, secondaryTimelines: [], primaryTimeline: [], trimmedOpenCount: 0 })
+        }
+        else if (request.method === "session.permissions.list") {
+          respond({ agentTitle: "untitled", rules: [], hasGrants: false })
         }
         else respond({})
       },
@@ -307,7 +319,7 @@ describe("the exact web artifact", () => {
     const asset = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
     expect(asset).toBeDefined()
     const js = await (await fetch(`http://127.0.0.1:${webPort}${asset}`)).text()
-    expect(js).toContain("Model context")
+    expect(js).toContain("Window snapshots")
     expect(js).toContain("Send")
     expect(js).not.toContain("assistant-ui")
     expect((await fetch(`http://127.0.0.1:${webPort}/web.sqlite`)).status).toBe(404)
@@ -365,7 +377,7 @@ describe("the exact web artifact", () => {
       await page.evaluate("[...document.querySelectorAll('button')].find((button) => button.textContent?.includes('session-artifact'))?.click()")
       await waitFor("the composer", async () => await page.evaluate<boolean>("Boolean(document.querySelector('[aria-label=Message]'))") ? true : undefined)
       await waitFor("the assigned question", async () => await page.evaluate<boolean>("document.body.innerText.includes('Pick?')") ? true : undefined)
-      await page.evaluate("[...document.querySelectorAll('button')].find((button) => button.textContent?.includes('Send answers'))?.click()")
+      await page.evaluate("[...document.querySelectorAll('button')].find((button) => button.textContent?.includes('Send answer'))?.click()")
       await waitFor("the assigned answer", async () => completedActions.includes("artifact-question") ? true : undefined)
       await page.evaluate("const composer = document.querySelector('[aria-label=Message]'); composer.focus(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(composer, 'kept draft'); composer.dispatchEvent(new Event('input', { bubbles: true }))")
       await waitFor("the draft", async () => await page.evaluate<boolean>(`document.querySelector('[aria-label=Message]')?.value === 'kept draft'`) ? true : undefined)

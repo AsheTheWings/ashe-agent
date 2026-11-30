@@ -3,6 +3,7 @@ import {
   AgentProfile,
   AgentTitle,
   Count,
+  EntryKind,
   Id,
   MessageSender,
   ModelSettings,
@@ -218,19 +219,30 @@ export const SemanticPageEntry = Schema.Struct({
 
 export type SemanticPageEntry = typeof SemanticPageEntry.Type
 
-/** A successful model call context without its potentially large item body. */
-export const ModelCallContextSummary = Schema.Struct({
+/** Summary of one checkpoint window of a session for window-level navigation. */
+export const CheckpointWindowSummary = Schema.Struct({
+  position: Seq,
+  snapshotCount: Count,
+  latestSnapshotId: Schema.NullOr(Id),
+  createdAt: Timestamp,
+  latestCommittedAt: Schema.NullOr(Timestamp),
+})
+
+export type CheckpointWindowSummary = typeof CheckpointWindowSummary.Type
+
+/** A successful checkpoint window snapshot without its potentially large item body. */
+export const CheckpointWindowSnapshotSummary = Schema.Struct({
   id: Id,
   modelCallId: Id,
   turnId: Id,
-  windowPosition: Seq,
+  checkpointWindowPosition: Seq,
   committedAt: Timestamp,
   itemCount: Count,
   toolCount: Count,
   body: EntryBodyReference,
 })
 
-export type ModelCallContextSummary = typeof ModelCallContextSummary.Type
+export type CheckpointWindowSnapshotSummary = typeof CheckpointWindowSnapshotSummary.Type
 
 /** Stored provider-reported usage for one model call; nulls stay unknown. */
 export const ModelCallUsage = Schema.Struct({
@@ -289,8 +301,8 @@ export const ContextMediaProjection = Schema.Union([
 
 export type ContextMediaProjection = typeof ContextMediaProjection.Type
 
-/** One ordered semantic item inside a committed model call's context. */
-export const ModelCallContextItem = Schema.Union([
+/** One ordered semantic item inside a committed checkpoint window snapshot. */
+export const CheckpointWindowSnapshotItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("system-message"),
     sourceEntryId: Schema.NullOr(Id),
@@ -333,21 +345,21 @@ export const ModelCallContextItem = Schema.Union([
   }),
 ])
 
-export type ModelCallContextItem = typeof ModelCallContextItem.Type
+export type CheckpointWindowSnapshotItem = typeof CheckpointWindowSnapshotItem.Type
 
-/** The ordered semantic context retained for one successful model call. */
-export const ModelCallContext = Schema.Struct({
+/** The ordered semantic snapshot retained for one successful model call in a checkpoint window. */
+export const CheckpointWindowSnapshot = Schema.Struct({
   id: Id,
   modelCallId: Id,
   turnId: Id,
-  windowPosition: Seq,
+  checkpointWindowPosition: Seq,
   committedAt: Timestamp,
   tools: Schema.Array(OfferedToolDefinition),
-  items: Schema.Array(ModelCallContextItem),
+  items: Schema.Array(CheckpointWindowSnapshotItem),
   measurement: Schema.suspend(() => MeasurementFields),
 })
 
-export type ModelCallContext = typeof ModelCallContext.Type
+export type CheckpointWindowSnapshot = typeof CheckpointWindowSnapshot.Type
 
 export const MeasurementBasis = Schema.Literals([
   "ashe-agent-text-v1",
@@ -436,15 +448,59 @@ export const Measurement = MeasurementFields.check(
 
 export type Measurement = typeof Measurement.Type
 
-/** Canonical semantic history and every successful model call context retained for a session. */
+/** Canonical semantic history and every successful checkpoint window snapshot retained for a session. */
 export const SemanticHistory = Schema.Struct({
   sessionId: Id,
   turns: Schema.Array(Turn),
   entries: Schema.Array(SemanticEntry),
-  contexts: Schema.Array(ModelCallContext),
+  snapshots: Schema.Array(CheckpointWindowSnapshot),
 })
 
 export type SemanticHistory = typeof SemanticHistory.Type
+
+/** One secondary timeline indexed for the session, exactly as shown to the agent. */
+export const SecondaryTimelineItem = Schema.Struct({
+  path: Schema.String,
+  description: Schema.String,
+})
+
+export type SecondaryTimelineItem = typeof SecondaryTimelineItem.Type
+
+/** One untrimmed primary timeline entry as shown to the agent. */
+export const PrimaryTimelineItem = Schema.Struct({
+  number: Seq,
+  kind: EntryKind,
+  rendered: Schema.String,
+  checkpointWindowPosition: Seq,
+  createdInCurrentCheckpointWindow: Schema.Boolean,
+  resolvedBy: Schema.NullOr(Seq),
+})
+
+export type PrimaryTimelineItem = typeof PrimaryTimelineItem.Type
+
+/** The secondary and primary timelines currently visible to the agent. */
+export const SessionTimelines = Schema.Struct({
+  currentCheckpointWindowPosition: Seq,
+  secondaryTimelines: Schema.Array(SecondaryTimelineItem),
+  primaryTimeline: Schema.Array(PrimaryTimelineItem),
+  trimmedOpenCount: Count,
+})
+
+export type SessionTimelines = typeof SessionTimelines.Type
+
+export const PermissionAction = Schema.Literals(["allow", "ask", "deny"])
+
+export type PermissionAction = typeof PermissionAction.Type
+
+/** One effective permission rule after base rules, agent rules, and persisted grants are resolved. */
+export const ResolvedPermissionRule = Schema.Struct({
+  permission: Schema.String,
+  pattern: Schema.String,
+  action: PermissionAction,
+  granted: Schema.Boolean,
+})
+
+export type ResolvedPermissionRule = typeof ResolvedPermissionRule.Type
 
 /** Provider usage is attributed separately from the recorded input estimate. */
 export const ProviderUsage = Schema.Struct({

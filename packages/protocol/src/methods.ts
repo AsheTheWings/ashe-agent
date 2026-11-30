@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import {
+  ActiveWorkflow,
   Agent,
   AgentProfile,
   Count,
@@ -23,12 +24,15 @@ import {
   UploadStatus,
 } from "./owner.ts"
 import {
-  ModelCallContext,
-  ModelCallContextSummary,
+  CheckpointWindowSnapshot,
+  CheckpointWindowSnapshotSummary,
+  CheckpointWindowSummary,
   ModelCallUsage,
+  ResolvedPermissionRule,
   SemanticEntry,
   SemanticHistory,
   SemanticPageEntry,
+  SessionTimelines,
   Turn,
 } from "./semantic.ts"
 
@@ -153,7 +157,7 @@ export const ExecutionEligibility = Schema.Struct({
   retryReason: Schema.NullOr(RetryReason),
   canRewind: Schema.Boolean,
   canFork: Schema.Boolean,
-  contextWorkflowActive: Schema.Boolean,
+  activeWorkflow: ActiveWorkflow,
   restorePending: Schema.Boolean,
 })
 
@@ -169,6 +173,20 @@ export const ActionAttentionFact = Schema.Struct({
 
 export type ActionAttentionFact = typeof ActionAttentionFact.Type
 
+/** Live state of the session's active checkpoint window. */
+export const CheckpointWindowState = Schema.Struct({
+  position: Seq,
+  /** Current token size of the active checkpoint window. */
+  checkpointWindowSize: Count,
+  /** Configured maximum token size for the active model and agent, or null without a model. */
+  maxCheckpointWindowSize: Schema.NullOr(Count),
+  /** Reserve below `maxCheckpointWindowSize` that triggers ContextManagement. */
+  reserve: Count,
+  latestSnapshotId: Schema.NullOr(Id),
+})
+
+export type CheckpointWindowState = typeof CheckpointWindowState.Type
+
 /** A coherent cursor-bound owner snapshot of pending work and eligibility. */
 export const SessionObservation = Schema.Struct({
   sessionId: Id,
@@ -181,14 +199,14 @@ export const SessionObservation = Schema.Struct({
   pending: Schema.Array(PendingInputObservation),
   execution: ExecutionEligibility,
   userTurnIds: Schema.Array(Id),
-  latestModelCallContextId: Schema.NullOr(Id),
+  checkpointWindow: CheckpointWindowState,
   attention: Schema.Array(ActionAttentionFact),
 })
 
 export type SessionObservation = typeof SessionObservation.Type
 
 /** The bounded semantic collection a page request selects. */
-export const SemanticPageObject = Schema.Literals(["turns", "entries", "contexts"])
+export const SemanticPageObject = Schema.Literals(["turns", "entries"])
 
 export type SemanticPageObject = typeof SemanticPageObject.Type
 
@@ -199,21 +217,14 @@ export const SemanticPage = Schema.Union([
     revision: Id,
     items: Schema.Array(Turn),
     nextCursor: Schema.NullOr(Id),
-    latestModelCallContextId: Schema.NullOr(Id),
+    latestCheckpointWindowSnapshotId: Schema.NullOr(Id),
   }),
   Schema.Struct({
     object: Schema.Literal("entries"),
     revision: Id,
     items: Schema.Array(SemanticPageEntry),
     nextCursor: Schema.NullOr(Id),
-    latestModelCallContextId: Schema.NullOr(Id),
-  }),
-  Schema.Struct({
-    object: Schema.Literal("contexts"),
-    revision: Id,
-    items: Schema.Array(ModelCallContextSummary),
-    nextCursor: Schema.NullOr(Id),
-    latestModelCallContextId: Schema.NullOr(Id),
+    latestCheckpointWindowSnapshotId: Schema.NullOr(Id),
   }),
 ])
 
@@ -369,9 +380,9 @@ export const methods = {
       currentTurnId: Schema.NullOr(Id),
     }),
   ),
-  /** Canonical semantic content and successful model call contexts for owner analysis. */
+  /** Canonical semantic content and successful checkpoint window snapshots for owner analysis. */
   "session.semantics": method(Schema.Struct({ sessionId: Id }), SemanticHistory),
-  /** One bounded page of turns, typed entries or successful model call contexts. */
+  /** One bounded page of turns or typed entries. */
   "session.semantics.page": method(
     Schema.Struct({
       sessionId: Id,
@@ -388,13 +399,41 @@ export const methods = {
     Schema.Struct({ sessionId: Id, entryId: Id, contentId: Id }),
     Schema.Struct({ entry: SemanticEntry }),
   ),
-  /** Reads one successful model call context by context identity or generating model call identity. */
-  "session.semantics.context": method(
+  /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
+  "session.checkpointWindows.list": method(
+    Schema.Struct({ sessionId: Id }),
+    Schema.Struct({
+      checkpointWindows: Schema.Array(CheckpointWindowSummary),
+      latestSnapshotId: Schema.NullOr(Id),
+    }),
+  ),
+  /** Lists bounded checkpoint window snapshot summaries, optionally scoped to one checkpoint window. */
+  "session.checkpointWindows.snapshots": method(
+    Schema.Struct({
+      sessionId: Id,
+      checkpointWindowPosition: Schema.optionalKey(Seq),
+      cursor: Schema.optionalKey(Id),
+      direction: Schema.optionalKey(Schema.Literals(["forward", "backward"])),
+      limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+    }),
+    Schema.Struct({
+      items: Schema.Array(CheckpointWindowSnapshotSummary),
+      nextCursor: Schema.NullOr(Id),
+      latestSnapshotId: Schema.NullOr(Id),
+    }),
+  ),
+  /** Reads one successful checkpoint window snapshot by snapshot identity or generating model call identity. */
+  "session.checkpointWindows.snapshot": method(
     Schema.Union([
-      Schema.Struct({ sessionId: Id, contextId: Id }),
+      Schema.Struct({ sessionId: Id, snapshotId: Id }),
       Schema.Struct({ sessionId: Id, modelCallId: Id }),
     ]),
-    Schema.Struct({ context: ModelCallContext }),
+    Schema.Struct({ snapshot: CheckpointWindowSnapshot }),
+  ),
+  /** Reads the exact secondary timelines and untrimmed primary timeline visible to the agent. */
+  "session.timelines.get": method(
+    Schema.Struct({ sessionId: Id }),
+    SessionTimelines,
   ),
   /** Stored provider usage for one bounded set of model calls. */
   "session.modelCalls.usage": method(
@@ -403,6 +442,15 @@ export const methods = {
       modelCallIds: Schema.Array(Id).check(Schema.isMaxLength(100)),
     }),
     Schema.Struct({ usage: Schema.Array(ModelCallUsage) }),
+  ),
+  /** Resolved effective permission rules for a session's agent title, with grants merged into base rules. */
+  "session.permissions.list": method(
+    Schema.Struct({ sessionId: Id, agentTitle: Schema.optionalKey(Id) }),
+    Schema.Struct({
+      agentTitle: Id,
+      rules: Schema.Array(ResolvedPermissionRule),
+      hasGrants: Schema.Boolean,
+    }),
   ),
   /** Owner-client access to persisted always approvals, independent of agent tools. */
   "session.grants.list": method(

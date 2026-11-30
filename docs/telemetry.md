@@ -35,8 +35,8 @@ classes, under a version that changes with any of them.
   retention also emits a warning log.
 - Session communication spans record the operation and error class for
   message, fork, subscribe, unsubscribe, wait, and list calls.
-- Context work has spans of its own: each context turn, a child of its
-  turn's span; each tool result clearing, compaction, research, and
+- Context work has spans of its own: each workflow span (`ashe_agent.workflow`),
+  a child of its turn's span; each tool result clearing, compaction, research, and
   handoff call, validation, and checkpoint window construction; each
   `context_ask_question` wait; and each reconciliation of a delivery's
   sources, memory check, memory publish, turn snapshot, and rewind

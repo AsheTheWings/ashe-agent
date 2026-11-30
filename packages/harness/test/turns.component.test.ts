@@ -458,7 +458,7 @@ describe("turn admission ownership", () => {
       })
       // No continuation developer component is injected on retry.
       expect(ofType(h, id, "DEVELOPER_MESSAGE")).toHaveLength(devBefore)
-      expect(h.model.calls.at(-1)!.call.messages.map(messageText).join("\n")).not.toContain("continues the session after a context turn")
+      expect(h.model.calls.at(-1)!.call.messages.map(messageText).join("\n")).not.toContain("continues the session after ContextManagement")
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: false, retryReason: null })
     } finally {
       await h.cleanup()

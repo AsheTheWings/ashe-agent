@@ -110,7 +110,7 @@ describe("sessions", () => {
       expect(first.error).toBeUndefined()
       const history = first.result
       expect(Schema.decodeUnknownExit(SemanticHistory)(history)._tag).toBe("Success")
-      expect(history.contexts).toHaveLength(2)
+      expect(history.snapshots).toHaveLength(2)
       const firstSystem = history.entries.find((entry: { kind: string }) => entry.kind === "system-message")
       expect(firstSystem).toBeDefined()
       expect(firstSystem.ownership).toEqual({ kind: "local" })
@@ -130,8 +130,8 @@ describe("sessions", () => {
         sourceSessionId: id,
         sourceEntryId: firstSystem.id,
       })
-      expect(copied.result.contexts.map((context: { modelCallId: string }) => context.modelCallId)).toEqual(
-        history.contexts.map((context: { modelCallId: string }) => context.modelCallId),
+      expect(copied.result.snapshots.map((snapshot: { modelCallId: string }) => snapshot.modelCallId)).toEqual(
+        history.snapshots.map((snapshot: { modelCallId: string }) => snapshot.modelCallId),
       )
 
       const source = await SessionView.open(server.url, token, id)
@@ -141,8 +141,8 @@ describe("sessions", () => {
       await source.waitFor("the rewound turn", (value) =>
         value.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.runId !== runId))
       const afterRewind = await afterRestart.request("session.semantics", { sessionId: id })
-      expect(afterRewind.result.contexts).toHaveLength(1)
-      expect((await afterRestart.request("session.semantics", { sessionId: forkId })).result.contexts).toHaveLength(2)
+      expect(afterRewind.result.snapshots).toHaveLength(1)
+      expect((await afterRestart.request("session.semantics", { sessionId: forkId })).result.snapshots).toHaveLength(2)
 
       model.next(
         failWith(new ModelCallError("context_length_exceeded", true)),
@@ -150,10 +150,10 @@ describe("sessions", () => {
         say("continued"),
       )
       await afterRestart.request("session.input", { sessionId: id, text: "start a context request" })
-      await source.waitFor("the context turn", (value) => {
-        const context = value.events.filter((event) => event.event.type === "CONTEXT_TURN_STARTED").at(-1)
-        return context !== undefined && value.events.some((event) =>
-          event.event.type === "RUN_FINISHED" && event.event.runId === context.event.runId)
+      await source.waitFor("ContextManagement workflow", (value) => {
+        const workflow = value.events.filter((event) => event.event.type === "WORKFLOW_STARTED").at(-1)
+        return workflow !== undefined && value.events.some((event) =>
+          event.event.type === "RUN_FINISHED" && event.event.runId === workflow.event.runId)
       }, 15_000)
       const withContext = await afterRestart.request("session.semantics", { sessionId: id })
       expect(withContext.error).toBeUndefined()
@@ -164,7 +164,7 @@ describe("sessions", () => {
           .map((turn: { id: string }) => turn.id),
       )
       expect(contextTurns.size).toBeGreaterThan(0)
-      expect(withContext.result.contexts.some((context: { turnId: string }) => contextTurns.has(context.turnId))).toBe(true)
+      expect(withContext.result.snapshots.some((snapshot: { turnId: string }) => contextTurns.has(snapshot.turnId))).toBe(true)
       const systemEntries = withContext.result.entries.filter((entry: { kind: string }) => entry.kind === "system-message")
       expect(systemEntries).toHaveLength(2)
       expect(systemEntries[0].turnId).toBeNull()
@@ -295,23 +295,23 @@ describe("sessions", () => {
         fileMedia.content.representationId,
       )
       await readReference(id, imageMedia.content.contentId, imageResultTool.id, imageBytes)
-      const contextReferences = semantics.result.contexts.flatMap((context: any) =>
-        context.items.flatMap((item: any) => {
-          if (item.kind === "system-message") return [{ contextId: context.id, contentId: item.contentId }]
+      const snapshotReferences = semantics.result.snapshots.flatMap((snapshot: any) =>
+        snapshot.items.flatMap((item: any) => {
+          if (item.kind === "system-message") return [{ snapshotId: snapshot.id, contentId: item.contentId }]
           if (item.kind === "user-message") {
             return item.attachments
               .filter((att: any) => att.kind === "representation")
-              .map((att: any) => ({ contextId: context.id, contentId: att.content.contentId }))
+              .map((att: any) => ({ snapshotId: snapshot.id, contentId: att.content.contentId }))
           }
           return []
         }),
       )
-      expect(contextReferences.length).toBeGreaterThan(0)
-      for (const reference of contextReferences) {
+      expect(snapshotReferences.length).toBeGreaterThan(0)
+      for (const reference of snapshotReferences) {
         const result = await client.request("content.get", {
           sessionId: id,
           contentId: reference.contentId,
-          referenceId: reference.contextId,
+          referenceId: reference.snapshotId,
         })
         expect(result.error).toBeUndefined()
         expect(result.result.content.available).toBe(true)
@@ -321,7 +321,7 @@ describe("sessions", () => {
         server,
         `INSERT INTO contents (sha256, data, format) VALUES ('${unrelatedContent}', cast('outside manifest' AS BLOB), 'text/plain')`,
       )
-      const manifestId = semantics.result.contexts[0].id
+      const manifestId = semantics.result.snapshots[0].id
       expect((await client.request("content.get", {
         sessionId: id,
         contentId: unrelatedContent,
@@ -715,8 +715,8 @@ describe("sessions", () => {
       expect(view.events[0].event.sessionDir).toBe(sessionDir)
       expect((await client.request("models.list")).result).toEqual({
         models: [
-          { id: "test/first", name: "test/first", contextLimit: 400_000, imageInput: false, pdfInput: false, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
-          { id: "test/second", name: "test/second", contextLimit: 300_000, imageInput: true, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
+          { id: "test/first", name: "test/first", contextLimit: 400_000, maxCheckpointWindowSize: 400_000, imageInput: false, pdfInput: false, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
+          { id: "test/second", name: "test/second", contextLimit: 300_000, maxCheckpointWindowSize: 300_000, imageInput: true, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
         ],
         defaultModel: "test/first",
       })

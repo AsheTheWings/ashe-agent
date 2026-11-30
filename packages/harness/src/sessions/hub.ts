@@ -2,6 +2,7 @@ import type { AIMessage } from "@langchain/core/messages"
 import { context as otelContext, type Context as TraceContext, type Span } from "@opentelemetry/api"
 import { Context, Effect, Exit, Fiber, Layer } from "effect"
 import {
+  type ActiveWorkflow,
   type Agent,
   type AgentSender,
   type AgentProfile,
@@ -58,17 +59,18 @@ import {
   type Component,
   type SourceStates,
 } from "../context/components.ts"
-import { SCRATCH_FORK_MAX_BYTES, SESSION_ID_LENGTH } from "../context/constants.ts"
+import { RESERVE, SCRATCH_FORK_MAX_BYTES, SESSION_ID_LENGTH } from "../context/constants.ts"
 import { allowanceMessage, catalogChanges, instructionsChange, renderSeed, seedTokens } from "../context/seed.ts"
-import { projectedItemMedia } from "../context/sizes.ts"
-import { CONTEXT_TURN_TOOLS, UNCHECKED_CONTEXT_TOOLS } from "../context/tools.ts"
+import { itemTokens, projectedItemMedia } from "../context/sizes.ts"
+import { CONTEXT_MANAGEMENT_TOOLS, UNCHECKED_CONTEXT_TOOLS } from "../context/tools.ts"
 import type { AuxiliaryModels, Permission } from "../inputs/shapes.ts"
-import { callSettings, checkpointWindowSize, defaultReasoningEffort, type ConfiguredModel } from "../models/registry.ts"
+import { callSettings, defaultReasoningEffort, maxCheckpointWindowSize, type ConfiguredModel } from "../models/registry.ts"
 import {
   compileRules,
   decide,
   PermissionDenied,
   PermissionRejected,
+  resolveEffectiveRules,
   whollyDenied,
   type PermissionCheck,
   type Rule,
@@ -77,7 +79,7 @@ import { ProtocolError } from "../server/websocket.ts"
 import { Store } from "../store/database.ts"
 import { endSpan, isErrorClass, recordDuration, startSpan, traced, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { toolPolicy as defaultToolPolicy, type ToolExecutionPolicy } from "../agent/tools.ts"
-import { ContextTurns } from "./context-turns.ts"
+import { ContextManagement } from "./context-management.ts"
 import { ActionBroker } from "./actions.ts"
 import { CommunicationStore, type Delivery, type Publication, type Reaction } from "./communication.ts"
 import { IntegrityFailure } from "../agent/failure.ts"
@@ -216,22 +218,33 @@ export interface TurnContext {
   readonly offered: (tool: Tool) => boolean
   /** The elapsed-time policy shared by every direct and code-mode tool invocation. */
   readonly toolPolicy: ToolExecutionPolicy
-  /** The checkpoint window size of the turn's model for the session's agent. */
-  readonly checkpointWindowSize: number
+  /** The maximum checkpoint window size of the turn's model for the session's agent. */
+  readonly maxCheckpointWindowSize: number
+  /** Latest committed provider-usage anchor for `checkpointWindowPosition`, if any. */
+  readonly checkpointWindowAnchor: (
+    checkpointWindowPosition: number,
+  ) => {
+    readonly modelCallId: string
+    readonly modelId: string | null
+    readonly providerInputTokens: number
+    readonly providerOutputTokens: number
+    readonly maxEntryPosition: number
+    readonly clearedCount: number
+  } | null
   /** The next model-call ordinal of this turn. */
   readonly nextModelCallOrdinal: number
-  /** Whether the turn is a context turn now. */
-  readonly isContextTurn: () => boolean
-  /** A model call would leave less than the reserve: start a context workflow and end this turn. */
+  /** The session's active multi-turn workflow for this turn. */
+  readonly activeWorkflow: () => ActiveWorkflow
+  /** A model call would leave less than the reserve: start ContextManagement and end this turn. */
   readonly reserveReached: (signal: AbortSignal) => void
   /**
-   * A model call reached the context limit: the turn is cleared, becoming a
-   * context turn, and retries the call, or after its third clearing hands
+   * A model call reached the checkpoint window limit: tool results are cleared
+   * and ContextManagement starts (or retries), or after its third clearing hands
    * off and ends, the next checkpoint window constructed.
    */
   readonly limitReached: (signal: AbortSignal) => Promise<"retry" | "handoff" | "ended">
   /**
-   * A context turn went idle: it goes on after a trim or a failed
+   * ContextManagement went idle: it goes on after a trim or a failed
    * validation, or ends with the next checkpoint window constructed. A
    * failure throws `TurnFailure`.
    */
@@ -514,7 +527,7 @@ export class SessionHub {
   private readonly sessionTools: ReadonlyArray<Tool>
   private stopping = false
   private starting = true
-  private readonly context: ContextTurns
+  private readonly context: ContextManagement
   private readonly subscriptionTimers = new Map<string, unknown>()
   private readonly titleAbort = new AbortController()
   private readonly titleGenerations = new Map<string, Promise<void>>()
@@ -538,7 +551,7 @@ export class SessionHub {
     })
     this.sessionTools = sessionTools(this)
     this.toolPolicy = options.toolPolicy ?? defaultToolPolicy()
-    this.context = new ContextTurns(
+    this.context = new ContextManagement(
       {
         store,
         files: options.files,
@@ -1220,7 +1233,7 @@ export class SessionHub {
             "RUN_INTERRUPTED",
             "SESSION_ERROR",
             "DEVELOPER_MESSAGE",
-            "CONTEXT_TURN_STARTED",
+            "WORKFLOW_STARTED",
             "CHECKPOINT_WINDOW_SEEDED",
             "OBSERVATION_CHANGED",
           ].includes(event.event.type),
@@ -1251,6 +1264,7 @@ export class SessionHub {
         id: model.id,
         name: model.name,
         contextLimit: model.contextLimit,
+        maxCheckpointWindowSize: maxCheckpointWindowSize(model, undefined),
         imageInput: model.imageInput,
         pdfInput: model.pdfInput,
         reasoningEfforts: [...model.efforts],
@@ -1302,14 +1316,14 @@ export class SessionHub {
         contextMaintenance: turn.contextWorkflowId !== null,
       })),
       entries: this.store.conversation.semanticEntries(sessionId),
-      contexts: this.store.conversation.semanticContexts(sessionId),
+      snapshots: this.store.conversation.checkpointWindowSnapshots(sessionId),
     }
   }
 
   /** One bounded, revision-bound page of a semantic collection. */
   semanticPage(
     sessionId: string,
-    object: "turns" | "entries" | "contexts",
+    object: "turns" | "entries",
     requestedRevision: string | undefined,
     cursor: string | undefined,
     limit = 50,
@@ -1325,11 +1339,11 @@ export class SessionHub {
     }
     const cursorNumber = (() => {
       if (cursor === undefined) return null
-      const match = /^(turns|entries|contexts):(\d+)$/.exec(cursor)
+      const match = /^(turns|entries):(\d+)$/.exec(cursor)
       if (match === null || match[1] !== object) throw invalid("the semantic page cursor does not name this collection")
       return Number(match[2])
     })()
-    const latestModelCallContextId = this.conversation.latestContextId(sessionId)
+    const latestCheckpointWindowSnapshotId = this.conversation.latestContextId(sessionId)
     if (object === "turns") {
       const { items: page, hasMore } = this.store.turnsPage(sessionId, {
         direction,
@@ -1355,42 +1369,28 @@ export class SessionHub {
           contextMaintenance: turn.contextWorkflowId !== null,
         })),
         nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
-        latestModelCallContextId,
+        latestCheckpointWindowSnapshotId,
       }
     }
-    if (object === "entries") {
-      const { items: page, hasMore } = this.store.conversation.semanticEntriesPage(sessionId, {
-        direction,
-        cursorPosition: cursorNumber,
-        limit,
-      })
-      const boundary = direction === "backward" ? page[0]?.entry.position : page.at(-1)?.entry.position
-      return {
-        object,
-        revision,
-        items: page.map(({ entry, contentBytes }) =>
-          contentBytes <= SEMANTIC_INLINE_BODY_BYTES
-            ? { entry, body: null }
-            : {
-                entry: omitEntryBody(entry),
-                body: { contentId: entry.contentId, referenceId: entry.id, byteLength: contentBytes },
-              },
-        ),
-        nextCursor: hasMore && boundary !== undefined ? `entries:${boundary}` : null,
-        latestModelCallContextId,
-      }
-    }
-    const { items: page, nextOffset } = this.store.conversation.semanticContextsPage(sessionId, {
+    const { items: page, hasMore } = this.store.conversation.semanticEntriesPage(sessionId, {
       direction,
-      cursorOffset: cursorNumber,
+      cursorPosition: cursorNumber,
       limit,
     })
+    const boundary = direction === "backward" ? page[0]?.entry.position : page.at(-1)?.entry.position
     return {
       object,
       revision,
-      items: page,
-      nextCursor: nextOffset !== null ? `contexts:${nextOffset}` : null,
-      latestModelCallContextId,
+      items: page.map(({ entry, contentBytes }) =>
+        contentBytes <= SEMANTIC_INLINE_BODY_BYTES
+          ? { entry, body: null }
+          : {
+              entry: omitEntryBody(entry),
+              body: { contentId: entry.contentId, referenceId: entry.id, byteLength: contentBytes },
+            },
+      ),
+      nextCursor: hasMore && boundary !== undefined ? `entries:${boundary}` : null,
+      latestCheckpointWindowSnapshotId,
     }
   }
 
@@ -1401,20 +1401,87 @@ export class SessionHub {
     return { entry }
   }
 
-  /** One full successful model call context by context identity or generating model call identity. */
-  semanticContext(sessionId: string, selector: { readonly contextId: string } | { readonly modelCallId: string }) {
-    const context =
-      "contextId" in selector
-        ? this.store.conversation.semanticContext(sessionId, selector.contextId)
-        : this.store.conversation.semanticContextForCall(sessionId, selector.modelCallId)
-    if (context === null) {
+  /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
+  checkpointWindowsList(sessionId: string) {
+    this.session(sessionId)
+    return {
+      checkpointWindows: [...this.store.conversation.checkpointWindowsList(sessionId)],
+      latestSnapshotId: this.conversation.latestContextId(sessionId),
+    }
+  }
+
+  /** One bounded page of checkpoint window snapshot summaries, optionally filtered to one checkpoint window. */
+  checkpointWindowSnapshots(
+    sessionId: string,
+    options: {
+      readonly checkpointWindowPosition?: number | undefined
+      readonly cursor?: string | undefined
+      readonly direction?: "forward" | "backward" | undefined
+      readonly limit?: number | undefined
+    },
+  ) {
+    this.session(sessionId)
+    const cursorNumber = (() => {
+      if (options.cursor === undefined) return null
+      const match = /^snapshots:(\d+)$/.exec(options.cursor)
+      if (match === null) throw invalid("the checkpoint window snapshot cursor is malformed")
+      return Number(match[1])
+    })()
+    const { items, nextOffset } = this.store.conversation.checkpointWindowSnapshotsPage(sessionId, {
+      checkpointWindowPosition: options.checkpointWindowPosition,
+      direction: options.direction ?? "backward",
+      cursorOffset: cursorNumber,
+      limit: options.limit ?? 50,
+    })
+    return {
+      items: [...items],
+      nextCursor: nextOffset !== null ? `snapshots:${nextOffset}` : null,
+      latestSnapshotId: this.conversation.latestContextId(sessionId),
+    }
+  }
+
+  /** One full successful checkpoint window snapshot by snapshot identity or generating model call identity. */
+  checkpointWindowSnapshot(sessionId: string, selector: { readonly snapshotId: string } | { readonly modelCallId: string }) {
+    const snapshot =
+      "snapshotId" in selector
+        ? this.store.conversation.checkpointWindowSnapshot(sessionId, selector.snapshotId)
+        : this.store.conversation.checkpointWindowSnapshotForCall(sessionId, selector.modelCallId)
+    if (snapshot === null) {
       throw notFound(
-        "contextId" in selector
-          ? `retained context ${selector.contextId}`
-          : `retained context for call ${selector.modelCallId}`,
+        "snapshotId" in selector
+          ? `retained checkpoint window snapshot ${selector.snapshotId}`
+          : `retained checkpoint window snapshot for call ${selector.modelCallId}`,
       )
     }
-    return { context }
+    return { snapshot }
+  }
+
+  /** Exact secondary timelines and untrimmed primary timeline currently visible to the agent. */
+  timelines(sessionId: string) {
+    this.session(sessionId)
+    return this.context.timelines(sessionId)
+  }
+
+  /** Effective permission rules for a session's agent title with grants merged into base rules. */
+  permissionsList(sessionId: string, requestedAgentTitle?: string) {
+    const session = this.session(sessionId)
+    const sessionTitle = session.agent ?? UNTITLED_AGENT_TITLE
+    const agentTitle = requestedAgentTitle ?? sessionTitle
+    const agentPermission =
+      agentTitle === sessionTitle
+        ? session.permission
+        : (this.configuredAgent(agentTitle)?.permission ?? null)
+    const home = this.options.home ?? "/"
+    const baseRules = [
+      ...compileRules(this.options.permission ?? {}, home),
+      ...(agentPermission === null ? [] : compileRules(agentPermission, home)),
+    ]
+    const grants = this.store.grants(sessionId, agentTitle)
+    return {
+      agentTitle,
+      rules: [...resolveEffectiveRules(baseRules, grants)],
+      hasGrants: grants.length > 0,
+    }
   }
 
   /** Stored provider counts for the requested calls, never reconstructed estimates. */
@@ -1558,6 +1625,44 @@ export class SessionHub {
       .digest("hex")
   }
 
+  private currentCheckpointWindowSize(sessionId: string, model: ConfiguredModel | undefined): number {
+    const checkpointWindow = this.conversation.currentWindow(sessionId)
+    if (checkpointWindow === null) return 0
+    const items = this.conversation.items(sessionId, checkpointWindow.position)
+    const currentClearedCount = items.filter((item) => item.kind === "result" && item.cleared === true).length
+    const anchor = this.conversation.latestCommittedCallAnchor(sessionId, checkpointWindow.position)
+    const estimator = {
+      ...(this.options.contentMediaOptions?.imageTokens === undefined
+        ? {}
+        : { imageTokens: this.options.contentMediaOptions.imageTokens }),
+      ...(this.options.contentMediaOptions?.pdfTokens === undefined
+        ? {}
+        : { pdfTokens: this.options.contentMediaOptions.pdfTokens }),
+    }
+    const mediaFor =
+      model === undefined
+        ? undefined
+        : (candidate: Item) =>
+            projectedItemMedia(
+              candidate,
+              { image: model.imageInput, pdf: model.pdfInput },
+              this.options.contentMediaOptions?.pagesPerWindow ?? 8,
+            )
+    if (anchor !== null && (model === undefined || anchor.modelId === model.id) && anchor.clearedCount === currentClearedCount) {
+      const delta = items
+        .filter((item) => item.position > anchor.maxEntryPosition)
+        .reduce((sum, item) => sum + itemTokens(item, estimator, mediaFor), 0)
+      return anchor.providerInputTokens + anchor.providerOutputTokens + delta
+    }
+    const seedComponents = items.flatMap((item) =>
+      item.kind === "component" && item.component.type === "seed" ? [item.component] : [],
+    )
+    const nonSeedTokens = items
+      .filter((item) => !(item.kind === "component" && item.component.type === "seed"))
+      .reduce((sum, item) => sum + itemTokens(item, estimator, mediaFor), 0)
+    return seedTokens(checkpointWindow.harnessInstructions, seedComponents) + nonSeedTokens
+  }
+
   /** A coherent owner snapshot of ordered pending input and coordinated eligibility. */
   observe(sessionId: string) {
     const session = this.session(sessionId)
@@ -1574,6 +1679,10 @@ export class SessionHub {
       contextWorkflow === null &&
       !restorePending &&
       rawRetryReason !== null
+    const activeModelId = summary.activeSelection?.modelSettings.modelId ?? summary.selection.modelSettings.modelId
+    const activeModel =
+      activeModelId === null ? undefined : this.options.models.find((candidate) => candidate.id === activeModelId)
+    const currentCheckpointWindow = this.conversation.currentWindow(sessionId)
     return {
       sessionId,
       revision: this.observationRevision(sessionId),
@@ -1608,11 +1717,20 @@ export class SessionHub {
         retryReason: canRetry ? rawRetryReason : null,
         canRewind: !restorePending && turns.some((turn) => turn.userMessageIds.length > 0),
         canFork: !restorePending && turns.some((turn) => turn.userMessageIds.length > 0 && turn.status !== "running"),
-        contextWorkflowActive: contextWorkflow !== null,
+        activeWorkflow: contextWorkflow !== null ? ("context_management" as const) : ("none" as const),
         restorePending,
       },
       userTurnIds: turns.filter((turn) => turn.userMessageIds.length > 0).map((turn) => turn.runId),
-      latestModelCallContextId: this.conversation.latestContextId(sessionId),
+      checkpointWindow: {
+        position: currentCheckpointWindow?.position ?? 1,
+        checkpointWindowSize: this.currentCheckpointWindowSize(sessionId, activeModel),
+        maxCheckpointWindowSize:
+          activeModel === undefined
+            ? null
+            : maxCheckpointWindowSize(activeModel, session.modelOverrides[activeModel.id]),
+        reserve: RESERVE,
+        latestSnapshotId: this.conversation.latestContextId(sessionId),
+      },
       attention: this.actions.attentionForSession(sessionId),
     }
   }
@@ -1859,7 +1977,7 @@ export class SessionHub {
         for (const component of seed.components) this.conversation.appendItem(id, window.position, null, { kind: "component", component })
         this.store.appendEvent(
           id,
-          { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, window: window.position, components: seed.components.map(wire) },
+          { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, checkpointWindow: window.position, components: seed.components.map(wire) },
           createdAt,
         )
       })()
@@ -3552,8 +3670,8 @@ export class SessionHub {
       },
       tools: () => {
         const tools = this.offeredTools(rules(), sessionId)
-        return this.context.isContextTurn(turn.runId)
-          ? tools.filter((tool) => CONTEXT_TURN_TOOLS.includes(tool.spec.name))
+        return this.context.isContextManagement(turn.runId)
+          ? tools.filter((tool) => CONTEXT_MANAGEMENT_TOOLS.includes(tool.spec.name))
           : tools
       },
       beginModelCall: (call) => {
@@ -3586,7 +3704,7 @@ export class SessionHub {
           const text = typeof message.content === "string"
             ? message.content
             : message.content.flatMap((part) => (typeof part === "object" && part.type === "text" ? [part.text] : [])).join("")
-          if ((message.tool_calls?.length ?? 0) > 0 && text !== "" && !this.context.isContextTurn(turn.runId)) {
+          if ((message.tool_calls?.length ?? 0) > 0 && text !== "" && !this.context.isContextManagement(turn.runId)) {
             published.push(...this.publishAssistant(sessionId, turn, assistant.item.entryId, text, "agent_intermediate"))
           }
           return { entryId: assistant.item.entryId, invocationIds: assistant.toolInvocationIds }
@@ -3678,7 +3796,7 @@ export class SessionHub {
         this.checkScratch(sessionId)
         this.checkMemory(sessionId)
         const waiting = this.conversation.waiting(sessionId)
-        return this.context.isContextTurn(turn.runId)
+        return this.context.isContextManagement(turn.runId)
           ? waiting.some((entry) => entry.kind === "notification" && entry.component.name === "memory_restored")
           : waiting.some(isIndependent) || waiting.some(isContinuation) || waiting.some(isContextInput)
       },
@@ -3688,9 +3806,12 @@ export class SessionHub {
       trace: withSpan(span),
       offered: (tool) => !whollyDenied(rules(), withholdingName(tool)),
       toolPolicy: this.toolPolicy,
-      checkpointWindowSize: model === undefined ? Number.POSITIVE_INFINITY : checkpointWindowSize(model, session.modelOverrides[model.id]),
+      maxCheckpointWindowSize:
+        model === undefined ? Number.POSITIVE_INFINITY : maxCheckpointWindowSize(model, session.modelOverrides[model.id]),
+      checkpointWindowAnchor: (checkpointWindowPosition) =>
+        this.conversation.latestCommittedCallAnchor(sessionId, checkpointWindowPosition),
       nextModelCallOrdinal: this.conversation.nextTurnModelCallOrdinal(sessionId, turn.runId),
-      isContextTurn: () => this.context.isContextTurn(turn.runId),
+      activeWorkflow: () => (this.context.isContextManagement(turn.runId) ? "context_management" : "none"),
       reserveReached: (signal) => this.context.start(this.session(sessionId), turn, "threshold", signal),
       limitReached: (signal) => this.context.limitReached(this.session(sessionId), turn, signal),
       idle: (signal) => this.context.idle(this.session(sessionId), turn, signal),

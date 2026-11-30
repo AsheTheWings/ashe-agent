@@ -670,8 +670,8 @@ describe("content measurement and retention", () => {
         metadata: { renderer: "pdfium-wasm" },
       })
 
-      const context = h.hub.semantics(session).contexts[0]!
-      expect(context.items.some((item) => item.kind === "developer-message" && item.component?.type === "attachments")).toBe(true)
+      const snapshot = h.hub.semantics(session).snapshots[0]!
+      expect(snapshot.items.some((item) => item.kind === "developer-message" && item.component?.type === "attachments")).toBe(true)
       const manifest = h.hub.store.conversation.successfulManifests(session)[0]!.manifest as {
         readonly providerInput?: { readonly contentId: string; readonly representationId: string }
       }
@@ -679,7 +679,7 @@ describe("content measurement and retention", () => {
       const providerContent = h.hub.store.conversation.retainedContent(
         session,
         manifest.providerInput!.contentId,
-        context.id,
+        snapshot.id,
       )!
       expect(providerContent.representations[0]).toMatchObject({
         representationId: manifest.providerInput!.representationId,

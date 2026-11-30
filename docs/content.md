@@ -66,14 +66,17 @@ native PDFs to 2,000; the profile can set either allowance. A native PDF's
 provider page expansion is recorded as unavailable coverage, so a measurement
 that includes one is partial rather than pretending that expansion is zero.
 
-Every request manifest records the measurement used for its budget. Token
-measurement is an estimate, not a replacement for product state: a provider's
-context error still starts the context turn path. A measurement names its
-purpose, execution or analysis, and the command, user, assistant, attachment,
-and tool-definition representation identities that contributed. Encrypted
-provider replay state whose expansion is opaque is recorded as unavailable
-coverage. Provider input, output, and total usage are stored separately on each
-model call; they do not replace the estimate.
+Every request manifest records the measurement used for its analysis.
+Pre-call checkpoint window sizing anchors on the provider-reported input and
+output tokens of the latest committed same-model call in the active checkpoint
+window (when no clearing occurred since) plus estimated delta items, and every
+completed session model call must report provider token usage; a provider's
+context error still enters the context management workflow at the limit. A
+measurement names its purpose, execution or analysis, and the command, user,
+assistant, attachment, and tool-definition representation identities that
+contributed. Encrypted provider replay state whose expansion is opaque is
+recorded as unavailable coverage. Provider input, output, and total usage are
+stored separately on each model call.
 
 ## Tool output
 

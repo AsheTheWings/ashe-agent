@@ -54,26 +54,32 @@ The terms these docs use, with the meaning they have in AsheAgent.
   session creation: its harness instructions and its items, the developer
   components, user messages, assistant messages, and tool results every
   model call sends.
-- **Checkpoint window size**: the most estimated tokens a model call of a
-  checkpoint window may send, per model and agent.
+- **Max checkpoint window size** (`maxCheckpointWindowSize`): the configured or
+  capped ceiling of tokens a model call of a checkpoint window may send, per
+  model and agent.
+- **Checkpoint window size** (`checkpointWindowSize`): the current token size of
+  a session's active checkpoint window, anchored on provider-reported usage from
+  the latest committed call plus estimated delta items added since.
 - **Context window**: the model's own capacity, which its provider
   enforces.
 - **Harness seed**: the harness instructions and the seed components that
   open a checkpoint window.
-- **Working margin**: what a checkpoint window size leaves after the
+- **Working margin**: what `maxCheckpointWindowSize` leaves after the
   harness seed's allowance, the tool definitions allowance, and the
   reserve.
 - **Checkpoint window construction**: building a checkpoint window's
-  harness seed, at session creation or at the end of a context turn.
-- **Context turn**: the rest of a turn after its checkpoint window ran
-  short, in which the agent puts its context in order before the next
-  checkpoint window.
+  harness seed, at session creation or at the end of a context management
+  workflow.
+- **Active workflow**: the session-level workflow currently running
+  (`none` or `context_management`). In `context_management`, the agent puts
+  its timelines, research, and memory in order across one or more turns before
+  the harness builds the next checkpoint window.
 - **Continuation turn**: the turn that starts a checkpoint window after a
-  context turn, with the continuation component and the input held for
-  it.
-- **Context limit**: a model call's estimated input reaching the
-  checkpoint window size, or the provider refusing it as over the context
-  window.
+  context management workflow, with the continuation component and the input
+  held for it.
+- **Context limit**: `checkpointWindowSize` reaching
+  `maxCheckpointWindowSize`, or the provider refusing a call as over the
+  context window.
 - **Clearing**: replacing the oldest tool results of a checkpoint window
   with a placeholder at the context limit.
 - **Primary timeline**: a session's numbered entries not trimmed from it;
@@ -92,15 +98,15 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Checkpoint**: the session checkpoint component, the last seed
   component of a later checkpoint window, holding the timelines and the
   recent transcript.
-- **Recent transcript**: the latest items before a context turn that a
-  checkpoint carries verbatim.
+- **Recent transcript**: the latest items before a context management workflow
+  that a checkpoint carries verbatim.
 - **Session directory**: a session's own directory, its starting working
   directory, holding `research/`, `memory`, `scratch`, and during a
-  context turn `memory-draft/`.
+  context management workflow `memory-draft/`.
 - **Memory generation**: one read-only published version of a session's
   memory files, which `memory` points to.
 - **Memory draft**: `memory-draft/`, the writable copy of the memory
-  generation a context turn edits.
+  generation a context management workflow edits.
 - **Scratch**: a session's disposable files, outside the state directory.
 - **Developer component**: one unit of harness content under its own `#`
   heading, such as the user instructions or a catalog.
@@ -145,7 +151,7 @@ The terms these docs use, with the meaning they have in AsheAgent.
   provider's own id of the model.
 - **Capabilities**: what a model entry says the model accepts: its input
   types, a temperature, and its reasoning efforts.
-- **Settings**: a model's `checkpointWindowSize`, `temperature`, and
+- **Settings**: a model's `maxCheckpointWindowSize`, `temperature`, and
   `reasoningEffort`, set by its entry and overridden by an agent.
 - **Skill**: an Agent Skills directory whose instructions the model loads
   when it needs them.
