@@ -666,24 +666,6 @@
       "maximum": 9007199254740991,
       "description": "Reference-only conversion jobs the harness queues."
     },
-    "communicationWaitMinMs": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Shortest accepted session wait, in milliseconds; shorter requests clamp."
-    },
-    "communicationWaitDefaultMs": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "session.wait timeout when the call omits one, in milliseconds."
-    },
-    "communicationWaitMaxMs": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Longest accepted session wait, in milliseconds; longer requests fail."
-    },
     "sqlite3Path": {
       "type": "string",
       "pattern": "^\\/",

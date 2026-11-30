@@ -236,9 +236,6 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
           auxiliaryModels: inputs.auxiliaryModels,
           databasePath: databasePath(inputs.stateDir),
           sqlite3Path: inputs.sqlite3Path,
-          communicationWaitMinMs: inputs.communicationWaitMinMs,
-          communicationWaitDefaultMs: inputs.communicationWaitDefaultMs,
-          communicationWaitMaxMs: inputs.communicationWaitMaxMs,
           conversion,
           contentMediaOptions: {
             ...pdfGeometry,

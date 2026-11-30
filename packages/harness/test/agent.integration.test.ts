@@ -84,7 +84,6 @@ describe("the Responses model port", () => {
           ["function", "session_message"],
           ["function", "session_fork"],
           ["function", "session_subscription"],
-          ["function", "session_wait"],
           ["function", "session_list"],
           ["function", "session_set_title"],
           ["function", "context_append"],

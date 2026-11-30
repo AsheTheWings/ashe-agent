@@ -295,10 +295,10 @@ describe("the bundle", () => {
         const toolOutputs = input
           .filter((item) => item.type === "function_call_output")
           .map((item) => JSON.stringify(item.output))
-        const reply = toolOutputs.some((output) => output.includes("outcome"))
+        const reply = JSON.stringify(body.input).includes("peer answer")
           ? textReply(String(++response), "observed peer")
           : toolOutputs.some((output) => output.includes("sessionId"))
-            ? callReply(String(++response), "session_wait", JSON.stringify({ timeout_ms: 30_000 }))
+            ? textReply(String(++response), "waiting for peer")
             : JSON.stringify(body.input).includes("peer work") && !JSON.stringify(body.input).includes("qualify peer")
               ? textReply(String(++response), "peer answer")
               : callReply(String(++response), "session_message", JSON.stringify({
@@ -339,13 +339,14 @@ describe("the bundle", () => {
             }
           })
         const message = values.find(({ name, value }) => name === "session_message" && value?.created === true)
-        const wait = values.find(({ name, value }) => name === "session_wait" && value?.outcome !== undefined)
-        return message !== undefined && wait !== undefined ? { message, wait } : undefined
+        const observed = events.some(
+          (event) => event.type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string" && event.delta.includes("observed peer"),
+        )
+        return message !== undefined && observed ? { message } : undefined
       }, 15_000).catch((error) => {
         throw new Error(`${error.message}\nEvents: ${JSON.stringify(events).slice(0, 5_000)}\nRequests: ${JSON.stringify(bodies).slice(0, 5_000)}`)
       })
       expect(results.message.value.sessionId).not.toBe(caller)
-      expect(["steering", "wake"]).toContain(results.wait.value.outcome)
       await waitFor("the peer and caller turns to settle", () =>
         events.some((event) => event.type === "RUN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
       60_000,

@@ -38,9 +38,6 @@ export type TestServerOptions = {
   readonly modelPort?: ModelPort
   readonly auxiliaryModels?: AuxiliaryModels
   readonly tools?: () => ReadonlyArray<Tool>
-  readonly communicationWaitMinMs?: number
-  readonly communicationWaitDefaultMs?: number
-  readonly communicationWaitMaxMs?: number
   readonly sqlite3Path?: string
 }
 
@@ -176,9 +173,6 @@ export class TestServer {
           databasePath: this.databasePath,
           sqlite3Path: this.options.sqlite3Path ?? "/usr/bin/sqlite3",
           ...(this.options.tools === undefined ? {} : { tools: this.options.tools }),
-          ...(this.options.communicationWaitMinMs === undefined ? {} : { communicationWaitMinMs: this.options.communicationWaitMinMs }),
-          ...(this.options.communicationWaitDefaultMs === undefined ? {} : { communicationWaitDefaultMs: this.options.communicationWaitDefaultMs }),
-          ...(this.options.communicationWaitMaxMs === undefined ? {} : { communicationWaitMaxMs: this.options.communicationWaitMaxMs }),
           permission: this.permission,
           home: this.dir,
           sessionsDir: this.sessionsDir,

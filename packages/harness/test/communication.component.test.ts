@@ -132,7 +132,7 @@ describe("session communication tools", () => {
         ["session_list", { unexpected: true }],
         ["session_subscription", { sourceSessionId: target, action: "subscribe", intermediateMessages: "yes" }],
         ["session_subscription", { sourceSessionId: target, action: "subscribe", messages: ["agent_final"] }],
-        ["session_wait", { timeout_ms: 10, unexpected: true }],
+        ["session_subscription", { sourceSessionId: target, action: "subscribe", notificationTimeoutMs: 0 }],
       ] as const) {
         const tool = tools.find((candidate) => candidate.spec.name === name)!
         expect((await tool.run(args, counting)).outcome).toBe("failed")
@@ -1006,107 +1006,198 @@ describe("session communication tools", () => {
     }
   })
 
-  test("wait wakes for steering without returning the message content", async () => {
-    const h = new AgentHarness({ communicationWaitMinMs: 20, communicationWaitDefaultMs: 20, communicationWaitMaxMs: 1_000 })
+  test("session_subscription list returns both subscribedTo and subscribers", async () => {
+    const h = new AgentHarness()
     try {
-      const id = h.create()
-      h.model.next(callTools([{ name: "session_wait", args: {} }]), say("woke"), say("next"))
-      h.input(id, "wait")
-      await h.calls(1)
-      h.input(id, "steering text", "steer")
-      await h.turnsEnded(id, 2)
-      const result = ofType(h, id, "TOOL_CALL_RESULT")[0]
-      expect(JSON.parse(result.content)).toEqual({ outcome: "steering" })
-      expect(result.content).not.toContain("steering text")
-    } finally {
-      await h.cleanup()
-    }
-  })
+      const a = h.create()
+      const b = h.create()
+      const c = h.create()
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: b, action: "subscribe", intermediateMessages: true, notificationTimeoutMs: 5_000 } }]),
+        say("subscribed"),
+      )
+      h.input(a, "sub")
+      await h.turnsEnded(a, 1)
 
-  test("wait observes input that arrives before its registration without consuming it", async () => {
-    const h = new AgentHarness({ communicationWaitMinMs: 10, communicationWaitDefaultMs: 100, communicationWaitMaxMs: 1_000 })
-    const held = gate()
-    try {
-      const id = h.create()
-      h.model.next(hold(held.promise, callTools([{ name: "session_wait", args: {} }])), say("after wait"))
-      h.input(id, "start")
-      await h.calls(1)
-      h.input(id, "pending", "queue")
-      held.open()
-      await h.turnsEnded(id, 2)
-      expect(JSON.parse(ofType(h, id, "TOOL_CALL_RESULT")[0].content)).toEqual({ outcome: "activity" })
-      expect(ofType(h, id, "TOOL_CALL_RESULT")[0].content).not.toContain("pending")
-      expect(messageText(h.model.last().messages.at(-1)!)).toContain("pending")
-    } finally {
-      held.open()
-      await h.cleanup()
-    }
-  })
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: a, action: "subscribe" } }]),
+        say("subscribed"),
+      )
+      h.input(c, "sub")
+      await h.turnsEnded(c, 1)
 
-  test("wait reports a bounded timeout and rejects a request over its maximum", async () => {
-    const h = new AgentHarness({ communicationWaitMinMs: 10, communicationWaitDefaultMs: 10, communicationWaitMaxMs: 50 })
-    try {
-      const id = h.create()
-      h.model.next(callTools([{ name: "session_wait", args: { timeout_ms: 1 } }]), say("timeout"))
-      h.input(id, "wait")
-      await h.turnsEnded(id, 1)
-      expect(JSON.parse(ofType(h, id, "TOOL_CALL_RESULT")[0].content)).toEqual({ outcome: "timeout" })
-
-      h.model.next(callTools([{ name: "session_wait", args: { timeout_ms: 51 } }]), say("refused"))
-      h.input(id, "too long")
-      await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
-        outcome: "failed",
-        content: expect.stringContaining("over the configured maximum 50 ms"),
+      h.model.next(callTools([{ name: "session_subscription", args: { action: "list" } }]), say("listed"))
+      h.input(a, "list")
+      await h.turnsEnded(a, 2)
+      const listed = JSON.parse(ofType(h, a, "TOOL_CALL_RESULT").at(-1)!.content)
+      expect(listed).toEqual({
+        subscribedTo: [{ sourceSessionId: b, intermediateMessages: true, notificationTimeoutAt: expect.any(Number) }],
+        subscribers: [{ receiverSessionId: c, intermediateMessages: false, notificationTimeoutAt: null }],
       })
     } finally {
       await h.cleanup()
     }
   })
 
-  test("wait budgets expire as failed tool calls and cancellation ends the turn", async () => {
+  test("session_subscription notificationTimeoutMs injects a timeout notice on silence and keeps the subscription active", async () => {
     const clock = new ManualClock()
-    const budgeted = new AgentHarness({
-      communicationWaitMinMs: 10,
-      communicationWaitDefaultMs: 100,
-      communicationWaitMaxMs: 1_000,
-      toolPolicy: toolPolicy(20, {}, clock),
-    })
+    const h = new AgentHarness({ toolPolicy: toolPolicy(30_000, {}, clock), now: () => clock.now() })
     try {
-      const id = budgeted.create()
-      budgeted.model.next(callTools([{ name: "session_wait", args: { timeout_ms: 1_000 } }]), say("continued"))
-      budgeted.input(id, "wait")
-      await waitFor("the wait start", () =>
-        ofType(budgeted, id, "TOOL_EXECUTION_STARTED").length === 1 ? true : undefined,
+      const source = h.create()
+      const receiver = h.create()
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", notificationTimeoutMs: 1_000 } }]),
+        say("waiting"),
+        say("timed out"),
       )
-      await clock.advance(20)
-      await budgeted.turnsEnded(id, 1)
-      expect(ofType(budgeted, id, "TOOL_CALL_RESULT")[0]).toMatchObject({
-        outcome: "failed",
-        content: expect.stringContaining("timed out after 20 ms"),
+      h.input(receiver, "watch source")
+      await h.turnsEnded(receiver, 1)
+
+      const subResult = JSON.parse(ofType(h, receiver, "TOOL_CALL_RESULT")[0]!.content)
+      expect(subResult).toMatchObject({
+        sourceSessionId: source,
+        subscribed: true,
+        intermediateMessages: false,
+        notificationTimeoutAt: clock.now() + 1_000,
       })
-      expect(budgeted.model.calls).toHaveLength(2)
+
+      await clock.advance(1_000)
+      await h.turnsEnded(receiver, 2)
+      expect(messageText(h.model.last().messages.at(-1)!)).toContain("Subscription Notification Timeout")
+      expect(messageText(h.model.last().messages.at(-1)!)).toContain(source)
+      expect(h.hub.communication.filter(receiver, source)).toEqual({ intermediateMessages: false })
     } finally {
-      await budgeted.cleanup()
+      await h.cleanup()
     }
-    const cancelled = new AgentHarness({
-      communicationWaitMinMs: 10,
-      communicationWaitDefaultMs: 100,
-      communicationWaitMaxMs: 1_000,
-    })
+  })
+
+  test("session_subscription rejects notificationTimeoutMs over the maximum and clears the timer on publication", async () => {
+    const clock = new ManualClock()
+    const h = new AgentHarness({ toolPolicy: toolPolicy(30_000, {}, clock), now: () => clock.now() })
     try {
-      const id = cancelled.create()
-      cancelled.model.next(callTools([{ name: "session_wait", args: {} }]))
-      cancelled.input(id, "wait")
-      await waitFor("the wait start", () =>
-        ofType(cancelled, id, "TOOL_EXECUTION_STARTED").length === 1 ? true : undefined,
+      const source = h.create()
+      const receiver = h.create()
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", notificationTimeoutMs: 3_600_001 } }]),
+        say("refused"),
       )
-      cancelled.hub.cancel(id)
-      await cancelled.turnsEnded(id, 1)
-      expect(cancelled.hub.store.turns(id)[0]!.status).toBe("cancelled")
-      expect(ofType(cancelled, id, "TOOL_CALL_RESULT")).toMatchObject([{ outcome: "canceled" }])
+      h.input(receiver, "too long")
+      await h.turnsEnded(receiver, 1)
+      expect(ofType(h, receiver, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
+        outcome: "failed",
+        content: expect.stringContaining("exceeds the maximum 3600000 ms"),
+      })
+
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", notificationTimeoutMs: 1_000 } }]),
+        say("subscribed"),
+      )
+      h.input(receiver, "sub")
+      await h.turnsEnded(receiver, 2)
+
+      h.model.next(say("source update"), say("got update"))
+      h.input(source, "go")
+      await h.turnsEnded(source, 1)
+      await h.turnsEnded(receiver, 3)
+
+      await clock.advance(2_000)
+      expect(h.hub.store.turns(receiver)).toHaveLength(3)
     } finally {
-      await cancelled.cleanup()
+      await h.cleanup()
+    }
+  })
+
+  test("session_subscription rejects missing sourceSessionId and cancels timers on unsubscribe or resubscribe", async () => {
+    const clock = new ManualClock()
+    const h = new AgentHarness({ toolPolicy: toolPolicy(30_000, {}, clock), now: () => clock.now() })
+    try {
+      const source = h.create()
+      const receiver = h.create()
+      h.model.next(
+        callTools([
+          { name: "session_subscription", args: { action: "subscribe" } },
+          { name: "session_subscription", args: { action: "unsubscribe" } },
+        ]),
+        say("checked"),
+      )
+      h.input(receiver, "missing source")
+      await h.turnsEnded(receiver, 1)
+      const results = ofType(h, receiver, "TOOL_CALL_RESULT")
+      expect(results[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("sourceSessionId is required") })
+      expect(results[1]).toMatchObject({ outcome: "failed", content: expect.stringContaining("sourceSessionId is required") })
+
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", notificationTimeoutMs: 1_000 } }]),
+        say("sub1"),
+      )
+      h.input(receiver, "sub with timeout")
+      await h.turnsEnded(receiver, 2)
+
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe" } }]),
+        say("resub without timeout"),
+      )
+      h.input(receiver, "resub")
+      await h.turnsEnded(receiver, 3)
+
+      await clock.advance(2_000)
+      expect(h.hub.store.turns(receiver)).toHaveLength(3)
+
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "subscribe", notificationTimeoutMs: 1_000 } }]),
+        say("sub2"),
+      )
+      h.input(receiver, "sub again")
+      await h.turnsEnded(receiver, 4)
+
+      h.model.next(
+        callTools([{ name: "session_subscription", args: { sourceSessionId: source, action: "unsubscribe" } }]),
+        say("unsub"),
+      )
+      h.input(receiver, "unsub")
+      await h.turnsEnded(receiver, 5)
+
+      await clock.advance(2_000)
+      expect(h.hub.store.turns(receiver)).toHaveLength(5)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("session_message subscribe supports notificationTimeoutMs, rejects over max, and restores deadlines on restart", async () => {
+    const clock = new ManualClock()
+    const h = new AgentHarness({ toolPolicy: toolPolicy(30_000, {}, clock), now: () => clock.now() })
+    try {
+      const target = h.create()
+      const caller = h.create()
+      h.model.next(
+        callTools([{ name: "session_message", args: { sessionId: target, text: "too long", subscribe: { notificationTimeoutMs: 3_600_001 } } }]),
+        say("refused"),
+      )
+      h.input(caller, "send bad")
+      await h.turnsEnded(caller, 1)
+      expect(ofType(h, caller, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
+        outcome: "failed",
+        content: expect.stringContaining("exceeds the maximum 3600000 ms"),
+      })
+
+      h.model.next(
+        callTools([{ name: "session_message", args: { sessionId: target, text: "silent work", subscribe: { notificationTimeoutMs: 1_000 } } }]),
+        say(""),
+        say(""),
+        say("noticed timeout"),
+      )
+      h.input(caller, "send")
+      await h.turnsEnded(caller, 2)
+      await h.turnsEnded(target, 1)
+
+      await h.restart()
+      await clock.advance(1_000)
+      await h.turnsEnded(caller, 3)
+      expect(messageText(h.model.last().messages.at(-1)!)).toContain("Subscription Notification Timeout")
+      expect(messageText(h.model.last().messages.at(-1)!)).toContain(target)
+    } finally {
+      await h.cleanup()
     }
   })
 

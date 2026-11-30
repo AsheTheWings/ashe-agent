@@ -57,7 +57,6 @@ describe("direct-only session and context tool inventory", () => {
       "session_message",
       "session_fork",
       "session_subscription",
-      "session_wait",
       "session_list",
       "session_set_title",
     ])

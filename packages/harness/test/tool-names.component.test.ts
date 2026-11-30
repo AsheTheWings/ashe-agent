@@ -56,7 +56,6 @@ const sampleArgs: Record<string, unknown> = {
   session_message: { text: "hello" },
   session_fork: {},
   session_subscription: { sourceSessionId: "other", action: "subscribe" },
-  session_wait: {},
   session_list: {},
   session_set_title: { title: "Demo title" },
 }
@@ -89,7 +88,6 @@ describe("tool names", () => {
         "session_message",
         "session_fork",
         "session_subscription",
-        "session_wait",
         "session_list",
         "session_set_title",
         "context_append",
@@ -120,7 +118,6 @@ describe("tool names", () => {
         session_message: "session",
         session_fork: "session",
         session_subscription: "session",
-        session_wait: "session",
         session_list: "session",
         session_set_title: "session",
       })
@@ -213,10 +210,7 @@ describe("tool names", () => {
         "Returns { sourceSessionId: string, sessionId: string, continued: boolean }.",
       )
       expect(byName.get("session_subscription")?.spec.description).toContain(
-        "Returns { sourceSessionId: string, subscribed: boolean, intermediateMessages: boolean }.",
-      )
-      expect(byName.get("session_wait")?.spec.description).toContain(
-        'Returns { outcome: "steering" | "activity" | "timeout" | "cancelled" }.',
+        "notifications are injected asynchronously",
       )
       expect(byName.get("session_list")?.spec.description).toContain(
         "Returns { sessions: Record<string, unknown>[], database: { available: boolean, database: string, queries: Record<string, unknown>[] } }.",

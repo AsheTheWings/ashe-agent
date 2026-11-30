@@ -137,7 +137,6 @@ describe("MCP servers", () => {
           "session_message",
           "session_set_title",
           "session_subscription",
-          "session_wait",
         ])
         await waitFor("the stopped server's tools to leave", () => (names(registry.tools(true)).length === 1 ? true : undefined))
         h.model.next(say("after"))
@@ -148,7 +147,6 @@ describe("MCP servers", () => {
           "session_message",
           "session_fork",
           "session_subscription",
-          "session_wait",
           "session_list",
           "session_set_title",
           "context_append",
@@ -273,7 +271,6 @@ describe("MCP servers", () => {
         "session_message",
         "session_fork",
         "session_subscription",
-        "session_wait",
         "session_list",
         "session_set_title",
         "context_append",
