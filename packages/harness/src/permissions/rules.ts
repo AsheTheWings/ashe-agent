@@ -38,6 +38,34 @@ export const wildcard = (pattern: string, value: string): boolean => {
   return new RegExp(`^${source}$`).test(value)
 }
 
+/** Whether two `*`/`?` wildcard patterns can match at least one common string. */
+export const wildcardsIntersect = (left: string, right: string): boolean => {
+  const a = [...left]
+  const b = [...right]
+  const m = a.length
+  const n = b.length
+  let next = new Uint8Array(n + 1)
+  next[n] = 1
+  for (let j = n - 1; j >= 0; j -= 1) {
+    next[j] = b[j] === "*" && next[j + 1] === 1 ? 1 : 0
+  }
+  for (let i = m - 1; i >= 0; i -= 1) {
+    const curr = new Uint8Array(n + 1)
+    curr[n] = a[i] === "*" && next[n] === 1 ? 1 : 0
+    for (let j = n - 1; j >= 0; j -= 1) {
+      if (a[i] === "*") {
+        curr[j] = next[j] === 1 || curr[j + 1] === 1 ? 1 : 0
+      } else if (b[j] === "*") {
+        curr[j] = curr[j + 1] === 1 || next[j] === 1 ? 1 : 0
+      } else if (a[i] === "?" || b[j] === "?" || a[i] === b[j]) {
+        curr[j] = next[j + 1] === 1 ? 1 : 0
+      }
+    }
+    next = curr
+  }
+  return next[0] === 1
+}
+
 /** The action the last rule matching the name and subject gives, or `allow` when none matches. */
 export const evaluate = (rules: ReadonlyArray<Rule>, permission: string, subject: string): Action => {
   for (let index = rules.length - 1; index >= 0; index -= 1) {
@@ -78,6 +106,65 @@ export const decide = (rules: ReadonlyArray<Rule>, check: Omit<PermissionCheck, 
   const asked = actions.filter((entry) => entry.action === "ask").map((entry) => entry.subject)
   if (asked.length > 0) return { action: "ask", asked }
   return { action: "allow" }
+}
+
+/** One resolved effective rule after base rules and persisted grants are merged. */
+export interface EffectiveRule {
+  readonly permission: string
+  readonly pattern: string
+  readonly action: Action
+  readonly granted: boolean
+}
+
+/**
+ * Resolves base permission rules with persisted session grants so grants
+ * update matching `(permission, pattern)` base rules in place rather than
+ * appearing as a separate layer. If a later rule would shadow an in-place
+ * grant update, the granted rule moves to the end so evaluation order stays
+ * exact. An empty effective policy defaults to allowing `*` / `*`.
+ */
+export const resolveEffectiveRules = (
+  baseRules: ReadonlyArray<Rule>,
+  grants: ReadonlyArray<{ readonly permission: string; readonly pattern: string }>,
+): ReadonlyArray<EffectiveRule> => {
+  const effective: Array<EffectiveRule> = []
+  for (const rule of baseRules) {
+    const existing = effective.findIndex(
+      (entry) => entry.permission === rule.permission && entry.pattern === rule.pattern,
+    )
+    if (existing !== -1) effective.splice(existing, 1)
+    effective.push({ permission: rule.permission, pattern: rule.pattern, action: rule.action, granted: false })
+  }
+  for (const grant of grants) {
+    const existing = effective.findIndex(
+      (entry) => entry.permission === grant.permission && entry.pattern === grant.pattern,
+    )
+    if (existing !== -1) {
+      const shadowedByLater = effective
+        .slice(existing + 1)
+        .some(
+          (later) =>
+            later.action !== "allow" &&
+            wildcardsIntersect(later.permission, grant.permission) &&
+            wildcardsIntersect(later.pattern, grant.pattern),
+        )
+      if (!shadowedByLater) {
+        effective[existing] = {
+          permission: grant.permission,
+          pattern: grant.pattern,
+          action: "allow",
+          granted: true,
+        }
+        continue
+      }
+      effective.splice(existing, 1)
+    }
+    effective.push({ permission: grant.permission, pattern: grant.pattern, action: "allow", granted: true })
+  }
+  if (effective.length === 0) {
+    return [{ permission: "*", pattern: "*", action: "allow", granted: false }]
+  }
+  return effective
 }
 
 /** A call the rules deny; the model is told so, and the call never runs. */

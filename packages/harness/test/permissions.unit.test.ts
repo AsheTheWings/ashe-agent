@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Permission } from "../src/inputs/shapes.ts"
 import { resolvePath, type PathLookup } from "../src/permissions/paths.ts"
-import { compileRules, decide, evaluate, wildcard } from "../src/permissions/rules.ts"
+import { compileRules, decide, evaluate, resolveEffectiveRules, wildcard } from "../src/permissions/rules.ts"
 
 const home = "/home/owner"
 
@@ -85,5 +85,56 @@ describe("layered and multi-subject decisions", () => {
       asked: ["https://ask.test/a"],
     })
     expect(decide(compileRules({ execute: "ask" }, home), { permission: "execute", subjects: [] })).toEqual({ action: "ask", asked: ["*"] })
+  })
+
+  test("resolved effective rules merge grants into matching base rules in place", () => {
+    const base = compileRules({ "*": "ask", read: { "*": "allow" }, shell: { "git status": "ask" } }, home)
+    const resolved = resolveEffectiveRules(base, [
+      { permission: "shell", pattern: "git status" },
+      { permission: "web", pattern: "https://example.com/*" },
+    ])
+    expect(resolved).toEqual([
+      { permission: "*", pattern: "*", action: "ask", granted: false },
+      { permission: "read", pattern: "*", action: "allow", granted: false },
+      { permission: "shell", pattern: "git status", action: "allow", granted: true },
+      { permission: "web", pattern: "https://example.com/*", action: "allow", granted: true },
+    ])
+    expect(resolveEffectiveRules([], [])).toEqual([{ permission: "*", pattern: "*", action: "allow", granted: false }])
+  })
+
+  test("resolved effective rules move a granted rule to the end when a later non-allow rule overlaps it", () => {
+    const baseNarrower = compileRules({ shell: { "*": "ask", "rm *": "deny" } }, home)
+    const grantsBroad = [{ permission: "shell", pattern: "*" }]
+    const resolvedBroad = resolveEffectiveRules(baseNarrower, grantsBroad)
+    expect(resolvedBroad).toEqual([
+      { permission: "shell", pattern: "rm *", action: "deny", granted: false },
+      { permission: "shell", pattern: "*", action: "allow", granted: true },
+    ])
+    const layeredBroad = [...baseNarrower, ...grantsBroad.map((grant) => ({ ...grant, action: "allow" as const }))]
+    for (const subject of ["rm -rf /", "git status", "ls"]) {
+      expect(evaluate(resolvedBroad, "shell", subject)).toBe(evaluate(layeredBroad, "shell", subject))
+    }
+
+    const basePartial = compileRules({ shell: { "git *": "ask", "* --force": "deny", "ls *": "ask" } }, home)
+    const grantsPartial = [{ permission: "shell", pattern: "git *" }]
+    const resolvedPartial = resolveEffectiveRules(basePartial, grantsPartial)
+    expect(resolvedPartial).toEqual([
+      { permission: "shell", pattern: "* --force", action: "deny", granted: false },
+      { permission: "shell", pattern: "ls *", action: "ask", granted: false },
+      { permission: "shell", pattern: "git *", action: "allow", granted: true },
+    ])
+    const layeredPartial = [...basePartial, ...grantsPartial.map((grant) => ({ ...grant, action: "allow" as const }))]
+    for (const subject of ["git push --force", "git status", "rm --force", "ls -la"]) {
+      expect(evaluate(resolvedPartial, "shell", subject)).toBe(evaluate(layeredPartial, "shell", subject))
+    }
+
+    // A later allow rule or a non-overlapping later deny rule does not move the grant out of place.
+    const baseNonShadowed = compileRules({ shell: { "git *": "ask", "git status": "allow", "rm *": "deny" } }, home)
+    const resolvedNonShadowed = resolveEffectiveRules(baseNonShadowed, [{ permission: "shell", pattern: "git *" }])
+    expect(resolvedNonShadowed).toEqual([
+      { permission: "shell", pattern: "git *", action: "allow", granted: true },
+      { permission: "shell", pattern: "git status", action: "allow", granted: false },
+      { permission: "shell", pattern: "rm *", action: "deny", granted: false },
+    ])
   })
 })
