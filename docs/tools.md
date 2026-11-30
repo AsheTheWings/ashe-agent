@@ -152,22 +152,20 @@ OCR, so no document leaves the host. A failed conversion names anydoc's
 error code.
 
 A PDF also accepts `pageOffset` and `pageLimit`, separate from the text
-line `offset` and `limit`. The page window defaults from configuration. An
-image-capable model receives ordered page images and extractable text; a
-text-only model receives extractable text. A PDF with no extractable text
-fails explicitly because OCR is not enabled. A window past the document's
-last page reports the total without inventing pages. When the model declares
-native PDF input and no page window is requested, the original PDF is returned
-as a sanitized file input instead of being rendered or converted; this native
-route applies equally to a path and a retained `attachmentId` and does not
-require a local conversion worker. A declared type that does not identify a
-PDF is overridden by a `%PDF-` prefix, so a mislabeled PDF still uses the
-isolated worker for page images or text. A native PDF tool result crosses the
-Responses boundary as an `input_file`, including for historical projected
-results.
-Rendered pages record their renderer, version, page window, geometry, page and
-total, and content identity. [Content](content.md) explains the conversion
-worker and representation reuse.
+line `offset` and `limit`. The page window defaults from configuration and
+`pageLimit` is clamped to at most that configured window size (default 8). A
+model declaring native PDF input receives a PDF sliced to the requested page
+window as a sanitized `input_file`; a vision-only model receives ordered PNG
+page images only; a text-only model receives an explicit failure because
+text-only models do not accept PDFs. A window past the document's last page
+reports the total without inventing pages. This route applies equally to a
+disk path and a retained `attachmentId`, and a declared type that does not
+identify a PDF is overridden by a `%PDF-` prefix. A native PDF tool result
+crosses the Responses boundary as an `input_file`, including for historical
+projected results. Rendered pages and sliced PDF windows record their
+renderer, version, page window, geometry, page and total, and content
+identity. [Content](content.md) explains the conversion worker and
+representation reuse.
 
 ### Images
 

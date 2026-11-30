@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { builtinTool, type Tool, type ToolResult } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import type { ConversionPort, PdfGeometry } from "../../content/conversion.ts"
-import { safePdfName } from "../../content/media.ts"
+import { loadPdfWindow, safePdfName } from "../../content/media.ts"
 import { permissionPath } from "../../permissions/paths.ts"
 import { convertDocument, documentFormat, MAX_DOCUMENT_BYTES } from "./documents.ts"
 import {
@@ -50,7 +50,7 @@ const Args = Schema.Struct({
   ),
 })
 
-const description = `Reads files with line numbers; cuts name their continuation. Documents become Markdown. PDF pageOffset/pageLimit select pages; image models get page images, text-only models text. Images return as images. Continue a retained attachment with attachmentId and no path.`
+const description = `Reads files with line numbers; cuts name their continuation. Documents become Markdown. PDF pageOffset/pageLimit select a bounded page window; native-PDF models get PDF pages, vision models get PNG page images, and text-only models do not accept PDFs. Images return as images. Read a retained attachment with attachmentId and no path.`
 
 const isGlob = (path: string) => /[*?[{]/.test(path)
 
@@ -102,6 +102,66 @@ const head = async (path: string, length: number) => {
   } finally {
     await handle.close()
   }
+}
+
+const readPdf = async (options: {
+  readonly load: () => Promise<Uint8Array>
+  readonly shown: string
+  readonly filename: string
+  readonly accessHandle: string | null
+  readonly imageInput: boolean
+  readonly pdfInput: boolean
+  readonly pageOffset?: number
+  readonly pageLimit?: number
+  readonly conversion?: ConversionPort
+  readonly pdfGeometry?: PdfGeometry
+  readonly pdfPagesPerWindow?: number
+  readonly mediaBytesLeft?: number
+  readonly signal: AbortSignal
+  readonly extraMetadata?: Readonly<Record<string, unknown>>
+}): Promise<FileRead> => {
+  const loaded = await loadPdfWindow({
+    load: options.load,
+    shown: options.shown,
+    filename: options.filename,
+    capabilities: { image: options.imageInput, pdf: options.pdfInput },
+    conversion: options.conversion,
+    ...(options.pageOffset === undefined ? {} : { pageOffset: options.pageOffset }),
+    ...(options.pageLimit === undefined ? {} : { pageLimit: options.pageLimit }),
+    pagesPerWindow: options.pdfPagesPerWindow ?? 8,
+    geometry: options.pdfGeometry ?? { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 },
+    signal: options.signal,
+    accessHandle: options.accessHandle,
+    ...(options.mediaBytesLeft === undefined ? {} : { mediaBytesLeft: options.mediaBytesLeft }),
+    maxTotalMediaBytes: MAX_TOTAL_MEDIA_BYTES,
+    ...(options.extraMetadata === undefined ? {} : { extraMetadata: options.extraMetadata }),
+  })
+  if (!loaded.ok) {
+    if (loaded.kind === "media_limit") {
+      return text(`${options.shown} was not read: ${loaded.reason}.`, true, true)
+    }
+    if (loaded.kind === "unsupported") {
+      return text(`${options.shown} is a PDF, and the turn's model does not accept PDF input.`, true)
+    }
+    if (loaded.kind === "unavailable") {
+      return text(`${options.shown} is a PDF, but local PDF conversion is unavailable.`, true)
+    }
+    return text(`${options.shown} could not be read as a PDF page window (${loaded.reason}).`, true)
+  }
+  const parts: Array<ToolContentPart> = loaded.parts.map((part) => {
+    if (part.type === "text") return part
+    if (part.type === "image") {
+      return {
+        ...part,
+        path: `${options.shown}#page=${String(part.metadata?.page ?? 1)}`,
+      }
+    }
+    return {
+      ...part,
+      path: options.shown,
+    }
+  })
+  return { parts, failed: false }
 }
 
 const text = (value: string, failed = false, mediaLimitReached = false): FileRead => ({
@@ -219,111 +279,28 @@ const readFileAt = async (
   const format = pdf ? "pdf" : documentFormat(given, prefix) ?? documentFormat(absolute, prefix)
   if (format !== null) {
     if (String(format) === "pdf") {
-      const pageOffset = options.pageOffset ?? 1
-      const pageLimit = options.pageLimit ?? options.pdfPagesPerWindow ?? 8
       const load = async () => {
         if (file.again() !== absolute) throw new Error(`${shown} resolved differently before its PDF was loaded`)
         return new Uint8Array(await readFile(absolute))
       }
-      if (options.pdfInput === true && options.pageOffset === undefined && options.pageLimit === undefined) {
-        if (size * 2 > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
-          return text(
-            `${shown} was not read: it would exceed the ${MAX_TOTAL_MEDIA_BYTES} base64-byte media limit of this result.`,
-            true,
-            true,
-          )
-        }
-        const bytes = await load()
-        const content = digest(bytes)
-        return {
-          parts: [{
-            type: "pdf",
-            path: shown,
-            mimeType: "application/pdf",
-            filename: safePdfName(shown.split("/").at(-1) ?? "file.pdf"),
-            data: Buffer.from(bytes).toString("base64"),
-            representation: {
-              representationId: `file-native-pdf:${content}`,
-              contentId: content,
-              mediaType: "application/pdf",
-              digest: content,
-              transformation: "file-native-pdf",
-            },
-            metadata: { renderer: "ashe-agent/file-read-native@1", pageWindow: "all" },
-          }],
-          failed: false,
-        }
-      }
-      if (options.conversion === undefined) {
-        return text(`${shown} is a PDF, but local PDF conversion is unavailable.`, true)
-      }
-      try {
-        const converted = await options.conversion.convert({
-          load,
-          window: { offset: pageOffset, limit: pageLimit },
-          geometry: options.pdfGeometry ?? { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 },
-          signal: options.signal ?? new AbortController().signal,
-        })
-        const first = converted.pages[0]?.page ?? pageOffset
-        const end = converted.pages.at(-1)?.page ?? first - 1
-        const continuation = end < converted.total
-          ? options.attachmentId === undefined
-            ? ` Continue with pageOffset=${end + 1}.`
-            : ` Continue with file_read attachmentId="${options.attachmentId}" pageOffset=${end + 1}.`
-          : ""
-        const heading = `${shown}: PDF pages ${first}-${end} of ${converted.total}.${continuation}`
-        const parts: Array<ToolContentPart> = []
-        let mediaBytes = 0
-        if (converted.text !== "") {
-          parts.push({ type: "text", text: `${heading}\n\n${readWindow(converted.text, window)}` })
-        } else {
-          parts.push({ type: "text", text: heading })
-        }
-        if (options.imageInput) {
-          for (const page of converted.pages) {
-            const content = digest(page.png)
-            mediaBytes += Math.ceil(page.png.byteLength / 3) * 4
-            if (mediaBytes > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
-              return text(
-                `${shown} was not read: its rendered pages would exceed the ${MAX_TOTAL_MEDIA_BYTES} base64-byte media limit of this result.`,
-                true,
-                true,
-              )
-            }
-            parts.push({
-              type: "image",
-              path: `${shown}#page=${page.page}`,
-              mimeType: "image/png",
-              data: Buffer.from(page.png).toString("base64"),
-              representation: {
-                representationId: `pdf-page-image:${page.page}:${content}`,
-                contentId: content,
-                mediaType: "image/png",
-                digest: content,
-                transformation: "pdf-page-image",
-              },
-              metadata: {
-                renderer: "pdfium-wasm",
-                rendererVersion: "3.0.0",
-                windowOffset: pageOffset,
-                windowLimit: pageLimit,
-                page: page.page,
-                total: page.total,
-                width: page.width,
-                height: page.height,
-                dpi: options.pdfGeometry?.dpi ?? 144,
-                maxLongEdge: options.pdfGeometry?.maxLongEdge ?? 2_048,
-                maxPixelsPerPage: options.pdfGeometry?.maxPixelsPerPage ?? 4_194_304,
-              },
-            })
-          }
-        } else if (converted.text === "") {
-          return text(`${shown} has no extractable PDF text in pages ${pageOffset}-${pageOffset + pageLimit - 1}, and the model cannot view rendered pages; OCR is not enabled.`, true)
-        }
-        return { parts, failed: false }
-      } catch (error) {
-        return text(`${shown} could not be rendered as a PDF page window (${error instanceof Error ? error.message : String(error)})`, true)
-      }
+      const accessHandle = options.attachmentId !== undefined
+        ? `attachmentId="${options.attachmentId}"`
+        : `path="${shown.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+      return readPdf({
+        load,
+        shown,
+        filename: safePdfName(shown.split("/").at(-1) ?? "file.pdf"),
+        accessHandle,
+        imageInput: options.imageInput,
+        pdfInput: options.pdfInput === true,
+        ...(options.pageOffset === undefined ? {} : { pageOffset: options.pageOffset }),
+        ...(options.pageLimit === undefined ? {} : { pageLimit: options.pageLimit }),
+        ...(options.conversion === undefined ? {} : { conversion: options.conversion }),
+        ...(options.pdfGeometry === undefined ? {} : { pdfGeometry: options.pdfGeometry }),
+        ...(options.pdfPagesPerWindow === undefined ? {} : { pdfPagesPerWindow: options.pdfPagesPerWindow }),
+        ...(options.mediaBytesLeft === undefined ? {} : { mediaBytesLeft: options.mediaBytesLeft }),
+        signal: options.signal ?? new AbortController().signal,
+      })
     }
     const bytes = new Uint8Array(await readFile(absolute))
     const converted = await convertDocument(bytes, format as Exclude<typeof format, "pdf">)
@@ -441,93 +418,22 @@ const readAttachmentAt = async (
     }
   }
   if (format === "pdf") {
-    if (options.pdfInput && options.pageOffset === undefined && options.pageLimit === undefined) {
-      const bytes = attachment.load()
-      const content = digest(bytes)
-      return {
-        parts: [{
-          type: "pdf",
-          path: shown,
-          mimeType: "application/pdf",
-          filename: "attachment.pdf",
-          data: Buffer.from(bytes).toString("base64"),
-          representation: {
-            representationId: `attachment:${attachmentId}`,
-            contentId: content,
-            mediaType: "application/pdf",
-            digest: content,
-            transformation: "attachment-native-pdf",
-          },
-          metadata: { attachmentId, renderer: "ashe-agent/file-read-native@1", pageWindow: "all" },
-        }],
-        failed: false,
-      }
-    }
-    if (options.conversion === undefined) return text(`${shown} is a PDF, but local PDF conversion is unavailable.`, true)
-    const pageOffset = options.pageOffset ?? 1
-    const pageLimit = options.pageLimit ?? options.pdfPagesPerWindow ?? 8
-    try {
-      const converted = await options.conversion.convert({
-        load: async () => attachment.load(),
-        window: { offset: pageOffset, limit: pageLimit },
-        geometry: options.pdfGeometry ?? { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 },
-        signal: options.signal,
-      })
-      const first = converted.pages[0]?.page ?? pageOffset
-      const end = converted.pages.at(-1)?.page ?? first - 1
-      const continuation = end < converted.total
-        ? ` Continue with file_read attachmentId="${attachmentId}" pageOffset=${end + 1}.`
-        : ""
-      const heading = `${shown} (${attachment.name}): PDF pages ${first}-${end} of ${converted.total}.${continuation}`
-      const parts: Array<ToolContentPart> = [{
-        type: "text",
-        text: converted.text === ""
-          ? heading
-          : `${heading}\n\n${readWindow(converted.text, {
-              maxBytes: MAX_WINDOW_BYTES,
-              ...(options.offset === undefined ? {} : { offset: options.offset }),
-              ...(options.column === undefined ? {} : { column: options.column }),
-              ...(options.limit === undefined ? {} : { limit: options.limit }),
-            })}`,
-      }]
-      if (options.imageInput) {
-        for (const page of converted.pages) {
-          const content = digest(page.png)
-          parts.push({
-            type: "image",
-            path: `${shown}#page=${page.page}`,
-            mimeType: "image/png",
-            data: Buffer.from(page.png).toString("base64"),
-            representation: {
-              representationId: `pdf-page-image:${page.page}:${content}`,
-              contentId: content,
-              mediaType: "image/png",
-              digest: content,
-              transformation: "pdf-page-image",
-            },
-            metadata: {
-              attachmentId,
-              renderer: "pdfium-wasm",
-              rendererVersion: "3.0.0",
-              windowOffset: pageOffset,
-              windowLimit: pageLimit,
-              page: page.page,
-              total: page.total,
-              width: page.width,
-              height: page.height,
-              dpi: options.pdfGeometry?.dpi ?? 144,
-              maxLongEdge: options.pdfGeometry?.maxLongEdge ?? 2_048,
-              maxPixelsPerPage: options.pdfGeometry?.maxPixelsPerPage ?? 4_194_304,
-            },
-          })
-        }
-      } else if (converted.text === "") {
-        return text(`${shown} has no extractable PDF text in pages ${pageOffset}-${pageOffset + pageLimit - 1}, and the model cannot view rendered pages; OCR is not enabled.`, true)
-      }
-      return { parts, failed: false }
-    } catch (error) {
-      return text(`${shown} could not be rendered as a PDF page window (${error instanceof Error ? error.message : String(error)})`, true)
-    }
+    return readPdf({
+      load: async () => attachment.load(),
+      shown: `${shown} (${attachment.name})`,
+      filename: "attachment.pdf",
+      accessHandle: `attachmentId="${attachmentId}"`,
+      imageInput: options.imageInput,
+      pdfInput: options.pdfInput,
+      ...(options.pageOffset === undefined ? {} : { pageOffset: options.pageOffset }),
+      ...(options.pageLimit === undefined ? {} : { pageLimit: options.pageLimit }),
+      ...(options.conversion === undefined ? {} : { conversion: options.conversion }),
+      ...(options.pdfGeometry === undefined ? {} : { pdfGeometry: options.pdfGeometry }),
+      ...(options.pdfPagesPerWindow === undefined ? {} : { pdfPagesPerWindow: options.pdfPagesPerWindow }),
+      mediaBytesLeft: MAX_TOTAL_MEDIA_BYTES,
+      signal: options.signal,
+      extraMetadata: { attachmentId },
+    })
   }
   const bytes = attachment.load()
   if (format !== null) {
@@ -607,7 +513,7 @@ export const fileReadTool = (options: FileReadOptions = {}): Tool =>
       }
       const { files, notes } = plan
       if (typeof path === "string" && !isGlob(path)) {
-        const read = await readFileAt(files[0]!, { ...common, maxBytes: MAX_WINDOW_BYTES })
+        const read = await readFileAt(files[0]!, { ...common, maxBytes: MAX_WINDOW_BYTES, mediaBytesLeft: MAX_TOTAL_MEDIA_BYTES })
         return { outcome: read.failed ? "failed" : "success", content: contentOf(read.parts), alreadyBounded: true }
       }
       const byShown = new Map(files.map((file) => [file.shown, file]))

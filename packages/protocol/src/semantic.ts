@@ -112,7 +112,7 @@ export type AgentContentPart = typeof AgentContentPart.Type
 
 export const SemanticDeveloperComponent = Schema.Struct({
   id: Id,
-  type: Schema.Literals(["seed", "state", "notification", "title", "global", "transcript"]),
+  type: Schema.Literals(["seed", "state", "notification", "title", "global", "transcript", "attachments"]),
   heading: Schema.String,
   text: Schema.String,
   source: Schema.optionalKey(Schema.String),
@@ -299,7 +299,7 @@ export const ModelCallContextItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("developer-message"),
     sourceEntryIds: Schema.Array(Id),
-    transcript: Schema.NullOr(SemanticDeveloperComponent),
+    component: Schema.NullOr(SemanticDeveloperComponent),
     byteLength: Count,
   }),
   Schema.Struct({

@@ -349,8 +349,8 @@ export const computeModelContextStats = (
         break
       case "developer-message": {
         developerTokens += byteTokens(item.byteLength)
-        if (item.transcript !== null) {
-          developerLabels.add(item.transcript.heading || "Transcript")
+        if (item.component !== null) {
+          developerLabels.add(item.component.heading || "Developer")
         } else {
           for (const sourceId of item.sourceEntryIds) {
             const matched = entryById.get(sourceId)

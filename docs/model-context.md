@@ -96,17 +96,22 @@ entry's setting.
 [Configuration](configuration.md) explains the model entries.
 
 Current user attachments are projected for the selected model's declared
-image and native PDF capabilities. Other PDFs lower to ordered page images
-and text or to extractable text; an attachment carried only in an older
-transcript keeps compatible representations and makes only an incompatible
-representation an explicit placeholder. [Content](content.md) owns the
-routing, derived representations, and failure behavior.
+image and native PDF capabilities: native-PDF models receive at most the
+first configured PDF page window, vision-only models receive PNG page images
+only for that window, and text-only models reject PDFs. Each projected user
+message with attachments is followed by a synthesized `# User Attachments`
+developer component; foreign-owner turns keep `<Transcript>` verbatim and
+append a synthesized `# Retained Attachments` developer component outside it
+describing what was loaded or omitted for the active model.
+[Content](content.md) owns the routing, derived representations, and failure
+behavior.
 
 Each model call records its request payload and semantic `ModelCallContext`
 (ordered `system-message`, `developer-message`, `user-message`,
 `agent-thought`, `agent-message`, and `agent-tool` items plus offered tool
-definitions). Foreign-owner turns appear in the model call context as a
-synthesized `developer-message` `transcript` component, while the fixed
+definitions). Foreign-owner turns and call-time attachment briefs appear in
+the model call context as synthesized `developer-message` `component` entries
+(`transcript` and `attachments`), while the fixed
 one-line provider `instructions` field and auxiliary calls stay internal to
 harness wire storage. Only a successfully committed session call's context is
 exposed to clients; a failed, cancelled, or interrupted attempt cannot replace
@@ -313,10 +318,9 @@ context turn from its context turn component on. It closes when its size
 reaches 60,000, and the next user message opens another.
 
 Media in a boundary is counted after the turn model's capability projection:
-a native PDF counts as one PDF, a PDF lowered to page images counts the
-configured page-window images, a compatible image counts as an image, and a
-text-only fallback counts the configured preview bytes as text. The active
-turn model supplies these capabilities across a model switch. Clearing
+a native PDF window counts as one PDF, a PDF lowered to page images counts the
+configured page-window images, and a compatible image counts as an image. The
+active turn model supplies these capabilities across a model switch. Clearing
 estimates use the same projected counts.
 
 A closing starts a compaction call in the background, without delaying

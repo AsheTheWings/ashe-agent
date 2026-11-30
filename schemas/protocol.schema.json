@@ -10146,7 +10146,8 @@
                             "notification",
                             "title",
                             "global",
-                            "transcript"
+                            "transcript",
+                            "attachments"
                           ]
                         },
                         "heading": {
@@ -11382,7 +11383,7 @@
                             "minLength": 1
                           }
                         },
-                        "transcript": {
+                        "component": {
                           "anyOf": [
                             {
                               "type": "object",
@@ -11399,7 +11400,8 @@
                                     "notification",
                                     "title",
                                     "global",
-                                    "transcript"
+                                    "transcript",
+                                    "attachments"
                                   ]
                                 },
                                 "heading": {
@@ -11434,7 +11436,7 @@
                       "required": [
                         "kind",
                         "sourceEntryIds",
-                        "transcript",
+                        "component",
                         "byteLength"
                       ],
                       "additionalProperties": false
@@ -12453,7 +12455,8 @@
                                     "notification",
                                     "title",
                                     "global",
-                                    "transcript"
+                                    "transcript",
+                                    "attachments"
                                   ]
                                 },
                                 "heading": {
@@ -14082,7 +14085,8 @@
                           "notification",
                           "title",
                           "global",
-                          "transcript"
+                          "transcript",
+                          "attachments"
                         ]
                       },
                       "heading": {
@@ -15364,7 +15368,7 @@
                           "minLength": 1
                         }
                       },
-                      "transcript": {
+                      "component": {
                         "anyOf": [
                           {
                             "type": "object",
@@ -15381,7 +15385,8 @@
                                   "notification",
                                   "title",
                                   "global",
-                                  "transcript"
+                                  "transcript",
+                                  "attachments"
                                 ]
                               },
                               "heading": {
@@ -15416,7 +15421,7 @@
                     "required": [
                       "kind",
                       "sourceEntryIds",
-                      "transcript",
+                      "component",
                       "byteLength"
                     ],
                     "additionalProperties": false

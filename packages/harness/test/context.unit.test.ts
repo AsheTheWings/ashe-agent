@@ -296,7 +296,7 @@ describe("sizes", () => {
     expect(measured).toBeGreaterThanOrEqual(4_000)
   })
 
-  test("projected media counts native, raster-page, and text fallbacks for user and result PDFs", () => {
+  test("projected media counts native PDF and raster-page projections and omits PDFs for text-only models", () => {
     const attachment = item({
       kind: "user",
       inputId: "with-pdf",
@@ -319,10 +319,10 @@ describe("sizes", () => {
     const text = (target: Item) => projectedItemMedia(target, { image: false, pdf: false }, 8)
     expect(itemTokens(attachment, options, native)).toBeGreaterThanOrEqual(1_000)
     expect(itemTokens(attachment, options, raster)).toBeGreaterThanOrEqual(32_000)
-    expect(itemTokens(attachment, options, text)).toBeGreaterThanOrEqual(12_800)
+    expect(itemTokens(attachment, options, text)).toBeLessThan(1_000)
     expect(resultTokens(resultItem, options, native)).toBeGreaterThanOrEqual(1_000)
     expect(resultTokens(resultItem, options, raster)).toBeGreaterThanOrEqual(32_000)
-    expect(resultTokens(resultItem, options, text)).toBeGreaterThanOrEqual(12_800)
+    expect(resultTokens(resultItem, options, text)).toBeLessThan(1_000)
     expect(boundarySize([attachment], () => null, options, raster)).toBe(itemTokens(attachment, options, raster))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, options, raster), 0, options, raster).freed)
       .toBe(resultTokens(resultItem, options, raster))

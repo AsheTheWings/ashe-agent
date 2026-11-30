@@ -33,6 +33,7 @@ const limits = (overrides: Partial<WorkerLimits> = {}): WorkerLimits => ({
 
 const job = (executable: string): PdfConversionJob => ({
   load: async () => new Uint8Array([1]),
+  mode: "images",
   window: { offset: 1, limit: 1 },
   geometry: { dpi: 72, maxLongEdge: 64, maxPixelsPerPage: 4096 },
   signal: new AbortController().signal,
@@ -108,7 +109,7 @@ exec sleep 30`)
     })
     ;(converter as unknown as { run: () => Promise<unknown> }).run = async () => {
       runs += 1
-      return { total: 1, text: "", pages: [] }
+      return { total: 1, firstPage: 1, lastPage: 1, pages: [] }
     }
     const firstController = new AbortController()
     const first = converter.convert({

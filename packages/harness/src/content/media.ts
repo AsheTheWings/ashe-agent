@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite"
-import type { RepresentationRef, RetainedAttachmentRef } from "@ashe-agent/protocol"
+import type { RepresentationRef } from "@ashe-agent/protocol"
 import type { Item } from "../sessions/conversation.ts"
 import { convertDocument, documentFormat } from "../tools/file/documents.ts"
 import { boundedPreview } from "./retention.ts"
 import { endSpan, startSpan, type ErrorClass } from "../telemetry/signals.ts"
-import type { ConversionPort } from "./conversion.ts"
+import type { ConversionPort, PdfGeometry } from "./conversion.ts"
 
 export interface ModelCapabilities {
   readonly text: boolean
@@ -35,12 +35,22 @@ export type ProjectedPart =
       readonly metadata?: Readonly<Record<string, unknown>>
     }
 
+/** One attachment's factual projection status for a developer brief. */
+export interface AttachmentBriefEntry {
+  readonly attachmentId: string
+  readonly name: string
+  readonly mediaType: string
+  readonly summary: string
+}
+
 export interface ProjectedAttachment {
   readonly parts: ReadonlyArray<ProjectedPart>
   readonly contributions: ReadonlyArray<{
     readonly representation: RepresentationRef
     readonly transformation: string
+    readonly reason?: string
   }>
+  readonly brief: ReadonlyArray<AttachmentBriefEntry>
 }
 
 export class AttachmentProjectionError extends Error {
@@ -81,10 +91,188 @@ const reference = (contentId: string, mediaType: string, transformation: string 
   transformation,
 })
 
+const pageCountText = (total: number) => `${total} ${total === 1 ? "page" : "pages"}`
+
+/** Formats a factual, non-imperative note for reading additional PDF pages on demand. */
+export const formatPdfAccessNote = (
+  firstPage: number,
+  lastPage: number,
+  total: number,
+  pagesPerWindow: number,
+  accessHandle: string | null,
+): string => {
+  if (firstPage === 1 && lastPage === total) return ""
+  const access = accessHandle === null
+    ? ""
+    : ` Additional pages are available via file_read(${accessHandle}, pageOffset=..., pageLimit=...) (at most ${pagesPerWindow} pages per call).`
+  if (firstPage === 1) {
+    return ` Pages ${lastPage + 1}-${total} are not loaded.${access}`
+  }
+  return ` Other pages of this ${total}-page PDF are not loaded.${access}`
+}
+
+export interface PdfWindowLoadOptions {
+  readonly load: () => Promise<Uint8Array>
+  readonly shown: string
+  readonly filename: string
+  readonly capabilities: { readonly image: boolean; readonly pdf: boolean }
+  readonly conversion: ConversionPort | null | undefined
+  readonly pageOffset?: number
+  readonly pageLimit?: number
+  readonly pagesPerWindow: number
+  readonly geometry: PdfGeometry
+  readonly signal: AbortSignal
+  readonly accessHandle: string | null
+  readonly mediaBytesLeft?: number
+  readonly maxTotalMediaBytes?: number
+  readonly pageOrigin?: { readonly firstPage: number; readonly total: number }
+  readonly extraMetadata?: Readonly<Record<string, unknown>>
+}
+
+export type PdfWindowLoadResult =
+  | {
+      readonly ok: true
+      readonly parts: ReadonlyArray<ProjectedPart>
+      readonly total: number
+      readonly firstPage: number
+      readonly lastPage: number
+    }
+  | {
+      readonly ok: false
+      readonly kind: "unsupported" | "unavailable" | "invalid" | "media_limit" | "failed"
+      readonly reason: string
+    }
+
+/**
+ * Loads one bounded PDF page window for a model's capabilities:
+ * - text-only models do not accept PDFs;
+ * - native-PDF models receive a PDF sliced to at most `pagesPerWindow` pages;
+ * - vision-only models receive PNG page images only (no extracted PDF text).
+ */
+export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfWindowLoadResult> => {
+  if (!options.capabilities.pdf && !options.capabilities.image) {
+    return { ok: false, kind: "unsupported", reason: "the model does not accept PDF input" }
+  }
+  if (options.conversion === null || options.conversion === undefined) {
+    return { ok: false, kind: "unavailable", reason: "local PDF conversion is unavailable" }
+  }
+  const offset = options.pageOffset ?? 1
+  if (!Number.isInteger(offset) || offset < 1) {
+    return { ok: false, kind: "invalid", reason: "pageOffset must be an integer of at least 1" }
+  }
+  if (options.pageLimit !== undefined && (!Number.isInteger(options.pageLimit) || options.pageLimit < 1)) {
+    return { ok: false, kind: "invalid", reason: "pageLimit must be an integer of at least 1" }
+  }
+  const limit = Math.min(options.pageLimit ?? options.pagesPerWindow, options.pagesPerWindow)
+  const mode = options.capabilities.pdf ? "pdf" : "images"
+  try {
+    const converted = await options.conversion.convert({
+      load: options.load,
+      mode,
+      window: { offset, limit },
+      ...(mode === "images" ? { geometry: options.geometry } : {}),
+      signal: options.signal,
+    })
+    const originOffset = (options.pageOrigin?.firstPage ?? 1) - 1
+    const firstPage = originOffset + converted.firstPage
+    const lastPage = originOffset + converted.lastPage
+    const total = options.pageOrigin?.total ?? converted.total
+    const accessNote = formatPdfAccessNote(firstPage, lastPage, total, options.pagesPerWindow, options.accessHandle)
+    const windowMetadata = {
+      ...(options.extraMetadata ?? {}),
+      renderer: "pdfium-wasm",
+      rendererVersion: "3.0.0",
+      windowOffset: offset,
+      windowLimit: limit,
+      firstPage,
+      lastPage,
+      total,
+    }
+    if (mode === "pdf") {
+      const pdfBytes = converted.pdf
+      if (pdfBytes === undefined) {
+        return { ok: false, kind: "failed", reason: "PDF conversion returned no PDF payload" }
+      }
+      const mediaBytes = Math.ceil(pdfBytes.byteLength / 3) * 4
+      if (mediaBytes > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
+        return {
+          ok: false,
+          kind: "media_limit",
+          reason: `it would exceed the ${options.maxTotalMediaBytes ?? options.mediaBytesLeft} base64-byte media limit of this result`,
+        }
+      }
+      const pdfDigest = sha256(pdfBytes)
+      const sliced = firstPage !== 1 || lastPage !== total
+      const transformation = sliced ? "pdf-window" : "file-native-pdf"
+      const representationId = sliced
+        ? `pdf-window:${firstPage}-${lastPage}:${pdfDigest}`
+        : `file-native-pdf:${pdfDigest}`
+      const heading = `${options.shown}: PDF pages ${firstPage}-${lastPage} of ${total} loaded as a PDF.${accessNote}`
+      return {
+        ok: true,
+        total,
+        firstPage,
+        lastPage,
+        parts: [
+          { type: "text", text: heading },
+          {
+            type: "pdf",
+            mimeType: "application/pdf",
+            filename: options.filename,
+            data: Buffer.from(pdfBytes).toString("base64"),
+            representation: reference(pdfDigest, "application/pdf", transformation, representationId),
+            metadata: { ...windowMetadata, sliced },
+          },
+        ],
+      }
+    }
+    let mediaBytes = 0
+    const imageParts: Array<ProjectedPart> = []
+    for (const page of converted.pages) {
+      mediaBytes += Math.ceil(page.png.byteLength / 3) * 4
+      if (mediaBytes > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
+        return {
+          ok: false,
+          kind: "media_limit",
+          reason: `its rendered pages would exceed the ${options.maxTotalMediaBytes ?? options.mediaBytesLeft} base64-byte media limit of this result`,
+        }
+      }
+      const pageNumber = originOffset + page.page
+      const pageId = sha256(page.png)
+      imageParts.push({
+        type: "image",
+        mimeType: "image/png",
+        data: Buffer.from(page.png).toString("base64"),
+        representation: reference(pageId, "image/png", "pdf-page-image", `pdf-page-image:${pageNumber}:${pageId}`),
+        metadata: {
+          ...windowMetadata,
+          page: pageNumber,
+          width: page.width,
+          height: page.height,
+          dpi: options.geometry.dpi,
+          maxLongEdge: options.geometry.maxLongEdge,
+          maxPixelsPerPage: options.geometry.maxPixelsPerPage,
+        },
+      })
+    }
+    const heading = `${options.shown}: PDF pages ${firstPage}-${lastPage} of ${total} loaded as PNG images.${accessNote}`
+    return {
+      ok: true,
+      total,
+      firstPage,
+      lastPage,
+      parts: [{ type: "text", text: heading }, ...imageParts],
+    }
+  } catch (error) {
+    return { ok: false, kind: "failed", reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /**
  * Prepares retained attachment bytes for one model's explicit capabilities.
- * Derived page and text bytes are immutable representations of the shared
- * original. Current input fails closed; earlier media gets a placeholder.
+ * Derived PDF page windows and page images are immutable representations of
+ * the shared original. Current input fails closed; earlier media is reported
+ * through the projection's attachment brief.
  */
 export class AttachmentMedia {
   constructor(
@@ -141,8 +329,8 @@ export class AttachmentMedia {
     const digest = sha256(bytes)
     const representationId = transformation === "pdf-page-image"
       ? `${transformation}:${String(metadata.page ?? 1)}:${digest}`
-      : transformation === "pdf-text"
-        ? `${transformation}:${String(metadata.windowOffset ?? 1)}:${digest}`
+      : transformation === "pdf-window"
+        ? `${transformation}:${String(metadata.firstPage ?? 1)}-${String(metadata.lastPage ?? 1)}:${digest}`
         : `${transformation}:${digest}`
     const recorded = transformation.startsWith("pdf-")
       ? { ...metadata, digest, renderer: "pdfium-wasm", rendererVersion: "3.0.0" }
@@ -171,6 +359,39 @@ export class AttachmentMedia {
     ).all(attachmentId).map((row) => ({ ...row, metadata: JSON.parse(row.metadata) as Record<string, unknown> }))
   }
 
+  private cachedPdfWindow(attachmentId: string) {
+    return this.representations(attachmentId).find((row) =>
+      row.transformation === "pdf-window" &&
+      Number(row.metadata.firstPage) === 1 &&
+      typeof row.metadata.total === "number" &&
+      Number(row.metadata.lastPage) === Math.min(row.metadata.total, this.options.pagesPerWindow))
+  }
+
+  private cachedPdfPageImages(attachmentId: string) {
+    const rows = this.representations(attachmentId)
+      .filter((row) => row.transformation === "pdf-page-image")
+      .sort((a, b) => Number(a.metadata.page) - Number(b.metadata.page))
+    if (rows.length === 0) return []
+    const total = Number(rows[0]!.metadata.total)
+    if (!Number.isInteger(total) || total < 1) return []
+    const expectedLast = Math.min(total, this.options.pagesPerWindow)
+    const byPage = new Map<number, (typeof rows)[number]>()
+    for (const row of rows) {
+      const page = Number(row.metadata.page)
+      if (Number.isInteger(page) && page >= 1 && page <= expectedLast && !byPage.has(page)) {
+        byPage.set(page, row)
+      }
+    }
+    if (byPage.size < expectedLast) return []
+    const result: Array<(typeof rows)[number]> = []
+    for (let page = 1; page <= expectedLast; page += 1) {
+      const row = byPage.get(page)
+      if (row === undefined) return []
+      result.push(row)
+    }
+    return result
+  }
+
   async project(
     item: Extract<Item, { kind: "user" }>,
     capabilities: ModelCapabilities,
@@ -181,15 +402,13 @@ export class AttachmentMedia {
     try {
       const result = await this.projectInternal(item, capabilities, current, signal)
       const routes = new Set(result.contributions.map((entry) => entry.transformation))
-      const route = routes.has("attachment-native-pdf")
+      const route = routes.has("attachment-native-pdf") || routes.has("pdf-window")
         ? "native-pdf"
         : routes.has("pdf-page-image")
           ? "pdf-pages"
-          : routes.has("pdf-page-text")
-            ? "pdf-text"
-            : routes.has("document-markdown")
-              ? "document"
-              : routes.has("attachment-placeholder")
+          : routes.has("document-markdown")
+            ? "document"
+            : routes.has("attachment-placeholder")
               ? "placeholder"
               : routes.has("attachment-original") && result.parts.some((part) => part.type === "image")
                 ? "image"
@@ -219,6 +438,7 @@ export class AttachmentMedia {
       readonly pageOffset?: number
       readonly pageLimit?: number
       readonly representation?: RepresentationRef
+      readonly metadata?: Readonly<Record<string, unknown>>
     },
     capabilities: ModelCapabilities,
     signal: AbortSignal,
@@ -226,113 +446,76 @@ export class AttachmentMedia {
     const bytes = new Uint8Array(Buffer.from(source.data, "base64"))
     const contentId = sha256(bytes)
     const original = source.representation ?? reference(contentId, "application/pdf", "attachment-native-pdf")
-    if (capabilities.pdf) {
+    if (!capabilities.pdf && !capabilities.image) {
+      const text = `[PDF ${source.filename} is retained but unavailable: the model does not accept PDF input.]`
+      const digest = sha256(Buffer.from(text))
+      return [{
+        type: "text",
+        text,
+        representation: reference(digest, "text/plain", "pdf-unavailable", `pdf-unavailable:${digest}`),
+        metadata: { filename: source.filename },
+      }]
+    }
+    const alreadyWindowed =
+      typeof source.metadata?.firstPage === "number" &&
+      typeof source.metadata?.lastPage === "number" &&
+      typeof source.metadata?.total === "number" &&
+      source.metadata.lastPage - source.metadata.firstPage + 1 <= this.options.pagesPerWindow
+    if (capabilities.pdf && alreadyWindowed && source.pageOffset === undefined && source.pageLimit === undefined) {
       return [{
         type: "pdf",
         mimeType: "application/pdf",
         filename: safePdfName(source.filename),
         data: source.data,
         representation: original,
-        metadata: { windowOffset: 1, windowLimit: "all" },
+        metadata: source.metadata,
       }]
     }
-    const window = { offset: source.pageOffset ?? 1, limit: source.pageLimit ?? this.options.pagesPerWindow }
-    const handle = source.attachmentId !== undefined
+    const accessHandle = source.attachmentId !== undefined
       ? `attachmentId="${source.attachmentId}"`
       : source.path === undefined
         ? null
         : `path="${source.path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
-    if (this.conversion === null) {
-      const text = `[PDF ${source.filename} is retained but unavailable: local PDF conversion is unavailable.]`
+    const pageOrigin =
+      source.pageOffset === undefined &&
+      source.pageLimit === undefined &&
+      typeof source.metadata?.firstPage === "number" &&
+      typeof source.metadata?.total === "number"
+        ? { firstPage: source.metadata.firstPage, total: source.metadata.total }
+        : undefined
+    const maxMediaBytes = 8 * 1024 * 1024
+    const loaded = await loadPdfWindow({
+      load: async () => bytes,
+      shown: source.filename,
+      filename: safePdfName(source.filename),
+      capabilities,
+      conversion: this.conversion,
+      ...(source.pageOffset === undefined ? {} : { pageOffset: source.pageOffset }),
+      ...(source.pageLimit === undefined ? {} : { pageLimit: source.pageLimit }),
+      pagesPerWindow: this.options.pagesPerWindow,
+      geometry: {
+        dpi: this.options.dpi,
+        maxLongEdge: this.options.maxLongEdge,
+        maxPixelsPerPage: this.options.maxPixelsPerPage,
+      },
+      signal,
+      accessHandle,
+      mediaBytesLeft: maxMediaBytes,
+      maxTotalMediaBytes: maxMediaBytes,
+      ...(pageOrigin === undefined ? {} : { pageOrigin }),
+      ...(source.attachmentId === undefined ? {} : { extraMetadata: { attachmentId: source.attachmentId } }),
+    })
+    if (!loaded.ok) {
+      const text = `[PDF ${source.filename} is retained but unavailable: ${loaded.reason}.]`
       const digest = sha256(Buffer.from(text))
       return [{
         type: "text",
         text,
         representation: reference(digest, "text/plain", "pdf-unavailable", `pdf-unavailable:${digest}`),
-        metadata: { filename: source.filename, windowOffset: window.offset, windowLimit: window.limit },
-      }]
-    }
-    try {
-      const converted = await this.conversion.convert({
-        load: async () => bytes,
-        window,
-        geometry: {
-          dpi: this.options.dpi,
-          maxLongEdge: this.options.maxLongEdge,
-          maxPixelsPerPage: this.options.maxPixelsPerPage,
-        },
-        signal,
-      })
-      const parts: Array<ProjectedPart> = []
-      const text = boundedPreview(converted.text, {
-        previewLines: this.options.previewLines,
-        previewBytes: this.options.previewBytes,
-      })
-      const first = converted.pages[0]?.page ?? window.offset
-      const end = converted.pages.at(-1)?.page ?? first - 1
-      const continuation = end < converted.total && handle !== null
-        ? ` Continue with file_read ${handle} pageOffset=${end + 1}.`
-        : ""
-      const windowMetadata = {
-        windowOffset: window.offset,
-        windowLimit: window.limit,
-        firstPage: first,
-        lastPage: end,
-        total: converted.total,
-      }
-      if (text.text !== "") {
-        const rendered = `# PDF ${source.filename}\n\nPages ${first}-${end} of ${converted.total}. Text window: ${text.includedLines} of ${text.totalLines} lines, ${text.includedBytes} of ${text.totalBytes} bytes.${continuation}\n\n${text.text}`
-        const digest = sha256(Buffer.from(rendered))
-        parts.push({
-          type: "text",
-          text: rendered,
-          representation: reference(digest, "text/plain", "pdf-page-text", `pdf-page-text:${window.offset}:${digest}`),
-          metadata: { renderer: "pdfium-wasm", rendererVersion: "3.0.0", ...windowMetadata },
-        })
-      }
-      if (capabilities.image) {
-        for (const page of converted.pages) {
-          const pageId = sha256(page.png)
-          parts.push({
-            type: "image",
-            mimeType: "image/png",
-            data: Buffer.from(page.png).toString("base64"),
-            representation: reference(pageId, "image/png", "pdf-page-image", `pdf-page-image:${page.page}:${pageId}`),
-            metadata: {
-              renderer: "pdfium-wasm",
-              rendererVersion: "3.0.0",
-              page: page.page,
-              width: page.width,
-              height: page.height,
-              dpi: this.options.dpi,
-              maxLongEdge: this.options.maxLongEdge,
-              maxPixelsPerPage: this.options.maxPixelsPerPage,
-              ...windowMetadata,
-            },
-          })
-        }
-      }
-      if (parts.length === 0) {
-        const fallback = `[PDF ${source.filename} has no extractable text or rendered pages for this model.${continuation}]`
-        const digest = sha256(Buffer.from(fallback))
-        return [{
-          type: "text",
-          text: fallback,
-          representation: reference(digest, "text/plain", "pdf-unavailable", `pdf-placeholder:${window.offset}:${digest}`),
-          metadata: { filename: source.filename, renderer: "pdfium-wasm", rendererVersion: "3.0.0", ...windowMetadata },
-        }]
-      }
-      return parts
-    } catch (error) {
-      const text = `[PDF ${source.filename} is retained but unavailable: ${error instanceof Error ? error.message : String(error)}]`
-      const digest = sha256(Buffer.from(text))
-      return [{
-        type: "text",
-        text,
-        representation: reference(digest, "text/plain", "pdf-unavailable", `pdf-unavailable:${window.offset}:${digest}`),
         metadata: { filename: source.filename },
       }]
     }
+    return loaded.parts
   }
 
   private async projectInternal(
@@ -342,14 +525,14 @@ export class AttachmentMedia {
     signal: AbortSignal,
   ): Promise<ProjectedAttachment> {
     const parts: Array<ProjectedPart> = []
-    const contributions: Array<{ representation: RepresentationRef; transformation: string }> = []
+    const contributions: Array<{ representation: RepresentationRef; transformation: string; reason?: string }> = []
+    const brief: Array<AttachmentBriefEntry> = []
     for (const ref of item.attachments ?? []) {
       let attachment: AttachmentRow
       try {
         attachment = this.attachment(ref.attachmentId)
       } catch (error) {
         if (!current && error instanceof AttachmentProjectionError && error.kind === "missing") {
-          parts.push({ type: "text", text: `[Attachment ${ref.name} is retained but unavailable to this model: its original is missing]` })
           contributions.push({
             representation: {
               representationId: ref.representationId,
@@ -359,6 +542,13 @@ export class AttachmentMedia {
               transformation: null,
             },
             transformation: "attachment-placeholder",
+            reason: "its retained original is missing",
+          })
+          brief.push({
+            attachmentId: ref.attachmentId,
+            name: ref.name,
+            mediaType: ref.mediaType,
+            summary: "not loaded; its retained original is missing.",
           })
           continue
         }
@@ -367,7 +557,6 @@ export class AttachmentMedia {
       const hasContent = this.db.query("SELECT 1 FROM contents WHERE sha256 = ?").get(attachment.content_sha256) !== null
       if (!hasContent) {
         if (current) throw new AttachmentProjectionError("missing", `retained content ${attachment.content_sha256} is unavailable`)
-        parts.push({ type: "text", text: `[Attachment ${ref.name} is retained but unavailable to this model: its original is missing]` })
         contributions.push({
           representation: {
             representationId: ref.representationId,
@@ -377,6 +566,13 @@ export class AttachmentMedia {
             transformation: null,
           },
           transformation: "attachment-placeholder",
+          reason: "its retained original is missing",
+        })
+        brief.push({
+          attachmentId: ref.attachmentId,
+          name: ref.name,
+          mediaType: ref.mediaType,
+          summary: "not loaded; its retained original is missing.",
         })
         continue
       }
@@ -384,35 +580,119 @@ export class AttachmentMedia {
       const original = reference(attachment.content_sha256, attachment.mime_type, null)
       const unsupported = (reason: string) => {
         if (current) throw new AttachmentProjectionError("unsupported", reason)
-        const text = `[Attachment ${attachment.name} is retained but unavailable to this model: ${reason}]`
-        parts.push({ type: "text", text })
-        contributions.push({ representation: original, transformation: "attachment-placeholder" })
+        contributions.push({ representation: original, transformation: "attachment-placeholder", reason })
+        brief.push({
+          attachmentId: attachment.id,
+          name: attachment.name,
+          mediaType: attachment.mime_type,
+          summary: `not loaded; ${reason}.`,
+        })
       }
       if (attachment.mime_type.startsWith("image/")) {
         if (!capabilities.image) {
-          unsupported(`the model does not accept image input`)
+          unsupported("the model does not accept image input")
           continue
         }
         parts.push({ type: "image", mimeType: attachment.mime_type, data: Buffer.from(load()).toString("base64"), representation: original })
         contributions.push({ representation: original, transformation: "attachment-original" })
+        brief.push({
+          attachmentId: attachment.id,
+          name: attachment.name,
+          mediaType: attachment.mime_type,
+          summary: "loaded as an image.",
+        })
         continue
       }
       if (attachment.mime_type === "application/pdf" || attachment.format === "application/pdf" || looksPdf(this.prefix(attachment.content_sha256))) {
+        if (!capabilities.pdf && !capabilities.image) {
+          unsupported("the model does not accept PDF input")
+          continue
+        }
+        const accessHandle = `attachmentId="${attachment.id}"`
         if (capabilities.pdf) {
-          const bytes = load()
+          let cached = this.cachedPdfWindow(attachment.id)
+          if (cached === undefined) {
+            if (this.conversion === null) {
+              unsupported("PDF conversion is unavailable")
+              continue
+            }
+            let converted
+            try {
+              converted = await this.conversion.convert({
+                load: async () => load(),
+                mode: "pdf",
+                window: { offset: 1, limit: this.options.pagesPerWindow },
+                signal,
+              })
+            } catch (error) {
+              if (current) {
+                throw new AttachmentProjectionError(
+                  "conversion",
+                  `PDF conversion failed for ${attachment.name}: ${error instanceof Error ? error.message : String(error)}`,
+                )
+              }
+              unsupported("PDF conversion failed")
+              continue
+            }
+            if (converted.pdf === undefined) {
+              if (current) throw new AttachmentProjectionError("conversion", `PDF conversion returned no PDF payload for ${attachment.name}`)
+              unsupported("PDF conversion failed")
+              continue
+            }
+            const sliced = converted.firstPage !== 1 || converted.lastPage !== converted.total
+            this.put(attachment.id, converted.pdf, "application/pdf", "pdf-window", {
+              firstPage: converted.firstPage,
+              lastPage: converted.lastPage,
+              total: converted.total,
+              windowOffset: 1,
+              windowLimit: this.options.pagesPerWindow,
+              sliced,
+            })
+            cached = this.cachedPdfWindow(attachment.id)
+          }
+          if (cached === undefined) {
+            unsupported("PDF conversion failed")
+            continue
+          }
+          const firstPage = Number(cached.metadata.firstPage ?? 1)
+          const lastPage = Number(cached.metadata.lastPage ?? firstPage)
+          const total = Number(cached.metadata.total ?? lastPage)
+          const sliced = cached.metadata.sliced === true || firstPage !== 1 || lastPage !== total
+          const transformation = sliced ? "pdf-window" : "attachment-native-pdf"
+          const representation = sliced
+            ? reference(cached.content_sha256, "application/pdf", "pdf-window", cached.representation_id)
+            : reference(attachment.content_sha256, "application/pdf", "attachment-native-pdf")
           parts.push({
             type: "pdf",
             mimeType: "application/pdf",
             filename: safePdfName(attachment.name),
-            data: Buffer.from(bytes).toString("base64"),
-            representation: original,
+            data: Buffer.from(this.content(cached.content_sha256)).toString("base64"),
+            representation,
+            metadata: {
+              renderer: "pdfium-wasm",
+              rendererVersion: "3.0.0",
+              firstPage,
+              lastPage,
+              total,
+              windowOffset: 1,
+              windowLimit: this.options.pagesPerWindow,
+              sliced,
+            },
           })
-          contributions.push({ representation: original, transformation: "attachment-native-pdf" })
+          contributions.push({ representation, transformation })
+          const accessNote = formatPdfAccessNote(firstPage, lastPage, total, this.options.pagesPerWindow, accessHandle)
+          brief.push({
+            attachmentId: attachment.id,
+            name: attachment.name,
+            mediaType: "application/pdf",
+            summary: lastPage < total
+              ? `pages ${firstPage}-${lastPage} of ${total} loaded as a PDF.${accessNote}`
+              : `all ${pageCountText(total)} loaded as a PDF.`,
+          })
           continue
         }
-        let derived = this.representations(attachment.id).filter((row) =>
-          row.transformation === "pdf-text" || row.transformation === "pdf-page-image")
-        if (derived.length === 0) {
+        let imageRows = this.cachedPdfPageImages(attachment.id)
+        if (imageRows.length === 0) {
           if (this.conversion === null) {
             unsupported("PDF conversion is unavailable")
             continue
@@ -421,6 +701,7 @@ export class AttachmentMedia {
           try {
             converted = await this.conversion.convert({
               load: async () => load(),
+              mode: "images",
               window: { offset: 1, limit: this.options.pagesPerWindow },
               geometry: {
                 dpi: this.options.dpi,
@@ -430,25 +711,16 @@ export class AttachmentMedia {
               signal,
             })
           } catch (error) {
-            if (current) throw new AttachmentProjectionError("conversion", `PDF conversion failed for ${attachment.name}: ${error instanceof Error ? error.message : String(error)}`)
+            if (current) {
+              throw new AttachmentProjectionError(
+                "conversion",
+                `PDF conversion failed for ${attachment.name}: ${error instanceof Error ? error.message : String(error)}`,
+              )
+            }
             unsupported("PDF conversion failed")
             continue
           }
-          const text = boundedPreview(converted.text, { previewLines: this.options.previewLines, previewBytes: this.options.previewBytes })
           this.db.transaction(() => {
-            if (text.text !== "") {
-              this.put(attachment.id, Buffer.from(text.text, "utf8"), "text/plain", "pdf-text", {
-                pageOffset: converted.pages[0]?.page ?? 1,
-                pageLimit: converted.pages.length,
-                windowOffset: 1,
-                windowLimit: this.options.pagesPerWindow,
-                total: converted.total,
-                includedLines: text.includedLines,
-                totalLines: text.totalLines,
-                includedBytes: text.includedBytes,
-                totalBytes: text.totalBytes,
-              })
-            }
             for (const page of converted.pages) {
               this.put(attachment.id, page.png, "image/png", "pdf-page-image", {
                 page: page.page,
@@ -463,47 +735,35 @@ export class AttachmentMedia {
               })
             }
           })()
-          derived = this.representations(attachment.id).filter((row) =>
-            row.transformation === "pdf-text" || row.transformation === "pdf-page-image")
+          imageRows = this.cachedPdfPageImages(attachment.id)
         }
-        const textRow = derived.find((row) => row.transformation === "pdf-text")
-        const imageRows = derived.filter((row) => row.transformation === "pdf-page-image")
-          .sort((a, b) => Number(a.metadata.page) - Number(b.metadata.page))
-        const total = Number((textRow ?? imageRows[0])?.metadata.total ?? 0)
-        const first = Math.min(...(imageRows.length > 0
-          ? imageRows.map((row) => Number(row.metadata.page))
-          : [Number(textRow?.metadata.pageOffset ?? 1)]))
-        const end = imageRows.length > 0
-          ? Math.max(...imageRows.map((row) => Number(row.metadata.page)))
-          : Number(textRow?.metadata.pageOffset ?? 0)
-        if (textRow !== undefined) {
-          const representation = reference(textRow.content_sha256, "text/plain", "pdf-text", textRow.representation_id)
-          const text = new TextDecoder().decode(this.content(textRow.content_sha256))
-          const metadata = textRow.metadata
-          const continuation = end < total
-            ? ` Continue with file_read attachmentId="${attachment.id}" pageOffset=${end + 1}.`
-            : ""
+        if (imageRows.length === 0) {
+          unsupported("PDF conversion produced no page images")
+          continue
+        }
+        const total = Number(imageRows[0]!.metadata.total ?? imageRows.length)
+        const firstPage = Math.min(...imageRows.map((row) => Number(row.metadata.page)))
+        const lastPage = Math.max(...imageRows.map((row) => Number(row.metadata.page)))
+        for (const row of imageRows) {
+          const representation = reference(row.content_sha256, "image/png", "pdf-page-image", row.representation_id)
           parts.push({
-            type: "text",
-            text: `# PDF ${attachment.name}\n\nPages ${first}-${end} of ${total}. Text window: ${String(metadata.includedLines ?? "?")} of ${String(metadata.totalLines ?? "?")} lines, ${String(metadata.includedBytes ?? "?")} of ${String(metadata.totalBytes ?? "?")} bytes.${continuation}\n\n${text}`,
+            type: "image",
+            mimeType: "image/png",
+            data: Buffer.from(this.content(row.content_sha256)).toString("base64"),
+            representation,
+            metadata: row.metadata,
           })
-          contributions.push({ representation, transformation: "pdf-page-text" })
+          contributions.push({ representation, transformation: "pdf-page-image" })
         }
-        if (capabilities.image) {
-          for (const row of imageRows) {
-            const representation = reference(row.content_sha256, "image/png", "pdf-page-image", row.representation_id)
-            parts.push({
-              type: "image",
-              mimeType: "image/png",
-              data: Buffer.from(this.content(row.content_sha256)).toString("base64"),
-              representation,
-            })
-            contributions.push({ representation, transformation: "pdf-page-image" })
-          }
-        }
-        if (textRow === undefined && (!capabilities.image || imageRows.length === 0)) {
-          unsupported("the PDF has no extractable text and OCR is not enabled")
-        }
+        const accessNote = formatPdfAccessNote(firstPage, lastPage, total, this.options.pagesPerWindow, accessHandle)
+        brief.push({
+          attachmentId: attachment.id,
+          name: attachment.name,
+          mediaType: "application/pdf",
+          summary: lastPage < total
+            ? `pages ${firstPage}-${lastPage} of ${total} loaded as PNG images.${accessNote}`
+            : `all ${pageCountText(total)} loaded as PNG images.`,
+        })
         continue
       }
       const bytes = load()
@@ -522,14 +782,20 @@ export class AttachmentMedia {
           includedBytes: preview.includedBytes,
           totalBytes: preview.totalBytes,
         })
-        const continuation = preview.includedBytes < preview.totalBytes
-          ? ` Continue with file_read attachmentId="${attachment.id}".`
-          : ""
         parts.push({
           type: "text",
-          text: `# ${attachment.name}\n\nText window: ${preview.includedLines} of ${preview.totalLines} lines, ${preview.includedBytes} of ${preview.totalBytes} bytes.${continuation}\n\n${preview.text}`,
+          text: `# ${attachment.name}\n\n${preview.text}`,
+          representation,
         })
         contributions.push({ representation, transformation: "document-markdown" })
+        brief.push({
+          attachmentId: attachment.id,
+          name: attachment.name,
+          mediaType: attachment.mime_type,
+          summary: preview.includedBytes < preview.totalBytes
+            ? `loaded as a Markdown preview (${preview.includedLines} of ${preview.totalLines} lines, ${preview.includedBytes} of ${preview.totalBytes} bytes). The full document is available via file_read(attachmentId="${attachment.id}").`
+            : `loaded as Markdown (${preview.totalLines} ${preview.totalLines === 1 ? "line" : "lines"}, ${preview.totalBytes} bytes).`,
+        })
         continue
       }
       if (attachment.mime_type.startsWith("text/") || attachment.format === "text/plain") {
@@ -541,18 +807,24 @@ export class AttachmentMedia {
           includedBytes: preview.includedBytes,
           totalBytes: preview.totalBytes,
         })
-        const continuation = preview.includedBytes < preview.totalBytes
-          ? ` Continue with file_read attachmentId="${attachment.id}".`
-          : ""
         parts.push({
           type: "text",
-          text: `# ${attachment.name}\n\nText window: ${preview.includedLines} of ${preview.totalLines} lines, ${preview.includedBytes} of ${preview.totalBytes} bytes.${continuation}\n\n${preview.text}`,
+          text: `# ${attachment.name}\n\n${preview.text}`,
+          representation,
         })
         contributions.push({ representation, transformation: "text-preview" })
+        brief.push({
+          attachmentId: attachment.id,
+          name: attachment.name,
+          mediaType: attachment.mime_type,
+          summary: preview.includedBytes < preview.totalBytes
+            ? `loaded as a text preview (${preview.includedLines} of ${preview.totalLines} lines, ${preview.includedBytes} of ${preview.totalBytes} bytes). The full file is available via file_read(attachmentId="${attachment.id}").`
+            : `loaded as text (${preview.totalLines} ${preview.totalLines === 1 ? "line" : "lines"}, ${preview.totalBytes} bytes).`,
+        })
         continue
       }
       unsupported("the model has no supported representation for this file")
     }
-    return { parts, contributions }
+    return { parts, contributions, brief }
   }
 }

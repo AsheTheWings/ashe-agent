@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises"
 import { inspect } from "node:util"
 import { endSpan, recordDuration, startSpan, type ErrorClass } from "../telemetry/signals.ts"
 
+export type PdfConversionMode = "images" | "pdf"
+
 export interface PdfGeometry {
   readonly dpi: number
   readonly maxLongEdge: number
@@ -23,15 +25,18 @@ export interface ConvertedPdfPage {
 
 export interface ConvertedPdf {
   readonly total: number
-  readonly text: string
+  readonly firstPage: number
+  readonly lastPage: number
   readonly pages: ReadonlyArray<ConvertedPdfPage>
+  readonly pdf?: Uint8Array
 }
 
 export interface PdfConversionJob {
   /** Loads retained original bytes only when the job reaches an active slot. */
   readonly load: () => Promise<Uint8Array>
+  readonly mode: PdfConversionMode
   readonly window: PdfPageWindow
-  readonly geometry: PdfGeometry
+  readonly geometry?: PdfGeometry
   readonly signal: AbortSignal
 }
 
@@ -74,8 +79,11 @@ interface WorkerPage {
 
 interface WorkerResult {
   readonly total: number
-  readonly text: string
-  readonly pages: ReadonlyArray<WorkerPage>
+  readonly firstPage: number
+  readonly lastPage: number
+  readonly pages?: ReadonlyArray<WorkerPage>
+  readonly pdf?: string
+  readonly unchanged?: boolean
 }
 
 interface WorkerChild {
@@ -142,7 +150,11 @@ export class BoundedPdfConverter implements ConversionPort {
   convert(job: PdfConversionJob): Promise<ConvertedPdf> {
     try {
       validateWindow(job.window)
-      validateGeometry(job.geometry)
+      if (job.mode !== "images" && job.mode !== "pdf") throw new ConversionError("invalid", "PDF conversion mode must be images or pdf")
+      if (job.mode === "images") {
+        if (job.geometry === undefined) throw new ConversionError("invalid", "PDF image rendering requires geometry limits")
+        validateGeometry(job.geometry)
+      }
       if (this.limits.activeWorkers < 1 || this.limits.queuedJobs < 0) throw new ConversionError("invalid", "conversion worker limits are invalid")
     } catch (error) {
       return Promise.reject(error)
@@ -233,13 +245,9 @@ export class BoundedPdfConverter implements ConversionPort {
   private async run(job: PdfConversionJob, bytes: Uint8Array): Promise<ConvertedPdf> {
     const request = JSON.stringify({
       pdf: Buffer.from(bytes).toString("base64"),
+      mode: job.mode,
       window: job.window,
-      geometry: job.geometry,
-      limits: {
-        dataBytes: this.limits.dataBytes,
-        stackBytes: this.limits.stackBytes,
-        cpuSeconds: this.limits.cpuSeconds,
-      },
+      ...(job.geometry === undefined ? {} : { geometry: job.geometry }),
     })
     if (Buffer.byteLength(request) > this.limits.inputBytes + 16 * 1024 * 1024) {
       throw new ConversionError("invalid", "PDF conversion request is over the bounded input allowance")
@@ -284,10 +292,26 @@ export class BoundedPdfConverter implements ConversionPort {
       } catch {
         throw new ConversionError("failed", "PDF conversion worker returned malformed output")
       }
+      if (job.mode === "pdf") {
+        const sliced = result.unchanged === true
+          ? bytes
+          : typeof result.pdf === "string"
+            ? new Uint8Array(Buffer.from(result.pdf, "base64"))
+            : null
+        if (sliced === null) throw new ConversionError("failed", "PDF conversion worker returned no PDF payload")
+        return {
+          total: result.total,
+          firstPage: result.firstPage,
+          lastPage: result.lastPage,
+          pages: [],
+          pdf: sliced,
+        }
+      }
       return {
         total: result.total,
-        text: result.text,
-        pages: result.pages.map((page) => ({
+        firstPage: result.firstPage,
+        lastPage: result.lastPage,
+        pages: (result.pages ?? []).map((page) => ({
           page: page.page,
           total: page.total,
           png: Buffer.from(page.png, "base64"),
