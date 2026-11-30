@@ -140,7 +140,7 @@ export const ATTRIBUTES = {
   },
   "ashe_agent.media.route": {
     type: "string",
-    values: ["image", "native-pdf", "pdf-pages", "pdf-text", "document", "text", "placeholder"] as const,
+    values: ["image", "native-pdf", "pdf-pages", "document", "text", "placeholder"] as const,
     description: "The model-facing representation selected for one attachment.",
   },
   "ashe_agent.conversion.outcome": {

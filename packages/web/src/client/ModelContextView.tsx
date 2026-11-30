@@ -141,22 +141,22 @@ const ContextItemRow = memo(({
     </span>
   )
 
-  if (item.kind === "developer-message" && item.transcript !== null) {
-    const transcriptEntry: SemanticEntry = {
-      id: item.transcript.id,
-      contentId: item.transcript.id,
+  if (item.kind === "developer-message" && item.component !== null) {
+    const syntheticEntry: SemanticEntry = {
+      id: item.component.id,
+      contentId: item.component.id,
       position: index + 1,
       turnId: null,
       authorship: { sessionId: sessionId ?? "session", agentTitle: "harness", modelId: null },
       ownership: { kind: "local" },
       createdAt: 0,
       kind: "developer-message",
-      components: [item.transcript],
+      components: [item.component],
     }
     return (
       <li className="flex flex-col gap-2.5 py-5 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_180px]">
-        <SemanticBlockHeader entry={transcriptEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
-        <SemanticEntryContent entry={transcriptEntry} plain />
+        <SemanticBlockHeader entry={syntheticEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
+        <SemanticEntryContent entry={syntheticEntry} plain />
       </li>
     )
   }
@@ -373,7 +373,7 @@ export const ModelContextView = ({
         {context.items.map((item, index) => {
           const sourceId =
             item.kind === "developer-message"
-              ? (item.transcript === null ? (item.sourceEntryIds[0] ?? null) : null)
+              ? (item.component === null ? (item.sourceEntryIds[0] ?? null) : null)
               : item.sourceEntryId
           const matchedPageEntry = sourceId !== null ? pageEntryById.get(sourceId) : undefined
           return (

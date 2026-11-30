@@ -9,6 +9,7 @@ import { builtinTool } from "../src/agent/tools.ts"
 import { contentDigest, measureCall, renderedMessageEvidence } from "../src/agent/measurement.ts"
 import { renderToolResultMessage, renderWindow, type ToolContent } from "../src/agent/window.ts"
 import type { ConversionPort, PdfConversionJob } from "../src/content/conversion.ts"
+import { AttachmentMedia } from "../src/content/media.ts"
 import { boundedPreview, observeToolResult, type ContentPolicy } from "../src/content/retention.ts"
 import type { Item } from "../src/sessions/conversation.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
@@ -29,15 +30,27 @@ const upload = (h: AgentHarness, prefix: string, name: string, mimeType: string,
 
 class FakeConverter implements ConversionPort {
   readonly calls: Array<PdfConversionJob> = []
-  constructor(private readonly pages = 9, private readonly text = "Extracted PDF text") {}
+  constructor(private readonly pages = 9) {}
   async convert(job: PdfConversionJob) {
     this.calls.push(job)
-    await job.load()
+    const bytes = await job.load()
+    const firstPage = job.window.offset
+    const lastPage = Math.min(this.pages, job.window.offset + job.window.limit - 1)
+    if (job.mode === "pdf") {
+      return {
+        total: this.pages,
+        firstPage,
+        lastPage,
+        pages: [],
+        pdf: bytes,
+      }
+    }
     return {
       total: this.pages,
-      text: this.text,
-      pages: Array.from({ length: Math.min(this.pages, job.window.limit) }, (_, index) => ({
-        page: job.window.offset + index,
+      firstPage,
+      lastPage,
+      pages: Array.from({ length: Math.max(0, lastPage - firstPage + 1) }, (_, index) => ({
+        page: firstPage + index,
         total: this.pages,
         png: readFileSync("packages/harness/test/fixtures/documents/red.png"),
         width: 1,
@@ -598,7 +611,7 @@ describe("content measurement and retention", () => {
     }
   })
 
-  test("a PDF attachment is lowered to page images and text for an image model", async () => {
+  test("a PDF attachment is lowered to page images only for an image model with a developer attachment brief", async () => {
     const converter = new FakeConverter()
     const h = new AgentHarness({
       models: [configuredModel("test/vision", { imageInput: true })],
@@ -612,17 +625,22 @@ describe("content measurement and retention", () => {
       const inputId = h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] }).inputId
       await h.turnsEnded(session, 1)
       expect(converter.calls).toHaveLength(1)
+      expect(converter.calls[0]!.mode).toBe("images")
       const content = h.model.last().messages.flatMap((message) => typeof message.content === "string" ? [] : message.content)
-      expect(content.some((part) => typeof part === "object" && part.type === "input_image")).toBe(true)
+      expect(content.filter((part) => typeof part === "object" && part.type === "input_image")).toHaveLength(8)
+      const renderedText = JSON.stringify(h.model.last().messages)
+      expect(renderedText).toContain("# User Attachments")
+      expect(renderedText).toContain("pages 1-8 of 9 loaded as PNG images")
+      expect(renderedText).toContain(`attachmentId=\\"${ref.attachmentId}\\"`)
+      expect(renderedText).not.toContain("Continue with")
       const transformations = h.db.query<{ transformation: string }, [string]>(
         "SELECT transformation FROM attachment_representations WHERE attachment_id = ? ORDER BY transformation",
       ).all(ref.attachmentId).map((row) => row.transformation)
-      expect([...new Set(transformations)]).toEqual(["pdf-page-image", "pdf-text"])
+      expect([...new Set(transformations)]).toEqual(["pdf-page-image"])
       const ids = h.db.query<{ representation_id: string }, [string]>(
         "SELECT representation_id FROM attachment_representations WHERE attachment_id = ?",
       ).all(ref.attachmentId).map((row) => row.representation_id)
-      expect(new Set(ids).size).toBe(9)
-      expect(ids.some((id) => id.startsWith("pdf-text:1:"))).toBe(true)
+      expect(new Set(ids).size).toBe(8)
       expect(ids.some((id) => id.startsWith("pdf-page-image:8:"))).toBe(true)
 
       const original = h.hub.store.conversation.retainedContent(session, ref.contentId, inputId)!
@@ -651,19 +669,9 @@ describe("content measurement and retention", () => {
         transformation: "pdf-page-image",
         metadata: { renderer: "pdfium-wasm" },
       })
-      const text = h.db.query<{ content_sha256: string; representation_id: string }, [string]>(
-        `SELECT content_sha256, representation_id FROM attachment_representations
-          WHERE attachment_id = ? AND transformation = 'pdf-text' ORDER BY representation_id LIMIT 1`,
-      ).get(ref.attachmentId)!
-      expect(h.hub.store.conversation.retainedContent(session, text.content_sha256, inputId)!.representations[0])
-        .toMatchObject({
-          representationId: text.representation_id,
-          kind: "converted-text",
-          filename: "report.pdf",
-          transformation: "pdf-text",
-        })
 
       const context = h.hub.semantics(session).contexts[0]!
+      expect(context.items.some((item) => item.kind === "developer-message" && item.component?.type === "attachments")).toBe(true)
       const manifest = h.hub.store.conversation.successfulManifests(session)[0]!.manifest as {
         readonly providerInput?: { readonly contentId: string; readonly representationId: string }
       }
@@ -685,8 +693,8 @@ describe("content measurement and retention", () => {
     }
   })
 
-  test("unsupported historical media uses a retained placeholder without reconversion", async () => {
-    const converter = new FakeConverter(2, "")
+  test("unsupported historical media reports via a retained attachments brief without reconversion", async () => {
+    const converter = new FakeConverter(2)
     const h = new AgentHarness({
       models: [configuredModel("test/vision", { imageInput: true }), configuredModel("test/text")],
       conversion: converter,
@@ -702,7 +710,10 @@ describe("content measurement and retention", () => {
       h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/text" } } })
       await h.turnsEnded(session, 2)
       expect(converter.calls).toHaveLength(1)
-      expect(JSON.stringify(h.model.last().messages)).toContain("retained but unavailable to this model")
+      const messages = JSON.stringify(h.model.last().messages)
+      expect(messages).toContain("# Retained Attachments")
+      expect(messages).toContain("not loaded; the model does not accept PDF input")
+      expect(messages).not.toContain('"type":"input_image"')
       expect(h.hub.attachments.attachment(ref.attachmentId)).not.toBeNull()
     } finally {
       await h.cleanup()
@@ -724,13 +735,15 @@ describe("content measurement and retention", () => {
       await h.turnsEnded(session, 2)
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain('"type":"input_image"')
-      expect(messages).not.toContain("retained but unavailable to this model")
+      expect(messages).toContain("# Retained Attachments")
+      expect(messages).toContain("loaded as an image")
+      expect(messages).not.toContain("not loaded;")
     } finally {
       await h.cleanup()
     }
   })
 
-  test("historical text attachments follow the transcript without an unavailable label", async () => {
+  test("historical text attachments follow the transcript with a retained attachments brief", async () => {
     const h = new AgentHarness({
       models: [configuredModel("test/text-a"), configuredModel("test/text-b")],
     })
@@ -745,8 +758,43 @@ describe("content measurement and retention", () => {
       await h.turnsEnded(session, 2)
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain("readable historical text")
-      expect(messages).toContain("is retained and follows this transcript")
-      expect(messages).not.toContain("is retained but unavailable to this model in the transcript")
+      expect(messages).toContain("# Retained Attachments")
+      expect(messages).toContain("loaded as text")
+      expect(messages).not.toContain("not loaded;")
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("switching between vision and native-PDF models keeps Transcript verbatim and emits an accurate Retained Attachments brief", async () => {
+    const converter = new FakeConverter(12)
+    const h = new AgentHarness({
+      models: [
+        configuredModel("test/vision", { imageInput: true }),
+        configuredModel("test/native", { pdfInput: true }),
+      ],
+      conversion: converter,
+      contentMediaOptions: { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304, pagesPerWindow: 8, previewBytes: 1_024 },
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const ref = upload(h, "switch-pdf", "manual.pdf", "application/pdf", readFileSync("packages/harness/test/fixtures/documents/orchard.pdf"))
+      h.model.next(say("ok"))
+      h.hub.input(session, "respond with ok only", "steer", h.sender, { attachments: [ref] })
+      await h.turnsEnded(session, 1)
+      expect(converter.calls.map((call) => call.mode)).toEqual(["images"])
+
+      h.model.next(say("native answer"))
+      h.hub.input(session, "summarize", "steer", h.sender, { selection: { modelSettings: { modelId: "test/native" } } })
+      await h.turnsEnded(session, 2)
+      expect(converter.calls.map((call) => call.mode)).toEqual(["images", "pdf"])
+      const secondMessages = JSON.stringify(h.model.last().messages)
+      expect(secondMessages).toContain("[Attachment manual.pdf (application/pdf)]")
+      expect(secondMessages).toContain("# Retained Attachments")
+      expect(secondMessages).toContain("pages 1-8 of 12 loaded as a PDF")
+      expect(secondMessages).toContain(`attachmentId=\\"${ref.attachmentId}\\"`)
+      expect(secondMessages).not.toContain("pages 1-8 of 12 loaded as PNG images")
+      expect(secondMessages).toContain('"type":"file"')
     } finally {
       await h.cleanup()
     }
@@ -763,6 +811,156 @@ describe("content measurement and retention", () => {
       expect(h.events(session).some(({ event }) => event.type === "RUN_ERROR")).toBe(true)
       expect(h.db.query<{ n: number }, [string]>( "SELECT count(*) AS n FROM attachment_references WHERE session_id = ?" ).get(session)).toEqual({ n: 1 })
       expect(h.hub.attachments.attachment(ref.attachmentId)).not.toBeNull()
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("AttachmentMedia.project handles pagesPerWindow changes for native-PDF and vision-only models", async () => {
+    const h = new AgentHarness({ models: [configuredModel("test/native", { pdfInput: true })] })
+    try {
+      const ref = upload(h, "window-change", "manual.pdf", "application/pdf", readFileSync("packages/harness/test/fixtures/documents/orchard.pdf"))
+      const item = {
+        kind: "user" as const,
+        entryId: "u1",
+        position: 1,
+        runId: null,
+        model: "test/native",
+        agentTitle: "untitled",
+        contentId: "c1",
+        modelCallId: null,
+        authorshipSessionId: "s1",
+        ownershipKind: "local" as const,
+        sourceSessionId: null,
+        contentFormat: "text/plain",
+        representationId: "r1",
+        inputId: "in1",
+        sender: h.sender,
+        text: "inspect",
+        attachments: [ref],
+      }
+      const shortConverter = new FakeConverter(2)
+      const mediaShort8 = new AttachmentMedia(h.db, shortConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 1,
+      })
+      const firstNative = await mediaShort8.project(item, { text: true, image: false, pdf: true }, true, new AbortController().signal)
+      expect(firstNative.parts.filter((part) => part.type === "pdf")).toHaveLength(1)
+
+      const mediaShort16 = new AttachmentMedia(h.db, shortConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 16,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 2,
+      })
+      const secondNative = await mediaShort16.project(item, { text: true, image: false, pdf: true }, true, new AbortController().signal)
+      expect(secondNative.parts.filter((part) => part.type === "pdf")).toHaveLength(1)
+
+      const longRef = upload(h, "window-change-long", "long.pdf", "application/pdf", Buffer.from("%PDF-1.4\nlong-doc"))
+      const longItem = { ...item, attachments: [longRef] }
+      const longConverter = new FakeConverter(10)
+      const mediaVision4 = new AttachmentMedia(h.db, longConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 4,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 3,
+      })
+      const vision4 = await mediaVision4.project(longItem, { text: true, image: true, pdf: false }, true, new AbortController().signal)
+      expect(vision4.parts.filter((part) => part.type === "image")).toHaveLength(4)
+
+      const mediaVision8 = new AttachmentMedia(h.db, longConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 4,
+      })
+      const vision8 = await mediaVision8.project(longItem, { text: true, image: true, pdf: false }, true, new AbortController().signal)
+      const pages8 = vision8.parts.filter((part) => part.type === "image").map((part) => part.metadata?.page)
+      expect(pages8).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+
+      const mediaVision2 = new AttachmentMedia(h.db, longConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 2,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 5,
+      })
+      const vision2 = await mediaVision2.project(longItem, { text: true, image: true, pdf: false }, true, new AbortController().signal)
+      const pages2 = vision2.parts.filter((part) => part.type === "image").map((part) => part.metadata?.page)
+      expect(pages2).toEqual([1, 2])
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("AttachmentMedia.projectPdf preserves original page numbers and total for sliced PDF results", async () => {
+    const h = new AgentHarness({ models: [configuredModel("test/vision", { imageInput: true })] })
+    try {
+      const converter = new FakeConverter(4)
+      const media = new AttachmentMedia(h.db, converter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 10,
+        previewBytes: 1_024,
+        now: () => 1,
+      })
+      const parts = await media.projectPdf({
+        filename: "manual.pdf",
+        path: "manual.pdf",
+        data: Buffer.from("%PDF-1.4\nslice").toString("base64"),
+        metadata: { firstPage: 9, lastPage: 12, total: 20, sliced: true },
+      }, { text: true, image: true, pdf: false }, new AbortController().signal)
+      const heading = parts.find((part) => part.type === "text")
+      expect(heading?.type === "text" ? heading.text : "").toContain("PDF pages 9-12 of 20 loaded as PNG images.")
+      expect(heading?.type === "text" ? heading.text : "").toContain("Other pages of this 20-page PDF are not loaded.")
+      const images = parts.filter((part) => part.type === "image")
+      expect(images.map((part) => part.metadata?.page)).toEqual([9, 10, 11, 12])
+      expect(images.every((part) => part.metadata?.total === 20)).toBe(true)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("single-file disk PDF read enforces MAX_TOTAL_MEDIA_BYTES", async () => {
+    const oversizedConverter: ConversionPort = {
+      convert: async () => ({
+        total: 1,
+        firstPage: 1,
+        lastPage: 1,
+        pdf: new Uint8Array(7 * 1024 * 1024),
+        pages: [],
+      }),
+    }
+    const h = new AgentHarness({
+      models: [configuredModel("test/native", { pdfInput: true })],
+      tools: [fileReadTool({ conversion: oversizedConverter, pdfPagesPerWindow: 8 })],
+    })
+    try {
+      const session = h.create({ model: "test/native" })
+      h.model.next(callTools([{ id: "call-1", name: "file_read", args: { path: join(import.meta.dir, "fixtures/documents/orchard.pdf") } }]))
+      h.model.next(say("done"))
+      h.hub.input(session, "read orchard", "steer", h.sender)
+      await h.turnsEnded(session, 1)
+      const resultEvent = h.events(session).find(({ event }) => event.type === "TOOL_CALL_RESULT")
+      expect(JSON.stringify(resultEvent)).toContain("base64-byte media limit")
     } finally {
       await h.cleanup()
     }

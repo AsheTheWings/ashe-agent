@@ -413,11 +413,11 @@ describe("owned three-view rendering", () => {
       ],
       items: [
         { kind: "system-message", sourceEntryId: "e0-sys", contentId: "c0-sys", byteLength: 400 },
-        { kind: "developer-message", sourceEntryIds: ["e1"], transcript: null, byteLength: 80 },
+        { kind: "developer-message", sourceEntryIds: ["e1"], component: null, byteLength: 80 },
         {
           kind: "developer-message",
           sourceEntryIds: ["e-foreign"],
-          transcript: { id: "transcript:e-foreign", type: "transcript", heading: "Transcript", text: "# Transcript\n\nEarlier model turn." },
+          component: { id: "transcript:e-foreign", type: "transcript", heading: "Transcript", text: "# Transcript\n\nEarlier model turn." },
           byteLength: 120,
         },
         { kind: "user-message", sourceEntryId: "e2", byteLength: 20, attachments: [] },

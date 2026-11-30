@@ -500,6 +500,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
             path: part.path,
             ...(typeof attachmentId === "string" ? { attachmentId } : {}),
             ...(part.representation === undefined ? {} : { representation: part.representation }),
+            ...(part.metadata === undefined ? {} : { metadata: part.metadata }),
           },
           { text: true, image: model.imageInput, pdf: model.pdfInput },
           signal,

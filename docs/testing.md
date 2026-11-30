@@ -32,9 +32,9 @@ loopback ports and synthetic configuration.
 Process-spawning conversion and worker tests use the integration class. The
 content component tests cover multi-part observation bounds, compatible
 historical media, actual rendered measurement provenance, retention fallback,
-and final file reclamation. Integration coverage proves native retained PDF
-reads without conversion, historical result images and PDF windows, page
-continuation and provenance, projected native/raster/text media estimates,
+and final file reclamation. Integration coverage proves bounded native PDF
+reads via the worker, historical result images and PDF windows, page
+continuation and provenance, projected native and raster media estimates,
 provider `input_image` and `input_file` shapes, current and historical result
 media measurement, and final fork reclamation. Semantic integration tests
 cover request-boundary selection through successful, failed, canceled,
@@ -56,7 +56,7 @@ stdin is read.
   fork finalization, context workflows, restores, and retained content, then
   restart and prove that effects are not replayed and unfinished output is
   not promoted. [Sessions](sessions.md#restart) owns recovery behavior.
-- Media scenarios exercise native PDFs, rendered page windows, text fallback,
+- Media scenarios exercise bounded native PDFs, rendered page windows,
   Responses `input_image` and `input_file` shapes, cleared and unsupported
   media measurement, bounded worker failure, and final reference
   reclamation. [Content](content.md) owns the routes and limits.

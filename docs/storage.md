@@ -81,8 +81,8 @@ retained provider messages and `ModelCallContext` system/media content.
 
 `content_references` binds a history-owned tool result to the full captured
 bytes in the session's `references/` directory. `attachment_representations`
-holds immutable derived PDF text and page images by the original attachment's
-identity, shared by every projection that needs them. [Content](content.md)
+holds immutable derived PDF page windows and page images by the original
+attachment's identity, shared by every projection that needs them. [Content](content.md)
 owns when each is written and reused.
 
 A rewind deletes the removed turns' rows, and the foreign keys delete

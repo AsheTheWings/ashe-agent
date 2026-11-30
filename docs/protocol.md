@@ -140,7 +140,7 @@ the next section explains, and then sends any of these:
   semantic entries (`system-message`, `developer-message`, `user-message`,
   `agent-message`, `agent-thought`, `agent-tool`), and every successful
   `ModelCallContext`. Each context carries its ordered semantic items
-  (including synthesized `transcript` developer components, cleared-result
+  (including synthesized `transcript` and `attachments` developer components, cleared-result
   state, and projected media), offered tool definitions, and measurement, so
   an owner client can inspect the session's model context without database
   access or presentation assumptions.

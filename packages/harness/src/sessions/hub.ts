@@ -174,6 +174,7 @@ export interface TurnContext {
       readonly pageOffset?: number
       readonly pageLimit?: number
       readonly representation?: RepresentationRef
+      readonly metadata?: Readonly<Record<string, unknown>>
     },
     capabilities: ModelCapabilities,
     signal: AbortSignal,
@@ -565,7 +566,6 @@ export class SessionHub {
                 item,
                 { image: selected.imageInput, pdf: selected.pdfInput },
                 options.contentMediaOptions?.pagesPerWindow ?? 8,
-                options.contentMediaOptions?.previewBytes ?? 50 * 1024,
               )
         },
       },

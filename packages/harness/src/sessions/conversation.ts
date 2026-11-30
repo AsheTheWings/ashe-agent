@@ -230,7 +230,7 @@ const representationKind = (
   transformation: string | null,
 ): RetainedContent["representations"][number]["kind"] => {
   if (transformation === "pdf-page-image") return "pdf-page"
-  if (transformation !== null && transformation.startsWith("pdf-")) return "converted-text"
+  if (transformation === "document-markdown") return "converted-text"
   if (mediaType.startsWith("image/")) return "image"
   if (mediaType === "application/pdf") return "original"
   if (mediaType === "text/plain") return "text"

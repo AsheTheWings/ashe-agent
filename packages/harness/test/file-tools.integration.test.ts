@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { systemToolClock, type Tool, type ToolRun } from "../src/agent/tools.ts"
 import { fileTools } from "../src/tools/file/index.ts"
+import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { waitFor } from "./support/cli.ts"
 import { AgentHarness, agentModels, callTools, configuredModel, messageText, responsesInput, say } from "./support/agent.ts"
 
@@ -85,16 +86,22 @@ describe("file_read documents", () => {
     })
   })
 
-  test("a PDF without configured conversion fails explicitly, inline in a read of several files", async () => {
+  test("a PDF fails explicitly for text-only models and without configured conversion, inline in a read of several files", async () => {
     await withHarness({}, async (h) => {
       const read = tool("file_read")
-      const scan = await call(read, h.dir, { path: "scan.pdf" })
+      const textOnly = await call(read, h.dir, { path: "scan.pdf" })
+      expect(textOnly).toEqual({
+        outcome: "failed",
+        content: "scan.pdf is a PDF, and the turn's model does not accept PDF input.",
+        alreadyBounded: true,
+      })
+      const scan = await call(read, h.dir, { path: "scan.pdf" }, true)
       expect(scan).toEqual({
         outcome: "failed",
         content: "scan.pdf is a PDF, but local PDF conversion is unavailable.",
         alreadyBounded: true,
       })
-      const several = await call(read, h.dir, { path: ["scan.pdf", "*.csv"] })
+      const several = await call(read, h.dir, { path: ["scan.pdf", "*.csv"] }, true)
       expect(several.outcome).toBe("success")
       expect(several.content).toBe(
         [
@@ -107,10 +114,16 @@ describe("file_read documents", () => {
     })
   })
 
-  test("a native PDF read needs no converter and sanitizes its provider filename", async () => {
+  test("a native PDF read slices via the converter and sanitizes its provider filename", async () => {
     await withHarness({}, async (h) => {
       writeFileSync(join(h.dir, "my report;.pdf"), readFileSync(join(fixtures, "orchard.pdf")))
-      const read = await call(tool("file_read"), h.dir, { path: "my report;.pdf" }, false, undefined, true)
+      const fakeConverter = {
+        convert: async (job: { load: () => Promise<Uint8Array>; window: { offset: number; limit: number } }) => {
+          const bytes = await job.load()
+          return { total: 2, firstPage: job.window.offset, lastPage: Math.min(2, job.window.offset + job.window.limit - 1), pages: [], pdf: bytes }
+        },
+      }
+      const read = await call(fileReadTool({ conversion: fakeConverter }), h.dir, { path: "my report;.pdf" }, false, undefined, true)
       expect(read.outcome).toBe("success")
       expect(read.content).toEqual(expect.arrayContaining([
         expect.objectContaining({
@@ -122,10 +135,17 @@ describe("file_read documents", () => {
     })
   })
 
-  test("a native retained attachment read needs no converter", async () => {
+  test("a native retained attachment read returns a bounded PDF window", async () => {
+    const fakeConverter = {
+      convert: async (job: { load: () => Promise<Uint8Array>; window: { offset: number; limit: number } }) => {
+        const bytes = await job.load()
+        return { total: 2, firstPage: job.window.offset, lastPage: Math.min(2, job.window.offset + job.window.limit - 1), pages: [], pdf: bytes }
+      },
+    }
     const h = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true })],
-      tools: fileTools(),
+      conversion: fakeConverter,
+      tools: [fileReadTool({ conversion: fakeConverter })],
     })
     try {
       const ref = upload(h, "retained.pdf", readFileSync(join(fixtures, "orchard.pdf")))

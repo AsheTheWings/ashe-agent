@@ -38,15 +38,11 @@ export const projectedItemMedia = (
   item: Item,
   capabilities: { readonly image: boolean; readonly pdf: boolean },
   pagesPerWindow = 8,
-  previewBytes = 50 * 1024,
 ): ItemMedia => {
   const source = sourceMedia(item)
   return {
     images: capabilities.image ? source.images + (capabilities.pdf ? 0 : source.pdfs * pagesPerWindow) : 0,
     pdfs: capabilities.pdf ? source.pdfs : 0,
-    ...(capabilities.pdf || source.pdfs === 0
-      ? {}
-      : { textTokens: source.pdfs * Math.ceil(previewBytes / 4) }),
   }
 }
 

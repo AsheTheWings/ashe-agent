@@ -103,6 +103,7 @@ describe("the bundle", () => {
     const pdf = readFileSync(join(import.meta.dir, "fixtures/documents/orchard.pdf"))
     const request = JSON.stringify({
       pdf: pdf.toString("base64"),
+      mode: "images",
       window: { offset: 1, limit: 1 },
       geometry: { dpi: 144, maxLongEdge: 200, maxPixelsPerPage: 40_000 },
     })
@@ -156,6 +157,11 @@ describe("the bundle", () => {
     const runs: Array<{ run: CliRun; client: Client }> = []
     const connect = async (extraEnv: Record<string, string>) => {
       const run = new CliRun(extraEnv, [binary], `http://127.0.0.1:${api.port}/v1`)
+      const providers = JSON.parse(run.env.ASHE_AGENT_PROVIDERS!) as {
+        test: { models: { model: { capabilities: { input: Array<string> } } } }
+      }
+      providers.test.models.model.capabilities.input = ["text", "image"]
+      run.env.ASHE_AGENT_PROVIDERS = JSON.stringify(providers)
       await run.prepare()
       const token = await run.run(["token", "create", "qualification"])
       expect(token.code).toBe(0)

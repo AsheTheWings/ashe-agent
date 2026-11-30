@@ -44,7 +44,8 @@ const imageOnly = () => {
       await job.load()
       return {
         total: 1,
-        text: "",
+        firstPage: 1,
+        lastPage: 1,
         pages: [{ page: 1, total: 1, png: fixture("red.png"), width: 1, height: 1 }],
       }
     },
@@ -126,7 +127,7 @@ const resultEvents = (h: AgentHarness, session: string) => h.events(session)
       h.model.next(say("historical turn"))
       h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/text" } } })
       await h.turnsEnded(session, 2)
-      expect(JSON.stringify(h.model.last().messages)).toContain("retained but unavailable to this model")
+      expect(JSON.stringify(h.model.last().messages)).toContain("not loaded; the model does not accept PDF input")
       expect(h.hub.attachments.attachment(ref.attachmentId)).not.toBeNull()
       expect(fake.calls).toHaveLength(1)
     } finally {
@@ -250,7 +251,7 @@ const resultEvents = (h: AgentHarness, session: string) => h.events(session)
   })
 
 describe("real PDF conversion and retained content", () => {
-  test("an image model receives ordered raster pages and text from a PDF attachment", async () => {
+  test("an image model receives ordered raster pages only and a developer attachment brief from a PDF attachment", async () => {
     const h = new AgentHarness({
       models: [configuredModel("test/vision", { imageInput: true })],
       conversion: converter(),
@@ -266,7 +267,7 @@ describe("real PDF conversion and retained content", () => {
       const rows = h.db.query<{ transformation: string; metadata: string }, [string]>(
         "SELECT transformation, metadata FROM attachment_representations WHERE attachment_id = ? ORDER BY transformation, metadata",
       ).all(ref.attachmentId)
-      expect(rows.map((row) => row.transformation)).toEqual(["pdf-page-image", "pdf-page-image", "pdf-text"])
+      expect(rows.map((row) => row.transformation)).toEqual(["pdf-page-image", "pdf-page-image"])
       const pages = rows.filter((row) => row.transformation === "pdf-page-image").map((row) => JSON.parse(row.metadata))
       expect(pages.map((page) => page.page)).toEqual([1, 2])
       expect(pages.every((page) => page.width <= geometry.maxLongEdge && page.height <= geometry.maxLongEdge)).toBe(true)
@@ -274,15 +275,18 @@ describe("real PDF conversion and retained content", () => {
       const parts = h.model.last().messages.flatMap((message) => typeof message.content === "string" ? [] : message.content)
       expect(parts.filter((part) => typeof part === "object" && part.type === "input_image")).toHaveLength(2)
       expect(JSON.stringify(responsesInput(h.model.last()))).toContain('"type":"input_image"')
-      expect(JSON.stringify(h.model.last().messages)).toContain("Pages 1-2 of 2")
+      const messages = JSON.stringify(h.model.last().messages)
+      expect(messages).toContain("# User Attachments")
+      expect(messages).toContain("all 2 pages loaded as PNG images")
+      expect(messages).not.toContain("Orchard report")
     } finally {
       await h.cleanup()
     }
   }, 60_000)
 
-  test("file_read pages a retained PDF and reports out-of-range windows without fabricated pages", async () => {
+  test("file_read pages a retained PDF, clamps pageLimit, and reports out-of-range windows without fabricated pages", async () => {
     const pdf = converter()
-    const read = fileReadTool({ conversion: pdf, pdfGeometry: geometry, pdfPagesPerWindow: 8 })
+    const read = fileReadTool({ conversion: pdf, pdfGeometry: geometry, pdfPagesPerWindow: 1 })
     const h = new AgentHarness({
       models: [configuredModel("test/vision", { imageInput: true })],
       tools: [read],
@@ -290,7 +294,7 @@ describe("real PDF conversion and retained content", () => {
     try {
       const session = h.create()
       h.model.next(
-        callTools([{ name: "file_read", args: { path: join(import.meta.dir, "fixtures/documents/orchard.pdf"), pageOffset: 2, pageLimit: 1 } }]),
+        callTools([{ name: "file_read", args: { path: join(import.meta.dir, "fixtures/documents/orchard.pdf"), pageOffset: 1, pageLimit: 50 } }]),
         callTools([{ name: "file_read", args: { path: join(import.meta.dir, "fixtures/documents/orchard.pdf"), pageOffset: 99, pageLimit: 1 } }]),
         say("done"),
       )
@@ -298,43 +302,52 @@ describe("real PDF conversion and retained content", () => {
       await h.turnsEnded(session, 1, 60_000)
       const results = resultEvents(h, session)
       expect(results.map((result) => result.outcome)).toEqual(["success", "failed"])
-      expect(String(results[0]!.content)).toContain("PDF pages 2-2 of 2")
+      expect(String(results[0]!.content)).toContain("PDF pages 1-1 of 2 loaded as PNG images")
+      expect(String(results[0]!.content)).not.toContain("Continue with")
       expect(String(results[1]!.content)).toContain("past the PDF's 2 pages")
       const turn = h.hub.store.conversation.turnItems(session, h.hub.store.turns(session)[0]!.runId)
-      const result = turn.find((item) => item.kind === "result")
-      expect(result?.kind).toBe("result")
-      if (result?.kind === "result") expect(result.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: "image" })]))
+      const firstResult = turn.find((item) => item.kind === "result")
+      expect(firstResult?.kind).toBe("result")
+      if (firstResult?.kind === "result" && Array.isArray(firstResult.content)) {
+        expect(firstResult.content.filter((part) => part.type === "image")).toHaveLength(1)
+      }
     } finally {
       await h.cleanup()
     }
   }, 60_000)
 
-  test("file_read sends a native PDF without conversion, while a mislabeled PDF still uses the worker", async () => {
+  test("native PDF reads slice PDFs to the configured page window in the bounded worker", async () => {
     const real = converter()
-    let conversions = 0
+    const modes: Array<string> = []
     const counting = {
       convert: (job: PdfConversionJob) => {
-        conversions += 1
+        modes.push(job.mode)
         return real.convert(job)
       },
     }
     const path = join(import.meta.dir, "fixtures/documents/orchard.pdf")
     const native = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true })],
-      tools: [fileReadTool({ conversion: counting, pdfGeometry: geometry, pdfPagesPerWindow: 8 })],
+      conversion: counting,
+      tools: [fileReadTool({ conversion: counting, pdfGeometry: geometry, pdfPagesPerWindow: 1 })],
+      contentMediaOptions: { ...geometry, pagesPerWindow: 1, previewBytes: 50 * 1024 },
     })
     try {
       const session = native.create()
+      const ref = upload(native, "orchard.pdf", fixture("orchard.pdf"))
       native.model.next(
-        callTools([{ name: "file_read", args: { path } }]),
         callTools([{ name: "file_read", args: { path, pageOffset: 2, pageLimit: 1 } }]),
         say("done"),
       )
-      native.input(session, "read native")
+      native.hub.input(session, "read native", "steer", native.sender, { attachments: [ref] })
       await native.turnsEnded(session, 1, 60_000)
       const results = resultEvents(native, session)
-      expect(results.map((result) => result.outcome)).toEqual(["success", "success"])
-      expect(conversions).toBe(1)
+      expect(results.map((result) => result.outcome)).toEqual(["success"])
+      expect(modes).toEqual(["pdf", "pdf"])
+      const firstCallMessages = JSON.stringify(native.model.calls[0]!.call.messages)
+      expect(firstCallMessages).toContain("# User Attachments")
+      expect(firstCallMessages).toContain("pages 1-1 of 2 loaded as a PDF")
+      expect(firstCallMessages).toContain("Pages 2-2 are not loaded")
       expect(JSON.stringify(native.model.calls[1]!.call.messages)).toContain('"type":"input_file"')
       const providerOutput = responsesInput(native.model.calls[1]!.call)
         .filter((item) => item.type === "function_call_output")
@@ -342,27 +355,21 @@ describe("real PDF conversion and retained content", () => {
       expect(providerOutput.output).toEqual(expect.arrayContaining([
         expect.objectContaining({ type: "input_file" }),
       ]))
-
-      const textOnly = new AgentHarness({
-        models: [configuredModel("test/text")],
-        conversion: counting,
+      const filePart = (providerOutput.output as Array<{ type?: string; file_data?: string }>).find((p) => p.type === "input_file")!
+      const slicedBase64 = filePart.file_data!.replace(/^data:application\/pdf;base64,/, "")
+      const verified = await real.convert({
+        load: async () => new Uint8Array(Buffer.from(slicedBase64, "base64")),
+        mode: "pdf",
+        window: { offset: 1, limit: 8 },
+        signal: new AbortController().signal,
       })
-      try {
-        const session = textOnly.create()
-        const mislabeled = upload(textOnly, "orchard.pdf", fixture("orchard.pdf"), "text/plain")
-        textOnly.model.next(say("converted"))
-        textOnly.hub.input(session, "inspect", "steer", textOnly.sender, { attachments: [mislabeled] })
-        await textOnly.turnsEnded(session, 1, 60_000)
-        expect(conversions).toBe(2)
-      } finally {
-        await textOnly.cleanup()
-      }
+      expect(verified.total).toBe(1)
     } finally {
       await native.cleanup()
     }
   }, 60_000)
 
-  test("a historical native PDF tool result is lowered for a later image-capable model", async () => {
+  test("a historical native PDF tool result is lowered to PNG images only for a later image-capable model", async () => {
     const real = converter()
     let conversions = 0
     const counting = {
@@ -385,19 +392,19 @@ describe("real PDF conversion and retained content", () => {
       )
       h.input(session, "read")
       await h.turnsEnded(session, 1, 60_000)
-      expect(conversions).toBe(0)
+      expect(conversions).toBe(1)
       h.model.next(say("switched"))
       h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/vision" } } })
       await h.turnsEnded(session, 2, 60_000)
-      expect(conversions).toBeGreaterThan(0)
+      expect(conversions).toBe(2)
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain('"type":"input_image"')
       expect(JSON.stringify(responsesInput(h.model.last()))).toContain('"type":"input_image"')
-      expect(messages).toContain("pageOffset=2")
+      expect(messages).toContain("Pages 2-2 are not loaded")
       expect(messages).toContain('"windowOffset":1')
       expect(messages).toContain('"windowLimit":1')
       expect(messages).toContain('"transformation":"pdf-page-image"')
-      expect(messages).toContain('"transformation":"pdf-page-text"')
+      expect(messages).not.toContain('"transformation":"pdf-page-text"')
     } finally {
       await h.cleanup()
     }
@@ -432,17 +439,19 @@ describe("real PDF conversion and retained content", () => {
     }
   }, 60_000)
 
-  test("a historical PDF tool result without extractable content becomes an explicit placeholder", async () => {
+  test("a historical PDF tool result becomes an explicit placeholder for a text-only model without reconversion", async () => {
     let conversions = 0
+    const real = converter()
+    const counting = {
+      convert: (job: PdfConversionJob) => {
+        conversions += 1
+        return real.convert(job)
+      },
+    }
     const h = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true }), configuredModel("test/text")],
-      conversion: {
-        convert: async () => {
-          conversions += 1
-          return { total: 2, text: "", pages: [] }
-        },
-      },
-      tools: [fileReadTool({ pdfGeometry: geometry, pdfPagesPerWindow: 8 })],
+      conversion: counting,
+      tools: [fileReadTool({ conversion: counting, pdfGeometry: geometry, pdfPagesPerWindow: 8 })],
     })
     try {
       const session = h.create({ model: "test/native" })
@@ -452,13 +461,13 @@ describe("real PDF conversion and retained content", () => {
       )
       h.input(session, "read")
       await h.turnsEnded(session, 1, 60_000)
-      expect(conversions).toBe(0)
+      expect(conversions).toBe(1)
       h.model.next(say("switched"))
       h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/text" } } })
       await h.turnsEnded(session, 2, 60_000)
       expect(conversions).toBe(1)
       const messages = JSON.stringify(h.model.last().messages)
-      expect(messages).toContain("PDF orchard.pdf has no extractable text or rendered pages for this model.")
+      expect(messages).toContain("the model does not accept PDF input")
       expect(messages).not.toContain('"type":"input_image"')
     } finally {
       await h.cleanup()
@@ -479,7 +488,8 @@ describe("real PDF conversion and retained content", () => {
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1, 60_000)
       const first = JSON.stringify(h.model.last().messages)
-      expect(first).toContain(`file_read attachmentId=\\"${ref.attachmentId}\\" pageOffset=2`)
+      expect(first).toContain("# User Attachments")
+      expect(first).toContain(`file_read(attachmentId=\\"${ref.attachmentId}\\", pageOffset=..., pageLimit=...)`)
       await h.restart()
       h.model.next(
         callTools([{ name: "file_read", args: { attachmentId: ref.attachmentId, pageOffset: 2, pageLimit: 1 } }]),
@@ -515,8 +525,8 @@ describe("real PDF conversion and retained content", () => {
         h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
         await h.turnsEnded(session, 1, 60_000)
         const messages = JSON.stringify(h.model.last().messages)
-        expect(messages).toContain("Text window:")
-        expect(messages).toContain(`file_read attachmentId=\\"${ref.attachmentId}\\"`)
+        expect(messages).toContain("# User Attachments")
+        expect(messages).toContain(`file_read(attachmentId=\\"${ref.attachmentId}\\")`)
         if (input.name === "notes.txt") {
           expect(messages).not.toContain("TAIL-UNIQUE")
           h.model.next(callTools([{ name: "file_read", args: { attachmentId: ref.attachmentId } }]), say("full"))
@@ -530,28 +540,29 @@ describe("real PDF conversion and retained content", () => {
     }
   }, 60_000)
 
-  test("a text-only model receives extractable PDF text and rejects scanned OCR input", async () => {
+  test("a text-only model rejects PDF attachments explicitly while preserving originals", async () => {
     const h = new AgentHarness({
       models: [configuredModel("test/text")],
       conversion: converter(),
       contentMediaOptions: { ...geometry, pagesPerWindow: 8, previewBytes: 50 * 1024 },
     })
     try {
-      const text = h.create()
+      const session = h.create()
       const orchard = upload(h, "orchard.pdf", fixture("orchard.pdf"))
-      h.model.next(say("read text"))
-      h.hub.input(text, "inspect", "steer", h.sender, { attachments: [orchard] })
-      await h.turnsEnded(text, 1, 60_000)
-      expect(JSON.stringify(h.model.last().messages)).toContain("Orchard report")
-
-      const scanned = h.create()
-      const scan = upload(h, "scan.pdf", fixture("scan.pdf"))
       h.model.next(say("must not run"))
-      h.hub.input(scanned, "inspect", "steer", h.sender, { attachments: [scan] })
-      await h.turnsEnded(scanned, 1, 60_000)
-      const error = h.events(scanned).find(({ event }) => event.type === "RUN_ERROR")!.event as { message: string }
-      expect(error.message).toContain("OCR is not enabled")
-      expect(h.hub.attachments.attachment(scan.attachmentId)).not.toBeNull()
+      h.hub.input(session, "inspect", "steer", h.sender, { attachments: [orchard] })
+      await h.turnsEnded(session, 1, 60_000)
+      const error = h.events(session).find(({ event }) => event.type === "RUN_ERROR")!.event as { message: string }
+      expect(error.message).toContain("does not accept PDF input")
+      expect(h.hub.attachments.attachment(orchard.attachmentId)).not.toBeNull()
+
+      const mislabeledSession = h.create()
+      const mislabeled = upload(h, "orchard.pdf", fixture("orchard.pdf"), "text/plain")
+      h.model.next(say("must not run"))
+      h.hub.input(mislabeledSession, "inspect", "steer", h.sender, { attachments: [mislabeled] })
+      await h.turnsEnded(mislabeledSession, 1, 60_000)
+      const mislabeledError = h.events(mislabeledSession).find(({ event }) => event.type === "RUN_ERROR")!.event as { message: string }
+      expect(mislabeledError.message).toContain("does not accept PDF input")
     } finally {
       await h.cleanup()
     }
@@ -561,7 +572,10 @@ describe("real PDF conversion and retained content", () => {
     const dir = mkdtempSync(join(tmpdir(), "ashe-agent-pdf-bad-"))
     const path = join(dir, "bad.pdf")
     writeFileSync(path, "%PDF-1.7\nnot a document")
-    const h = new AgentHarness({ conversion: converter() })
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      conversion: converter(),
+    })
     try {
       const session = h.create()
       const ref = upload(h, "bad.pdf", readFileSync(path))

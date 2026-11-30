@@ -1,8 +1,8 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages"
-import type { ContextMediaProjection, ModelCallContextItem, RepresentationRef } from "@ashe-agent/protocol"
+import type { ContextMediaProjection, ModelCallContextItem, RepresentationRef, SemanticDeveloperComponent } from "@ashe-agent/protocol"
 import { developerBlock, systemBlock } from "../context/components.ts"
 import type { Item } from "../sessions/conversation.ts"
-import type { ProjectedAttachment } from "../content/media.ts"
+import type { AttachmentBriefEntry, ProjectedAttachment } from "../content/media.ts"
 import { measureCall } from "./measurement.ts"
 import { agentBlock, block, escapeTags, userBlock } from "./blocks.ts"
 import type { ToolSpec } from "./model.ts"
@@ -74,20 +74,14 @@ const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, 
  */
 export const renderTranscript = (
   items: ReadonlyArray<Item>,
-  projected?: ReadonlyMap<string, ProjectedAttachment>,
 ): string =>
   items
     .flatMap((item): Array<string> => {
       switch (item.kind) {
         case "user": {
-          const projection = projected?.get(item.entryId)
-          const available = projection?.contributions.some(
-            (contribution) => contribution.transformation !== "attachment-placeholder",
-          ) === true
-          const retained = (item.attachments ?? []).map((attachment) =>
-            available
-              ? `[Attachment ${attachment.name} (${attachment.mediaType}) is retained and follows this transcript.]`
-              : `[Attachment ${attachment.name} (${attachment.mediaType}) is retained but unavailable to this model in the transcript.]`)
+          const retained = (item.attachments ?? []).map(
+            (attachment) => `[Attachment ${attachment.name} (${attachment.mediaType})]`,
+          )
           return [userItemBlock(item, [item.text, ...retained].join("\n\n"))]
         }
         case "component":
@@ -110,13 +104,31 @@ export const renderTranscript = (
     .join("\n")
 
 /** The transcript component of a run of items another model owns. */
-export const transcriptComponent = (items: ReadonlyArray<Item>, projected?: ReadonlyMap<string, ProjectedAttachment>) => {
+export const transcriptComponent = (items: ReadonlyArray<Item>) => {
   const source = items[0]
   const origin =
     source === undefined
       ? ""
       : `\n\nSource session: \`${escapeTags(source.authorshipSessionId)}\`; title: \`${escapeTags(source.agentTitle)}\`; model: ${source.model === null ? "none" : `\`${escapeTags(source.model)}\``}.`
-  return `# Transcript\n\nTurns another model ran in this session, recorded verbatim; they are not your own work.${origin}\n\n${renderTranscript(items, projected)}`
+  return `# Transcript\n\nTurns another model ran in this session, recorded verbatim; they are not your own work.${origin}\n\n${renderTranscript(items)}`
+}
+
+const attachmentsBriefComponent = (
+  heading: "User Attachments" | "Retained Attachments",
+  entries: ReadonlyArray<AttachmentBriefEntry>,
+  sourceEntryIds: ReadonlyArray<string>,
+): SemanticDeveloperComponent | null => {
+  if (entries.length === 0) return null
+  const lines = entries.map(
+    (entry) =>
+      `- \`${escapeTags(entry.name)}\` (\`${escapeTags(entry.mediaType)}\`, \`attachmentId="${escapeTags(entry.attachmentId)}"\`): ${escapeTags(entry.summary)}`,
+  )
+  return {
+    id: `attachments:${sourceEntryIds[0] ?? "none"}`,
+    type: "attachments",
+    heading,
+    text: `# ${heading}\n\n${lines.join("\n")}`,
+  }
 }
 
 export interface ReplayedReasoningInfo {
@@ -284,7 +296,7 @@ const userAttachmentsProjection = (
             item.attachments?.find((att) => att.contentId === contribution.representation.contentId)?.name ??
             item.attachments?.[0]?.name ??
             "attachment",
-          reason: "attachment unavailable to selected model",
+          reason: contribution.reason ?? "attachment unavailable to selected model",
         }
       }
       const matchingPart = projected.parts.find(
@@ -438,13 +450,13 @@ export const renderWindow = (
   }
   const closeForeign = () => {
     if (foreign.length > 0) {
-      const rendered = transcriptComponent(foreign, attachments)
+      const rendered = transcriptComponent(foreign)
       const sourceEntryIds = foreign.map((item) => item.entryId)
       components.push({ text: rendered, sourceEntryIds })
       observeContext?.({
         kind: "developer-message",
         sourceEntryIds,
-        transcript: {
+        component: {
           id: `transcript:${sourceEntryIds[0]!}`,
           type: "transcript",
           heading: "Transcript",
@@ -452,7 +464,16 @@ export const renderWindow = (
         },
         byteLength: Buffer.byteLength(rendered),
       })
+      const foreignBrief: Array<AttachmentBriefEntry> = []
+      const foreignBriefSources: Array<string> = []
       for (const item of foreign) {
+        if (item.kind === "user") {
+          const entryBrief = attachments?.get(item.entryId)?.brief
+          if (entryBrief !== undefined && entryBrief.length > 0) {
+            foreignBrief.push(...entryBrief)
+            foreignBriefSources.push(item.entryId)
+          }
+        }
         const projected = item.kind === "user" ? attachments?.get(item.entryId)?.parts : undefined
         const result = item.kind === "result" ? projectedResults?.get(item.entryId) : undefined
         const parts = projected ?? (typeof result === "string" || result === undefined ? [] : result)
@@ -491,6 +512,16 @@ export const renderWindow = (
             })
           }
         }
+      }
+      const briefComponent = attachmentsBriefComponent("Retained Attachments", foreignBrief, foreignBriefSources)
+      if (briefComponent !== null) {
+        components.push({ text: briefComponent.text, sourceEntryIds: foreignBriefSources })
+        observeContext?.({
+          kind: "developer-message",
+          sourceEntryIds: foreignBriefSources,
+          component: briefComponent,
+          byteLength: Buffer.byteLength(briefComponent.text),
+        })
       }
     }
     foreign = []
@@ -543,13 +574,16 @@ export const renderWindow = (
         observeContext?.({
           kind: "developer-message",
           sourceEntryIds: [item.entryId],
-          transcript: null,
+          component: null,
           byteLength: Buffer.byteLength(item.component.text),
         })
         break
       case "user": {
         closeComponents()
         const projected = attachments?.get(item.entryId)
+        const briefComponent = projected === undefined
+          ? null
+          : attachmentsBriefComponent("User Attachments", projected.brief, [item.entryId])
         observeContext?.({
           kind: "user-message",
           sourceEntryId: item.entryId,
@@ -561,6 +595,15 @@ export const renderWindow = (
           blocks.push(rendered)
           blockEvidence.push({ sourceEntryIds: [item.entryId], rendered })
           observe?.([item.entryId], rendered)
+          if (briefComponent !== null) {
+            components.push({ text: briefComponent.text, sourceEntryIds: [item.entryId] })
+            observeContext?.({
+              kind: "developer-message",
+              sourceEntryIds: [item.entryId],
+              component: briefComponent,
+              byteLength: Buffer.byteLength(briefComponent.text),
+            })
+          }
           break
         }
         flush()
@@ -592,6 +635,15 @@ export const renderWindow = (
         const rendered = [userItemBlock(item, item.text), ...renderedParts].join("\n")
         observe?.([item.entryId], rendered)
         observeMessage?.([item.entryId], rendered)
+        if (briefComponent !== null) {
+          components.push({ text: briefComponent.text, sourceEntryIds: [item.entryId] })
+          observeContext?.({
+            kind: "developer-message",
+            sourceEntryIds: [item.entryId],
+            component: briefComponent,
+            byteLength: Buffer.byteLength(briefComponent.text),
+          })
+        }
         break
       }
       case "assistant": {

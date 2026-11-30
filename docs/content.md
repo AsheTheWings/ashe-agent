@@ -16,37 +16,42 @@ selected model's declared capabilities:
 
 - An image reaches an image-capable model as its original image. A model
   without image input receives an explicit unavailable result.
-- A PDF reaches a model with native PDF input as a sanitized `input_file`.
-  The projection never gives the provider a local path or the original
-  filename.
-- Otherwise an image-capable model receives ordered PNG page images and
-  extractable text from the first configured page window. Page numbers are
-  one-based, rendering follows the byte order of the pages, and the result
-  says where to continue.
-- A text-only model receives extractable PDF text. A PDF with no extractable
-  text fails explicitly because OCR is not enabled.
+- A PDF reaches a model with native PDF input as a sanitized `input_file`
+  bounded to the first configured page window (default 8 pages), sliced in
+  the conversion worker when the PDF has more pages. The projection never
+  gives the provider a local path or the original filename.
+- A PDF reaches a vision-only model (`imageInput` without `pdfInput`) as
+  ordered PNG page images only (no extracted PDF text) from the first
+  configured page window. Page numbers are one-based and rendering follows
+  the byte order of the pages.
+- A text-only model does not accept PDFs; current PDF attachments fail
+  explicitly.
 
 A current attachment that cannot be consumed fails that model call and keeps
 the original. Text and document attachments enter the model with the configured
-line and byte preview bounds, their total, and a `file_read` continuation
-handle. An attachment from an earlier transcript keeps every compatible text,
-image, or native PDF representation it already has; only a representation the
-selected model cannot consume becomes an explicit placeholder. Derived PDF
-text and page images are stored by the original attachment's identity, so a
+line and byte preview bounds. Each projected user message with attachments is
+followed by a call-time `<developer>` `# User Attachments` brief reporting what
+was attached, what was loaded for the active model, and how remaining pages or
+content can be accessed via `file_read`. When an earlier turn is rendered as a
+foreign `<Transcript>`, the transcript stays verbatim and a separate call-time
+`<developer>` `# Retained Attachments` brief outside `<Transcript>` reports
+what was actually loaded or omitted for the active model. Derived PDF page
+windows and page images are stored by the original attachment's identity, so a
 later projection reuses them before invoking conversion again.
 
 Native PDF parts in retained tool results follow the same capability route
 when a later model reads their history: a PDF-capable model receives the
-original file, an image-capable model receives rendered pages and text, and a
-text-only model receives bounded text. The canonical tool result stays
-unchanged; only its model-facing projection changes. A projected PDF window
-names its offset, limit, page range, total, and a continuation through the
-result's original path or attachment handle. Text and page projections carry
-distinct representation identities and renderer metadata. A historical result
-image reaches a later image-capable model with its original representation;
-an incompatible later model receives an explicit placeholder. User and
-historical images cross the Responses boundary as `input_image` content, and
-native PDF tool results cross it as `input_file` content.
+bounded PDF window, a vision-only model receives rendered PNG page images only,
+and a text-only model receives an explicit unavailable placeholder. The
+canonical tool result stays unchanged; only its model-facing projection
+changes. A projected PDF window names its offset, limit, page range, total, and
+how remaining pages can be read through the result's original path or
+attachment handle. Page and window projections carry distinct representation
+identities and renderer metadata. A historical result image reaches a later
+image-capable model with its original representation; an incompatible later
+model receives an explicit placeholder. User and historical images cross the
+Responses boundary as `input_image` content, and native PDF tool results cross
+it as `input_file` content.
 
 PDF-derived page images record the renderer and version, page window, one-based
 page number, total, width, height, geometry, content digest, and a
@@ -99,7 +104,7 @@ removal deletes its retained file and removes the empty reference directory.
 
 ## PDF conversion
 
-PDF page rendering and text extraction run in a short-lived worker process.
+PDF page slicing and PNG page rendering run in a short-lived worker process.
 The server starts it through util-linux `prlimit`, which verifies the worker's
 `RLIMIT_DATA` before PDFium parses the document. Direct unbounded worker
 starts fail closed.
@@ -112,15 +117,14 @@ them before opening or parsing the stdin request, and carries no limits in that
 request. Cancellation, timeout, output overflow, process exit, and completion
 kill and reap the worker process group. There is no in-process conversion
 fallback: a failed worker fails the current attachment projection explicitly.
-`file_read` returns an unmodified PDF natively when the model declares native
-PDF input and no page window is requested. It sends explicit page windows, and
-PDFs whose declared type is wrong but whose `%PDF-` prefix identifies them, to
-the isolated worker when page images or text extraction are needed.
+`file_read` and attachment projection share the same bounded worker for both
+native-PDF page slicing and vision PNG page rendering; a declared type that
+does not identify a PDF is overridden by a `%PDF-` prefix.
 
 Page geometry bounds DPI, long edge, pixel count, and page-window size. The
-worker extracts text and renders PNG pages in page order; it does not perform
-OCR. Upload and worker limits are configuration, not extensions of a model's
-request.
+worker slices PDF page windows or renders PNG pages in page order; it does not
+extract PDF text or perform OCR. Upload and worker limits are configuration,
+not extensions of a model's request.
 
 ## Third-party notices
 
