@@ -409,6 +409,29 @@ const ModelAndEffortPicker = ({
 export const isActionableSubmissionState = (state: Submission["state"]): boolean =>
   state === "rejected" || state === "unknown"
 
+/** Grace window before showing PendingInputQueue on empty->non-empty transitions so idle sends never flash. */
+export const PENDING_QUEUE_REVEAL_DELAY_MS = 200
+
+const EMPTY_PENDING_INPUTS: ReadonlyArray<PendingInput> = []
+
+/**
+ * Decides whether revealing a newly non-empty pending input queue should wait briefly.
+ * Already-visible queues and while-running `queue` entries show immediately; idle sends
+ * and empty-queue `steer` submissions wait so immediate admission never flashes the banner.
+ */
+export const shouldDelayPendingQueueReveal = ({
+  wasVisible,
+  inputs,
+  isRunning,
+}: {
+  readonly wasVisible: boolean
+  readonly inputs: ReadonlyArray<PendingInput>
+  readonly isRunning: boolean
+}): boolean => {
+  if (wasVisible || inputs.length === 0) return false
+  return !(isRunning && inputs[0]?.mode === "queue")
+}
+
 export const composerPrimaryAction = ({
   isRunning,
   stopping,
@@ -973,6 +996,26 @@ export const InputComposer = ({
       return a.seq - b.seq
     })
   }, [pending])
+  const [queueVisible, setQueueVisible] = useState(() => userPending.length > 0)
+  const queueSessionRef = useRef<string | null>(sessionId)
+  useEffect(() => {
+    if (queueSessionRef.current !== sessionId) {
+      queueSessionRef.current = sessionId
+      setQueueVisible(userPending.length > 0)
+      return
+    }
+    if (userPending.length === 0) {
+      setQueueVisible(false)
+      return
+    }
+    if (!shouldDelayPendingQueueReveal({ wasVisible: queueVisible, inputs: userPending, isRunning })) {
+      setQueueVisible(true)
+      return
+    }
+    const timer = window.setTimeout(() => setQueueVisible(true), PENDING_QUEUE_REVEAL_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [isRunning, queueVisible, sessionId, userPending])
+  const visibleUserPending = queueVisible ? userPending : EMPTY_PENDING_INPUTS
   const ready = draft?.attachments.filter((attachment) => attachment.state === "ready") ?? []
   const blocked = draft?.attachments.some((attachment) => attachment.state !== "ready") ?? false
   const appliedAgent = sessionId === null ? (defaultAgent ?? "untitled") : (projection?.agentTitle ?? "untitled")
@@ -1767,7 +1810,7 @@ export const InputComposer = ({
     <InputComposerBanner
       openQuestions={openQuestions}
       hasPermissions={hasPermissions}
-      inputs={userPending}
+      inputs={visibleUserPending}
       editingInputId={editingEntry?.inputId ?? null}
       busyInputId={busyQueueInputId}
       isRunning={isRunning}
