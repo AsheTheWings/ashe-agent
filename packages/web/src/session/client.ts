@@ -363,6 +363,10 @@ export class SessionClient {
       status: "signedOut",
       restoring: false,
       principal: null,
+      models: [],
+      defaultModel: null,
+      agents: [],
+      defaultAgent: null,
       activeSessionId: null,
       projections: {},
       observations: {},
@@ -432,12 +436,11 @@ export class SessionClient {
     if (!current()) return
     authenticated = true
     this.reconnectDelay = RECONNECT_FIRST_DELAY_MS
-    this.set({ status: "connected", restoring: false, principal, error: null })
     try {
-      await this.load(connection)
+      await this.load(connection, principal, current)
     } catch (error) {
       if (!current() || error instanceof ConnectionClosed) return
-      this.set({ error: messageOf(error) })
+      this.set({ restoring: false, error: messageOf(error) })
       connection.close()
     }
   }
@@ -521,7 +524,10 @@ export class SessionClient {
     this.flushPendingDeltas()
     this.connection = null
     this.pendingActions.clear()
-    this.set({ status: "reconnecting", owned: { questions: [], permissions: [] } })
+    this.set({
+      status: this.state.principal === null ? "connecting" : "reconnecting",
+      owned: { questions: [], permissions: [] },
+    })
     const url = this.state.serverUrl
     const generation = this.generation
     const delay = this.reconnectDelay
@@ -531,14 +537,26 @@ export class SessionClient {
     }, delay)
   }
 
-  /** Loads the lists and resubscribes the open session after its last seen event. */
-  private async load(connection: Connection) {
+  /** Loads catalogs and sessions before marking connected, then registers actions and resubscribes. */
+  private async load(connection: Connection, principal: Sender, current: () => boolean) {
     const [{ models, defaultModel }, { agents, defaultAgent }, { sessions }] = await Promise.all([
       connection.request("models.list", {}),
       connection.request("agents.list", {}),
       connection.request("session.list", {}),
     ])
-    this.set({ models, defaultModel, agents, defaultAgent, sessions, sessionsLoaded: true })
+    if (!current()) return
+    this.set({
+      status: "connected",
+      restoring: false,
+      principal,
+      error: null,
+      models,
+      defaultModel: defaultModel ?? null,
+      agents,
+      defaultAgent: defaultAgent ?? null,
+      sessions,
+      sessionsLoaded: true,
+    })
     const { actions } = await connection.request("actions.list", {})
     const supported = actions
       .map((action) => action.name)

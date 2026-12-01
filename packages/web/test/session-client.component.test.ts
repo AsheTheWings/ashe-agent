@@ -359,6 +359,84 @@ describe("session client", () => {
     ])
   })
 
+  test("sign-in waits for initial agent, model, and session lists before publishing connected state and signOut clears catalogs", async () => {
+    const server = new FakeServer()
+    const baseAnswer = server.answer.bind(server)
+    server.answer = (request) => {
+      if (request.method === "agents.list") {
+        return {
+          result: {
+            agents: [
+              {
+                key: "software-developer",
+                title: "Software Developer",
+                description: null,
+                model: null,
+                reasoningEfforts: {},
+                titleFile: { state: "absent" },
+              },
+            ],
+            defaultAgent: "software-developer",
+          },
+        }
+      }
+      return baseAnswer(request)
+    }
+    server.held.add("agents.list")
+    const h = fakePorts(server)
+    const client = new SessionClient(h.ports)
+    await client.signIn()
+    h.setFragment("#signIn=code")
+    client.resume()
+    await until("agents.list held", () => server.pending.length === 1)
+    expect(client.store.getState().status).toBe("connecting")
+    expect(client.store.getState().principal).toBeNull()
+    expect(client.store.getState().restoring).toBe(true)
+    expect(client.store.getState().sessionsLoaded).toBe(false)
+
+    server.pending.shift()!()
+    await until("connected", () => client.store.getState().status === "connected")
+    const connected = client.store.getState()
+    expect(connected.principal).toEqual(principal)
+    expect(connected.restoring).toBe(false)
+    expect(connected.sessionsLoaded).toBe(true)
+    expect(connected.defaultAgent).toBe("software-developer")
+    expect(connected.agents.map((agent) => agent.key)).toEqual(["software-developer"])
+    expect(connected.defaultModel).toBe("alpha")
+    expect(connected.models.map((model) => model.id)).toEqual(["alpha", "beta"])
+
+    client.signOut()
+    const signedOut = client.store.getState()
+    expect(signedOut.models).toEqual([])
+    expect(signedOut.defaultModel).toBeNull()
+    expect(signedOut.agents).toEqual([])
+    expect(signedOut.defaultAgent).toBeNull()
+    expect(signedOut.sessions).toEqual([])
+    expect(signedOut.sessionsLoaded).toBe(false)
+  })
+
+  test("initial catalog load failure resets restoring, records error, and stays connecting without publishing principal", async () => {
+    const server = new FakeServer()
+    const baseAnswer = server.answer.bind(server)
+    server.answer = (request) => {
+      if (request.method === "models.list") {
+        return { error: { code: -32000, message: "catalog unavailable" } }
+      }
+      return baseAnswer(request)
+    }
+    const h = fakePorts(server)
+    const client = new SessionClient(h.ports)
+    await client.signIn()
+    h.setFragment("#signIn=code")
+    client.resume()
+    await until("catalog error recorded", () => client.store.getState().error === "catalog unavailable")
+    const failed = client.store.getState()
+    expect(failed.principal).toBeNull()
+    expect(failed.restoring).toBe(false)
+    expect(failed.status).toBe("connecting")
+    expect(failed.sessionsLoaded).toBe(false)
+  })
+
   test("streamed deltas and a replayed range build the conversation, and a permission request stays until resolved", async () => {
     const { server, client } = await signedIn()
     await client.open(SESSION)
