@@ -5,10 +5,10 @@ import { AIMessage } from "@langchain/core/messages"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { REQUEST_INSTRUCTIONS } from "../src/agent/blocks.ts"
 import type { Tool } from "../src/agent/tools.ts"
-import { implicitAgent } from "../src/agents/agents.ts"
+import { untitledTitle } from "../src/agents/agents.ts"
 import { InstructionsUnreadable } from "../src/agents/setup.ts"
 import type { SessionSetup, UserInstructions } from "../src/sessions/hub.ts"
-import { noAgents } from "../src/sessions/setup.ts"
+import { noTitles } from "../src/sessions/setup.ts"
 import { waitFor } from "./support/cli.ts"
 import {
   AgentHarness,
@@ -87,7 +87,7 @@ describe("the seed and reconciliation", () => {
     let text = "# Rules\n\nNever write </developer> or <user>.\n\n```\n# not a heading\n```\n"
     const catalogs = { skills: "- `alpha-skill`: does alpha things" as string | null, codeMode: "- `run(code)`: runs a program" as string | null }
     let now = Date.UTC(2026, 9, 30, 12)
-    const setup: SessionSetup = { ...noAgents, userInstructions: () => instructions(text), catalogs: () => catalogs }
+    const setup: SessionSetup = { ...noTitles, userInstructions: () => instructions(text), catalogs: () => catalogs }
     await withHarness(
       async (h) => {
         const id = h.create()
@@ -166,7 +166,7 @@ describe("the seed and reconciliation", () => {
 
   test("a session without user instructions has no instructions component, and over-allowance seeds fail creation", async () => {
     let wide: ReadonlyArray<Tool> = []
-    const setup: SessionSetup = { ...noAgents, userInstructions: () => instructions("x".repeat(60_000)) }
+    const setup: SessionSetup = { ...noTitles, userInstructions: () => instructions("x".repeat(60_000)) }
     await withHarness(
       async (h) => {
         const id = h.create()
@@ -220,14 +220,14 @@ describe("the seed and reconciliation", () => {
         expect(texts(h.model.last()).join("\n")).not.toContain("Skill Catalog Changed")
         expect(texts(h.model.last())[0]).toContain("- `a`: small")
       },
-      { tools: () => [...testTools(), ...wide], setup: { ...noAgents, catalogs: () => catalogs } },
+      { tools: () => [...testTools(), ...wide], setup: { ...noTitles, catalogs: () => catalogs } },
     )
   })
 
   test("an unreadable instructions file fails creation without known instructions, and later keeps the known ones with an error", async () => {
     let readable = false
     const setup: SessionSetup = {
-      ...noAgents,
+      ...noTitles,
       userInstructions: () => {
         if (!readable) throw new InstructionsUnreadable("/config/AGENTS.md", "permission denied")
         return instructions("KNOWN")
@@ -253,17 +253,26 @@ describe("the seed and reconciliation", () => {
 })
 
 describe("the agent loop", () => {
-  test("a session takes its agent's model unless the request chooses one, else the first configured", async () => {
+  test("a session takes its title's preferred model unless the request chooses one, else the default model", async () => {
     const setup: SessionSetup = {
-      ...noAgents,
-      resolve: (agent) => ({ ...implicitAgent, key: agent, model: agent === "pinned" ? beta : agent === "broken" ? "no/such" : null }),
+      ...noTitles,
+      resolve: (title) => ({
+        ...untitledTitle,
+        key: title,
+        preferredSettings:
+          title === "pinned"
+            ? { model: { id: beta } }
+            : title === "broken"
+              ? { model: { id: "no/such" } }
+              : null,
+      }),
     }
     await withHarness(
       async (h) => {
-        expect(h.hub.create({ agent: "pinned", model: alpha }).selection.modelSettings.modelId).toBe(alpha)
-        expect(h.hub.create({ agent: "free", model: beta }).selection.modelSettings.modelId).toBe(beta)
-        expect(h.hub.create({ agent: "free" }).selection.modelSettings.modelId).toBe(alpha)
-        expect(() => h.hub.create({ agent: "broken" })).toThrow("no configured model no/such")
+        expect(h.hub.create({ title: "pinned", model: alpha }).selection.model.id).toBe(alpha)
+        expect(h.hub.create({ title: "free", model: beta }).selection.model.id).toBe(beta)
+        expect(h.hub.create({ title: "free" }).selection.model.id).toBe(alpha)
+        expect(() => h.hub.create({ title: "broken" })).toThrow("no configured model no/such")
       },
       { setup },
     )
@@ -434,7 +443,11 @@ describe("the agent loop", () => {
           type: "RUN_STARTED",
           threadId: id,
           runId,
-          selection: { agentTitle: "untitled", modelSettings: { modelId: session.model, reasoningEffort: null } },
+          selection: {
+            title: "untitled",
+            model: { id: session.model, temperature: null, reasoningEffort: null },
+            maxCheckpointWindowSize: null,
+          },
           settingsRevision: runId,
           cause: "user",
           userMessageIds: ["crashed-input"],
@@ -834,23 +847,23 @@ describe("fork and rewind", () => {
       h.model.next(say("first"), say("second"), say("rewound"), say("rewound again"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
-      h.hub.input(id, "second", "steer", h.sender, { selection: { modelSettings: { modelId: beta } } })
+      h.hub.input(id, "second", "steer", h.sender, { selection: { model: { id: beta } } })
       await h.turnsEnded(id, 2)
       const [first, second] = h.hub.store.turns(id)
       expect(second).toMatchObject({ model: beta })
 
       await h.hub.rewind(id, first!.runId, undefined, h.sender)
       await h.turnsEnded(id, 1)
-      expect(h.hub.summary(id).selection.modelSettings.modelId).toBe(beta)
+      expect(h.hub.summary(id).selection.model.id).toBe(beta)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ model: beta })
       expect(h.model.last().model).toBe(beta)
 
       const rerun = h.hub.store.turns(id).at(-1)!
       await h.hub.rewind(id, rerun.runId, "rewound with alpha", h.sender, {
-        selection: { modelSettings: { modelId: alpha } },
+        selection: { model: { id: alpha } },
       })
       await h.turnsEnded(id, 1)
-      expect(h.hub.summary(id).selection.modelSettings.modelId).toBe(alpha)
+      expect(h.hub.summary(id).selection.model.id).toBe(alpha)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ model: alpha })
       expect(h.model.last().model).toBe(alpha)
     })
@@ -938,7 +951,7 @@ describe("model switching", () => {
       await h.turnsEnded(id, 1)
 
       h.model.next(say("b1"))
-      h.hub.input(id, "t2", "steer", h.sender, { selection: { modelSettings: { modelId: beta } } })
+      h.hub.input(id, "t2", "steer", h.sender, { selection: { model: { id: beta } } })
       await h.turnsEnded(id, 2)
       const byBeta = h.model.last()
       expect(byBeta.model).toBe(beta)
@@ -950,12 +963,12 @@ describe("model switching", () => {
       expect(ofType(h.events(id), "DEVELOPER_MESSAGE")).toEqual([])
       expect(record).toContain("<user>\nt1\n</user>")
       expect(record).toMatch(/<tool_call name="echo" id="(call_echo_\d+)">\n\{"text":"x"\}\n<\/tool_call>\n<tool_result id="\1" outcome="success">\nechoed x\n<\/tool_result>/)
-      expect(record).toContain(`<agent model="${alpha}">\na1\n</agent>`)
+      expect(record).toContain(`<agent model_id="${alpha}">\na1\n</agent>`)
       expect(record).not.toContain("alpha thinks")
       expect(responsesInput(byBeta).some((item) => item.type === "reasoning" || item.type === "function_call")).toBe(false)
 
       h.model.next(say("a2"))
-      h.hub.input(id, "t3", "steer", h.sender, { selection: { modelSettings: { modelId: alpha } } })
+      h.hub.input(id, "t3", "steer", h.sender, { selection: { model: { id: alpha } } })
       await h.turnsEnded(id, 3)
       const back = h.model.last()
       const items = responsesInput(back)
@@ -969,7 +982,7 @@ describe("model switching", () => {
         "message",
       ])
       expect(items[3]).toMatchObject({ encrypted_content: "ENC" })
-      expect(texts(back).join("\n")).toContain(`<agent model="${beta}">\nb1\n</agent>`)
+      expect(texts(back).join("\n")).toContain(`<agent model_id="${beta}">\nb1\n</agent>`)
       expect(texts(back).at(-1)).toEndWith("<user>\nt3\n</user>")
 
       const open = gate()
@@ -978,8 +991,9 @@ describe("model switching", () => {
       h.input(id, "t4")
       await h.calls(before + 1)
       h.hub.store.setSettings(id, {
-        agentTitle: "untitled",
-        modelSettings: { modelId: beta, reasoningEffort: null },
+        title: "untitled",
+        model: { id: beta, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
       })
       open.open()
       await h.turnsEnded(id, 4)
@@ -1006,8 +1020,9 @@ describe("model switching", () => {
         h.input(id, "look")
         await h.calls(1)
         h.hub.store.setSettings(id, {
-          agentTitle: "untitled",
-          modelSettings: { modelId: alpha, reasoningEffort: null },
+          title: "untitled",
+          model: { id: alpha, temperature: null, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
         })
         open.open()
         await h.turnsEnded(id, 1)

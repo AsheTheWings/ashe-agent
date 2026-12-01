@@ -9,7 +9,7 @@ import type { ModelPort } from "../../src/agent/model.ts"
 import type { Tool } from "../../src/agent/tools.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
 import { Sessions, type SessionSetup, type TurnRunner } from "../../src/sessions/hub.ts"
-import { noAgents } from "../../src/sessions/setup.ts"
+import { noTitles } from "../../src/sessions/setup.ts"
 import { openDatabase, Store } from "../../src/store/database.ts"
 import { migrationFiles } from "../../src/store/migration-files.ts"
 import { applyMigrations, discoverMigrations } from "../../src/store/migrations.ts"
@@ -168,7 +168,7 @@ export class TestServer {
           defaultModel: (this.options.models ?? models)[0]!.id,
           runner: this.options.runner ?? this.script.runner,
           port: this.options.modelPort ?? noAuxiliaryModel,
-          setup: this.options.setup ?? noAgents,
+          setup: this.options.setup ?? noTitles,
           ...(this.options.auxiliaryModels === undefined ? {} : { auxiliaryModels: this.options.auxiliaryModels }),
           databasePath: this.databasePath,
           sqlite3Path: this.options.sqlite3Path ?? "/usr/bin/sqlite3",

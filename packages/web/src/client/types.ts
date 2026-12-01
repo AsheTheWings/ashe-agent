@@ -1,4 +1,4 @@
-import type { Agent, SessionSummary } from "@ashe-agent/protocol"
+import type { SessionSummary, Title } from "@ashe-agent/protocol"
 import type { SessionProjection } from "../session/projection.ts"
 
 export type ViewName = "chat" | "session" | "checkpoint-window"
@@ -44,7 +44,6 @@ export const isPrimaryModifierKey = (event: {
 }): boolean => (isApplePlatform() ? event.key === "Meta" || event.metaKey : event.key === "Control" || event.ctrlKey)
 
 const VIEW_KEY = "ashe-agent.web.views.v1"
-export const PREFS_KEY = "ashe-agent.web.new-session.v1"
 const SHORTCUTS_KEY = "ashe-agent.web.shortcuts.v1"
 const SIDEBAR_PINNED_KEY = "ashe-agent.web.sidebar-pinned.v1"
 const SIDEBAR_WIDTH_KEY = "ashe-agent.web.sidebar-width.v1"
@@ -192,13 +191,13 @@ export const formatCompactTime = (value: number, now = Date.now()): string => {
   return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 }
 
-/** Display title for an agent key, using the harness listing when provided and `Untitled` for the untitled agent. */
-export const formatAgentLabel = (
+/** Display title for a title key, using the harness listing when provided and `Untitled` for the untitled fallback. */
+export const formatTitleLabel = (
   title: string | null | undefined,
-  agents?: ReadonlyArray<Agent>,
+  titles?: ReadonlyArray<Title>,
 ): string => {
   if (!title || title === "untitled") return "Untitled"
-  const listed = agents?.find((candidate) => candidate.key === title || candidate.title === title)
+  const listed = titles?.find((candidate) => candidate.key === title || candidate.title === title)
   return listed?.title ?? title
 }
 
@@ -282,10 +281,10 @@ export const sessionDisplayTitle = (
   if (firstMessage !== null) return firstMessage
   const pendingPreview = pendingMessageText == null ? null : firstLinePreview(pendingMessageText)
   if (pendingPreview !== null) return pendingPreview
-  if (session !== undefined && session.identity.agentTitle !== "untitled") {
-    return session.identity.agentTitle
+  if (session !== undefined && session.agent.title !== "untitled") {
+    return session.agent.title
   }
-  const modelId = session?.selection.modelSettings.modelId ?? projection?.model ?? null
+  const modelId = session?.selection.model.id ?? projection?.model ?? null
   if (modelId !== null) {
     const known = models.find((candidate) => candidate.id === modelId)
     if (known !== undefined) return known.name

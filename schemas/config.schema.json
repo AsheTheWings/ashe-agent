@@ -131,7 +131,7 @@
     },
     "defaultModel": {
       "type": "string",
-      "description": "The <provider>/<model> id sessions start with when neither the request nor the agent names a model."
+      "description": "The <provider>/<model> id sessions start with when neither the request nor the title's preferredSettings names a model."
     },
     "auxiliaryModels": {
       "type": "object",
@@ -315,41 +315,44 @@
     "instructionsFile": {
       "type": "string",
       "pattern": "^\\/",
-      "description": "Global instructions file, the user instructions of sessions whose agent has no title file."
+      "description": "Global instructions file, the user instructions of sessions whose title has no title file."
     },
-    "agents": {
+    "titles": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "model": {
-            "type": "string"
-          },
-          "models": {
+          "preferredSettings": {
             "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "maxCheckpointWindowSize": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
+            "properties": {
+              "model": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "temperature": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  "reasoningEffort": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
-                "temperature": {
-                  "type": "number",
-                  "minimum": 0,
-                  "maximum": 2
-                },
-                "reasoningEffort": {
-                  "type": "string",
-                  "minLength": 1
-                }
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
               },
-              "additionalProperties": false
-            }
+              "maxCheckpointWindowSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
           },
           "permission": {
             "anyOf": [
@@ -392,9 +395,9 @@
         },
         "additionalProperties": false
       },
-      "description": "Agents by title, each with an optional starting model, per-model setting overrides, and permission rules; the key untitled is reserved."
+      "description": "Configured titles by key, each an instructions and permissions template with optional preferredSettings; the key untitled is reserved."
     },
-    "defaultAgent": {
+    "defaultTitle": {
       "anyOf": [
         {
           "type": "string",
@@ -404,12 +407,12 @@
           "type": "null"
         }
       ],
-      "description": "Optional title of the agent sessions created without one run as; the synthetic untitled title is not configurable."
+      "description": "Optional key of the title new sessions start with by default; the synthetic untitled title is not configurable."
     },
     "titlesDir": {
       "type": "string",
       "pattern": "^\\/",
-      "description": "Directory of title files, <title>.md, holding each agent's description and user instructions."
+      "description": "Directory of title files, <title>.md, holding each title's description and user instructions."
     },
     "scratchRoot": {
       "type": "string",

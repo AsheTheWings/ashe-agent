@@ -45,9 +45,11 @@ export interface ToolRun {
   readonly sessionId: string
   readonly runId: string
   /** The calling AgentTurn's frozen selection, used to attribute peer submissions. */
-  readonly agentTitle?: string
+  readonly title?: string
   readonly modelId?: string | null
+  readonly temperature?: number | null
   readonly reasoningEffort?: string | null
+  readonly maxCheckpointWindowSize?: number | null
   readonly modelCallId?: string
   readonly invocationId?: string
   readonly toolCallId: string

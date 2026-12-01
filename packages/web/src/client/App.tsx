@@ -10,7 +10,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button.tsx"
 import { Sheet, SheetContent } from "@/components/ui/sheet.tsx"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip.tsx"
-import type { AgentTurnItem, ErrorItem, SessionProjection, UserItem } from "../session/projection.ts"
+import type { AgentTurnItem, ErrorItem, PendingInput, SessionProjection, UserItem } from "../session/projection.ts"
 import { emptyProjection } from "../session/projection.ts"
 import { buildChatProjection, buildSessionEntries } from "../session/live-views.ts"
 import { useSessionScroll, type PinTarget } from "../hooks/use-session-scroll.ts"
@@ -53,7 +53,6 @@ import {
   MAX_SIDEBAR_WIDTH,
   MIN_SECONDARY_WINDOW_RATIO,
   MIN_SIDEBAR_WIDTH,
-  PREFS_KEY,
   VIEWS,
   clampSecondaryWindowRatio,
   clampSidebarWidth,
@@ -303,39 +302,21 @@ export const applyLocalReadCommand = (
   return null
 }
 
-const createStarterDraft = (): Draft => {
-  let selection: Draft["selection"] = {}
-  try {
-    const raw = window.localStorage.getItem(PREFS_KEY)
-    if (raw !== null) {
-      const prefs = JSON.parse(raw) as { model?: string; agent?: string; reasoningEffort?: string | null }
-      selection = {
-        ...(prefs.agent === undefined ? {} : { agentTitle: prefs.agent }),
-        ...(prefs.model === undefined && prefs.reasoningEffort === undefined
-          ? {}
-          : {
-              modelSettings: {
-                ...(prefs.model === undefined ? {} : { modelId: prefs.model }),
-                ...(prefs.reasoningEffort === undefined ? {} : { reasoningEffort: prefs.reasoningEffort }),
-              },
-            }),
-      }
-    }
-  } catch {}
-  return {
-    version: 1,
-    id: randomId(),
-    authority: "new",
-    sessionId: "new",
-    writerId: "new",
-    text: "",
-    mode: "steer",
-    selection,
-    attachments: [],
-    updatedAt: Date.now(),
-    source: null,
-  }
-}
+const EMPTY_PENDING: ReadonlyArray<PendingInput> = []
+
+const createStarterDraft = (): Draft => ({
+  version: 1,
+  id: randomId(),
+  authority: "new",
+  sessionId: "new",
+  writerId: "new",
+  text: "",
+  mode: "steer",
+  selection: {},
+  attachments: [],
+  updatedAt: Date.now(),
+  source: null,
+})
 
 const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const client = useClient()
@@ -437,7 +418,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     | { readonly sessionId: string; readonly modelCallId: string }
     | null
   >(null)
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("timelines")
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("title")
   const scroller = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
@@ -653,10 +634,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     },
     [active, switchView],
   )
-
-  const notify = useCallback((message: string) => {
-    toast(message)
-  }, [])
 
   useEffect(() => {
     if (active === null || authority === null || draftsStore === null) return
@@ -1240,10 +1217,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       const targetProjection = targetSessionId === active ? (chatProjection ?? projection) : allProjections[targetSessionId]
       const targetSummary = sessions.find((candidate) => candidate.id === targetSessionId)
       const targetModelId =
-        targetDraft?.selection.modelSettings?.modelId ??
+        targetDraft?.selection.model?.id ??
         targetProjection?.model ??
-        targetSummary?.selection.modelSettings?.modelId ??
-        targetSummary?.identity.modelId ??
+        targetSummary?.selection.model.id ??
+        targetSummary?.agent.model.id ??
         null
       return targetModelId !== null && models.some((candidate) => candidate.id === targetModelId)
     },
@@ -1743,7 +1720,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   )
 
   const effectiveInspectorTab: InspectorTab =
-    currentView === "chat" && inspectorTab === "insights" ? "timelines" : inspectorTab
+    currentView === "chat" && inspectorTab === "insights" ? "title" : inspectorTab
 
   const secondaryWindow = useMemo<{
     readonly title: string
@@ -2010,7 +1987,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 onDraft={(next) => setStarterDraft(next ?? createStarterDraft())}
                 projection={undefined}
                 observation={undefined}
-                pending={[]}
+                pending={EMPTY_PENDING}
                 shortcuts={shortcuts}
                 onCreateSession={async ({ initialText, ...selection }) => {
                   const created = await client.createSession(selection)
@@ -2109,7 +2086,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     onDraft={(next) => setDrafts((current) => ({ ...current, [active]: next }))}
                     projection={projection}
                     observation={observation}
-                    pending={projection?.pending ?? []}
+                    pending={projection?.pending ?? EMPTY_PENDING}
                     shortcuts={shortcuts}
                     onNotificationsChange={setComposerNotifications}
                     onRetry={() => void handleRetrySession(active)}
@@ -2256,7 +2233,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       onDraft={(next) => setDrafts((current) => ({ ...current, [active]: next }))}
                       projection={projection}
                       observation={observation}
-                      pending={projection?.pending ?? []}
+                      pending={projection?.pending ?? EMPTY_PENDING}
                       shortcuts={shortcuts}
                       onNotificationsChange={setComposerNotifications}
                       onRetry={() => void handleRetrySession(active)}
@@ -2390,7 +2367,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           activeSessionId={active}
           session={session}
           projection={projection}
-          onNotify={notify}
         />
 
         <Toaster theme={theme.resolvedTheme} position="bottom-right" />

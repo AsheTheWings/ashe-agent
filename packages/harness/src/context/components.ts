@@ -1,5 +1,5 @@
 import type { FileMetadata } from "../agents/titles.ts"
-import type { AgentIdentity, MessageCategory, MessageSender } from "@ashe-agent/protocol"
+import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
 import harness from "./harness.md" with { type: "text" }
 
@@ -301,19 +301,20 @@ const formatBundledMessages = (
 
 /** A subscription publication as an attributed developer message. */
 export const sessionMessage = (
-  author: AgentIdentity,
+  author: Agent,
   category: MessageCategory,
   messageId: string,
   text: string,
   attachments: ReadonlyArray<{ readonly name: string }>,
   bundled: ReadonlyArray<BundledIncomingMessage> = [],
-): Component =>
-  component(
+): Component => {
+  const effort = author.model.reasoningEffort === null ? "" : `, effort \`${escapeTags(author.model.reasoningEffort)}\``
+  return component(
     "notification",
     "session_message",
     "Session Message",
     [
-      `A subscribed message from session \`${escapeTags(author.sessionId)}\` (title \`${escapeTags(author.agentTitle)}\`, model \`${escapeTags(author.modelId ?? "none")}\`, message \`${escapeTags(messageId)}\`, category \`${category}\`):`,
+      `A subscribed message from session \`${escapeTags(author.sessionId)}\` (title \`${escapeTags(author.title)}\`, model \`${escapeTags(author.model.id ?? "none")}\`${effort}, message \`${escapeTags(messageId)}\`, category \`${category}\`):`,
       "",
       ...(bundled.length === 0
         ? [content(text)]
@@ -323,6 +324,7 @@ export const sessionMessage = (
         : ["", `Attachments named by the source: ${attachments.map((attachment) => `\`${escapeTags(attachment.name)}\``).join(", ")}.`]),
     ].join("\n"),
   )
+}
 
 /** An abnormal idle notice with optional preceding incoming messages. */
 export const abnormalIdle = (

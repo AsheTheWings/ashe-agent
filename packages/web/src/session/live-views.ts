@@ -328,8 +328,12 @@ export const buildSessionEntries = (
   const activeTurnId = projection.runId
   const authorship = {
     sessionId: projection.sessionId,
-    agentTitle: projection.activeSelection?.agentTitle ?? projection.agentTitle,
-    modelId: projection.activeSelection?.modelSettings.modelId ?? projection.model,
+    title: projection.activeSelection?.title ?? projection.title,
+    model: {
+      id: projection.activeSelection?.model.id ?? projection.model,
+      temperature: projection.activeSelection?.model.temperature ?? projection.temperature,
+      reasoningEffort: projection.activeSelection?.model.reasoningEffort ?? projection.reasoningEffort,
+    },
   }
   let syntheticPos = (semanticEntries.at(-1)?.entry.position ?? 0) + 1
 

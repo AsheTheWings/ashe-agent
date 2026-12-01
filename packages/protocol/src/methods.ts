@@ -1,19 +1,21 @@
 import { Schema } from "effect"
 import {
   ActiveWorkflow,
-  Agent,
-  AgentProfile,
   Count,
   Id,
   InputMode,
   MessageSender,
   Model,
+  PreferredSettings,
   ProtocolVersion,
   SelectionPatch,
   Sender,
-  SessionSummary,
   Seq,
+  SessionSelection,
+  SessionSummary,
   Timestamp,
+  Title,
+  TitleSettings,
 } from "./shared.ts"
 import { ActionDeclaration } from "./actions.ts"
 import { SessionEvent } from "./events.ts"
@@ -194,8 +196,10 @@ export const SessionObservation = Schema.Struct({
   revision: Id,
   /** The last persisted event this snapshot includes. */
   cursor: Count,
-  selection: AgentProfile,
-  activeSelection: Schema.NullOr(AgentProfile),
+  selection: SessionSelection,
+  activeSelection: Schema.NullOr(SessionSelection),
+  /** Remembered per-title settings for this session, keyed by title key. */
+  titleSettings: Schema.Record(Schema.String, TitleSettings),
   pending: Schema.Array(PendingInputObservation),
   execution: ExecutionEligibility,
   userTurnIds: Schema.Array(Id),
@@ -204,6 +208,30 @@ export const SessionObservation = Schema.Struct({
 })
 
 export type SessionObservation = typeof SessionObservation.Type
+
+/** Configured instructions resolved for a title: title file, global fallback, absent, or refused. */
+export const TitleInstructions = Schema.Union([
+  Schema.Struct({ source: Schema.Literal("title"), text: Schema.String }),
+  Schema.Struct({ source: Schema.Literal("global"), text: Schema.String }),
+  Schema.Struct({ source: Schema.Literal("none"), text: Schema.Null }),
+  Schema.Struct({ source: Schema.Literal("refused"), text: Schema.Null, reason: Schema.String }),
+])
+
+export type TitleInstructions = typeof TitleInstructions.Type
+
+/** Full inspection view of one title on a session: metadata, configured instructions, permissions, and grants. */
+export const SessionTitleView = Schema.Struct({
+  title: Id,
+  displayTitle: Schema.String,
+  description: Schema.NullOr(Schema.String),
+  preferredSettings: Schema.NullOr(PreferredSettings),
+  instructions: TitleInstructions,
+  rules: Schema.Array(ResolvedPermissionRule),
+  grants: Schema.Array(ApprovalGrant),
+  hasGrants: Schema.Boolean,
+})
+
+export type SessionTitleView = typeof SessionTitleView.Type
 
 /** The bounded semantic collection a page request selects. */
 export const SemanticPageObject = Schema.Literals(["turns", "entries"])
@@ -273,8 +301,8 @@ export const methods = {
   "client.setActions": method(Schema.Struct({ actions: Schema.Array(Id) }), Empty),
   /** The configured models and the one sessions start with by default. */
   "models.list": method(Empty, Schema.Struct({ models: Schema.Array(Model), defaultModel: Id })),
-  /** The configured agents and the one sessions run as by default, if any. */
-  "agents.list": method(Empty, Schema.Struct({ agents: Schema.Array(Agent), defaultAgent: Schema.NullOr(Id) })),
+  /** The configured titles and the default title new sessions start with, if any. */
+  "titles.list": method(Empty, Schema.Struct({ titles: Schema.Array(Title), defaultTitle: Schema.NullOr(Id) })),
   "session.list": method(Empty, Schema.Struct({ sessions: Schema.Array(SessionSummary) })),
   "session.create": method(
     Schema.Struct({
@@ -443,23 +471,24 @@ export const methods = {
     }),
     Schema.Struct({ usage: Schema.Array(ModelCallUsage) }),
   ),
-  /** Resolved effective permission rules for a session's agent title, with grants merged into base rules. */
-  "session.permissions.list": method(
-    Schema.Struct({ sessionId: Id, agentTitle: Schema.optionalKey(Id) }),
-    Schema.Struct({
-      agentTitle: Id,
-      rules: Schema.Array(ResolvedPermissionRule),
-      hasGrants: Schema.Boolean,
-    }),
+  /** Configured instructions, effective permission rules, and grants for one title on a session. */
+  "session.title.get": method(
+    Schema.Struct({ sessionId: Id, title: Schema.optionalKey(Id) }),
+    SessionTitleView,
   ),
   /** Owner-client access to persisted always approvals, independent of agent tools. */
   "session.grants.list": method(
     Schema.Struct({ sessionId: Id }),
     Schema.Struct({ grants: Schema.Array(ApprovalGrant) }),
   ),
+  /** Revokes one persisted always approval for a title by its stored position. */
+  "session.grants.revoke": method(
+    Schema.Struct({ sessionId: Id, title: Id, position: Seq }),
+    Schema.Struct({ revoked: Schema.Boolean }),
+  ),
   /** Clears this branch's persisted always approvals for one title. */
   "session.grants.clear": method(
-    Schema.Struct({ sessionId: Id, agentTitle: Id }),
+    Schema.Struct({ sessionId: Id, title: Id }),
     Schema.Struct({ cleared: Count }),
   ),
   /** Copies the session through the user turn `runId`, or entirely, into a new session. */

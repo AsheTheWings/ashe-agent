@@ -43,9 +43,10 @@ describe("web observer", () => {
               sessionDir: "/tmp/s1",
               title: null,
               titleSource: "auto",
-              identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
-              selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
+              agent: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+              selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
               activeSelection: null,
+              titleSettings: {},
               activity: "idle",
               createdAt: 1,
               lastSeq: 0,
@@ -58,9 +59,10 @@ describe("web observer", () => {
                 sessionDir: "/tmp/s1",
                 title: null,
                 titleSource: "auto",
-                identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
-                selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
+                agent: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+                selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
                 activeSelection: null,
+                titleSettings: {},
                 activity: "working",
                 createdAt: 1,
                 lastSeq: 2,
@@ -68,16 +70,17 @@ describe("web observer", () => {
             })
             const after = (request.params as { afterSeq?: number }).afterSeq ?? 0
             if (after === 0) {
-              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 1, timestamp: 1, event: { type: "SESSION_CREATED", sessionDir: "/tmp/s1", selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } }, forkedFrom: null } } }))
-              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 2, timestamp: 2, event: { type: "RUN_STARTED", threadId: "s1", runId: "r1", selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } }, settingsRevision: "v1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "user", inputId: "i1" }] } } }))
+              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 1, timestamp: 1, event: { type: "SESSION_CREATED", sessionDir: "/tmp/s1", selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }, forkedFrom: null } } }))
+              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 2, timestamp: 2, event: { type: "RUN_STARTED", threadId: "s1", runId: "r1", selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }, settingsRevision: "v1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "user", inputId: "i1" }] } } }))
             }
           } else if (request.method === "session.observe") {
             respond({
               sessionId: "s1",
               revision: "rev-1",
               cursor: 2,
-              selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
-              activeSelection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
+              selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
+              activeSelection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
+              titleSettings: {},
               pending: [],
               execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
               userTurnIds: ["r1"],

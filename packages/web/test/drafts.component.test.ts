@@ -18,7 +18,7 @@ describe("browser draft ownership", () => {
       submissionId: "sub-1",
       text: "hello",
       mode: "steer",
-      selection: { agentTitle: "reviewer" },
+      selection: { title: "reviewer" },
       attachments: [],
     })
     expect(detached.ok).toBe(true)

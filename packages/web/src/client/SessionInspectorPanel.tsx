@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react"
 import {
+  BookOpenIcon,
   FileTextIcon,
   LayersIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  XIcon,
 } from "lucide-react"
 import type {
   ResolvedPermissionRule,
   SemanticPageEntry,
+  TitleInstructions,
 } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
@@ -27,9 +31,9 @@ import { Button } from "@/components/ui/button.tsx"
 import type { SessionProjection } from "@/session/projection.ts"
 import { Permissions } from "./blocks.tsx"
 import { SessionInsightsPanel } from "./Header.tsx"
-import { formatAgentLabel } from "./types.ts"
+import { formatTitleLabel } from "./types.ts"
 
-export type InspectorTab = "insights" | "timelines" | "permissions"
+export type InspectorTab = "title" | "timelines" | "insights"
 
 const INSPECTOR_LOADING_DELAY_MS = 250
 
@@ -62,13 +66,13 @@ export const SessionInspectorHeaderTabs = ({
   const tabs: ReadonlyArray<{ readonly value: InspectorTab; readonly label: string }> =
     mode === "session"
       ? [
-          { value: "insights", label: "Insights" },
+          { value: "title", label: "Title" },
           { value: "timelines", label: "Timelines" },
-          { value: "permissions", label: "Permissions" },
+          { value: "insights", label: "Insights" },
         ]
       : [
+          { value: "title", label: "Title" },
           { value: "timelines", label: "Timelines" },
-          { value: "permissions", label: "Permissions" },
         ]
 
   return (
@@ -95,7 +99,7 @@ export const SessionInspectorHeaderTabs = ({
             )}
           >
             <span>{item.label}</span>
-            {item.value === "permissions" && pendingPermissions > 0 && (
+            {item.value === "title" && pendingPermissions > 0 && (
               <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
                 {pendingPermissions}
               </Badge>
@@ -263,55 +267,83 @@ const ACTION_BADGE_STYLE: Record<ResolvedPermissionRule["action"], string> = {
   deny: "border-destructive/40 bg-destructive/10 text-destructive",
 }
 
-const PermissionsTab = ({
+const INSTRUCTION_SOURCE_LABEL: Record<TitleInstructions["source"], string> = {
+  title: "Title file",
+  global: "Global",
+  none: "None",
+  refused: "Refused",
+}
+
+const TitleTab = ({
   sessionId,
-  agentTitle,
+  title,
   pendingCount,
 }: {
   readonly sessionId: string
-  readonly agentTitle?: string | undefined
+  readonly title?: string | undefined
   readonly pendingCount: number
 }) => {
   const client = useClient()
   const status = useClientState((state) => state.status)
-  const cached = useClientState((state) => state.permissions[sessionId] ?? null)
+  const titles = useClientState((state) => state.titles)
+  const cached = useClientState((state) => state.titleViews[sessionId] ?? null)
   const [error, setError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
+  const [revokingPosition, setRevokingPosition] = useState<number | null>(null)
   const showLoading = useDelayedPending(cached === null && error === null)
 
   useEffect(() => {
     setError(null)
     if (status !== "connected") return
-    if (cached !== null && (agentTitle === undefined || cached.agentTitle === agentTitle)) return
+    if (cached !== null && (title === undefined || cached.title === title)) return
     let cancelled = false
     void client
-      .refreshPermissions(sessionId, agentTitle)
+      .refreshTitleView(sessionId, title)
       .catch(() => {
         if (cancelled) return
-        setError("Permissions could not be loaded.")
+        setError("Title configuration could not be loaded.")
       })
     return () => {
       cancelled = true
     }
-  }, [agentTitle, cached, client, sessionId, status])
+  }, [cached, client, sessionId, status, title])
 
   const rules = cached?.rules ?? []
+  const grants = cached?.grants ?? []
   const hasGrants = cached?.hasGrants ?? false
-  const resolvedTitle = cached?.agentTitle ?? agentTitle ?? "untitled"
+  const resolvedTitle = cached?.title ?? title ?? "untitled"
+  const displayTitle = cached?.displayTitle ?? formatTitleLabel(resolvedTitle, titles)
+  const preferred = cached?.preferredSettings ?? null
+  const hasPreferredSummary =
+    preferred !== null && (preferred.model !== undefined || preferred.maxCheckpointWindowSize !== undefined)
+
+  const handleRevokeGrant = (position: number) => {
+    setRevokingPosition(position)
+    setError(null)
+    void client
+      .revokeGrant(sessionId, resolvedTitle, position)
+      .then(() => client.refreshTitleView(sessionId, resolvedTitle))
+      .catch(() => {
+        setError("Grant could not be revoked.")
+      })
+      .finally(() => {
+        setRevokingPosition((current) => (current === position ? null : current))
+      })
+  }
 
   const handleResetGrants = () => {
     setConfirmReset(false)
     setError(null)
     void client
       .clearGrants(sessionId, resolvedTitle)
-      .then(() => client.refreshPermissions(sessionId, resolvedTitle))
+      .then(() => client.refreshTitleView(sessionId, resolvedTitle))
       .catch(() => {
         setError("Grants could not be cleared.")
       })
   }
 
   return (
-    <div data-slot="permissions-tab" className="flex flex-col gap-4">
+    <div data-slot="title-tab" className="flex flex-col gap-4">
       {pendingCount > 0 && (
         <section className="flex flex-col gap-2">
           <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-warning">
@@ -322,35 +354,150 @@ const PermissionsTab = ({
         </section>
       )}
 
-      <section className="flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            <ShieldCheckIcon className="size-3.5" />
-            Effective permissions · {formatAgentLabel(resolvedTitle)}
-          </h4>
-          {hasGrants && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="text-muted-foreground hover:text-destructive h-6 gap-1 px-2 text-[11px]"
-              onClick={() => setConfirmReset(true)}
-            >
-              <RotateCcwIcon className="size-3" />
-              Reset grants
-            </Button>
-          )}
+      {error !== null && cached === null ? (
+        <p className="text-destructive text-xs">{error}</p>
+      ) : cached === null ? (
+        <div data-slot="title-loading" aria-busy="true" className="min-h-4">
+          {showLoading && <p className="text-muted-foreground text-xs">Loading title…</p>}
         </div>
+      ) : (
+        <>
+          {error !== null && <p className="text-destructive text-xs">{error}</p>}
 
-        {error !== null && cached === null ? (
-          <p className="text-destructive text-xs">{error}</p>
-        ) : cached === null ? (
-          <div data-slot="permissions-loading" aria-busy="true" className="min-h-4">
-            {showLoading && <p className="text-muted-foreground text-xs">Loading permissions…</p>}
-          </div>
-        ) : (
-          <>
-            {error !== null && <p className="text-destructive text-xs">{error}</p>}
+          <section className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-semibold text-foreground">{displayTitle}</h4>
+              {resolvedTitle !== displayTitle && (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {resolvedTitle}
+                </Badge>
+              )}
+            </div>
+            {cached.description !== null && cached.description.trim() !== "" && (
+              <p className="text-muted-foreground text-xs leading-relaxed">{cached.description}</p>
+            )}
+          </section>
+
+          {hasPreferredSummary && (
+            <section data-slot="title-preferred-settings" className="flex flex-col gap-2">
+              <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <SlidersHorizontalIcon className="size-3.5" />
+                Preferred settings
+              </h4>
+              <div className="bg-card divide-y divide-border/60 rounded-lg border border-border/70 px-2.5 text-xs">
+                {preferred.model !== undefined && (
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <span className="text-muted-foreground">Model</span>
+                    <span className="truncate font-mono text-[11px] text-foreground">{preferred.model.id}</span>
+                  </div>
+                )}
+                {preferred.model?.reasoningEffort !== undefined && (
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <span className="text-muted-foreground">Reasoning effort</span>
+                    <span className="font-mono text-[11px] text-foreground">{preferred.model.reasoningEffort}</span>
+                  </div>
+                )}
+                {preferred.model?.temperature !== undefined && (
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <span className="text-muted-foreground">Temperature</span>
+                    <span className="font-mono text-[11px] text-foreground">{preferred.model.temperature}</span>
+                  </div>
+                )}
+                {preferred.maxCheckpointWindowSize !== undefined && (
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <span className="text-muted-foreground">Max window</span>
+                    <span className="font-mono text-[11px] text-foreground tabular-nums">
+                      {preferred.maxCheckpointWindowSize.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          <section data-slot="title-instructions" className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <BookOpenIcon className="size-3.5" />
+                Instructions
+              </h4>
+              <Badge
+                variant={cached.instructions.source === "refused" ? "destructive" : "secondary"}
+                className="text-[10px]"
+              >
+                {INSTRUCTION_SOURCE_LABEL[cached.instructions.source]}
+              </Badge>
+            </div>
+            {cached.instructions.source === "none" ? (
+              <p className="text-muted-foreground text-xs">No instructions configured for this title.</p>
+            ) : cached.instructions.source === "refused" ? (
+              <p className="text-destructive text-xs">
+                Instructions file could not be loaded: {cached.instructions.reason}
+              </p>
+            ) : (
+              <pre className="bg-card scrollbar-compact max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/70 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+                {cached.instructions.text}
+              </pre>
+            )}
+          </section>
+
+          <section data-slot="title-permissions" className="flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <ShieldCheckIcon className="size-3.5" />
+                Permissions
+              </h4>
+              {hasGrants && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-destructive h-6 gap-1 px-2 text-[11px]"
+                  onClick={() => setConfirmReset(true)}
+                >
+                  <RotateCcwIcon className="size-3" />
+                  Reset grants
+                </Button>
+              )}
+            </div>
+
+            {grants.length > 0 && (
+              <div data-slot="title-grants" className="flex flex-col gap-1.5">
+                <span className="text-muted-foreground text-[11px] font-medium">Session grants</span>
+                <ul className="flex flex-col gap-1.5">
+                  {grants.map((grant) => (
+                    <li
+                      key={`${grant.position}:${grant.permission}:${grant.pattern}`}
+                      className="bg-card flex items-center justify-between gap-2 rounded-lg border border-border/70 px-2.5 py-2 text-xs"
+                    >
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                          {grant.permission}
+                        </span>
+                        <span
+                          className="truncate font-mono text-[11px] text-muted-foreground"
+                          title={grant.pattern}
+                        >
+                          {grant.pattern}
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={`Revoke grant ${grant.permission} ${grant.pattern}`}
+                        disabled={revokingPosition === grant.position}
+                        className="text-muted-foreground hover:text-destructive shrink-0"
+                        onClick={() => handleRevokeGrant(grant.position)}
+                      >
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <ul className="flex flex-col gap-1.5">
               {rules.map((rule, index) => (
                 <li
@@ -387,16 +534,16 @@ const PermissionsTab = ({
                 </li>
               ))}
             </ul>
-          </>
-        )}
-      </section>
+          </section>
+        </>
+      )}
 
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Reset permission grants?</AlertDialogTitle>
             <AlertDialogDescription>
-              This removes every session “Always allow” grant for “{formatAgentLabel(resolvedTitle)}” and restores the
+              This removes every session “Always allow” grant for “{displayTitle}” and restores the
               base permission rules.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -424,17 +571,17 @@ export const SessionInspectorBody = ({
   readonly projection: SessionProjection | undefined
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
 }) => {
-  const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "timelines" : tab
+  const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "title" : tab
   const pendingPermissions = projection?.permissions.length ?? 0
 
   if (effectiveTab === "insights" && mode === "session") {
     return <SessionInsightsPanel entries={semanticEntries} />
   }
-  if (effectiveTab === "permissions") {
+  if (effectiveTab === "title") {
     return (
-      <PermissionsTab
+      <TitleTab
         sessionId={sessionId}
-        agentTitle={projection?.agentTitle}
+        title={projection?.title}
         pendingCount={pendingPermissions}
       />
     )

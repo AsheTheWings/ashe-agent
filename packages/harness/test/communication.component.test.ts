@@ -9,9 +9,11 @@ const ofType = (h: AgentHarness, id: string, type: string) =>
 const toolRun = (h: AgentHarness, sessionId: string) => ({
   sessionId,
   runId: h.hub.store.turns(sessionId).at(-1)!.runId,
-  agentTitle: "untitled",
+  title: "untitled",
   modelId: "test/alpha",
+  temperature: null,
   reasoningEffort: null,
+  maxCheckpointWindowSize: null,
   toolCallId: "test",
   cwd: h.sessionDir(sessionId),
   imageInput: false,
@@ -64,7 +66,7 @@ describe("session communication tools", () => {
           kind: "user",
           text: "peer work",
           mode: "steer",
-          sender: { kind: "session", sessionId: sender, agentTitle: "untitled", modelId: "test/alpha" },
+          sender: { kind: "session", sessionId: sender, title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } },
         },
       ])
       expect(ofType(h, sender, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
@@ -295,8 +297,9 @@ describe("session communication tools", () => {
       h.model.next(
         async function* (call: any, signal: AbortSignal) {
           h.hub.store.setSettings(source, {
-            agentTitle: "future title",
-            modelSettings: { modelId: "test/alpha", reasoningEffort: null },
+            title: "future title",
+            model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+            maxCheckpointWindowSize: null,
           })
           yield* callTools([{ name: "session_fork", args: {} }])(call, signal)
         },
@@ -310,9 +313,9 @@ describe("session communication tools", () => {
       )!.event as any
       const branch = JSON.parse(fork.content).sessionId as string
       await h.turnsEnded(branch, 1)
-      expect(h.hub.store.turns(source)[0]).toMatchObject({ agentTitle: "untitled", model: "test/alpha", reasoningEffort: null })
-      expect(h.hub.store.turns(branch).at(-1)).toMatchObject({ agentTitle: "untitled", model: "test/alpha", reasoningEffort: null })
-      expect(h.hub.summary(branch).selection.agentTitle).toBe("future title")
+      expect(h.hub.store.turns(source)[0]).toMatchObject({ title: "untitled", model: "test/alpha", reasoningEffort: null })
+      expect(h.hub.store.turns(branch).at(-1)).toMatchObject({ title: "untitled", model: "test/alpha", reasoningEffort: null })
+      expect(h.hub.summary(branch).selection.title).toBe("future title")
     } finally {
       await h.cleanup()
     }
@@ -458,7 +461,7 @@ describe("session communication tools", () => {
         callTools([
           {
             name: "session_message",
-            args: { sessionId: target, text: "must not arrive", selection: { agentTitle: "other" } },
+            args: { sessionId: target, text: "must not arrive", selection: { title: "other" } },
           },
         ]),
         say("denied"),
@@ -511,8 +514,12 @@ describe("session communication tools", () => {
       expect(receipt.created).toBe(true)
       await h.turnsEnded(receipt.sessionId, 1)
       expect(h.hub.summary(receipt.sessionId)).toMatchObject({
-        identity: { agentTitle: "untitled", modelId: "test/alpha" },
-        selection: { agentTitle: "untitled", modelSettings: { modelId: "test/alpha", reasoningEffort: null } },
+        agent: { title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } },
+        selection: {
+          title: "untitled",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
+        },
       })
       expect(h.hub.store.turns(receipt.sessionId)).toHaveLength(1)
       expect(h.hub.store.conversation.items(receipt.sessionId, 1).some((item) => item.kind === "user")).toBe(true)
@@ -753,7 +760,7 @@ describe("session communication tools", () => {
       expect(secondDelivery).toContain("## Preceding Messages")
       expect(secondDelivery).toContain("<user>\nhuman nudge\n</user>")
       expect(secondDelivery).toContain(
-        `<agent session_id="${otherAgent}" agent_title="untitled" model="test/alpha">\nother agent note\n</agent>`,
+        `<agent session_id="${otherAgent}" title="untitled" model_id="test/alpha">\nother agent note\n</agent>`,
       )
       expect(secondDelivery).toContain("## Reply")
       expect(secondDelivery).toContain("combined reply")
@@ -1210,9 +1217,9 @@ describe("session communication tools", () => {
       await h.turnsEnded(id, 1)
       const listed = JSON.parse(ofType(h, id, "TOOL_CALL_RESULT")[0].content)
       expect(listed.sessions.find((session: any) => session.id === id)).toMatchObject({
-        identity: { sessionId: id, modelId: "test/alpha" },
+        agent: { sessionId: id, title: "untitled", model: { id: "test/alpha" } },
         activity: "working",
-        activeSelection: { agentTitle: "untitled", modelSettings: { modelId: "test/alpha" } },
+        activeSelection: { title: "untitled", model: { id: "test/alpha" } },
       })
       expect(listed.database).toMatchObject({
         database: `${h.dir}/ashe-agent.db`,
@@ -1240,7 +1247,7 @@ describe("session communication tools", () => {
       h.input(observer, "subscribe")
       await h.turnsEnded(observer, 1)
       h.hub.input(source, "invalid", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await h.turnsEnded(source, 1)
       await h.turnsEnded(observer, 2)
@@ -1253,14 +1260,14 @@ describe("session communication tools", () => {
 
       h.model.next(hold(held.promise), say("observer saw cancel"), say("observer saw invalid"), say("valid queued work"))
       h.hub.input(source, "hold", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/alpha" } },
+        selection: { model: { id: "test/alpha" } },
       })
       await waitFor("the held source", () => h.hub.isRunning(source) ? true : undefined)
       const queued = h.hub.input(source, "queued", "queue", h.sender, {
-        selection: { modelSettings: { modelId: "test/alpha" } },
+        selection: { model: { id: "test/alpha" } },
       })
       const invalidSteer = h.hub.input(source, "invalid steering", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       h.hub.cancel(source)
       await h.turnsEnded(source, 2)
@@ -1360,7 +1367,7 @@ describe("session communication tools", () => {
         sourceSessionId: source,
         sourceMessageId: null,
         category: "abnormal",
-        author: { sessionId: source, agentTitle: "untitled", modelId: "test/alpha" },
+        author: { sessionId: source, title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } },
         text: "failed",
         attachments: [],
         rootId: "shared-root",
@@ -1590,7 +1597,7 @@ describe("session communication tools", () => {
       h.input(observer, "hold")
       await h.calls(3)
       h.hub.input(source, "invalid", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await h.turnsEnded(source, 1)
       const waiting = h.hub.store.conversation.waiting(observer)
@@ -1674,7 +1681,7 @@ describe("session communication tools", () => {
       h.input(observer, "hold")
       await h.calls(3)
       h.hub.input(source, "invalid", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await h.turnsEnded(source, 1)
       const notification = h.hub.store.conversation.waiting(observer).find((entry) => entry.kind === "notification")!
@@ -1825,10 +1832,10 @@ describe("session communication tools", () => {
           inputId: explicitId,
           text: "explicit work",
           mode: "steer",
-          sender: { kind: "session", sessionId: origin, agentTitle: "untitled", modelId: "test/alpha" },
+          sender: { kind: "session", sessionId: origin, title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } },
         }, Date.now() + 1)
         h.hub.store.appendEvent(target, { type: "INPUT_WAITING", inputId: automaticId, text: "automatic work", mode: "steer", sender: h.sender }, Date.now())
-        h.hub.store.appendEvent(target, { type: "INPUT_WAITING", inputId: explicitId, text: "explicit work", mode: "steer", sender: { kind: "session", sessionId: origin, agentTitle: "untitled", modelId: "test/alpha" } }, Date.now() + 1)
+        h.hub.store.appendEvent(target, { type: "INPUT_WAITING", inputId: explicitId, text: "explicit work", mode: "steer", sender: { kind: "session", sessionId: origin, title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } } }, Date.now() + 1)
       })()
       const routed = async function* (call: any, signal: AbortSignal) {
         if (call.messages.map((message: any) => JSON.stringify(message)).join("\n").includes("# Fork")) {

@@ -433,13 +433,16 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
   if (turn.model === null) throw new TurnFailure("the session has no model selected", "model_unavailable")
   const model = options.models.find((candidate) => candidate.id === turn.model)
   if (model === undefined) throw new TurnFailure(`the model ${turn.model} is not configured`, "model_unavailable")
+  if (turn.temperature !== null && !model.temperatureCapable) {
+    throw new TurnFailure(`the model ${model.id} does not support a temperature`, "temperature_unavailable")
+  }
   if (turn.reasoningEffort !== null && !model.efforts.includes(turn.reasoningEffort)) {
     throw new TurnFailure(
       `the model ${model.id} does not support the reasoning effort ${turn.reasoningEffort}`,
       "reasoning_effort_unavailable",
     )
   }
-  const settings = callSettings(model, session.modelOverrides[model.id], turn.reasoningEffort)
+  const settings = callSettings(model, { temperature: turn.temperature, reasoningEffort: turn.reasoningEffort })
   const port = tracedPort(options.port, context)
   let modelCallOrdinal = context.nextModelCallOrdinal
   const projectedAttachments = new Map<string, ProjectedAttachment>()
@@ -473,7 +476,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     }
     for (const item of window.items) {
       if (item.kind !== "result" || item.cleared || typeof item.content === "string" || projectedResults.has(item.entryId)) continue
-      if (item.runId !== null && item.model === turn.model && item.agentTitle === turn.agentTitle) continue
+      if (item.runId !== null && item.model === turn.model && item.title === turn.title) continue
       if (!item.content.some((part) => part.type === "pdf" || part.type === "image")) continue
       const parts: Array<ToolContentPart> = []
       for (const part of item.content) {
@@ -535,7 +538,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
       window.items,
       turn.model,
       model.imageInput,
-      turn.agentTitle,
+      turn.title,
       undefined,
       projectedAttachments,
       model.pdfInput,
@@ -822,9 +825,11 @@ const runTool = async (
         invokeTool(tool, args, {
           sessionId: context.session.id,
           runId: context.turn.runId,
-          agentTitle: context.turn.agentTitle,
+          title: context.turn.title,
           modelId: context.turn.model,
+          temperature: context.turn.temperature,
           reasoningEffort: context.turn.reasoningEffort,
+          maxCheckpointWindowSize: context.turn.maxCheckpointWindowSize,
           modelCallId,
           ...(invocationId === undefined ? {} : { invocationId }),
           toolCallId: callId,

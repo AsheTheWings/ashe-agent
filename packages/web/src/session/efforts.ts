@@ -1,8 +1,8 @@
-import type { Agent, Model } from "@ashe-agent/protocol"
+import type { Model, Title } from "@ashe-agent/protocol"
 
-/** The reasoning effort a model runs with when none is selected: the agent's override, else the model's setting. */
-export const defaultEffort = (model: Model, agent: Agent | undefined): string | null => agent?.reasoningEfforts[model.id] ?? model.reasoningEffort
+/** The reasoning effort a model runs with when no explicit override is selected: the model's configured default. */
+export const defaultEffort = (model: Model): string | null => model.reasoningEffort
 
-/** The agent a session runs as, found by the key or title its events name. */
-export const agentNamed = (agents: ReadonlyArray<Agent>, name: string | null): Agent | undefined =>
-  name === null ? undefined : agents.find((agent) => agent.key === name || agent.title === name)
+/** The title a session runs under, found by the key or display title its events name. */
+export const titleNamed = (titles: ReadonlyArray<Title>, name: string | null): Title | undefined =>
+  name === null ? undefined : titles.find((title) => title.key === name || title.title === name)

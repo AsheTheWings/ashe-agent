@@ -63,13 +63,22 @@ export const userBlock = (text: string) => block("user", escapeTags(text))
 /** A peer agent session's message as an `<agent>` block with sender metadata. */
 export const agentBlock = (
   text: string,
-  sender: { readonly sessionId: string; readonly agentTitle: string; readonly modelId: string | null },
-) =>
-  block(
+  sender: {
+    readonly sessionId: string
+    readonly title: string
+    readonly model: { readonly id: string | null; readonly reasoningEffort: string | null }
+  },
+) => {
+  const effort =
+    sender.model.reasoningEffort === null
+      ? ""
+      : ` model_reasoning_effort="${attribute(sender.model.reasoningEffort)}"`
+  return block(
     "agent",
     escapeTags(text),
-    ` session_id="${attribute(sender.sessionId)}" agent_title="${attribute(sender.agentTitle)}" model="${attribute(sender.modelId ?? "none")}"`,
+    ` session_id="${attribute(sender.sessionId)}" title="${attribute(sender.title)}" model_id="${attribute(sender.model.id ?? "none")}"${effort}`,
   )
+}
 
 /** The fixed `instructions` of every model call, so no provider substitutes its own. */
 export const REQUEST_INSTRUCTIONS = "You're a helpful assistant."

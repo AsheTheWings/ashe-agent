@@ -95,7 +95,13 @@ export const renderTranscript = (
         case "assistant": {
           const parts: Array<string> = []
           const text = messageText(item.message)
-          if (text !== "") parts.push(block("agent", escapeTags(text), ` model="${attribute(item.model ?? "")}"`))
+          if (text !== "") {
+            const effort =
+              item.reasoningEffort === null || item.reasoningEffort === undefined
+                ? ""
+                : ` model_reasoning_effort="${attribute(item.reasoningEffort)}"`
+            parts.push(block("agent", escapeTags(text), ` model_id="${attribute(item.model ?? "")}"${effort}`))
+          }
           for (const call of item.message.tool_calls ?? []) {
             parts.push(
               block("tool_call", escapeTags(JSON.stringify(call.args)), ` name="${attribute(call.name)}" id="${attribute(call.id ?? "")}"`),
@@ -115,7 +121,7 @@ export const transcriptComponent = (items: ReadonlyArray<Item>) => {
   const origin =
     source === undefined
       ? ""
-      : `\n\nSource session: \`${escapeTags(source.authorshipSessionId)}\`; title: \`${escapeTags(source.agentTitle)}\`; model: ${source.model === null ? "none" : `\`${escapeTags(source.model)}\``}.`
+      : `\n\nSource session: \`${escapeTags(source.authorshipSessionId)}\`; title: \`${escapeTags(source.title)}\`; model: ${source.model === null ? "none" : `\`${escapeTags(source.model)}\``}.`
   return `# Transcript\n\nTurns another model ran in this session, recorded verbatim; they are not your own work.${origin}\n\n${renderTranscript(items)}`
 }
 
@@ -427,7 +433,7 @@ export const renderWindow = (
   items: ReadonlyArray<Item>,
   model: string,
   imageInput: boolean,
-  agentTitle = items[0]?.agentTitle ?? "untitled",
+  title = items[0]?.title ?? "untitled",
   observe?: (sourceEntryIds: ReadonlyArray<string>, rendered: string) => void,
   attachments?: ReadonlyMap<string, ProjectedAttachment>,
   pdfInput = false,
@@ -566,14 +572,14 @@ export const renderWindow = (
   for (const item of items) {
     const seed = item.kind === "component" && item.component.type === "seed"
     const oldTitleSeed =
-      seed && item.kind === "component" && item.component.sources.userInstructions?.kind === "title" && item.agentTitle !== agentTitle
+      seed && item.kind === "component" && item.component.sources.userInstructions?.kind === "title" && item.title !== title
     if (oldTitleSeed) continue
-    if (!seed && item.runId !== null && (item.model !== model || item.agentTitle !== agentTitle)) {
+    if (!seed && item.runId !== null && (item.model !== model || item.title !== title)) {
       const previous = foreign.at(-1)
       if (
         previous !== undefined &&
         (previous.authorshipSessionId !== item.authorshipSessionId ||
-          previous.agentTitle !== item.agentTitle ||
+          previous.title !== item.title ||
           previous.model !== item.model)
       ) {
         closeForeign()

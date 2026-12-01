@@ -3,13 +3,13 @@
  * events produce, folded one event at a time in sequence order.
  */
 import type {
-  AgentProfile,
   InputMode,
   MessageSender,
   PermissionAnswer,
   RetainedAttachmentRef,
   SessionEvent,
   SessionEventBody,
+  SessionSelection,
   SessionSummary,
 } from "@ashe-agent/protocol"
 
@@ -156,17 +156,21 @@ export type SessionProjection = {
   /** The applied events, kept so a rewind can fold the ones it keeps again. */
   readonly events: ReadonlyArray<SessionEvent>
   readonly sessionDir: string | null
-  /** The applied agent title key (`"untitled"` or a configured title key). */
-  readonly agentTitle: string
+  /** The applied title key (`"untitled"` or a configured title key). */
+  readonly title: string
   /** The selected model, which the next turn uses. */
   readonly model: string | null
-  /** The selected reasoning effort, or null to inherit the agent/model default. */
+  /** The selected model temperature, or null to inherit the model default. */
+  readonly temperature: number | null
+  /** The selected reasoning effort, or null to inherit the title/model default. */
   readonly reasoningEffort: string | null
+  /** The selected max checkpoint window size, or null to inherit the model default. */
+  readonly maxCheckpointWindowSize: number | null
   readonly forkedFrom: { readonly sessionId: string; readonly runId: string | null } | null
   /** The running turn, or null when the session is idle. */
   readonly runId: string | null
   /** The effective selection of the running AgentTurn, or null while idle. */
-  readonly activeSelection: AgentProfile | null
+  readonly activeSelection: SessionSelection | null
   readonly items: ReadonlyArray<Item>
   readonly pending: ReadonlyArray<PendingInput>
   readonly permissions: ReadonlyArray<PendingPermission>
@@ -183,9 +187,11 @@ export const emptyProjection = (sessionId: string): SessionProjection => ({
   lastSeq: 0,
   events: [],
   sessionDir: null,
-  agentTitle: "untitled",
+  title: "untitled",
   model: null,
+  temperature: null,
   reasoningEffort: null,
+  maxCheckpointWindowSize: null,
   forkedFrom: null,
   runId: null,
   activeSelection: null,
@@ -207,9 +213,11 @@ export const seedProjectionFromSummary = (
   return {
     ...current,
     sessionDir: current.sessionDir ?? session.sessionDir,
-    agentTitle: session.selection.agentTitle,
-    model: session.selection.modelSettings.modelId,
-    reasoningEffort: session.selection.modelSettings.reasoningEffort,
+    title: session.selection.title,
+    model: session.selection.model.id,
+    temperature: session.selection.model.temperature,
+    reasoningEffort: session.selection.model.reasoningEffort,
+    maxCheckpointWindowSize: session.selection.maxCheckpointWindowSize,
     activeSelection: session.activeSelection ?? current.activeSelection,
     forkedFrom: current.forkedFrom ?? session.forkedFrom ?? null,
     lastSeq: options.advanceLastSeq ? Math.max(current.lastSeq, session.lastSeq) : current.lastSeq,
@@ -406,9 +414,11 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
       const created: SessionProjection = {
         ...projection,
         sessionDir: event.sessionDir,
-        agentTitle: event.selection.agentTitle,
-        model: event.selection.modelSettings.modelId,
-        reasoningEffort: event.selection.modelSettings.reasoningEffort,
+        title: event.selection.title,
+        model: event.selection.model.id,
+        temperature: event.selection.model.temperature,
+        reasoningEffort: event.selection.model.reasoningEffort,
+        maxCheckpointWindowSize: event.selection.maxCheckpointWindowSize,
         forkedFrom: event.forkedFrom,
       }
       return event.forkedFrom === null ? created : notice(created, seq, `Forked from session ${event.forkedFrom.sessionId}`)
@@ -474,9 +484,11 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
         ...projection,
         items,
         runId: event.runId,
-        agentTitle: event.selection.agentTitle,
-        model: event.selection.modelSettings.modelId,
-        reasoningEffort: event.selection.modelSettings.reasoningEffort,
+        title: event.selection.title,
+        model: event.selection.model.id,
+        temperature: event.selection.model.temperature,
+        reasoningEffort: event.selection.model.reasoningEffort,
+        maxCheckpointWindowSize: event.selection.maxCheckpointWindowSize,
         activeSelection: event.selection,
         settled: projection.settled.filter((id) => id !== event.runId),
       }
@@ -568,12 +580,14 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
       return notice(
         {
           ...projection,
-          agentTitle: event.selection.agentTitle,
-          model: event.selection.modelSettings.modelId,
-          reasoningEffort: event.selection.modelSettings.reasoningEffort,
+          title: event.selection.title,
+          model: event.selection.model.id,
+          temperature: event.selection.model.temperature,
+          reasoningEffort: event.selection.model.reasoningEffort,
+          maxCheckpointWindowSize: event.selection.maxCheckpointWindowSize,
         },
         seq,
-        `Selection changed to ${event.selection.agentTitle}${event.selection.modelSettings.modelId === null ? "" : ` · ${event.selection.modelSettings.modelId}`}`,
+        `Selection changed to ${event.selection.title}${event.selection.model.id === null ? "" : ` · ${event.selection.model.id}`}`,
       )
     case "SESSION_ERROR":
       return append(projection, { kind: "error", id: `error:${seq}`, seq, code: event.code, text: event.message })

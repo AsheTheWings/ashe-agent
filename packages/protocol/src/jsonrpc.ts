@@ -48,7 +48,7 @@ export const AnyRequest = Schema.Struct({
 export type AnyRequest = typeof AnyRequest.Type
 
 /** Methods whose params define no fields; their requests may omit `params`. */
-const withoutParams = new Set<MethodName>(["models.list", "agents.list", "actions.list", "session.list"])
+const withoutParams = new Set<MethodName>(["models.list", "titles.list", "actions.list", "session.list"])
 
 const requestOf = <M extends MethodName>(name: M) => {
   const params = methods[name].params

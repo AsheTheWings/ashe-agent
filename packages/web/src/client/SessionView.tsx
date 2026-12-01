@@ -32,7 +32,7 @@ import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSeman
 import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
 import {
   decodeBase64,
-  formatAgentLabel,
+  formatTitleLabel,
   formatBytes,
   formatFullTime,
   formatHumanDateTime,
@@ -243,13 +243,13 @@ export const ToolOutcomeBadge = ({ outcome }: { readonly outcome: SemanticToolEn
   )
 }
 
-const AgentIdentityMeta = ({
-  agentTitle,
+const AgentMeta = ({
+  title,
   modelId,
   sessionLink,
   onOpenSession,
 }: {
-  readonly agentTitle: string
+  readonly title: string
   readonly modelId: string | null
   readonly sessionLink?: string
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
@@ -271,7 +271,7 @@ const AgentIdentityMeta = ({
         <span aria-hidden="true">·</span>
       </>
     )}
-    <span className="truncate">{formatAgentLabel(agentTitle)}</span>
+    <span className="truncate">{formatTitleLabel(title)}</span>
     {modelId !== null && (
       <>
         <span aria-hidden="true">·</span>
@@ -392,9 +392,9 @@ export const SemanticBlockHeader = ({
       {peerSender !== null && (
         <>
           <span className="text-muted-foreground/50" aria-hidden="true">·</span>
-          <AgentIdentityMeta
-            agentTitle={peerSender.agentTitle}
-            modelId={peerSender.modelId}
+          <AgentMeta
+            title={peerSender.title}
+            modelId={peerSender.model.id}
             sessionLink={peerSender.sessionId}
             onOpenSession={onOpenSession}
           />
@@ -403,9 +403,9 @@ export const SemanticBlockHeader = ({
       {showAuthor && (
         <>
           <span className="text-muted-foreground/50" aria-hidden="true">·</span>
-          <AgentIdentityMeta
-            agentTitle={entry.authorship.agentTitle}
-            modelId={entry.authorship.modelId}
+          <AgentMeta
+            title={entry.authorship.title}
+            modelId={entry.authorship.model.id}
           />
         </>
       )}

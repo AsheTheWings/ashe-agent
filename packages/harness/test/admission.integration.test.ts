@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { AgentRegistry } from "../src/agents/agents.ts"
+import { TitleRegistry } from "../src/agents/agents.ts"
 import { fileSetup } from "../src/agents/setup.ts"
 import { REQUEST_INSTRUCTIONS } from "../src/agent/blocks.ts"
 import { agentRunner } from "../src/agent/runner.ts"
 import { responsesModelPort } from "../src/agent/model.ts"
-import type { Agents } from "../src/inputs/shapes.ts"
-import { noAgents } from "../src/sessions/setup.ts"
+import type { Titles } from "../src/inputs/shapes.ts"
+import { noTitles } from "../src/sessions/setup.ts"
 import { Client, waitFor } from "./support/cli.ts"
 import { filler } from "./support/context.ts"
 import { configuredModel } from "./support/agent.ts"
@@ -89,9 +89,9 @@ const realOptions = (
   return { ...extra, models, modelPort: port, runner: agentRunner({ port, models }) }
 }
 
-const setup = (dir: string, agents: Agents = {}) =>
+const setup = (dir: string, titles: Titles = {}) =>
   fileSetup({
-    agents: new AgentRegistry(agents, null, join(dir, "titles")),
+    titles: new TitleRegistry(titles, null, join(dir, "titles")),
     instructionsFile: join(dir, "AGENTS.md"),
     skillRoots: [],
   })
@@ -123,7 +123,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
       await server.start()
       const token = server.token("owner")
       const owner = await login(server.url, token)
-      const created = await owner.request("session.create", { selection: { modelSettings: { modelId: null } } })
+      const created = await owner.request("session.create", { selection: { model: { id: null } } })
       const id = created.result.session.id as string
       const view = await SessionView.open(server.url, token, id)
       const accepted = await view.client.request("session.input", { sessionId: id, text: filler(61_000) })
@@ -139,33 +139,30 @@ describe("admission through a real WebSocket and loopback provider", () => {
     }
   })
 
-  test("restart reloads title temperature and checkpoint window while the selected model and effort persist", async () => {
+  test("restart preserves selected model, temperature, effort, and checkpoint window while explicit updates apply", async () => {
     const api = fakeResponsesApi()
     const planned = configuredModel("test/planned", {
+      contextLimit: 400_000,
       temperatureCapable: true,
       efforts: ["low", "high"],
-      settings: { temperature: 0.1, maxCheckpointWindowSize: 120_000 },
+      settings: { temperature: 0.1, maxCheckpointWindowSize: 320_000 },
     })
-    const firstAgents: Agents = {
+    const titles: Titles = {
       planner: {
-        model: planned.id,
-        models: { [planned.id]: { temperature: 0.2, maxCheckpointWindowSize: 120_000, reasoningEffort: "high" } },
-      },
-    }
-    const secondAgents: Agents = {
-      planner: {
-        model: planned.id,
-        models: { [planned.id]: { temperature: 0.7, maxCheckpointWindowSize: 60_000, reasoningEffort: "high" } },
+        preferredSettings: {
+          model: { id: planned.id, temperature: 0.2, reasoningEffort: "high" },
+          maxCheckpointWindowSize: 320_000,
+        },
       },
     }
     const dir = temporaryDir()
-    const first = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: setup(dir, firstAgents) }))
+    const first = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: setup(dir, titles) }))
     const token = first.token("owner")
     let second: TestServer | null = null
     try {
       await first.start()
       const owner = await login(first.url, token)
-      const created = await owner.request("session.create", { selection: { agentTitle: "planner" } })
+      const created = await owner.request("session.create", { selection: { title: "planner" } })
       const id = created.result.session.id as string
       const firstView = await SessionView.open(first.url, token, id)
       await firstView.client.request("session.input", { sessionId: id, text: "first" })
@@ -178,14 +175,18 @@ describe("admission through a real WebSocket and loopback provider", () => {
 
       second = new TestServer({}, realOptions(api.baseUrl, [planned], {
         dir,
-        setup: setup(dir, secondAgents),
+        setup: setup(dir, titles),
         auxiliaryModels: { compaction: planned.id },
       }))
       await second.start()
       const view = await SessionView.open(second.url, token, id)
       const before = api.captured.length
-      await view.client.request("session.input", { sessionId: id, text: `restart marker ${filler(30_000)}` })
-      await waitFor("the reloaded checkpoint window", () =>
+      await view.client.request("session.input", {
+        sessionId: id,
+        text: `restart marker ${filler(220_000)}`,
+        selection: { model: { temperature: 0.7 }, maxCheckpointWindowSize: 254_000 },
+      })
+      await waitFor("the updated checkpoint window", () =>
         view.events.some((event) => event.event.type === "WORKFLOW_STARTED") ? true : undefined,
       )
       const turn = await waitFor("the restarted UserTurn request", () =>
@@ -208,7 +209,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
   test("unknown models and a removed title fail after admission without reaching the provider", async () => {
     const api = fakeResponsesApi()
     const planned = configuredModel("test/planned")
-    const title: Agents = { planner: { model: planned.id } }
+    const title: Titles = { planner: { preferredSettings: { model: { id: planned.id } } } }
     const dir = temporaryDir()
     const first = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: setup(dir, title) }))
     const token = first.token("owner")
@@ -216,7 +217,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
     try {
       await first.start()
       const owner = await login(first.url, token)
-      const created = await owner.request("session.create", { selection: { agentTitle: "planner" } })
+      const created = await owner.request("session.create", { selection: { title: "planner" } })
       const id = created.result.session.id as string
       const firstView = await SessionView.open(first.url, token, id)
       await firstView.client.request("session.input", { sessionId: id, text: "first" })
@@ -225,7 +226,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
       await firstView.client.request("session.input", {
         sessionId: id,
         text: "unknown model",
-        selection: { modelSettings: { modelId: "test/unknown" } },
+        selection: { model: { id: "test/unknown" } },
       })
       await ended(firstView, 2)
       expect(errors(firstView).at(-1)).toMatchObject({ code: "model_unavailable" })
@@ -234,7 +235,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
       owner.close()
       await first.stop()
 
-      second = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: noAgents }))
+      second = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: noTitles }))
       await second.start()
       const view = await SessionView.open(second.url, token, id)
       await view.client.request("session.input", { sessionId: id, text: "removed title" })
@@ -253,15 +254,15 @@ describe("admission through a real WebSocket and loopback provider", () => {
     const api = fakeResponsesApi([toolReply("touch", { paths: ["a"] }), textReply("policy")])
     const planned = configuredModel("test/planned")
     const dir = temporaryDir()
-    const agents: Agents = { writer: { model: planned.id, permission: { edit: "deny" } } }
+    const titles: Titles = { writer: { preferredSettings: { model: { id: planned.id } }, permission: { edit: "deny" } } }
     mkdirSync(join(dir, "titles"), { recursive: true })
     writeFileSync(join(dir, "titles", "writer.md"), "---\ndescription: Writes\n---\nWRITER POLICY")
-    const server = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: setup(dir, agents) }))
+    const server = new TestServer({}, realOptions(api.baseUrl, [planned], { dir, setup: setup(dir, titles) }))
     try {
       await server.start()
       const token = server.token("owner")
       const owner = await login(server.url, token)
-      const created = await owner.request("session.create", { selection: { agentTitle: "writer" } })
+      const created = await owner.request("session.create", { selection: { title: "writer" } })
       const id = created.result.session.id as string
       const view = await SessionView.open(server.url, token, id)
       await view.client.request("session.input", { sessionId: id, text: "apply the title policy" })

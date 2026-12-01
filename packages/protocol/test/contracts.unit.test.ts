@@ -21,14 +21,22 @@ const decodes = <S extends Schema.Top>(schema: S, value: unknown) =>
 describe("selection contracts", () => {
   test("omission inherits while null clears the selected value", () => {
     expect(decodes(SelectionPatch, {})).toBe(true)
-    expect(decodes(SelectionPatch, { agentTitle: "writer", modelSettings: { modelId: null, reasoningEffort: null } })).toBe(true)
-    expect(decodes(SelectionPatch, { modelSettings: {} })).toBe(true)
+    expect(
+      decodes(SelectionPatch, {
+        title: "writer",
+        model: { id: null, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
+      }),
+    ).toBe(true)
+    expect(decodes(SelectionPatch, { model: { id: "p/m", temperature: 0.2, reasoningEffort: "high" }, maxCheckpointWindowSize: 200_000 })).toBe(true)
+    expect(decodes(SelectionPatch, { model: {} })).toBe(true)
   })
 
-  test("the selection patch is closed to derived and provider settings", () => {
+  test("the selection patch rejects unknown fields and misplaced model settings", () => {
     expect(decodes(SelectionPatch, { temperature: 0.2 })).toBe(false)
-    expect(decodes(SelectionPatch, { modelSettings: { temperature: 0.2 } })).toBe(false)
-    expect(decodes(SelectionPatch, { maxCheckpointWindowSize: 200_000 })).toBe(false)
+    expect(decodes(SelectionPatch, { model: { maxCheckpointWindowSize: 200_000 } })).toBe(false)
+    expect(decodes(SelectionPatch, { agentTitle: "writer" })).toBe(false)
+    expect(decodes(SelectionPatch, { modelSettings: { modelId: "p/m" } })).toBe(false)
   })
 
   test("generated protocol schemas close request and params objects", () => {
@@ -41,31 +49,38 @@ describe("selection contracts", () => {
     const input = schema.$defs["session.input.params"]!
     expect(input.additionalProperties).toBe(false)
     expect(input.properties?.selection.additionalProperties).toBe(false)
-    expect(input.properties?.selection.properties.modelSettings.additionalProperties).toBe(false)
+    expect(input.properties?.selection.properties.model.additionalProperties).toBe(false)
+    expect(input.properties?.selection.properties).toHaveProperty("maxCheckpointWindowSize")
     expect(input.properties?.selection.properties).not.toHaveProperty("temperature")
-    expect(input.properties?.selection.properties).not.toHaveProperty("maxCheckpointWindowSize")
-    expect(input.properties?.selection.properties.modelSettings.properties).not.toHaveProperty("temperature")
-    expect(input.properties?.selection.properties.modelSettings.properties).not.toHaveProperty("maxCheckpointWindowSize")
+    expect(input.properties?.selection.properties.model.properties).toHaveProperty("id")
+    expect(input.properties?.selection.properties.model.properties).toHaveProperty("temperature")
+    expect(input.properties?.selection.properties.model.properties).toHaveProperty("reasoningEffort")
+    expect(input.properties?.selection.properties.model.properties).not.toHaveProperty("maxCheckpointWindowSize")
     expect(schema.$defs["session.semantics.params"]?.additionalProperties).toBe(false)
     expect(schema.$defs["session.semantics.result"]?.additionalProperties).toBe(false)
   })
 
-  test("an unconfigured model stays null in summaries and identity", () => {
+  test("an unconfigured model stays null in summaries and agent identity", () => {
     const summary = {
       id: "s1",
       sessionDir: "/sessions/s1",
       title: null,
       titleSource: "auto" as const,
-      identity: { sessionId: "s1", agentTitle: "untitled", modelId: null },
-      selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
+      agent: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+      selection: {
+        title: "untitled",
+        model: { id: null, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
+      },
       activeSelection: null,
+      titleSettings: {},
       activity: "idle",
       createdAt: 1,
       lastSeq: 2,
     }
     expect(decodes(SessionSummary, summary)).toBe(true)
-    const { modelId: _, ...withoutModel } = summary.identity
-    expect(decodes(SessionSummary, { ...summary, identity: withoutModel })).toBe(false)
+    const { id: _, ...withoutModelId } = summary.agent.model
+    expect(decodes(SessionSummary, { ...summary, agent: { ...summary.agent, model: withoutModelId } })).toBe(false)
   })
 })
 
@@ -232,19 +247,22 @@ describe("method contracts", () => {
     expect(decodes(methods["session.input"].params, {
       sessionId: "s1",
       text: "continue",
-      selection: { agentTitle: "writer", modelSettings: { reasoningEffort: null } },
+      selection: { title: "writer", model: { reasoningEffort: null } },
     })).toBe(true)
     expect(decodes(methods["session.rewind"].params, {
       sessionId: "s1",
       runId: "r1",
       historyScope: "scope",
       operationId: "operation",
-      selection: { modelSettings: { modelId: null } },
+      selection: { model: { id: null } },
     })).toBe(true)
   })
 
-  test("owner grants and uploads are owner-client methods outside the session tool namespace", () => {
+  test("owner grants, title inspection, and uploads are owner-client methods outside the session tool namespace", () => {
+    expect(methods["titles.list"]).toBeDefined()
+    expect(methods["session.title.get"]).toBeDefined()
     expect(methods["session.grants.list"]).toBeDefined()
+    expect(methods["session.grants.revoke"]).toBeDefined()
     expect(methods["session.grants.clear"]).toBeDefined()
     expect(methods["upload.create"]).toBeDefined()
     expect(methods["upload.append"]).toBeDefined()

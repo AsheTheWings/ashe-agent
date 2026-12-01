@@ -59,7 +59,14 @@ import { answerEntries, questionProblems } from "../context/questions.ts"
 import { CONTEXT_TOOLS, contextTools, type AskArgs } from "../context/tools.ts"
 import { memoryViolations, overCount, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
 import type { AuxiliaryModels, AuxiliaryTask } from "../inputs/shapes.ts"
-import { callSettings, maxCheckpointWindowSize, type CallSettings, type ConfiguredModel } from "../models/registry.ts"
+import {
+  callSettings,
+  effectiveReasoningEffort,
+  effectiveTemperature,
+  maxCheckpointWindowSize,
+  type CallSettings,
+  type ConfiguredModel,
+} from "../models/registry.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { countOne, endSpan, recordDuration, startSpan, traced, tracedAsync, withSpan, type SpanNotes } from "../telemetry/signals.ts"
 import type { Item } from "./conversation.ts"
@@ -521,8 +528,11 @@ export class ContextManagement {
     const id = this.options.auxiliaryModels[task] ?? latest?.model ?? session.model
     const model = this.options.models.find((candidate) => candidate.id === id)
     if (model === undefined) throw new Error(`the ${task} model ${id} is not configured`)
-    const selection = latest !== undefined && latest.model === model.id ? latest.reasoningEffort : null
-    return { model, settings: callSettings(model, session.modelOverrides[model.id], selection) }
+    const selected =
+      latest !== undefined && latest.model === model.id
+        ? { temperature: latest.temperature, reasoningEffort: latest.reasoningEffort }
+        : { temperature: null, reasoningEffort: null }
+    return { model, settings: callSettings(model, selected) }
   }
 
   private async requestAuxiliary(
@@ -1119,7 +1129,7 @@ export class ContextManagement {
     const render = this.render(entries)
     const timeline = entries.filter((entry) => !entry.trimmed).map(render)
     const budget =
-      maxCheckpointWindowSize(model, session.modelOverrides[model.id]) -
+      maxCheckpointWindowSize(model, model.id === session.model ? session.maxCheckpointWindowSize : null) -
       estimateText(HANDOFF_PROMPT.text) -
       estimateText(timeline.join("\n\n")) -
       SUMMARY_MAX_OUTPUT_TOKENS
@@ -1303,12 +1313,30 @@ export class ContextManagement {
       this.host.commit(sessionId, (append) => {
         const now = this.host.now()
         if (sources.instructions !== null) this.conversation.putContent(sources.instructions.sha256, sources.instructions.text)
+        const configured = turn.model === null ? undefined : this.options.models.find((m) => m.id === turn.model)
+        const resolvedTemperature =
+          configured === undefined ? turn.temperature : effectiveTemperature(configured, turn.temperature)
+        const resolvedEffort =
+          configured === undefined ? turn.reasoningEffort : effectiveReasoningEffort(configured, turn.reasoningEffort)
         const window = this.conversation.insertWindow(sessionId, turn.runId, sources.harness, now, {
           model: turn.model,
-          agentTitle: turn.agentTitle,
+          temperature: resolvedTemperature,
+          reasoningEffort: resolvedEffort,
+          title: turn.title,
         })
         for (const component of seed.components) {
-          this.conversation.appendItem(sessionId, window.position, { runId: turn.runId, model: turn.model, agentTitle: turn.agentTitle }, { kind: "component", component })
+          this.conversation.appendItem(
+            sessionId,
+            window.position,
+            {
+              runId: turn.runId,
+              model: turn.model,
+              temperature: resolvedTemperature,
+              reasoningEffort: resolvedEffort,
+              title: turn.title,
+            },
+            { kind: "component", component },
+          )
         }
         this.store.files.putFiles(research)
         this.conversation.recordBaseline(sessionId, window.position, turn.runId, research)

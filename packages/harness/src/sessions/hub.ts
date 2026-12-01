@@ -5,7 +5,6 @@ import {
   type ActiveWorkflow,
   type Agent,
   type AgentSender,
-  type AgentProfile,
   ErrorCode,
   type HistoryTarget,
   type InputMode,
@@ -24,10 +23,15 @@ import {
   type Sender,
   type SessionEvent,
   type SessionEventBody,
+  type SessionSelection,
   type SessionSummary,
   type SessionTitleSource,
+  type SessionTitleView,
+  type Title,
+  type TitleInstructions,
+  type TitleSettings,
   type TurnInput,
-  UNTITLED_AGENT_TITLE,
+  UNTITLED_TITLE,
 } from "@ashe-agent/protocol"
 import type { ModelPort } from "../agent/model.ts"
 import { programCallsNote, unfinishedResult } from "../agent/notes.ts"
@@ -38,7 +42,7 @@ import { ContentReferences, type ContentPolicy, type RetainedResult } from "../c
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { messageText, toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
 import { auxiliaryCall as runAuxiliaryCall } from "../context/auxiliary.ts"
-import type { SessionAgent } from "../agents/agents.ts"
+import type { SessionTitle } from "../agents/agents.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
 import { InstructionsUnreadable, type KnownInstructions } from "../agents/setup.ts"
 import { displayTitle, type FileMetadata } from "../agents/titles.ts"
@@ -59,12 +63,20 @@ import {
   type Component,
   type SourceStates,
 } from "../context/components.ts"
-import { RESERVE, SCRATCH_FORK_MAX_BYTES, SESSION_ID_LENGTH } from "../context/constants.ts"
+import { RESERVE, SCRATCH_FORK_MAX_BYTES, SESSION_ID_LENGTH, WORKING_MARGIN } from "../context/constants.ts"
 import { allowanceMessage, catalogChanges, instructionsChange, renderSeed, seedTokens } from "../context/seed.ts"
 import { itemTokens, projectedItemMedia } from "../context/sizes.ts"
 import { CONTEXT_MANAGEMENT_TOOLS, UNCHECKED_CONTEXT_TOOLS } from "../context/tools.ts"
 import type { AuxiliaryModels, Permission } from "../inputs/shapes.ts"
-import { callSettings, defaultReasoningEffort, maxCheckpointWindowSize, type ConfiguredModel } from "../models/registry.ts"
+import {
+  callSettings,
+  defaultReasoningEffort,
+  effectiveReasoningEffort,
+  effectiveTemperature,
+  maxCheckpointWindowSize,
+  workingMargin,
+  type ConfiguredModel,
+} from "../models/registry.ts"
 import {
   compileRules,
   decide,
@@ -269,21 +281,21 @@ export interface UserInstructions {
   readonly metadata: FileMetadata
 }
 
-/** What a session takes from its agent, and the sources its developer components give. */
+/** What a session takes from its title, and the sources its developer components give. */
 export interface SessionSetup {
-  /** The agent a new session runs as; it throws a `ProtocolError` for a key that is no agent. */
-  readonly resolve: (agent: string | null) => SessionAgent
+  /** The title a new session starts with; it throws a `ProtocolError` for a key that is no title. */
+  readonly resolve: (title: string | null) => SessionTitle
   /**
-   * The agent's user instructions as they stand now, or null when there are
+   * The title's user instructions as they stand now, or null when there are
    * none, or "unchanged" when the chosen file is `known`'s with the same
    * metadata; it throws `InstructionsUnreadable` when the chosen source
    * exists but cannot be used.
    */
-  readonly userInstructions: (agent: SessionAgent, known?: KnownInstructions) => UserInstructions | null | "unchanged"
+  readonly userInstructions: (title: SessionTitle, known?: KnownInstructions) => UserInstructions | null | "unchanged"
   /** The catalogs as they stand now, without what `rules` deny. */
   readonly catalogs: (rules: ReadonlyArray<Rule>) => Catalogs
-  /** The configured agents and the default one. */
-  readonly agents: () => { readonly agents: ReadonlyArray<Agent>; readonly defaultAgent: string | null }
+  /** The configured titles and the default one. */
+  readonly titles: () => { readonly titles: ReadonlyArray<Title>; readonly defaultTitle: string | null }
 }
 
 export interface HubOptions {
@@ -348,7 +360,7 @@ type AskOutcome = { readonly kind: "allowed" } | { readonly kind: "rejected"; re
 /** A permission request waiting for an answer, in memory only. */
 interface Ask {
   readonly runId: string
-  readonly agentTitle: string
+  readonly title: string
   readonly rules: ReadonlyArray<Rule>
   readonly check: PermissionCheck
   actionId: string | null
@@ -413,15 +425,17 @@ const submissionFingerprint = (input: {
             ? { present: false }
             : {
                 present: true,
-                agentTitle: present(input.selection.agentTitle),
-                modelSettings:
-                  input.selection.modelSettings === undefined
+                title: present(input.selection.title),
+                model:
+                  input.selection.model === undefined
                     ? { present: false }
                     : {
                         present: true,
-                        modelId: present(input.selection.modelSettings.modelId),
-                        reasoningEffort: present(input.selection.modelSettings.reasoningEffort),
+                        id: present(input.selection.model.id),
+                        temperature: present(input.selection.model.temperature),
+                        reasoningEffort: present(input.selection.model.reasoningEffort),
                       },
+                maxCheckpointWindowSize: present(input.selection.maxCheckpointWindowSize),
               },
       }),
     )
@@ -496,10 +510,58 @@ export const randomSessionId = (): string => {
 
 const wire = (component: Component) => ({ type: component.type, heading: component.heading, text: component.text })
 
-const effectiveSelection = (agentTitle: string, model: string | null, reasoningEffort: string | null) => ({
-  agentTitle,
-  modelSettings: { modelId: model, reasoningEffort },
+const effectiveSelection = (
+  title: string,
+  model: string | null,
+  temperature: number | null,
+  reasoningEffort: string | null,
+  maxCheckpointWindowSize: number | null,
+): SessionSelection => ({
+  title,
+  model: { id: model, temperature, reasoningEffort },
+  maxCheckpointWindowSize,
 })
+
+const coalesceSelectionPatch = (
+  previous: SelectionPatch | undefined,
+  incoming: SelectionPatch | undefined,
+): SelectionPatch | undefined => {
+  if (previous === undefined && incoming === undefined) return undefined
+  if (incoming === undefined) return previous
+  if (previous === undefined) return incoming
+  const titleChanged = incoming.title !== undefined && incoming.title !== previous.title
+  const baseModel = titleChanged ? undefined : previous.model
+  const baseWindow = titleChanged ? undefined : previous.maxCheckpointWindowSize
+  const modelChanged = incoming.model?.id !== undefined && incoming.model.id !== baseModel?.id
+  const mergedModel =
+    baseModel === undefined && incoming.model === undefined
+      ? undefined
+      : modelChanged
+        ? { ...incoming.model }
+        : {
+            ...(baseModel ?? {}),
+            ...(incoming.model ?? {}),
+          }
+  const mergedWindow =
+    incoming.maxCheckpointWindowSize !== undefined
+      ? incoming.maxCheckpointWindowSize
+      : modelChanged
+        ? undefined
+        : baseWindow
+  const mergedTitle = incoming.title !== undefined ? incoming.title : previous.title
+  return {
+    ...(mergedTitle === undefined ? {} : { title: mergedTitle }),
+    ...(mergedModel === undefined ? {} : { model: mergedModel }),
+    ...(mergedWindow === undefined ? {} : { maxCheckpointWindowSize: mergedWindow }),
+  }
+}
+
+const sameSelection = (a: SessionSelection, b: SessionSelection): boolean =>
+  a.title === b.title &&
+  a.model.id === b.model.id &&
+  a.model.temperature === b.model.temperature &&
+  a.model.reasoningEffort === b.model.reasoningEffort &&
+  a.maxCheckpointWindowSize === b.maxCheckpointWindowSize
 
 const isContinuation = (entry: WaitingEntry) => entry.kind === "notification" && entry.trigger === "continuation"
 const isForkAttach = (entry: WaitingEntry) => entry.kind === "notification" && entry.trigger === "fork"
@@ -647,10 +709,17 @@ export class SessionHub {
           const unfinished = unfinishedResult("interrupted", started)
           const content = program === null ? unfinished : `${unfinished} ${programCallsNote(program)}`
           if (!committedCalls.has(modelCallId)) continue
+          const author = this.turnAgent(sessionId, turn)
           this.conversation.appendToolResult(
             sessionId,
             window.position,
-            { runId, model: turn.model, agentTitle: turn.agentTitle },
+            {
+              runId,
+              title: author.title,
+              model: author.model.id,
+              temperature: author.model.temperature,
+              reasoningEffort: author.model.reasoningEffort,
+            },
             { callId: toolCallId, name, content, outcome: "interrupted" },
             modelCallId,
             invocationId,
@@ -989,21 +1058,21 @@ export class SessionHub {
   }
 
 
-  /** The rules deciding a session's calls: global, then its agent's, then its grants as allow rules. */
+  /** The rules deciding a session's calls: global, then its title's, then its grants as allow rules. */
   rules(session: SessionRecord): ReadonlyArray<Rule> {
-    return this.rulesForTurn(session, session.agent ?? UNTITLED_AGENT_TITLE)
+    return this.rulesForTurn(session, session.titleKey)
   }
 
   /** The rules one AgentTurn keeps for its whole run, with grants from its applied title. */
-  private rulesForTurn(session: SessionRecord, agentTitle: string): ReadonlyArray<Rule> {
-    return this.rulesOf(session.permission, this.store.grants(session.id, agentTitle))
+  private rulesForTurn(session: SessionRecord, title: string): ReadonlyArray<Rule> {
+    return this.rulesOf(session.permission, this.store.grants(session.id, title))
   }
 
-  private rulesOf(agent: Permission | null, grants: ReturnType<SessionStore["grants"]>): ReadonlyArray<Rule> {
+  private rulesOf(titlePermission: Permission | null, grants: ReturnType<SessionStore["grants"]>): ReadonlyArray<Rule> {
     const home = this.options.home ?? "/"
     return [
       ...compileRules(this.options.permission ?? {}, home),
-      ...(agent === null ? [] : compileRules(agent, home)),
+      ...(titlePermission === null ? [] : compileRules(titlePermission, home)),
       ...grants.map((grant) => ({ ...grant, action: "allow" as const })),
     ]
   }
@@ -1011,7 +1080,7 @@ export class SessionHub {
   private authorize(
     sessionId: string,
     runId: string,
-    agentTitle: string,
+    title: string,
     rules: ReadonlyArray<Rule>,
     toolCallId: string,
     check: PermissionCheck,
@@ -1026,7 +1095,7 @@ export class SessionHub {
     return new Promise<void>((resolve, reject) => {
       const ask: Ask = {
         runId,
-        agentTitle,
+        title,
         rules,
         check,
         actionId: null,
@@ -1172,7 +1241,7 @@ export class SessionHub {
       return
     }
     if (answer === "always") {
-      this.store.addGrants(sessionId, ask.agentTitle, ask.check.permission, ask.check.patterns)
+      this.store.addGrants(sessionId, ask.title, ask.check.permission, ask.check.patterns)
     }
     resolved(requestId, answer, sender)
     ask.settle({ kind: "allowed" })
@@ -1264,9 +1333,11 @@ export class SessionHub {
         id: model.id,
         name: model.name,
         contextLimit: model.contextLimit,
-        maxCheckpointWindowSize: maxCheckpointWindowSize(model, undefined),
+        maxCheckpointWindowSize: maxCheckpointWindowSize(model, null),
         imageInput: model.imageInput,
         pdfInput: model.pdfInput,
+        temperatureCapable: model.temperatureCapable,
+        temperature: model.temperatureCapable ? (model.settings.temperature ?? null) : null,
         reasoningEfforts: [...model.efforts],
         reasoningEffort: defaultReasoningEffort(model),
       })),
@@ -1274,8 +1345,12 @@ export class SessionHub {
     }
   }
 
+  private findModel(id: string): ConfiguredModel | undefined {
+    return this.options.models.find((candidate) => candidate.id === id)
+  }
+
   private model(id: string): ConfiguredModel {
-    const model = this.options.models.find((candidate) => candidate.id === id)
+    const model = this.findModel(id)
     if (model === undefined) throw invalid(`no configured model ${id}`)
     return model
   }
@@ -1287,13 +1362,28 @@ export class SessionHub {
     return effort
   }
 
+  private turnAgent(sessionId: string, turn: TurnRecord): Agent {
+    const configured = turn.model === null ? undefined : this.findModel(turn.model)
+    return {
+      sessionId,
+      title: turn.title,
+      model: {
+        id: turn.model,
+        temperature: configured === undefined ? turn.temperature : effectiveTemperature(configured, turn.temperature),
+        reasoningEffort: configured === undefined ? turn.reasoningEffort : effectiveReasoningEffort(configured, turn.reasoningEffort),
+      },
+    }
+  }
 
   list(): ReadonlyArray<SessionSummary> {
-    return this.store.listSessions((id) => this.activeTurn(id))
+    return this.store.listSessions(
+      (id) => this.activeTurn(id),
+      (id) => this.findModel(id),
+    )
   }
 
   summary(sessionId: string): SessionSummary {
-    return this.store.summary(this.session(sessionId), this.activeTurn(sessionId))
+    return this.store.summary(this.session(sessionId), this.activeTurn(sessionId), (id) => this.findModel(id))
   }
 
   /** Canonical semantic history and successful request boundaries for an owner client. */
@@ -1307,10 +1397,13 @@ export class SessionHub {
         admittedAt: turn.startedAt,
         inputEntryIds: turn.membership.map((input) => input.inputId),
         userMessageIds: [...turn.userMessageIds],
-        profile: {
-          agentTitle: turn.agentTitle,
-          modelSettings: { modelId: turn.model, reasoningEffort: turn.reasoningEffort },
-        },
+        selection: effectiveSelection(
+          turn.title,
+          turn.model,
+          turn.temperature,
+          turn.reasoningEffort,
+          turn.maxCheckpointWindowSize,
+        ),
         settingsRevision: turn.settingsRevision,
         outcome: turnOutcome(turn.status),
         contextMaintenance: turn.contextWorkflowId !== null,
@@ -1360,10 +1453,13 @@ export class SessionHub {
           admittedAt: turn.startedAt,
           inputEntryIds: turn.membership.map((input) => input.inputId),
           userMessageIds: [...turn.userMessageIds],
-          profile: {
-            agentTitle: turn.agentTitle,
-            modelSettings: { modelId: turn.model, reasoningEffort: turn.reasoningEffort },
-          },
+          selection: effectiveSelection(
+            turn.title,
+            turn.model,
+            turn.temperature,
+            turn.reasoningEffort,
+            turn.maxCheckpointWindowSize,
+          ),
           settingsRevision: turn.settingsRevision,
           outcome: turnOutcome(turn.status),
           contextMaintenance: turn.contextWorkflowId !== null,
@@ -1462,24 +1558,48 @@ export class SessionHub {
     return this.context.timelines(sessionId)
   }
 
-  /** Effective permission rules for a session's agent title with grants merged into base rules. */
-  permissionsList(sessionId: string, requestedAgentTitle?: string) {
+  /** Configured instructions, effective permission rules, and grants for one title on a session. */
+  titleView(sessionId: string, requestedTitle?: string): SessionTitleView {
     const session = this.session(sessionId)
-    const sessionTitle = session.agent ?? UNTITLED_AGENT_TITLE
-    const agentTitle = requestedAgentTitle ?? sessionTitle
-    const agentPermission =
-      agentTitle === sessionTitle
-        ? session.permission
-        : (this.configuredAgent(agentTitle)?.permission ?? null)
+    const titleKey = requestedTitle ?? session.titleKey
+    const listing = this.titles().titles.find((candidate) => candidate.key === titleKey)
+    const configured = this.configuredTitle(titleKey)
+    const titlePermission = titleKey === session.titleKey ? session.permission : (configured?.permission ?? null)
+    const titleRecord: SessionTitle =
+      configured ?? {
+        key: titleKey === UNTITLED_TITLE ? null : titleKey,
+        preferredSettings: null,
+        permission: titlePermission,
+      }
+    let instructions: TitleInstructions
+    try {
+      const read = this.options.setup.userInstructions(titleRecord)
+      if (read === null || read === "unchanged") {
+        instructions = { source: "none", text: null }
+      } else {
+        instructions = { source: read.source, text: read.text }
+      }
+    } catch (error) {
+      if (error instanceof InstructionsUnreadable) {
+        instructions = { source: "refused", text: null, reason: error.reason }
+      } else {
+        throw error
+      }
+    }
     const home = this.options.home ?? "/"
     const baseRules = [
       ...compileRules(this.options.permission ?? {}, home),
-      ...(agentPermission === null ? [] : compileRules(agentPermission, home)),
+      ...(titlePermission === null ? [] : compileRules(titlePermission, home)),
     ]
-    const grants = this.store.grants(sessionId, agentTitle)
+    const grants = this.store.grantsForTitle(sessionId, titleKey)
     return {
-      agentTitle,
+      title: titleKey,
+      displayTitle: listing?.title ?? displayTitle(titleKey),
+      description: listing?.description ?? null,
+      preferredSettings: listing?.preferredSettings ?? null,
+      instructions,
       rules: [...resolveEffectiveRules(baseRules, grants)],
+      grants: [...grants],
       hasGrants: grants.length > 0,
     }
   }
@@ -1679,9 +1799,10 @@ export class SessionHub {
       contextWorkflow === null &&
       !restorePending &&
       rawRetryReason !== null
-    const activeModelId = summary.activeSelection?.modelSettings.modelId ?? summary.selection.modelSettings.modelId
+    const effectiveSel = summary.activeSelection ?? summary.selection
+    const activeModelId = effectiveSel.model.id
     const activeModel =
-      activeModelId === null ? undefined : this.options.models.find((candidate) => candidate.id === activeModelId)
+      activeModelId === null ? undefined : this.findModel(activeModelId)
     const currentCheckpointWindow = this.conversation.currentWindow(sessionId)
     return {
       sessionId,
@@ -1689,6 +1810,7 @@ export class SessionHub {
       cursor: this.store.lastEventSeq(sessionId),
       selection: summary.selection,
       activeSelection: summary.activeSelection,
+      titleSettings: summary.titleSettings,
       pending: waiting.map((entry) =>
         entry.kind === "user"
           ? {
@@ -1727,7 +1849,7 @@ export class SessionHub {
         maxCheckpointWindowSize:
           activeModel === undefined
             ? null
-            : maxCheckpointWindowSize(activeModel, session.modelOverrides[activeModel.id]),
+            : maxCheckpointWindowSize(activeModel, effectiveSel.maxCheckpointWindowSize),
         reserve: RESERVE,
         latestSnapshotId: this.conversation.latestContextId(sessionId),
       },
@@ -1767,10 +1889,14 @@ export class SessionHub {
    */
   private laterSeedSources(session: SessionRecord, window: number) {
     const errors: Array<{ readonly code: string; readonly message: string }> = []
-    const agent: SessionAgent = { key: session.agent, model: null, overrides: session.modelOverrides, permission: session.permission }
+    const title: SessionTitle = {
+      key: session.titleKey === UNTITLED_TITLE ? null : session.titleKey,
+      preferredSettings: null,
+      permission: session.permission,
+    }
     let instructions: UserInstructions | null
     try {
-      const read = this.options.setup.userInstructions(agent)
+      const read = this.options.setup.userInstructions(title)
       instructions = read === "unchanged" ? this.knownInstructions(session.id, window) : read
     } catch (error) {
       if (!(error instanceof InstructionsUnreadable)) throw error
@@ -1782,7 +1908,7 @@ export class SessionHub {
       sources: {
         harness: harnessInstructions(this.store.sessionsDir),
         instructions,
-        title: session.agent === null ? null : displayTitle(session.agent),
+        title: session.titleKey === UNTITLED_TITLE ? null : displayTitle(session.titleKey),
         catalogs: this.options.setup.catalogs(this.rules(session)),
         sessionId: session.id,
         dates: this.dates(),
@@ -1797,8 +1923,8 @@ export class SessionHub {
     return currentDates(this.now(), this.options.userTimeZone ?? "UTC", this.options.serverTimeZone)
   }
 
-  private configuredAgent(title: string): SessionAgent | null {
-    if (title === UNTITLED_AGENT_TITLE) return { key: null, model: null, overrides: {}, permission: null }
+  private configuredTitle(title: string): SessionTitle | null {
+    if (title === UNTITLED_TITLE) return { key: null, preferredSettings: null, permission: null }
     try {
       return this.options.setup.resolve(title)
     } catch {
@@ -1807,84 +1933,125 @@ export class SessionHub {
   }
 
   private selectionFailure(turn: TurnRecord): { readonly message: string; readonly code: string } | undefined {
-    if (turn.agentTitle !== UNTITLED_AGENT_TITLE && this.configuredAgent(turn.agentTitle) === null) {
-      return { message: `the title ${turn.agentTitle} is not configured`, code: "title_unavailable" }
+    if (turn.title !== UNTITLED_TITLE && this.configuredTitle(turn.title) === null) {
+      return { message: `the title ${turn.title} is not configured`, code: "title_unavailable" }
     }
     if (turn.model === null) return { message: "the session has no model selected", code: "model_unavailable" }
-    const model = this.options.models.find((candidate) => candidate.id === turn.model)
+    const model = this.findModel(turn.model)
     if (model === undefined) return { message: `the model ${turn.model} is not configured`, code: "model_unavailable" }
+    if (turn.temperature !== null && !model.temperatureCapable) {
+      return {
+        message: `the model ${model.id} does not support a temperature`,
+        code: "temperature_unavailable",
+      }
+    }
     if (turn.reasoningEffort !== null && !model.efforts.includes(turn.reasoningEffort)) {
       return {
         message: `the model ${model.id} does not support the reasoning effort ${turn.reasoningEffort}`,
         code: "reasoning_effort_unavailable",
       }
     }
+    if (turn.maxCheckpointWindowSize !== null) {
+      if (turn.maxCheckpointWindowSize > model.contextLimit) {
+        return {
+          message: `the maxCheckpointWindowSize ${turn.maxCheckpointWindowSize} exceeds ${model.id}'s context limit ${model.contextLimit}`,
+          code: "checkpoint_window_unavailable",
+        }
+      }
+      const margin = workingMargin(turn.maxCheckpointWindowSize)
+      if (margin < WORKING_MARGIN) {
+        return {
+          message: `the maxCheckpointWindowSize ${turn.maxCheckpointWindowSize} leaves a working margin of ${margin} tokens, below ${WORKING_MARGIN}`,
+          code: "checkpoint_window_unavailable",
+        }
+      }
+    }
     return undefined
   }
 
-  private compatibleEffort(effort: string | null, modelId: string | null): string | null {
-    if (effort === null || modelId === null) return null
-    const model = this.options.models.find((candidate) => candidate.id === modelId)
-    return model === undefined || model.efforts.includes(effort) ? effort : null
-  }
+  private nextAdmissionSelection(
+    current: SessionSelection,
+    patch: SelectionPatch,
+    remembered: Readonly<Record<string, TitleSettings>>,
+  ): SessionSelection {
+    let title = current.title
+    let modelId = current.model.id
+    let temperature = current.model.temperature
+    let reasoningEffort = current.model.reasoningEffort
+    let maxWindow = current.maxCheckpointWindowSize
 
-  private nextAdmissionProfile(current: AgentProfile, patch: SelectionPatch): AgentProfile {
-    let title = current.agentTitle
-    let modelId = current.modelSettings.modelId
-    let effort = current.modelSettings.reasoningEffort
-    if (patch.agentTitle !== undefined) {
-      title = patch.agentTitle
-      const listing = this.options.setup.agents().agents.find((agent) => agent.key === title)
-      const explicitModel = patch.modelSettings?.modelId
-      if (title === UNTITLED_AGENT_TITLE) {
-        modelId = explicitModel === undefined ? this.options.defaultModel : explicitModel
-        effort = null
-      } else if (listing !== undefined) {
-        modelId = explicitModel === undefined ? (listing.model ?? this.options.defaultModel) : explicitModel
-        effort =
-          (modelId === null ? undefined : listing.reasoningEfforts[modelId]) ??
-          this.compatibleEffort(effort, modelId)
+    if (patch.title !== undefined && patch.title !== current.title) {
+      title = patch.title
+      const saved = remembered[title]
+      if (saved !== undefined) {
+        modelId = saved.model.id
+        temperature = saved.model.temperature
+        reasoningEffort = saved.model.reasoningEffort
+        maxWindow = saved.maxCheckpointWindowSize
       } else {
-        modelId = explicitModel === undefined ? null : explicitModel
-        effort = this.compatibleEffort(effort, modelId)
+        const listing = this.options.setup.titles().titles.find((candidate) => candidate.key === title)
+        const preferred = listing?.preferredSettings ?? null
+        if (preferred !== null) {
+          if (preferred.model !== undefined) {
+            modelId = preferred.model.id
+            temperature = preferred.model.temperature ?? null
+            reasoningEffort = preferred.model.reasoningEffort ?? null
+            maxWindow = preferred.maxCheckpointWindowSize ?? null
+          } else if (preferred.maxCheckpointWindowSize !== undefined) {
+            maxWindow = preferred.maxCheckpointWindowSize
+          }
+        }
       }
     }
-    if (patch.modelSettings?.modelId !== undefined && patch.agentTitle === undefined) {
-      modelId = patch.modelSettings.modelId
-      const listing =
-        title === UNTITLED_AGENT_TITLE
-          ? undefined
-          : this.options.setup.agents().agents.find((agent) => agent.key === title)
-      effort =
-        (modelId === null ? undefined : listing?.reasoningEfforts[modelId]) ??
-        this.compatibleEffort(effort, modelId)
+
+    if (patch.model?.id !== undefined && patch.model.id !== modelId) {
+      modelId = patch.model.id
+      temperature = null
+      reasoningEffort = null
+      maxWindow = null
     }
-    if (patch.modelSettings?.reasoningEffort !== undefined) effort = patch.modelSettings.reasoningEffort
-    return { agentTitle: title, modelSettings: { modelId, reasoningEffort: effort } }
+    if (patch.model?.temperature !== undefined) temperature = patch.model.temperature
+    if (patch.model?.reasoningEffort !== undefined) reasoningEffort = patch.model.reasoningEffort
+    if (patch.maxCheckpointWindowSize !== undefined) maxWindow = patch.maxCheckpointWindowSize
+
+    return {
+      title,
+      model: { id: modelId, temperature, reasoningEffort },
+      maxCheckpointWindowSize: maxWindow,
+    }
   }
 
   private admissionSelection(session: SessionRecord, taken: ReadonlyArray<WaitingEntry>) {
-    let profile: AgentProfile = {
-      agentTitle: session.agent ?? UNTITLED_AGENT_TITLE,
-      modelSettings: { modelId: session.model, reasoningEffort: session.reasoningEffort },
-    }
-    const steps: Array<{ readonly inputId: string; readonly profile: AgentProfile; readonly before: AgentProfile }> = []
+    let selection: SessionSelection = effectiveSelection(
+      session.titleKey,
+      session.model,
+      session.temperature,
+      session.reasoningEffort,
+      session.maxCheckpointWindowSize,
+    )
+    const remembered: Record<string, TitleSettings> = { ...this.store.titleSettings(session.id) }
+    const steps: Array<{ readonly inputId: string; readonly selection: SessionSelection; readonly before: SessionSelection }> = []
     for (const entry of taken) {
       if (entry.kind !== "user" || entry.selection === undefined) continue
-      const before = profile
-      profile = this.nextAdmissionProfile(profile, entry.selection)
-      steps.push({ inputId: entry.inputId, profile, before })
+      const before = selection
+      selection = this.nextAdmissionSelection(selection, entry.selection, remembered)
+      remembered[selection.title] = {
+        model: selection.model,
+        maxCheckpointWindowSize: selection.maxCheckpointWindowSize,
+      }
+      steps.push({ inputId: entry.inputId, selection, before })
     }
-    const agent = this.configuredAgent(profile.agentTitle)
+    const configured = this.configuredTitle(selection.title)
     const effective: SessionRecord = {
       ...session,
-      agent: profile.agentTitle === UNTITLED_AGENT_TITLE ? null : profile.agentTitle,
-      model: profile.modelSettings.modelId,
-      reasoningEffort: profile.modelSettings.reasoningEffort,
-      modelOverrides: agent?.overrides ?? {},
-      permission: agent?.permission ?? null,
+      titleKey: selection.title,
+      model: selection.model.id,
+      temperature: selection.model.temperature,
+      reasoningEffort: selection.model.reasoningEffort,
+      maxCheckpointWindowSize: selection.maxCheckpointWindowSize,
+      permission: configured?.permission ?? null,
     }
-    return { profile, steps, effective }
+    return { selection, steps, effective }
   }
 
   /** A new session id that no session and no directory has. */
@@ -1896,37 +2063,71 @@ export class SessionHub {
   }
 
   /**
-   * Creates a session in its own new directory, running as `agent`, else
-   * the default agent, else the implicit agent. Its model is the one its
-   * agent names, else the one given, else the default model, and it starts
-   * with the given reasoning effort, which that model must list. Its first
-   * checkpoint window is constructed with it; a seed component or the tool
-   * definitions over their allowance, or user instructions that cannot be
-   * read, fail the creation.
+   * Creates a session in its own new directory, starting with `title`, else
+   * `defaultTitle`, else `untitled`. Unspecified model, temperature, reasoning
+   * effort, and maxCheckpointWindowSize fields default from the title's
+   * `preferredSettings` (when no explicit model id overrides it), else
+   * `defaultModel` and the model's defaults. Its first checkpoint window is
+   * constructed with it; a seed component or the tool definitions over their
+   * allowance, or user instructions that cannot be read, fail the creation.
    */
-  create(params: { model?: string | null; agent?: string; reasoningEffort?: string | null }): SessionSummary {
-    const agent =
-      params.agent === UNTITLED_AGENT_TITLE
-        ? { key: null, model: null, overrides: {}, permission: null }
-        : this.options.setup.resolve(params.agent ?? null)
-    const selected = params.model !== undefined ? params.model : (agent.model ?? this.options.defaultModel)
-    const model = selected === null ? null : this.model(selected)
-    const title =
-      agent.key === null
-        ? undefined
-        : this.options.setup.agents().agents.find((candidate) => candidate.key === agent.key)
-    const effort =
+  create(params: {
+    title?: string
+    model?: string | null
+    temperature?: number | null
+    reasoningEffort?: string | null
+    maxCheckpointWindowSize?: number | null
+  }): SessionSummary {
+    const resolvedTitle =
+      params.title === UNTITLED_TITLE
+        ? { key: null, preferredSettings: null, permission: null }
+        : this.options.setup.resolve(params.title ?? null)
+    const titleKey = resolvedTitle.key ?? UNTITLED_TITLE
+    const preferred = resolvedTitle.preferredSettings
+    const modelExplicit = params.model !== undefined
+    const selectedModelId: string | null = modelExplicit ? (params.model ?? null) : (preferred?.model?.id ?? this.options.defaultModel)
+    const model = selectedModelId === null ? null : this.model(selectedModelId)
+
+    const temperature =
+      params.temperature !== undefined
+        ? params.temperature
+        : !modelExplicit
+          ? (preferred?.model?.temperature ?? null)
+          : null
+    const rawEffort =
       params.reasoningEffort !== undefined
         ? params.reasoningEffort
-        : model === null
-          ? undefined
-          : title?.reasoningEfforts[model.id]
-    if (model === null && effort != null) {
-      throw invalid("a session without a model cannot select a reasoning effort")
+        : !modelExplicit
+          ? (preferred?.model?.reasoningEffort ?? null)
+          : null
+    const maxWindow =
+      params.maxCheckpointWindowSize !== undefined
+        ? params.maxCheckpointWindowSize
+        : !modelExplicit
+          ? (preferred?.maxCheckpointWindowSize ?? null)
+          : null
+
+    if (model === null) {
+      if (temperature !== null) throw invalid("a session without a model cannot select a temperature")
+      if (rawEffort !== null) throw invalid("a session without a model cannot select a reasoning effort")
+      if (maxWindow !== null) throw invalid("a session without a model cannot select a maxCheckpointWindowSize")
+    } else {
+      if (temperature !== null && !model.temperatureCapable) {
+        throw invalid(`the model ${model.id} does not accept a temperature`)
+      }
+      if (maxWindow !== null) {
+        if (maxWindow > model.contextLimit) {
+          throw invalid(`maxCheckpointWindowSize ${maxWindow} exceeds ${model.id}'s context limit ${model.contextLimit}`)
+        }
+        const margin = workingMargin(maxWindow)
+        if (margin < WORKING_MARGIN) {
+          throw invalid(`maxCheckpointWindowSize ${maxWindow} leaves a working margin of ${margin} tokens, below ${WORKING_MARGIN}`)
+        }
+      }
     }
-    const reasoningEffort = model === null || effort === null ? null : this.effort(model, effort)
+    const reasoningEffort = model === null || rawEffort === null ? null : this.effort(model, rawEffort)
     const id = this.newSessionId()
-    const rules = this.rulesOf(agent.permission, [])
+    const rules = this.rulesOf(resolvedTitle.permission, [])
     const harness = harnessInstructions(this.store.sessionsDir)
     const cause = { "ashe_agent.checkpoint_window.cause": "creation" } as const
     let unreadable: unknown = null
@@ -1934,7 +2135,7 @@ export class SessionHub {
     const { instructions, seed } = traced("ashe_agent.checkpoint_window_construction", cause, otelContext.active(), failure, () => {
       let instructions: UserInstructions | null
       try {
-        const read = this.options.setup.userInstructions(agent)
+        const read = this.options.setup.userInstructions(resolvedTitle)
         instructions = read === "unchanged" ? null : read
       } catch (error) {
         unreadable = invalid(error instanceof Error ? error.message : String(error))
@@ -1943,7 +2144,7 @@ export class SessionHub {
       const seed = renderSeed({
         harness,
         instructions,
-        title: agent.key === null ? null : displayTitle(agent.key),
+        title: resolvedTitle.key === null ? null : displayTitle(resolvedTitle.key),
         catalogs: this.options.setup.catalogs(rules),
         sessionId: id,
         dates: this.dates(),
@@ -1962,11 +2163,12 @@ export class SessionHub {
         this.store.createSession(
           {
             id,
-            agent: agent.key,
+            titleKey,
             model: model?.id ?? null,
+            temperature,
             reasoningEffort,
-            modelOverrides: agent.overrides,
-            permission: agent.permission,
+            maxCheckpointWindowSize: maxWindow,
+            permission: resolvedTitle.permission,
             createdAt,
           },
           null,
@@ -2064,22 +2266,21 @@ export class SessionHub {
     return { session, events, unsubscribe: () => listeners.delete(listener) }
   }
 
-  /** The configured agents, each with its title, title file state, and settings, and the default agent. */
-  agents() {
-    const configured = this.options.setup.agents()
+  /** The configured titles, each with its display title, title file state, and preferredSettings, and the default title. */
+  titles() {
+    const configured = this.options.setup.titles()
     return {
-      agents: [
+      titles: [
         {
-          key: UNTITLED_AGENT_TITLE,
-          title: displayTitle(UNTITLED_AGENT_TITLE),
+          key: UNTITLED_TITLE,
+          title: displayTitle(UNTITLED_TITLE),
           description: null,
-          model: this.options.defaultModel,
-          reasoningEfforts: {},
+          preferredSettings: null,
           titleFile: { state: "absent" as const },
         },
-        ...configured.agents,
+        ...configured.titles,
       ],
-      defaultAgent: configured.defaultAgent,
+      defaultTitle: configured.defaultTitle,
     }
   }
 
@@ -2190,21 +2391,7 @@ export class SessionHub {
           ...(existingSteer.attachments ?? []),
           ...(options.attachments ?? []).filter((attachment) => !seen.has(attachment.attachmentId)),
         ]
-        const mergedSelection =
-          existingSteer.selection === undefined && options.selection === undefined
-            ? undefined
-            : {
-                ...(existingSteer.selection ?? {}),
-                ...(options.selection ?? {}),
-                ...(existingSteer.selection?.modelSettings === undefined && options.selection?.modelSettings === undefined
-                  ? {}
-                  : {
-                      modelSettings: {
-                        ...(existingSteer.selection?.modelSettings ?? {}),
-                        ...(options.selection?.modelSettings ?? {}),
-                      },
-                    }),
-              }
+        const mergedSelection = coalesceSelectionPatch(existingSteer.selection, options.selection)
         if (mergedAttachments.length > 0) {
           this.attachments.syncWaitingReferences(
             senderOwner(sender),
@@ -2585,7 +2772,7 @@ export class SessionHub {
       sourceSessionId: sessionId,
       sourceMessageId: entryId,
       category,
-      author: { sessionId, agentTitle: turn.agentTitle, modelId: turn.model },
+      author: this.turnAgent(sessionId, turn),
       text,
       attachments: [],
       rootId: null,
@@ -2607,7 +2794,7 @@ export class SessionHub {
           sourceSessionId: sessionId,
           sourceMessageId: null,
           category: "abnormal",
-          author: { sessionId, agentTitle: turn.agentTitle, modelId: turn.model },
+          author: this.turnAgent(sessionId, turn),
           text: reason === null ? outcome : `${outcome}\n${reason}`,
           attachments: [],
           rootId: root.rootId,
@@ -2617,6 +2804,23 @@ export class SessionHub {
       )
     }
     return receivers
+  }
+
+  private senderFromRun(run: ToolRun): AgentSender {
+    const modelId = run.modelId ?? null
+    const configured = modelId === null ? undefined : this.findModel(modelId)
+    const temperature =
+      configured === undefined ? (run.temperature ?? null) : effectiveTemperature(configured, run.temperature ?? null)
+    const reasoningEffort =
+      configured === undefined
+        ? (run.reasoningEffort ?? null)
+        : effectiveReasoningEffort(configured, run.reasoningEffort ?? null)
+    return {
+      kind: "session",
+      sessionId: run.sessionId,
+      title: run.title ?? UNTITLED_TITLE,
+      model: { id: modelId, temperature, reasoningEffort },
+    }
   }
 
   message(run: ToolRun, args: {
@@ -2630,26 +2834,26 @@ export class SessionHub {
     if (this.stopping) throw conflict("the server is stopping")
     let recipient = args.sessionId
     let created = false
+    const sender = this.senderFromRun(run)
     if (recipient === undefined) {
-      const current: AgentProfile = {
-        agentTitle: run.agentTitle ?? UNTITLED_AGENT_TITLE,
-        modelSettings: { modelId: run.modelId ?? null, reasoningEffort: run.reasoningEffort ?? null },
-      }
-      const profile = args.selection === undefined ? current : this.nextAdmissionProfile(current, args.selection)
-      const sender: AgentSender = {
-        kind: "session",
-        sessionId: run.sessionId,
-        agentTitle: run.agentTitle ?? UNTITLED_AGENT_TITLE,
-        modelId: run.modelId ?? null,
-      }
+      const current: SessionSelection = effectiveSelection(
+        run.title ?? UNTITLED_TITLE,
+        run.modelId ?? null,
+        run.temperature ?? null,
+        run.reasoningEffort ?? null,
+        run.maxCheckpointWindowSize ?? null,
+      )
+      const selection = args.selection === undefined ? current : this.nextAdmissionSelection(current, args.selection, {})
       let inputId = ""
       let fresh: string | undefined
       try {
         this.store.db.transaction(() => {
           fresh = this.create({
-            agent: profile.agentTitle,
-            model: profile.modelSettings.modelId,
-            reasoningEffort: profile.modelSettings.reasoningEffort,
+            title: selection.title,
+            model: selection.model.id,
+            temperature: selection.model.temperature,
+            reasoningEffort: selection.model.reasoningEffort,
+            maxCheckpointWindowSize: selection.maxCheckpointWindowSize,
           }).id
           recipient = fresh
           inputId = this.input(fresh, args.text, "steer", sender, {
@@ -2697,12 +2901,6 @@ export class SessionHub {
           `session ${recipient} is already subscribed to this session; reply normally in this turn instead of calling session_message`,
         )
       }
-    }
-    const sender: AgentSender = {
-      kind: "session",
-      sessionId: run.sessionId,
-      agentTitle: run.agentTitle ?? UNTITLED_AGENT_TITLE,
-      modelId: run.modelId ?? null,
     }
     const inputId = this.input(recipient, args.text, "steer", sender, {
       ...(args.selection === undefined ? {} : { selection: args.selection }),
@@ -2909,7 +3107,7 @@ export class SessionHub {
         if (exchanges.length === 0) return
         const prompt = isInitial ? TITLE_INITIAL_PROMPT : TITLE_UPDATE_PROMPT
         const input = buildTitleInput(isInitial ? null : current.title, exchanges)
-        const settings = callSettings(model, current.modelOverrides[model.id], null)
+        const settings = callSettings(model)
         const output = await runAuxiliaryCall(
           this.options.port,
           { model: model.id, settings, prompt, input, maxOutputTokens: SESSION_TITLE_MAX_OUTPUT_TOKENS },
@@ -3080,7 +3278,9 @@ export class SessionHub {
       const owner = {
         runId: input.sourceRunId,
         model: branch.model,
-        agentTitle: input.source.agent ?? UNTITLED_AGENT_TITLE,
+        temperature: branch.temperature,
+        reasoningEffort: branch.reasoningEffort,
+        title: input.source.titleKey,
       }
       const component = forkComponent(input.source.id, input.branchId, input.prepared.skipped)
       this.conversation.appendItem(input.branchId, window.position, owner, { kind: "component", component })
@@ -3123,7 +3323,9 @@ export class SessionHub {
         {
           runId: input.sourceRunId,
           model: input.source.model,
-          agentTitle: input.source.agent ?? UNTITLED_AGENT_TITLE,
+          temperature: input.source.temperature,
+          reasoningEffort: input.source.reasoningEffort,
+          title: input.source.titleKey,
         },
         { callId: input.sourceProviderCallId, name: "session_fork", content, outcome: "success" },
         input.sourceModelCallId,
@@ -3224,29 +3426,30 @@ export class SessionHub {
         const snapshot = this.currentFiles(sessionId)
         const runId = crypto.randomUUID()
         const current = this.session(sessionId)
-        const before: AgentProfile = {
-          agentTitle: current.agent ?? UNTITLED_AGENT_TITLE,
-          modelSettings: { modelId: current.model, reasoningEffort: current.reasoningEffort },
-        }
-        const profile = selection === undefined ? before : this.nextAdmissionProfile(before, selection)
-        const agent = this.configuredAgent(profile.agentTitle)
+        const before = effectiveSelection(
+          current.titleKey,
+          current.model,
+          current.temperature,
+          current.reasoningEffort,
+          current.maxCheckpointWindowSize,
+        )
+        const nextSelection =
+          selection === undefined ? before : this.nextAdmissionSelection(before, selection, this.store.titleSettings(sessionId))
+        const configured = this.configuredTitle(nextSelection.title)
         const effective: SessionRecord = {
           ...current,
-          agent: profile.agentTitle === UNTITLED_AGENT_TITLE ? null : profile.agentTitle,
-          model: profile.modelSettings.modelId,
-          reasoningEffort: profile.modelSettings.reasoningEffort,
-          modelOverrides: agent?.overrides ?? {},
-          permission: agent?.permission ?? null,
+          titleKey: nextSelection.title,
+          model: nextSelection.model.id,
+          temperature: nextSelection.model.temperature,
+          reasoningEffort: nextSelection.model.reasoningEffort,
+          maxCheckpointWindowSize: nextSelection.maxCheckpointWindowSize,
+          permission: configured?.permission ?? null,
         }
         const { delivered, membership, errors } = this.assembleDelivery(sessionId, [], effective)
         const published: Array<string> = []
         const { session, turn } = this.commit(sessionId, (append) => {
-          if (
-            before.agentTitle !== profile.agentTitle ||
-            before.modelSettings.modelId !== profile.modelSettings.modelId ||
-            before.modelSettings.reasoningEffort !== profile.modelSettings.reasoningEffort
-          ) {
-            this.store.setSettings(sessionId, profile)
+          if (!sameSelection(before, nextSelection)) {
+            this.store.setSettings(sessionId, nextSelection, effective.permission)
           }
           const admitted = this.session(sessionId)
           const turn = this.store.insertTurn(
@@ -3270,7 +3473,13 @@ export class SessionHub {
             type: "RUN_STARTED",
             threadId: sessionId,
             runId: turn.runId,
-            selection: effectiveSelection(turn.agentTitle, turn.model, turn.reasoningEffort),
+            selection: effectiveSelection(
+              turn.title,
+              turn.model,
+              turn.temperature,
+              turn.reasoningEffort,
+              turn.maxCheckpointWindowSize,
+            ),
             settingsRevision: turn.settingsRevision,
             cause: "retry",
             userMessageIds: [],
@@ -3400,17 +3609,21 @@ export class SessionHub {
   private reconcileSources(session: SessionRecord, known: SourceStates) {
     const components: Array<Component> = []
     const errors: Array<{ readonly code: string; readonly message: string }> = []
-    const title = session.agent === null ? null : displayTitle(session.agent)
-    const agent: SessionAgent = { key: session.agent, model: null, overrides: session.modelOverrides, permission: session.permission }
+    const titleLabel = session.titleKey === UNTITLED_TITLE ? null : displayTitle(session.titleKey)
+    const titleRecord: SessionTitle = {
+      key: session.titleKey === UNTITLED_TITLE ? null : session.titleKey,
+      preferredSettings: null,
+      permission: session.permission,
+    }
     const knownInstructions = known.userInstructions ?? { kind: "none" as const }
     try {
       const read = this.options.setup.userInstructions(
-        agent,
+        titleRecord,
         knownInstructions.kind === "none" ? undefined : { path: knownInstructions.path, metadata: knownInstructions.metadata },
       )
       if (read !== "unchanged") {
         const knownText = knownInstructions.kind === "none" ? null : this.conversation.content(knownInstructions.sha256)
-        const change = instructionsChange(knownInstructions, knownText, read, title)
+        const change = instructionsChange(knownInstructions, knownText, read, titleLabel)
         if (change !== null) {
           if (read !== null) this.conversation.putContent(read.sha256, read.text)
           components.push(change)
@@ -3495,7 +3708,14 @@ export class SessionHub {
   ) {
     const window = this.conversation.currentWindow(sessionId)!
     for (const error of errors) append({ type: "SESSION_ERROR", code: error.code, message: error.message, runId: turn.runId })
-    const owner = { runId: turn.runId, model: turn.model, agentTitle: turn.agentTitle }
+    const author = this.turnAgent(sessionId, turn)
+    const owner = {
+      runId: turn.runId,
+      title: author.title,
+      model: author.model.id,
+      temperature: author.model.temperature,
+      reasoningEffort: author.model.reasoningEffort,
+    }
     let message: Array<Component> = []
     const closeMessage = () => {
       if (message.length > 0) append({ type: "DEVELOPER_MESSAGE", runId: turn.runId, components: message.map(wire) })
@@ -3581,14 +3801,9 @@ export class SessionHub {
     const { session, turn } = this.commit(sessionId, (append) => {
       const revisions = new Map<string, string>()
       for (const step of admission.steps) {
-        if (
-          step.before.agentTitle === step.profile.agentTitle &&
-          step.before.modelSettings.modelId === step.profile.modelSettings.modelId &&
-          step.before.modelSettings.reasoningEffort === step.profile.modelSettings.reasoningEffort
-        ) {
-          continue
-        }
-        revisions.set(step.inputId, this.store.setSettings(sessionId, step.profile))
+        if (sameSelection(step.before, step.selection)) continue
+        const stepTitle = this.configuredTitle(step.selection.title)
+        revisions.set(step.inputId, this.store.setSettings(sessionId, step.selection, stepTitle?.permission ?? null))
       }
       const admitted = this.session(sessionId)
       const userMessageIds = taken.flatMap((entry) => (entry.kind === "user" ? [entry.inputId] : []))
@@ -3615,7 +3830,13 @@ export class SessionHub {
         type: "RUN_STARTED",
         threadId: sessionId,
         runId: turn.runId,
-        selection: effectiveSelection(turn.agentTitle, turn.model, turn.reasoningEffort),
+        selection: effectiveSelection(
+          turn.title,
+          turn.model,
+          turn.temperature,
+          turn.reasoningEffort,
+          turn.maxCheckpointWindowSize,
+        ),
         settingsRevision: turn.settingsRevision,
         cause,
         userMessageIds,
@@ -3652,8 +3873,15 @@ export class SessionHub {
       "ashe_agent.turn.cause": turn.cause,
     })
     const live: Live = { fiber: null as unknown as Fiber.Fiber<TurnOutcome>, turn, cancelled: false, span, startedAt: performance.now() }
-    const owner = { runId: turn.runId, model: turn.model, agentTitle: turn.agentTitle }
-    const rules = () => this.rulesForTurn(session, turn.agentTitle)
+    const author = this.turnAgent(sessionId, turn)
+    const owner = {
+      runId: turn.runId,
+      title: author.title,
+      model: author.model.id,
+      temperature: author.model.temperature,
+      reasoningEffort: author.model.reasoningEffort,
+    }
+    const rules = () => this.rulesForTurn(session, turn.title)
     const context: TurnContext = {
       session,
       turn,
@@ -3802,12 +4030,12 @@ export class SessionHub {
       },
       isCancelled: () => live.cancelled,
       authorize: (toolCallId, check, signal) =>
-        this.authorize(sessionId, turn.runId, turn.agentTitle, rules(), toolCallId, check, signal),
+        this.authorize(sessionId, turn.runId, turn.title, rules(), toolCallId, check, signal),
       trace: withSpan(span),
       offered: (tool) => !whollyDenied(rules(), withholdingName(tool)),
       toolPolicy: this.toolPolicy,
       maxCheckpointWindowSize:
-        model === undefined ? Number.POSITIVE_INFINITY : maxCheckpointWindowSize(model, session.modelOverrides[model.id]),
+        model === undefined ? Number.POSITIVE_INFINITY : maxCheckpointWindowSize(model, turn.maxCheckpointWindowSize),
       checkpointWindowAnchor: (checkpointWindowPosition) =>
         this.conversation.latestCommittedCallAnchor(sessionId, checkpointWindowPosition),
       nextModelCallOrdinal: this.conversation.nextTurnModelCallOrdinal(sessionId, turn.runId),

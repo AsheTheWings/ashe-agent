@@ -13,7 +13,15 @@ import {
   XCircleIcon,
   XIcon,
 } from "lucide-react"
-import { ErrorCode, type Agent, type InputMode, type Model, type RetryReason, type SessionObservation } from "@ashe-agent/protocol"
+import {
+  ErrorCode,
+  type InputMode,
+  type Model,
+  type RetryReason,
+  type SessionObservation,
+  type Title,
+  type TitleSettings,
+} from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -29,16 +37,15 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { ProtocolError } from "@/session/connection.ts"
-import { agentNamed, defaultEffort } from "@/session/efforts.ts"
+import { defaultEffort, titleNamed } from "@/session/efforts.ts"
 import type { PendingInput, QuestionsItem, SessionProjection } from "@/session/projection.ts"
 import { AgentQuestion, Permissions, reportDraftFailure } from "./blocks.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
 import {
-  PREFS_KEY,
-  formatAgentLabel,
   formatBytes,
   formatPrimaryClickModifier,
+  formatTitleLabel,
   isApplePlatform,
   randomId,
   type ShortcutPreferences,
@@ -282,7 +289,6 @@ const AttachmentsStrip = ({
 
 const ModelAndEffortPicker = ({
   models,
-  selectedAgent,
   defaultModelId,
   model,
   effort,
@@ -290,7 +296,6 @@ const ModelAndEffortPicker = ({
   side = "top",
 }: {
   readonly models: ReadonlyArray<Model>
-  readonly selectedAgent: Agent | undefined
   readonly defaultModelId: string | null
   readonly model: string | null
   readonly effort: string | null
@@ -301,7 +306,7 @@ const ModelAndEffortPicker = ({
   const lastPointerTypeRef = useRef<string>("mouse")
   const selected = models.find((candidate) => candidate.id === model)
   const efforts = selected?.reasoningEfforts ?? []
-  const inheritedEffort = selected !== undefined ? defaultEffort(selected, selectedAgent) : null
+  const inheritedEffort = selected !== undefined ? defaultEffort(selected) : null
   const effectiveEffort = effort ?? inheritedEffort
   const displayName = selected?.name ?? (models.length === 0 || model === null ? "No model" : model)
   const displayEffort = efforts.length > 0 ? formatEffortLabel(effectiveEffort) : null
@@ -354,7 +359,7 @@ const ModelAndEffortPicker = ({
                   </DropdownMenuItem>
                 )
               }
-              const candidateInheritedEffort = defaultEffort(candidate, selectedAgent)
+              const candidateInheritedEffort = defaultEffort(candidate)
               return (
                 <DropdownMenuSub key={candidate.id}>
                   <DropdownMenuSubTrigger
@@ -413,6 +418,7 @@ export const isActionableSubmissionState = (state: Submission["state"]): boolean
 export const PENDING_QUEUE_REVEAL_DELAY_MS = 200
 
 const EMPTY_PENDING_INPUTS: ReadonlyArray<PendingInput> = []
+const EMPTY_TITLE_SETTINGS: Readonly<Record<string, TitleSettings>> = {}
 
 /**
  * Decides whether revealing a newly non-empty pending input queue should wait briefly.
@@ -920,9 +926,11 @@ export const InputComposer = ({
   readonly onRetry?: (() => void) | undefined
   readonly retrying?: boolean
   readonly onCreateSession?: (options: {
-    readonly agent?: string
+    readonly title?: string
     readonly model?: string | null
+    readonly temperature?: number | null
     readonly reasoningEffort?: string | null
+    readonly maxCheckpointWindowSize?: number | null
     readonly initialText?: string
   }) => Promise<string>
   readonly onCreateSessionError?: (failure: unknown) => void
@@ -932,9 +940,17 @@ export const InputComposer = ({
   const client = useClient()
   const models = useClientState((state) => state.models)
   const defaultModel = useClientState((state) => state.defaultModel)
-  const agents = useClientState((state) => state.agents)
-  const defaultAgent = useClientState((state) => state.defaultAgent)
+  const titles = useClientState((state) => state.titles)
+  const defaultTitle = useClientState((state) => state.defaultTitle)
+  const session = useClientState((state) =>
+    sessionId === null ? undefined : state.sessions.find((candidate) => candidate.id === sessionId),
+  )
   const status = useClientState((state) => state.status)
+  const [draftTitleSettings, setDraftTitleSettings] = useState<Readonly<Record<string, TitleSettings>>>({})
+  const newSessionDraftId = sessionId === null ? (draft?.id ?? null) : null
+  useEffect(() => {
+    setDraftTitleSettings({})
+  }, [sessionId, newSessionDraftId])
   const [statusNotice, setStatusNotice] = useState<{ readonly text: string | null; readonly at: number }>({ text: null, at: 0 })
   const [stopping, setStopping] = useState<string | null>(null)
   const [creatingSession, setCreatingSession] = useState(false)
@@ -1018,22 +1034,40 @@ export const InputComposer = ({
   const visibleUserPending = queueVisible ? userPending : EMPTY_PENDING_INPUTS
   const ready = draft?.attachments.filter((attachment) => attachment.state === "ready") ?? []
   const blocked = draft?.attachments.some((attachment) => attachment.state !== "ready") ?? false
-  const appliedAgent = sessionId === null ? (defaultAgent ?? "untitled") : (projection?.agentTitle ?? "untitled")
+  const sessionTitleSettings = observation?.titleSettings ?? session?.titleSettings ?? EMPTY_TITLE_SETTINGS
+  const appliedTitle = sessionId === null ? (defaultTitle ?? "untitled") : (projection?.title ?? "untitled")
   const requested = draft?.selection ?? {}
-  const agent = requested.agentTitle ?? appliedAgent
-  const selectedAgent = agentNamed(agents, agent)
-  const appliedAgentObj = agentNamed(agents, appliedAgent)
-  const effectiveDefaultModel = selectedAgent?.model ?? defaultModel ?? models[0]?.id ?? null
-  const appliedModel = sessionId === null ? effectiveDefaultModel : (projection?.model ?? null)
-  const appliedEffort = projection?.reasoningEffort ?? null
-  const requestedModelId = requested.modelSettings?.modelId
+  const title = requested.title ?? appliedTitle
+  const selectedTitle = titleNamed(titles, title)
+  const appliedTitleObj = titleNamed(titles, appliedTitle)
+  const appliedTitlePreferred = appliedTitleObj?.preferredSettings ?? null
+  const fallbackModel = defaultModel ?? models[0]?.id ?? null
+  const effectiveDefaultModel = selectedTitle?.preferredSettings?.model?.id ?? fallbackModel
+  const appliedModel =
+    sessionId === null ? (appliedTitlePreferred?.model?.id ?? fallbackModel) : (projection?.model ?? null)
+  const appliedTemperature =
+    sessionId === null ? (appliedTitlePreferred?.model?.temperature ?? null) : (projection?.temperature ?? null)
+  const appliedEffort =
+    sessionId === null
+      ? (appliedTitlePreferred?.model?.reasoningEffort ?? null)
+      : (projection?.reasoningEffort ?? null)
+  const appliedMaxCheckpointWindowSize =
+    sessionId === null
+      ? (appliedTitlePreferred?.maxCheckpointWindowSize ?? null)
+      : (projection?.maxCheckpointWindowSize ?? null)
+  const requestedModelId = requested.model?.id
   const model =
     requestedModelId === undefined
       ? appliedModel
       : sessionId === null && models.length > 0 && !models.some((candidate) => candidate.id === requestedModelId)
         ? appliedModel
         : requestedModelId
-  const effort = requested.modelSettings?.reasoningEffort === undefined ? appliedEffort : requested.modelSettings.reasoningEffort
+  const temperature = requested.model?.temperature === undefined ? appliedTemperature : requested.model.temperature
+  const effort = requested.model?.reasoningEffort === undefined ? appliedEffort : requested.model.reasoningEffort
+  const maxCheckpointWindowSize =
+    requested.maxCheckpointWindowSize === undefined
+      ? appliedMaxCheckpointWindowSize
+      : requested.maxCheckpointWindowSize
   const selectedModelObj = models.find((candidate) => candidate.id === model)
   const appliedModelObj = models.find((candidate) => candidate.id === appliedModel)
   const hasConfiguredModel = selectedModelObj !== undefined
@@ -1045,22 +1079,47 @@ export const InputComposer = ({
     (editingEntry !== null || hasConfiguredModel) &&
     (draft.text.trim() !== "" || ready.length > 0) &&
     !blocked
-  const effectiveEffort = effort ?? (selectedModelObj !== undefined ? defaultEffort(selectedModelObj, selectedAgent) : null)
+  const effectiveEffort = effort ?? (selectedModelObj !== undefined ? defaultEffort(selectedModelObj) : null)
   const effectiveAppliedEffort =
-    appliedEffort ?? (appliedModelObj !== undefined ? defaultEffort(appliedModelObj, appliedAgentObj) : null)
+    appliedEffort ?? (appliedModelObj !== undefined ? defaultEffort(appliedModelObj) : null)
   const hasPendingSelectionChange =
-    sessionId !== null && (agent !== appliedAgent || model !== appliedModel || effectiveEffort !== effectiveAppliedEffort)
+    sessionId !== null &&
+    (title !== appliedTitle ||
+      model !== appliedModel ||
+      temperature !== appliedTemperature ||
+      effectiveEffort !== effectiveAppliedEffort ||
+      maxCheckpointWindowSize !== appliedMaxCheckpointWindowSize)
   const pendingSelectionSummary = useMemo(() => {
     if (!hasPendingSelectionChange) return null
     const parts: Array<string> = []
-    if (agent !== appliedAgent) parts.push(formatAgentLabel(agent, agents))
+    if (title !== appliedTitle) parts.push(formatTitleLabel(title, titles))
     if (model !== appliedModel) parts.push(selectedModelObj?.name ?? model ?? "No model")
     if (effectiveEffort !== effectiveAppliedEffort) {
       const label = formatEffortLabel(effectiveEffort)
       if (label !== null) parts.push(`${label} effort`)
     }
+    if (temperature !== appliedTemperature && temperature !== null) {
+      parts.push(`temp ${temperature}`)
+    }
+    if (maxCheckpointWindowSize !== appliedMaxCheckpointWindowSize && maxCheckpointWindowSize !== null) {
+      parts.push(`window ${maxCheckpointWindowSize.toLocaleString()}`)
+    }
     return parts.length > 0 ? parts.join(" · ") : null
-  }, [agent, agents, appliedAgent, appliedModel, effectiveAppliedEffort, effectiveEffort, hasPendingSelectionChange, model, selectedModelObj?.name])
+  }, [
+    appliedMaxCheckpointWindowSize,
+    appliedModel,
+    appliedTemperature,
+    appliedTitle,
+    effectiveAppliedEffort,
+    effectiveEffort,
+    hasPendingSelectionChange,
+    maxCheckpointWindowSize,
+    model,
+    selectedModelObj?.name,
+    temperature,
+    title,
+    titles,
+  ])
   const canRetry = observation?.execution.canRetry === true
   const retryReason = observation?.execution.retryReason ?? null
 
@@ -1192,37 +1251,95 @@ export const InputComposer = ({
     })
   }, [authority, draftStore, pendingIdsKey, record, sessionId, statusNotice, storageNotice])
 
-  const updateSelection = (change: { agentTitle?: string; modelId?: string; reasoningEffort?: string | null }) => {
-    const selection = {
-      ...requested,
-      ...(change.agentTitle === undefined ? {} : { agentTitle: change.agentTitle }),
-      ...(change.modelId === undefined && change.reasoningEffort === undefined
+  const selectTitle = (nextTitle: string) => {
+    if (nextTitle === title) return
+    const currentSettings: TitleSettings = {
+      model: { id: model, temperature, reasoningEffort: effort },
+      maxCheckpointWindowSize,
+    }
+    const nextDraftSettings: Record<string, TitleSettings> = {
+      ...draftTitleSettings,
+      [title]: currentSettings,
+    }
+    setDraftTitleSettings(nextDraftSettings)
+
+    const nextTitleObj = titleNamed(titles, nextTitle)
+    const remembered =
+      nextDraftSettings[nextTitle] ?? (sessionId !== null ? sessionTitleSettings[nextTitle] : undefined)
+    const preferred = nextTitleObj?.preferredSettings ?? null
+    let nextSettings: TitleSettings
+    if (remembered !== undefined) {
+      nextSettings = remembered
+    } else if (preferred?.model !== undefined) {
+      nextSettings = {
+        model: {
+          id: preferred.model.id,
+          temperature: preferred.model.temperature ?? null,
+          reasoningEffort: preferred.model.reasoningEffort ?? null,
+        },
+        maxCheckpointWindowSize: preferred.maxCheckpointWindowSize ?? null,
+      }
+    } else if (sessionId === null) {
+      nextSettings = {
+        model: { id: fallbackModel, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: preferred?.maxCheckpointWindowSize ?? null,
+      }
+    } else {
+      nextSettings = {
+        model: currentSettings.model,
+        maxCheckpointWindowSize: preferred?.maxCheckpointWindowSize ?? currentSettings.maxCheckpointWindowSize,
+      }
+    }
+
+    const matchesApplied =
+      sessionId !== null &&
+      nextTitle === appliedTitle &&
+      nextSettings.model.id === appliedModel &&
+      nextSettings.model.temperature === appliedTemperature &&
+      nextSettings.model.reasoningEffort === appliedEffort &&
+      nextSettings.maxCheckpointWindowSize === appliedMaxCheckpointWindowSize
+    save({
+      selection: matchesApplied
         ? {}
         : {
-            modelSettings: {
-              ...(requested.modelSettings ?? {}),
-              ...(change.modelId === undefined ? {} : { modelId: change.modelId }),
-              ...(change.reasoningEffort === undefined ? {} : { reasoningEffort: change.reasoningEffort }),
+            title: nextTitle,
+            model: nextSettings.model,
+            maxCheckpointWindowSize: nextSettings.maxCheckpointWindowSize,
+          },
+    })
+  }
+
+  const selectModel = (nextModelId: string, nextEffort: string | null) => {
+    const modelChanged = nextModelId !== model
+    const nextTemperature = modelChanged ? null : temperature
+    const nextMaxWindow = modelChanged ? null : maxCheckpointWindowSize
+    setDraftTitleSettings((prev) => ({
+      ...prev,
+      [title]: {
+        model: { id: nextModelId, temperature: nextTemperature, reasoningEffort: nextEffort },
+        maxCheckpointWindowSize: nextMaxWindow,
+      },
+    }))
+    const matchesApplied =
+      sessionId !== null &&
+      title === appliedTitle &&
+      nextModelId === appliedModel &&
+      nextTemperature === appliedTemperature &&
+      nextEffort === appliedEffort &&
+      nextMaxWindow === appliedMaxCheckpointWindowSize
+    save({
+      selection: matchesApplied
+        ? {}
+        : {
+            ...(requested.title === undefined ? {} : { title: requested.title }),
+            model: {
+              id: nextModelId,
+              temperature: nextTemperature,
+              reasoningEffort: nextEffort,
             },
-          }),
-    }
-    save({ selection })
-    try {
-      const explicitModel = selection.modelSettings?.modelId
-      const persistedModel =
-        typeof explicitModel === "string" && (models.length === 0 || models.some((candidate) => candidate.id === explicitModel))
-          ? explicitModel
-          : undefined
-      const prefs: { agent: string; model?: string; reasoningEffort?: string | null } = {
-        agent: selection.agentTitle ?? appliedAgent,
-      }
-      if (persistedModel !== undefined) {
-        prefs.model = persistedModel
-        prefs.reasoningEffort =
-          selection.modelSettings?.reasoningEffort === undefined ? effort : selection.modelSettings.reasoningEffort
-      }
-      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
-    } catch {}
+            maxCheckpointWindowSize: nextMaxWindow,
+          },
+    })
   }
 
   const attach = async (file: File) => {
@@ -1323,9 +1440,11 @@ export const InputComposer = ({
       setCreatingSession(true)
       try {
         targetSessionId = await onCreateSession({
-          agent,
+          title,
           model,
+          temperature,
           reasoningEffort: effort,
+          maxCheckpointWindowSize,
           initialText: draft.text,
         })
       } catch (failure) {
@@ -1357,6 +1476,7 @@ export const InputComposer = ({
     previewUrlsRef.current.clear()
     setPreviews(new Map())
     setWrappedMultiline(false)
+    setDraftTitleSettings({})
     onDraft({ ...draft, text: "", attachments: [], selection: {}, updatedAt: Date.now() })
     onMessageSent?.()
     setStatusText(null)
@@ -1636,40 +1756,39 @@ export const InputComposer = ({
         : "Send message"
   const dropdownSide = centered ? "bottom" : "top"
 
-  const agentChoices: ReadonlyArray<Agent> =
-    agents.length > 0
-      ? agents
+  const titleChoices: ReadonlyArray<Title> =
+    titles.length > 0
+      ? titles
       : [
           {
             key: "untitled",
             title: "Untitled",
             description: null,
-            model: null,
-            reasoningEfforts: {},
+            preferredSettings: null,
             titleFile: { state: "absent" },
           },
         ]
-  const effectiveDefaultAgent = defaultAgent ?? "untitled"
+  const effectiveDefaultTitle = defaultTitle ?? "untitled"
 
-  const agentPicker = (
+  const titlePicker = (
     <Select
-      value={agent}
+      value={title}
       onValueChange={(value) => {
-        if (value !== null) updateSelection({ agentTitle: value })
+        if (value !== null) selectTitle(value)
       }}
     >
       <SelectTrigger
         size="sm"
-        aria-label="Agent"
+        aria-label="Title"
         className={cn(
           "text-muted-foreground hover:bg-accent/70 hover:text-foreground min-w-0 max-w-full overflow-hidden border-transparent bg-transparent px-2 text-xs shadow-none dark:bg-transparent dark:hover:bg-accent/70",
           centered ? "h-7 rounded-[8px]" : "h-6",
         )}
       >
-        <SelectValue className="min-w-0 truncate">{formatAgentLabel(agent, agentChoices)}</SelectValue>
+        <SelectValue className="min-w-0 truncate">{formatTitleLabel(title, titleChoices)}</SelectValue>
       </SelectTrigger>
       <SelectContent align="start" side={dropdownSide} sideOffset={6} className="rounded-xl p-1 shadow-lg">
-        {agentChoices.map((candidate) => (
+        {titleChoices.map((candidate) => (
           <SelectItem
             key={candidate.key}
             value={candidate.key}
@@ -1677,7 +1796,7 @@ export const InputComposer = ({
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate">{candidate.title}</span>
-              {candidate.key === effectiveDefaultAgent && (
+              {candidate.key === effectiveDefaultTitle && (
                 <span className="text-muted-foreground shrink-0 text-[11px]">default</span>
               )}
             </span>
@@ -1690,12 +1809,11 @@ export const InputComposer = ({
   const modelPicker = (
     <ModelAndEffortPicker
       models={models}
-      selectedAgent={selectedAgent}
       defaultModelId={effectiveDefaultModel}
       model={model}
       effort={effort}
       side={dropdownSide}
-      onSelectModel={(nextModel, nextEffort) => updateSelection({ modelId: nextModel, reasoningEffort: nextEffort })}
+      onSelectModel={selectModel}
     />
   )
 
@@ -1823,7 +1941,10 @@ export const InputComposer = ({
       onEdit={beginEditQueueEntry}
       onDelete={(entry) => void deleteQueueEntry(entry)}
       onRetry={onRetry}
-      onResetSelection={() => save({ selection: {} })}
+      onResetSelection={() => {
+        setDraftTitleSettings({})
+        save({ selection: {} })
+      }}
       className={centered ? "mx-3.5" : undefined}
     />
   )
@@ -1863,7 +1984,7 @@ export const InputComposer = ({
           <div className="mt-1 flex min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 shrink items-center gap-1">
               {attachButton}
-              {agentPicker}
+              {titlePicker}
             </div>
             <div className="flex min-w-0 shrink items-center gap-1.5">
               {modelPicker}
@@ -1948,7 +2069,7 @@ export const InputComposer = ({
 
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {agentPicker}
+            {titlePicker}
             {checkpointWindowControl}
           </div>
 

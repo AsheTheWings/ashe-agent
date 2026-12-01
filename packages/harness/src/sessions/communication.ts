@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { emitLog } from "../telemetry/signals.ts"
 import type {
-  AgentIdentity,
+  Agent,
   MessageCategory,
   RetainedAttachmentRef,
 } from "@ashe-agent/protocol"
@@ -11,7 +11,7 @@ export interface Publication {
   readonly sourceSessionId: string
   readonly sourceMessageId: string | null
   readonly category: MessageCategory | "abnormal"
-  readonly author: AgentIdentity
+  readonly author: Agent
   readonly text: string
   readonly attachments: ReadonlyArray<RetainedAttachmentRef>
   readonly rootId: string | null

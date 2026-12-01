@@ -11,14 +11,21 @@ import { removeDependencyVariables } from "../src/inputs/bootstrap.ts"
 import type { Item, ItemBody } from "../src/sessions/conversation.ts"
 
 let position = 0
-const item = (model: string | null, body: ItemBody, runId: string | null = model === null ? null : "r1"): Item =>
+const item = (
+  model: string | null,
+  body: ItemBody,
+  runId: string | null = model === null ? null : "r1",
+  options: { readonly temperature?: number | null; readonly reasoningEffort?: string | null } = {},
+): Item =>
   ({
     ...body,
     entryId: `entry-${position + 1}`,
     position: ++position,
     runId,
     model,
-    agentTitle: "untitled",
+    temperature: options.temperature ?? null,
+    reasoningEffort: options.reasoningEffort ?? null,
+    title: "untitled",
     contentId: `content-${position}`,
     contentFormat: "application/json",
     representationId: `content-${position}`,
@@ -73,7 +80,7 @@ describe("windows", () => {
     ])
     expect(asA[0]!.content).toBe("<system>\nHARNESS\n</system>\n<developer>\n# Seed\n\nabout Seed\n</developer>\n<user>\none\n</user>")
     expect(asA[3]!.content).toStartWith("<developer>\n# Transcript\n")
-    expect(asA[3]!.content).toContain('<agent model="b">\nb says\n</agent>')
+    expect(asA[3]!.content).toContain('<agent model_id="b">\nb says\n</agent>')
     expect(asA[4]!.content).toStartWith(
       "<developer>\n# Dates Changed\n\nabout Dates Changed\n</developer>\n<user>\nthree\n</user>",
     )
@@ -118,7 +125,7 @@ describe("windows", () => {
     expect(groups[0]!.rendered).toStartWith("<developer>\n# A")
     expect(groups[0]!.rendered).toContain("# Transcript")
     expect(groups[0]!.rendered).toContain("<user>\nforeign\n</user>")
-    expect(groups[0]!.rendered).toContain('<agent model="b">\nforeign reply\n</agent>')
+    expect(groups[0]!.rendered).toContain('<agent model_id="b">\nforeign reply\n</agent>')
     expect(contextItems).toHaveLength(1)
     expect(contextItems[0]!.kind).toBe("developer-message")
     if (contextItems[0]!.kind === "developer-message") {
@@ -159,6 +166,16 @@ describe("windows", () => {
     expect(rendered).toHaveLength(2)
     expect(rendered[0]!.content).toContain("<user>\none\n</user>")
     expect(rendered[1]!.content).toBe("<user>\ntwo\n</user>")
+  })
+
+  test("transcript agent tags carry model_id and optional model_reasoning_effort, never temperature", () => {
+    const withEffort = item("b", { kind: "assistant", message: new AIMessage("reasoned") }, "r2", {
+      temperature: 0.4,
+      reasoningEffort: "high",
+    })
+    const rendered = renderTranscript([withEffort])
+    expect(rendered).toBe('<agent model_id="b" model_reasoning_effort="high">\nreasoned\n</agent>')
+    expect(rendered).not.toContain("temperature")
   })
 
   test("unanswered calls are the assistant items' calls without a result item", () => {

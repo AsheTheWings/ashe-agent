@@ -7,10 +7,10 @@ import { Schema } from "effect"
 import { ModelCallError } from "../src/agent/model.ts"
 import { IntegrityFailure } from "../src/agent/failure.ts"
 import { builtinTool, toolPolicy, type Tool } from "../src/agent/tools.ts"
-import { AgentRegistry } from "../src/agents/agents.ts"
+import { TitleRegistry } from "../src/agents/agents.ts"
 import { fileSetup, InstructionsUnreadable } from "../src/agents/setup.ts"
 import type { UserInstructions } from "../src/sessions/hub.ts"
-import { noAgents } from "../src/sessions/setup.ts"
+import { noTitles } from "../src/sessions/setup.ts"
 import { mcpLogEvents } from "../src/telemetry/mcp-events.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
@@ -398,7 +398,7 @@ describe("telemetry", () => {
     writeFileSync(join(config, "titles", "helper.md"), `---\ndescription: Helps ${marker.title}\n---\n${marker.instructions}\n`)
     const { h, aux } = contextHarness({
       models: [mid],
-      setup: fileSetup({ agents: new AgentRegistry({ helper: { model: mid.id } }, null, join(config, "titles")), instructionsFile: join(config, "AGENTS.md"), skillRoots: [] }),
+      setup: fileSetup({ titles: new TitleRegistry({ helper: { preferredSettings: { model: { id: mid.id } } } }, null, join(config, "titles")), instructionsFile: join(config, "AGENTS.md"), skillRoots: [] }),
     })
     const blob = (tokens: number) => callTools([{ name: "blob", args: { tokens } }])
     const option = (label: string) => ({ label, description: `${label} described` })
@@ -416,7 +416,7 @@ describe("telemetry", () => {
       }
     try {
       // A session with questions, an entry, memory, research, a compaction call, and a context turn whose second validation passes.
-      const id = h.create({ agent: "helper" })
+      const id = h.create({ title: "helper" })
       publishMemory(h, id, { "notes.md": `---\ndescription: Notes ${marker.memory}\n---\n` })
       const research = join(h.sessionDir(id), "research", "topic.md")
       writeFileSync(research, `# Topic\n\n${marker.research}\n`)
@@ -442,7 +442,7 @@ describe("telemetry", () => {
       expect(h.types(id).filter((type) => type === "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
 
       // A session that reaches the context limit three times and hands off, then a rewind that restores its files.
-      const limited = h.create({ agent: "helper" })
+      const limited = h.create({ title: "helper" })
       const overflow = () => failWith(new ModelCallError("context_length_exceeded", true))
       h.model.next(blob(50_000), blob(70_000), overflow(), overflow(), overflow(), say("continued"))
       h.input(limited, `go ${marker.handoff}`)
@@ -548,7 +548,7 @@ describe("telemetry", () => {
     let read = (): UserInstructions => {
       throw new InstructionsUnreadable("/config/AGENTS.md", "permission denied")
     }
-    const h = new AgentHarness({ setup: { ...noAgents, userInstructions: () => read() } })
+    const h = new AgentHarness({ setup: { ...noTitles, userInstructions: () => read() } })
     try {
       expect(() => h.create()).toThrow("/config/AGENTS.md")
       read = () => {

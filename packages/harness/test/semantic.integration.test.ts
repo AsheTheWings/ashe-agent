@@ -138,10 +138,11 @@ describe("semantic history migrations", () => {
         "0042_retry_turn_cause.sql",
         "0043_subscription_notification_timeout.sql",
         "0044_workflow_started.sql",
+        "0045_titles_and_model_selection.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
-      expect(store.getSession("legacy-session")).toMatchObject({ agent: "reviewer", model: "test/alpha", reasoningEffort: "high" })
+      expect(store.getSession("legacy-session")).toMatchObject({ titleKey: "reviewer", model: "test/alpha", reasoningEffort: "high" })
       expect(store.turns("legacy-session").map((turn) => [turn.model, turn.settingsRevision])).toEqual([
         ["test/alpha", "turn:1"],
         ["test/beta", "turn:2"],
@@ -165,7 +166,7 @@ describe("semantic history migrations", () => {
       const pendingCall = store.conversation.appendAssistant(
         "legacy-session",
         1,
-        { runId: "run-1", model: "test/alpha", agentTitle: "reviewer" },
+        { runId: "run-1", model: "test/alpha", temperature: null, reasoningEffort: null, title: "reviewer" },
         new AIMessage({ content: "", tool_calls: [{ id: "pending", name: "echo", args: {} }] }),
         null,
       )
@@ -222,6 +223,7 @@ describe("semantic history migrations", () => {
         "0042_retry_turn_cause.sql",
         "0043_subscription_notification_timeout.sql",
         "0044_workflow_started.sql",
+        "0045_titles_and_model_selection.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -248,19 +250,18 @@ describe("semantic history migrations", () => {
       applyMigrations(db, migrations.slice(0, 43))
       db.run("PRAGMA foreign_keys = ON")
       const now = 1_700_000_000_000
-      const store = new SessionStore(db, runDir)
-      store.createSession(
-        {
-          id: "s-44",
-          agent: null,
-          model: "test/alpha",
-          reasoningEffort: null,
-          modelOverrides: {},
-          permission: null,
-          createdAt: now,
-        },
-        null,
-      )
+      db.transaction(() => {
+        db.run("PRAGMA defer_foreign_keys = ON")
+        db.run(
+          "INSERT INTO sessions (id, current_settings_revision, created_at, next_seq) VALUES ('s-44', 'settings:1', ?, 5)",
+          [now],
+        )
+        db.run(
+          `INSERT INTO session_settings (session_id, revision, agent_title, model_id, reasoning_effort, applied_at)
+            VALUES ('s-44', 'settings:1', 'untitled', 'test/alpha', NULL, ?)`,
+          [now],
+        )
+      })()
       db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)").run(
         "s-44",
         2,
@@ -290,7 +291,7 @@ describe("semantic history migrations", () => {
         }),
       )
 
-      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0044_workflow_started.sql"])
+      expect(applyMigrations(db, migrations.slice(0, 44)).map((migration) => migration.name)).toEqual(["0044_workflow_started.sql"])
       const rows = db
         .query<{ seq: number; body: string }, [string]>("SELECT seq, body FROM events WHERE session_id = ? AND seq >= 2 ORDER BY seq ASC")
         .all("s-44")
@@ -324,6 +325,8 @@ describe("semantic history migrations", () => {
       })
       expect(Schema.decodeUnknownExit(SessionEventBody)(third)._tag).toBe("Success")
 
+      expect(applyMigrations(db, migrations.slice(0, 44))).toEqual([])
+      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0045_titles_and_model_selection.sql"])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
     } finally {
@@ -351,7 +354,7 @@ describe("retained attachments and uploads", () => {
     applyMigrations(db, migrations)
     const store = new SessionStore(db, runDir)
     store.createSession(
-      { id: "upload-session", agent: null, model: "test/alpha", reasoningEffort: null, modelOverrides: {}, permission: null, createdAt: 1 },
+      { id: "upload-session", titleKey: "untitled", model: "test/alpha", temperature: null, reasoningEffort: null, maxCheckpointWindowSize: null, permission: null, createdAt: 1 },
       null,
     )
     const uploads = new AttachmentStore(db, limits)
@@ -405,7 +408,7 @@ describe("retained attachments and uploads", () => {
       applyMigrations(db, migrations)
       const store = new SessionStore(db, runDir)
       store.createSession(
-        { id: "expiry-session", agent: null, model: "test/alpha", reasoningEffort: null, modelOverrides: {}, permission: null, createdAt: 1 },
+        { id: "expiry-session", titleKey: "untitled", model: "test/alpha", temperature: null, reasoningEffort: null, maxCheckpointWindowSize: null, permission: null, createdAt: 1 },
         null,
       )
       const uploads = new AttachmentStore(db, limits)
@@ -577,8 +580,8 @@ describe("retained attachments and uploads", () => {
       expect(h.hub.store.conversation.items(fork.id, 1).every((item) => item.ownershipKind === "inherited")).toBe(true)
       expect(h.hub.store.conversation.items(fork.id, 1).every((item) => item.authorshipSessionId === id)).toBe(true)
       expect(h.hub.store.clearGrants(id, "reviewer")).toBe(1)
-      expect(h.hub.store.grantsForSession(id).map((grant) => grant.agentTitle)).toEqual(["writer"])
-      expect(h.hub.store.grantsForSession(fork.id).map((grant) => grant.agentTitle)).toEqual(["reviewer", "writer"])
+      expect(h.hub.store.grantsForSession(id).map((grant) => grant.title)).toEqual(["writer"])
+      expect(h.hub.store.grantsForSession(fork.id).map((grant) => grant.title)).toEqual(["reviewer", "writer"])
       uploads.expire(now + limits.expiryMs + 1)
       expect(uploads.attachment(attachment)).not.toBeNull()
     } finally {
@@ -836,8 +839,8 @@ describe("model request boundaries on real persistence", () => {
       h.hub.input(id, "three", "steer", {
         kind: "session",
         sessionId: "peer-session",
-        agentTitle: "untitled",
-        modelId: "test/alpha",
+        title: "untitled",
+        model: { id: "test/alpha", temperature: null, reasoningEffort: null },
       })
       first.open()
       await h.turnsEnded(id, 2)
@@ -1020,10 +1023,11 @@ describe("native history after restart and rewind", () => {
     store.createSession(
       {
         id: "history-session",
-        agent: "helper",
+        titleKey: "helper",
         model: "test/alpha",
+        temperature: null,
         reasoningEffort: null,
-        modelOverrides: {},
+        maxCheckpointWindowSize: null,
         permission: null,
         createdAt: 1,
       },
@@ -1031,8 +1035,9 @@ describe("native history after restart and rewind", () => {
     )
     const window = store.conversation.insertWindow("history-session", null, "HARNESS", 2)
     const revision = store.setSettings("history-session", {
-      agentTitle: "helper",
-      modelSettings: { modelId: "test/beta", reasoningEffort: "high" },
+      title: "helper",
+      model: { id: "test/beta", temperature: null, reasoningEffort: "high" },
+      maxCheckpointWindowSize: null,
     })
     store.insertTurn(
       "history-session",
@@ -1054,7 +1059,7 @@ describe("native history after restart and rewind", () => {
     store.conversation.appendItem(
       "history-session",
       window.position,
-      { runId: "history-run", model: "test/beta", agentTitle: "helper" },
+      { runId: "history-run", model: "test/beta", temperature: null, reasoningEffort: "high", title: "helper" },
       {
         kind: "user",
         inputId: "history-input",
@@ -1086,21 +1091,22 @@ describe("native history after restart and rewind", () => {
     store.conversation.appendAssistant(
       "history-session",
       window.position,
-      { runId: "history-run", model: "test/beta", agentTitle: "helper" },
+      { runId: "history-run", model: "test/beta", temperature: null, reasoningEffort: "high", title: "helper" },
       assistantMessage,
       "history-call",
     )
     store.conversation.appendToolResult(
       "history-session",
       window.position,
-      { runId: "history-run", model: "test/beta", agentTitle: "helper" },
+      { runId: "history-run", model: "test/beta", temperature: null, reasoningEffort: "high", title: "helper" },
       { callId: "provider-call", name: "echo", content: "echoed x", outcome: "success" },
       "history-call",
     )
     store.conversation.commitModelCall("history-session", "history-call", assistantMessage, 5)
     const current = store.setSettings("history-session", {
-      agentTitle: "writer",
-      modelSettings: { modelId: "test/gamma", reasoningEffort: null },
+      title: "writer",
+      model: { id: "test/gamma", temperature: null, reasoningEffort: null },
+      maxCheckpointWindowSize: null,
     })
     store.insertTurn(
       "history-session",
@@ -1122,14 +1128,14 @@ describe("native history after restart and rewind", () => {
     db = openDatabase(filePath)
     store = new SessionStore(db, runDir)
     try {
-      expect(store.getSession("history-session")).toMatchObject({ agent: "writer", model: "test/gamma", settingsRevision: current })
-      expect(store.turns("history-session").map((turn) => [turn.agentTitle, turn.model, turn.settingsRevision, turn.status])).toEqual([
+      expect(store.getSession("history-session")).toMatchObject({ titleKey: "writer", model: "test/gamma", settingsRevision: current })
+      expect(store.turns("history-session").map((turn) => [turn.title, turn.model, turn.settingsRevision, turn.status])).toEqual([
         ["helper", "test/beta", revision, "running"],
         ["writer", "test/gamma", current, "failed"],
       ])
       const items = store.conversation.items("history-session", window.position)
       expect(items.map((item) => item.kind)).toEqual(["user", "assistant", "result"])
-      expect(items.map((item) => [item.agentTitle, item.model])).toEqual([
+      expect(items.map((item) => [item.title, item.model])).toEqual([
         ["helper", "test/beta"],
         ["helper", "test/beta"],
         ["helper", "test/beta"],
@@ -1158,7 +1164,7 @@ describe("native history after restart and rewind", () => {
       store.removeFrom("history-session", store.turns("history-session")[0]!)
       expect(db.query("SELECT revision FROM session_settings WHERE session_id = ? ORDER BY applied_at").all("history-session")).toEqual(before)
       expect(store.conversation.successfulManifests("history-session")).toEqual([])
-      expect(store.getSession("history-session")).toMatchObject({ agent: "writer", model: "test/gamma" })
+      expect(store.getSession("history-session")).toMatchObject({ titleKey: "writer", model: "test/gamma" })
     } finally {
       db.close()
     }

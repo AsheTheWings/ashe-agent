@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { UNTITLED_AGENT_TITLE } from "@ashe-agent/protocol"
+import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import { TITLE_MAX_LENGTH } from "../context/constants.ts"
 
 /** An absolute filesystem path. */
@@ -115,12 +115,17 @@ const nonEmpty = Schema.makeFilter((values: ReadonlyArray<unknown>) => values.le
 /** A sampling temperature from 0 to 2. */
 export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }, { message: "must be a number from 0 to 2" }))
 
-/** A model's own settings, which agents may override. */
-const settingsFields = {
+/** A model's own default settings. */
+const modelDefaultFields = {
   maxCheckpointWindowSize: Schema.optionalKey(PositiveInt),
   temperature: Schema.optionalKey(Temperature),
   reasoningEffort: Schema.optionalKey(Schema.NonEmptyString),
 }
+
+/** A model's configured defaults. */
+export const ModelDefaults = Schema.Struct(modelDefaultFields)
+
+export type ModelDefaults = typeof ModelDefaults.Type
 
 /** A model of a provider: its capabilities, an optional display name, and its settings. */
 export const ModelEntry = Schema.Struct({
@@ -133,7 +138,7 @@ export const ModelEntry = Schema.Struct({
       Schema.Struct({ efforts: Schema.Array(Schema.NonEmptyString).check(nonEmpty, unique("reasoning effort")) }),
     ),
   }),
-  ...settingsFields,
+  ...modelDefaultFields,
 })
 
 export type ModelEntry = typeof ModelEntry.Type
@@ -170,19 +175,30 @@ export const ModelId = Schema.String.check(
   Schema.isPattern(/^[^/]+\/.+$/, { message: "must be a <provider>/<model> id" }),
 )
 
-/** An agent's overrides of one model's settings; its capabilities stay the model entry's. */
-export const ModelOverrides = Schema.Struct(settingsFields)
+/** Optional preferred model settings attached to a title. */
+export const PreferredModel = Schema.Struct({
+  id: ModelId,
+  temperature: Schema.optionalKey(Temperature),
+  reasoningEffort: Schema.optionalKey(Schema.NonEmptyString),
+})
 
-export type ModelOverrides = typeof ModelOverrides.Type
+export type PreferredModel = typeof PreferredModel.Type
 
-/** An agent, by its title: its starting model, its overrides by model id, and its permission rules. */
-export const AgentEntry = Schema.Struct({
-  model: Schema.optionalKey(ModelId),
-  models: Schema.optionalKey(Schema.Record(ModelId, ModelOverrides)),
+/** Optional preferred model and checkpoint window settings attached to a title. */
+export const PreferredSettings = Schema.Struct({
+  model: Schema.optionalKey(PreferredModel),
+  maxCheckpointWindowSize: Schema.optionalKey(PositiveInt),
+})
+
+export type PreferredSettings = typeof PreferredSettings.Type
+
+/** A title: an instructions and permissions template with optional preferred settings. */
+export const TitleEntry = Schema.Struct({
+  preferredSettings: Schema.optionalKey(PreferredSettings),
   permission: Schema.optionalKey(Permission),
 })
 
-export type AgentEntry = typeof AgentEntry.Type
+export type TitleEntry = typeof TitleEntry.Type
 
 /** The title rule, as skill names have it: words of `a-z` and `0-9` joined by single dashes. */
 export const TITLE_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
@@ -190,13 +206,13 @@ export const TITLE_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 /** Whether `key` is a title: 1 to 64 characters of `a-z` and `0-9` words joined by single dashes. */
 export const isTitle = (key: string) => key.length <= TITLE_MAX_LENGTH && TITLE_PATTERN.test(key)
 
-export const Agents = keyedRecord(
-  AgentEntry,
-  (key) => isTitle(key) && key !== UNTITLED_AGENT_TITLE,
-  `must be a title: 1 to ${TITLE_MAX_LENGTH} characters of a-z and 0-9 words joined by single dashes, and must not be ${JSON.stringify(UNTITLED_AGENT_TITLE)}`,
+export const Titles = keyedRecord(
+  TitleEntry,
+  (key) => isTitle(key) && key !== UNTITLED_TITLE,
+  `must be a title: 1 to ${TITLE_MAX_LENGTH} characters of a-z and 0-9 words joined by single dashes, and must not be ${JSON.stringify(UNTITLED_TITLE)}`,
 )
 
-export type Agents = typeof Agents.Type
+export type Titles = typeof Titles.Type
 
 export const AuxiliaryModels = Schema.Struct({
   handoff: Schema.optionalKey(ModelId),

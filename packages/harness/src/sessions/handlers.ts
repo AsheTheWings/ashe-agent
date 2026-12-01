@@ -46,9 +46,9 @@ export const sessionHandlers = (hub: SessionHub) => {
       const { models, defaultModel } = hub.models()
       return { models: [...models], defaultModel }
     },
-    "agents.list": async () => {
-      const { agents, defaultAgent } = hub.agents()
-      return { agents: [...agents], defaultAgent }
+    "titles.list": async () => {
+      const { titles, defaultTitle } = hub.titles()
+      return { titles: [...titles], defaultTitle }
     },
     "upload.create": async (params, context) => ({
       upload: upload(() => hub.attachments.create(ownerId(context.principal), params.draftId, params.name, params.mediaType, params.size, Date.now())),
@@ -67,13 +67,15 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.list": async () => ({ sessions: [...hub.list()] }),
     "session.create": async (params) => ({
       session: hub.create({
-        ...(params.selection?.agentTitle === undefined ? {} : { agent: params.selection.agentTitle }),
-        ...(params.selection?.modelSettings?.modelId === undefined
+        ...(params.selection?.title === undefined ? {} : { title: params.selection.title }),
+        ...(params.selection?.model?.id === undefined ? {} : { model: params.selection.model.id }),
+        ...(params.selection?.model?.temperature === undefined ? {} : { temperature: params.selection.model.temperature }),
+        ...(params.selection?.model?.reasoningEffort === undefined
           ? {}
-          : { model: params.selection.modelSettings.modelId }),
-        ...(params.selection?.modelSettings?.reasoningEffort === undefined
+          : { reasoningEffort: params.selection.model.reasoningEffort }),
+        ...(params.selection?.maxCheckpointWindowSize === undefined
           ? {}
-          : { reasoningEffort: params.selection.modelSettings.reasoningEffort }),
+          : { maxCheckpointWindowSize: params.selection.maxCheckpointWindowSize }),
       }),
     }),
     "session.setTitle": async (params) => ({
@@ -188,10 +190,13 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.timelines.get": async (params) => hub.timelines(params.sessionId),
     "session.modelCalls.usage": async (params) => hub.modelCallUsage(params.sessionId, params.modelCallIds),
     "session.observe": async (params) => hub.observe(params.sessionId),
-    "session.permissions.list": async (params) => hub.permissionsList(params.sessionId, params.agentTitle),
+    "session.title.get": async (params) => hub.titleView(params.sessionId, params.title),
     "session.grants.list": async (params) => ({ grants: [...hub.store.grantsForSession(params.sessionId)] }),
+    "session.grants.revoke": async (params) => ({
+      revoked: hub.store.revokeGrant(params.sessionId, params.title, params.position),
+    }),
     "session.grants.clear": async (params) => ({
-      cleared: hub.store.clearGrants(params.sessionId, params.agentTitle),
+      cleared: hub.store.clearGrants(params.sessionId, params.title),
     }),
     "content.get": async (params) => {
       const content = hub.store.conversation.retainedContent(params.sessionId, params.contentId, params.referenceId)

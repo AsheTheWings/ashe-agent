@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { ErrorCode } from "@ashe-agent/protocol"
 import { IntegrityFailure } from "../src/agent/failure.ts"
-import { implicitAgent } from "../src/agents/agents.ts"
+import { untitledTitle } from "../src/agents/agents.ts"
 import { evaluate } from "../src/permissions/rules.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { ProtocolError } from "../src/server/websocket.ts"
@@ -47,33 +47,32 @@ describe("permission paths", () => {
       reviewer: { edit: "ask" },
     }
     const setup: SessionSetup = {
-      resolve: (agent) =>
-        agent === null
-          ? implicitAgent
-          : { ...implicitAgent, key: agent, permission: policies[agent] ?? null },
+      resolve: (title) =>
+        title === null
+          ? untitledTitle
+          : { ...untitledTitle, key: title, permission: policies[title] ?? null },
       userInstructions: () => null,
       catalogs: () => ({ skills: null, codeMode: null }),
-      agents: () => ({
-        agents: Object.keys(policies).map((key) => ({
+      titles: () => ({
+        titles: Object.keys(policies).map((key) => ({
           key,
           title: key,
           description: null,
-          model: null,
-          reasoningEfforts: {},
+          preferredSettings: null,
           titleFile: { state: "absent" as const },
         })),
-        defaultAgent: null,
+        defaultTitle: null,
       }),
     }
     await withHarness({ setup }, async (h) => {
       const id = h.create()
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("writer"))
-      h.hub.input(id, "writer", "steer", h.sender, { selection: { agentTitle: "writer" } })
+      h.hub.input(id, "writer", "steer", h.sender, { selection: { title: "writer" } })
       await h.turnsEnded(id, 1)
       expect(results(h, id)[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("not offered in this request") })
 
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("reviewer"))
-      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { agentTitle: "reviewer" } })
+      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { title: "reviewer" } })
       const request = (await waitRequests(h, id, 1))[0]!
       h.hub.cancel(id)
       await h.turnsEnded(id, 2)
@@ -83,7 +82,7 @@ describe("permission paths", () => {
 
   test("admission catalogs use the effective title's grants in both directions", async () => {
     const setup: SessionSetup = {
-      resolve: (agent) => (agent === null ? implicitAgent : { ...implicitAgent, key: agent }),
+      resolve: (title) => (title === null ? untitledTitle : { ...untitledTitle, key: title }),
       userInstructions: () => null,
       catalogs: (rules) => ({
         skills: [
@@ -92,16 +91,15 @@ describe("permission paths", () => {
         ].filter((value): value is string => value !== null).join("\n") || null,
         codeMode: null,
       }),
-      agents: () => ({
-        agents: ["writer", "reviewer"].map((key) => ({
+      titles: () => ({
+        titles: ["writer", "reviewer"].map((key) => ({
           key,
           title: key,
           description: null,
-          model: null,
-          reasoningEfforts: {},
+          preferredSettings: null,
           titleFile: { state: "absent" as const },
         })),
-        defaultAgent: null,
+        defaultTitle: null,
       }),
     }
     await withHarness({ setup, permission: { skill: "deny" } }, async (h) => {
@@ -109,14 +107,14 @@ describe("permission paths", () => {
       h.hub.store.addGrants(id, "writer", "skill", ["writer-skill"])
       h.hub.store.addGrants(id, "reviewer", "skill", ["reviewer-skill"])
       h.model.next(say("writer"))
-      h.hub.input(id, "writer", "steer", h.sender, { selection: { agentTitle: "writer" } })
+      h.hub.input(id, "writer", "steer", h.sender, { selection: { title: "writer" } })
       await h.turnsEnded(id, 1)
       const writer = ofType(h.events(id), "DEVELOPER_MESSAGE").at(-1).components.map((component: any) => component.text).join("\n")
       expect(writer).toContain("catalog: writer")
       expect(writer).not.toContain("catalog: reviewer")
 
       h.model.next(say("reviewer"))
-      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { agentTitle: "reviewer" } })
+      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { title: "reviewer" } })
       await h.turnsEnded(id, 2)
       const reviewer = ofType(h.events(id), "DEVELOPER_MESSAGE").at(-1).components.map((component: any) => component.text).join("\n")
       expect(reviewer).toContain("catalog: reviewer")
@@ -330,19 +328,18 @@ describe("permission requests", () => {
 describe("session grants", () => {
   test("grants are scoped to the active title and survive switching away and back", async () => {
     const setup: SessionSetup = {
-      resolve: (agent) => (agent === null ? implicitAgent : { ...implicitAgent, key: agent }),
+      resolve: (title) => (title === null ? untitledTitle : { ...untitledTitle, key: title }),
       userInstructions: () => null,
       catalogs: () => ({ skills: null, codeMode: null }),
-      agents: () => ({
-        agents: ["writer", "reviewer"].map((key) => ({
+      titles: () => ({
+        titles: ["writer", "reviewer"].map((key) => ({
           key,
           title: key,
           description: null,
-          model: null,
-          reasoningEfforts: {},
+          preferredSettings: null,
           titleFile: { state: "absent" as const },
         })),
-        defaultAgent: null,
+        defaultTitle: null,
       }),
     }
     await withHarness({ permission: { edit: "ask" }, setup }, async (h) => {
@@ -350,23 +347,30 @@ describe("session grants", () => {
       const path = join(realpathSync(h.sessionDir(id)), "shared")
       const call = () => callTools([{ name: "touch", args: { paths: ["shared"] } }])
       h.model.next(call(), say("writer"))
-      h.hub.input(id, "writer", "steer", h.sender, { selection: { agentTitle: "writer" } })
+      h.hub.input(id, "writer", "steer", h.sender, { selection: { title: "writer" } })
       const [writerAsk] = await waitRequests(h, id, 1)
       h.answer(id, writerAsk.requestId, "always")
       await h.turnsEnded(id, 1)
       expect(h.hub.store.grants(id, "writer")).toEqual([{ permission: "edit", pattern: path }])
 
       h.model.next(call(), say("reviewer"))
-      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { agentTitle: "reviewer" } })
+      h.hub.input(id, "reviewer", "steer", h.sender, { selection: { title: "reviewer" } })
       const reviewerAsk = (await waitRequests(h, id, 2)).at(-1)!
       h.answer(id, reviewerAsk.requestId, "once")
       await h.turnsEnded(id, 2)
 
       h.model.next(call(), say("writer again"))
-      h.hub.input(id, "writer again", "steer", h.sender, { selection: { agentTitle: "writer" } })
+      h.hub.input(id, "writer again", "steer", h.sender, { selection: { title: "writer" } })
       await h.turnsEnded(id, 3)
       expect(requests(h, id)).toHaveLength(2)
       expect(results(h, id).at(-1)).toMatchObject({ outcome: "success" })
+
+      // Revoking a single grant removes only that grant.
+      const listed = h.hub.store.grantsForTitle(id, "writer")
+      expect(listed).toHaveLength(1)
+      expect(h.hub.store.revokeGrant(id, "writer", listed[0]!.position)).toBe(true)
+      expect(h.hub.store.grants(id, "writer")).toEqual([])
+      expect(h.hub.store.revokeGrant(id, "writer", listed[0]!.position)).toBe(false)
     })
   })
 

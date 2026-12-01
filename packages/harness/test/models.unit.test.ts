@@ -74,23 +74,23 @@ describe("providers and model ids", () => {
     expect(problems({ auxiliaryModels: { research: "other/x" } })).toEqual([
       'ASHE_AGENT_AUXILIARY_MODELS: research names "other/x", which no provider registers',
     ])
-    expect(problems({ agents: { helper: { model: "main/other" } } })).toEqual([
-      'ASHE_AGENT_AGENTS: the agent helper starts with "main/other", which no provider registers',
+    expect(problems({ titles: { helper: { preferredSettings: { model: { id: "main/other" } } } } })).toEqual([
+      'ASHE_AGENT_TITLES: the title helper prefers "main/other", which no provider registers',
     ])
     expect(problems({ providers: { main: { ...config().providers.main, models: {} } } })).toEqual(["ASHE_AGENT_PROVIDERS: must register at least one model"])
   })
 
-  test("the synthetic untitled title is reserved from agent configuration", () => {
-    expect(problems({ agents: { untitled: {} } }).join("\n")).toContain(
+  test("the synthetic untitled title is reserved from title configuration", () => {
+    expect(problems({ titles: { untitled: {} } }).join("\n")).toContain(
       'the key "untitled" must be a title',
     )
-    expect(problems({ defaultAgent: "untitled" }).join("\n")).toContain("must not be the reserved untitled title")
+    expect(problems({ defaultTitle: "untitled" }).join("\n")).toContain("must not be the reserved untitled title")
   })
 
-  test("a model entry and an agent override refuse any other field", () => {
+  test("a model entry and a title entry refuse any other field", () => {
     expect(problems({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, cost: 1 } } } } })).toHaveLength(1)
-    expect(problems({ agents: { helper: { models: { "main/thinker": { limit: { context: 1 } } } } } })).toHaveLength(1)
-    expect(problems({ agents: { helper: { mode: "primary" } } })).toHaveLength(1)
+    expect(problems({ titles: { helper: { preferredSettings: { model: { id: "main/thinker", limit: { context: 1 } } } } } })).toHaveLength(1)
+    expect(problems({ titles: { helper: { mode: "primary" } } })).toHaveLength(1)
   })
 })
 
@@ -101,13 +101,20 @@ describe("settings and capabilities", () => {
       'ASHE_AGENT_PROVIDERS: the model main/thinker sets the reasoning effort "extreme", which main/thinker does not list',
     ])
     expect(problems(withThinker({ temperature: 0.5 }))).toEqual(["ASHE_AGENT_PROVIDERS: the model main/thinker sets a temperature, which main/thinker does not accept"])
-    expect(problems({ agents: { helper: { models: { "main/thinker": { temperature: 1 } } } } })).toEqual([
-      "ASHE_AGENT_AGENTS: the agent helper sets a temperature, which main/thinker does not accept",
+    expect(problems({ titles: { helper: { preferredSettings: { model: { id: "main/thinker", temperature: 1 } } } } })).toEqual([
+      "ASHE_AGENT_TITLES: the title helper sets a temperature, which main/thinker does not accept",
     ])
-    expect(problems({ agents: { helper: { models: { "main/sampler": { reasoningEffort: "low" } } } } })).toEqual([
-      'ASHE_AGENT_AGENTS: the agent helper sets the reasoning effort "low", which main/sampler does not list',
+    expect(problems({ titles: { helper: { preferredSettings: { model: { id: "main/sampler", reasoningEffort: "low" } } } } })).toEqual([
+      'ASHE_AGENT_TITLES: the title helper sets the reasoning effort "low", which main/sampler does not list',
     ])
-    expect(problems({ agents: { helper: { models: { "main/thinker": { reasoningEffort: "high" }, "main/sampler": { temperature: 0 } } } } })).toEqual([])
+    expect(
+      problems({
+        titles: {
+          helper: { preferredSettings: { model: { id: "main/thinker", reasoningEffort: "high" } } },
+          writer: { preferredSettings: { model: { id: "main/sampler", temperature: 0 } } },
+        },
+      }),
+    ).toEqual([])
   })
 
   test("a temperature spans 0 to 2", () => {
@@ -118,45 +125,53 @@ describe("settings and capabilities", () => {
     expect(problems(withSampler(-0.1))).toHaveLength(1)
   })
 
-  test("the reasoning effort resolves from selection, agent override, model entry, to highest listed effort", () => {
-    expect(callSettings(thinker, { reasoningEffort: "high" }, "low").reasoning).toEqual({ effort: "low", summary: "auto" })
-    expect(callSettings(thinker, { reasoningEffort: "high" }, null).reasoning).toEqual({ effort: "high", summary: "auto" })
-    expect(callSettings(thinker, undefined, null).reasoning).toEqual({ effort: "medium", summary: "auto" })
-    // A selection the model no longer lists falls through to the next source.
-    expect(callSettings(thinker, undefined, "extreme").reasoning).toEqual({ effort: "medium", summary: "auto" })
+  test("the reasoning effort resolves from selection, model entry, to highest listed effort", () => {
+    expect(callSettings(thinker, { temperature: null, reasoningEffort: "low" }).reasoning).toEqual({ effort: "low", summary: "auto" })
+    expect(callSettings(thinker, { temperature: null, reasoningEffort: null }).reasoning).toEqual({ effort: "medium", summary: "auto" })
+    expect(callSettings(thinker, { temperature: null, reasoningEffort: "extreme" }).reasoning).toEqual({ effort: "medium", summary: "auto" })
   })
 
   test("a reasoning model without a configured default falls back to its highest listed effort, and non-reasoning omits reasoning", () => {
     const bare: ConfiguredModel = { ...thinker, settings: {} }
-    expect(callSettings(bare, undefined, null)).toEqual({ reasoning: { effort: "high", summary: "auto" } })
+    expect(callSettings(bare, { temperature: null, reasoningEffort: null })).toEqual({ reasoning: { effort: "high", summary: "auto" } })
     const reversed: ConfiguredModel = { ...thinker, efforts: ["high", "medium", "low"], settings: {} }
-    expect(callSettings(reversed, undefined, null)).toEqual({ reasoning: { effort: "high", summary: "auto" } })
-    expect(callSettings(sampler, { reasoningEffort: "low" }, "high")).toEqual({ temperature: 0.7 })
+    expect(callSettings(reversed, { temperature: null, reasoningEffort: null })).toEqual({ reasoning: { effort: "high", summary: "auto" } })
+    expect(callSettings(sampler, { temperature: null, reasoningEffort: "high" })).toEqual({ temperature: 0.7 })
   })
 
-  test("the temperature resolves from the agent's override to the model entry and is sent only with the capability", () => {
-    expect(callSettings(sampler, { temperature: 0.2 }, null).temperature).toBe(0.2)
-    expect(callSettings(sampler, undefined, null).temperature).toBe(0.7)
-    expect(callSettings({ ...sampler, settings: {} }, undefined, null).temperature).toBeUndefined()
-    // A recorded override for a model that does not accept a temperature is not sent.
-    expect(callSettings(thinker, { temperature: 0.9 }, null)).not.toHaveProperty("temperature")
+  test("the temperature resolves from selection to the model entry and is sent only with the capability", () => {
+    expect(callSettings(sampler, { temperature: 0.2, reasoningEffort: null }).temperature).toBe(0.2)
+    expect(callSettings(sampler, { temperature: null, reasoningEffort: null }).temperature).toBe(0.7)
+    expect(callSettings({ ...sampler, settings: {} }, { temperature: null, reasoningEffort: null }).temperature).toBeUndefined()
+    expect(callSettings(thinker, { temperature: 0.9, reasoningEffort: null })).not.toHaveProperty("temperature")
   })
 })
 
 describe("checkpoint window sizes and the working margin", () => {
-  test("the size is the agent's override, else the entry's setting, else the context limit capped at 480,000", () => {
+  test("the size is the selected override, else the entry's setting, else the context limit capped at 480,000", () => {
     const large: ConfiguredModel = { ...thinker, contextLimit: 1_000_000, settings: {} }
-    expect(maxCheckpointWindowSize(large, undefined)).toBe(480_000)
-    expect(maxCheckpointWindowSize({ ...thinker, settings: {} }, undefined)).toBe(400_000)
-    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, undefined)).toBe(600_000)
-    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, { maxCheckpointWindowSize: 300_000 })).toBe(300_000)
+    expect(maxCheckpointWindowSize(large, null)).toBe(480_000)
+    expect(maxCheckpointWindowSize({ ...thinker, settings: {} }, null)).toBe(400_000)
+    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, null)).toBe(600_000)
+    expect(maxCheckpointWindowSize({ ...large, settings: { maxCheckpointWindowSize: 600_000 } }, 300_000)).toBe(300_000)
   })
 
   test("a maxCheckpointWindowSize above limit.context is refused", () => {
     expect(problems({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, maxCheckpointWindowSize: 400_001 } } } } })).toEqual([
       "ASHE_AGENT_PROVIDERS: the model main/thinker sets a maxCheckpointWindowSize of 400001, above the 400000 tokens of main/thinker's limit.context",
     ])
-    expect(problems({ agents: { helper: { models: { "main/thinker": { maxCheckpointWindowSize: 400_000 } } } } })).toEqual([])
+    expect(
+      problems({
+        titles: { helper: { preferredSettings: { model: { id: "main/thinker" }, maxCheckpointWindowSize: 400_000 } } },
+      }),
+    ).toEqual([])
+    expect(
+      problems({
+        titles: { helper: { preferredSettings: { model: { id: "main/thinker" }, maxCheckpointWindowSize: 400_001 } } },
+      }),
+    ).toEqual([
+      "ASHE_AGENT_TITLES: the title helper sets a maxCheckpointWindowSize of 400001, above the 400000 tokens of main/thinker's limit.context",
+    ])
   })
 
   test("the working margin is the size less the seed, tool definitions, and reserve allowances", () => {
@@ -164,24 +179,28 @@ describe("checkpoint window sizes and the working margin", () => {
     expect(workingMargin(480_000)).toBe(326_000)
   })
 
-  test("each model and agent pair, the implicit agent included, needs the working margin", () => {
+  test("each model and title preferred maxCheckpointWindowSize needs the working margin", () => {
     const small = (context: number) => ({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, limit: { context } } } } } })
     expect(problems(small(254_000))).toEqual([])
     expect(problems(small(253_999))).toEqual([
-      "ASHE_AGENT_PROVIDERS: the model main/thinker with the implicit agent leaves a working margin of 99999 tokens, below 100000",
+      "ASHE_AGENT_PROVIDERS: the model main/thinker leaves a working margin of 99999 tokens, below 100000",
     ])
-    expect(problems({ agents: { helper: { models: { "main/sampler": { maxCheckpointWindowSize: 253_000 } } } } })).toEqual([
-      "ASHE_AGENT_AGENTS: the model main/sampler with the agent helper leaves a working margin of 99000 tokens, below 100000",
+    expect(
+      problems({
+        titles: { helper: { preferredSettings: { model: { id: "main/sampler" }, maxCheckpointWindowSize: 253_000 } } },
+      }),
+    ).toEqual([
+      "ASHE_AGENT_TITLES: the title helper sets a maxCheckpointWindowSize that leaves a working margin of 99000 tokens, below 100000",
     ])
   })
 })
 
-describe("agents and titles", () => {
+describe("titles", () => {
   test("titles are 1 to 64 characters of lowercase words joined by single dashes", () => {
     for (const key of ["a", "code-reviewer", "r2-d2", "x".repeat(64)]) expect(isTitle(key)).toBe(true)
     for (const key of ["", "Code", "code_reviewer", "-a", "a-", "a--b", "a b", "x".repeat(65)]) expect(isTitle(key)).toBe(false)
-    expect(problems({ agents: { "Code-Reviewer": {} } }).join("\n")).toContain('the key "Code-Reviewer" must be a title')
-    expect(problems({ agents: { "code-reviewer": {} } })).toEqual([])
+    expect(problems({ titles: { "Code-Reviewer": {} } }).join("\n")).toContain('the key "Code-Reviewer" must be a title')
+    expect(problems({ titles: { "code-reviewer": {} } })).toEqual([])
   })
 
   test("a display title is the key in capitalized words", () => {
@@ -190,9 +209,9 @@ describe("agents and titles", () => {
     expect(displayTitle("writer")).toBe("Writer")
   })
 
-  test("the default agent must be an agent key", () => {
-    expect(problems({ defaultAgent: "helper" })).toEqual(['ASHE_AGENT_DEFAULT_AGENT: names "helper", which is no agent'])
-    expect(problems({ defaultAgent: "helper", agents: { helper: {} } })).toEqual([])
+  test("the default title must be a configured title key", () => {
+    expect(problems({ defaultTitle: "helper" })).toEqual(['ASHE_AGENT_DEFAULT_TITLE: names "helper", which is no title'])
+    expect(problems({ defaultTitle: "helper", titles: { helper: {} } })).toEqual([])
   })
 
   test("a title file holds only a description of 1 to 1,024 characters, then its user instructions", () => {

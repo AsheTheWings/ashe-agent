@@ -17,7 +17,7 @@ import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
 import {
-  formatAgentLabel,
+  formatTitleLabel,
   formatFriendlyRelativeTime,
   formatFullTime,
   isPrimaryModifierClick,
@@ -353,7 +353,7 @@ const UserBubble = memo(({
             </span>
             <span className="opacity-45" aria-hidden="true">·</span>
             <span className="truncate text-secondary-accent-surface-foreground/95">
-              {formatAgentLabel(peerSender.agentTitle)}
+              {formatTitleLabel(peerSender.title)}
             </span>
           </div>
         )}

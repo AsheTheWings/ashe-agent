@@ -1,6 +1,5 @@
 import { Schema } from "effect"
 import {
-  AgentProfile,
   Count,
   EntryKind,
   Id,
@@ -9,6 +8,7 @@ import {
   PermissionAnswer,
   Sender,
   Seq,
+  SessionSelection,
   SessionTitleSource,
   Timestamp,
   WorkflowKind,
@@ -45,7 +45,7 @@ export const RunStarted = event("RUN_STARTED", {
   /** The stable identifier of this UserTurn and its following AgentTurn. */
   runId: Id,
   /** The full effective selection established at this UserTurn boundary. */
-  selection: AgentProfile,
+  selection: SessionSelection,
   /** The immutable applied-settings revision used for attribution. */
   settingsRevision: Id,
   cause: TurnCause,
@@ -180,7 +180,7 @@ export const ProgramCallFinished = event("PROGRAM_CALL_FINISHED", {
 export const SessionCreated = event("SESSION_CREATED", {
   /** The session's own directory, its starting working directory. */
   sessionDir: Schema.String,
-  selection: AgentProfile,
+  selection: SessionSelection,
   forkedFrom: Schema.NullOr(
     Schema.Struct({
       sessionId: Id,
@@ -225,9 +225,9 @@ export const InputReceived = event("INPUT_RECEIVED", {
   sender: MessageSender,
 })
 
-/** The session's applied title, model, and effort selection changed. */
+/** The session's applied title, model, and checkpoint window selection changed. */
 export const SelectionChanged = event("SELECTION_CHANGED", {
-  selection: AgentProfile,
+  selection: SessionSelection,
   settingsRevisionId: Id,
   sender: Sender,
 })

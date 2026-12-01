@@ -212,7 +212,7 @@ describe("file_read images", () => {
       ])
 
       h.model.next(say("ok"))
-      h.hub.input(viewer, "describe", "steer", h.sender, { selection: { modelSettings: { modelId: alpha } } })
+      h.hub.input(viewer, "describe", "steer", h.sender, { selection: { model: { id: alpha } } })
       await h.turnsEnded(viewer, 2)
       const record = h.model.last().messages.map(messageText).join("\n")
       expect(record).toContain("red.png is an image (image/png, 73 bytes).\n[image: red.png]")

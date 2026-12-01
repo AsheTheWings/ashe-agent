@@ -7,11 +7,11 @@ import { ModelCallError } from "../src/agent/model.ts"
 import type { Component } from "../src/context/components.ts"
 import { waitFor } from "./support/cli.ts"
 import { AgentHarness, callTools, configuredModel, failWith, gate, hold, messageText, say, sayWithoutUsage, type Reply } from "./support/agent.ts"
-import { implicitAgent } from "../src/agents/agents.ts"
+import { untitledTitle } from "../src/agents/agents.ts"
 import { InstructionsUnreadable } from "../src/agents/setup.ts"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
 import { entryRenderer, openItems } from "../src/context/entries.ts"
-import { noAgents } from "../src/sessions/setup.ts"
+import { noTitles } from "../src/sessions/setup.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { blobTool, contextHarness, filler, publishMemory, windowModel, type RoutedModel } from "./support/context.ts"
 
@@ -317,7 +317,7 @@ describe("context turns", () => {
             expect(ofType(h, id, "RUN_ERROR")[0].message).toMatch(/^the next checkpoint window cannot be built: the skill catalog component is \d+ estimated tokens, over its allowance of 4000$/)
           }
         },
-        { setup: { ...noAgents, catalogs: () => catalogs } },
+        { setup: { ...noTitles, catalogs: () => catalogs } },
       )
     }
   })
@@ -564,47 +564,42 @@ describe("the context limit", () => {
   const overflow = () => failWith(new ModelCallError("context_length_exceeded", true))
   const toolNames = (call: { tools: ReadonlyArray<{ name: string }> }) => call.tools.map((tool) => tool.name)
 
-  test("a title's model override supplies the checkpoint window at the next UserTurn", async () => {
-    let maxCheckpointWindowSize: number | undefined
+  test("a title's preferred maxCheckpointWindowSize applies on selection and updates at the next UserTurn", async () => {
+    const wide = windowModel("test/wide", 320_000)
     const setup: SessionSetup = {
-      resolve: (agent) =>
-        agent === "small"
+      resolve: (title) =>
+        title === "small"
           ? {
-              ...implicitAgent,
+              ...untitledTitle,
               key: "small",
-              model: mid.id,
-              overrides:
-                maxCheckpointWindowSize === undefined ? {} : { [mid.id]: { maxCheckpointWindowSize } },
+              preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 254_000 },
             }
-          : implicitAgent,
+          : untitledTitle,
       userInstructions: () => null,
       catalogs: () => ({ skills: null, codeMode: null }),
-      agents: () => ({
-        agents: [
+      titles: () => ({
+        titles: [
           {
             key: "small",
             title: "Small",
             description: null,
-            model: mid.id,
-            reasoningEfforts: {},
+            preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 254_000 },
             titleFile: { state: "absent" },
           },
         ],
-        defaultAgent: null,
+        defaultTitle: null,
       }),
     }
-    const { h } = contextHarness({ models: [mid, large], setup })
+    const { h } = contextHarness({ models: [wide, large], setup })
     try {
-      const id = h.create({ agent: "small" })
-      h.model.next(blob(30_000), say("large window"))
+      const id = h.create({ model: wide.id })
+      h.model.next(blob(215_000), say("large window"))
       h.input(id, "stay below the model window")
       await h.turnsEnded(id, 1)
       expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([])
 
-      maxCheckpointWindowSize = 60_000
-      await h.restart()
-      h.model.next(blob(30_000), say("not reached"))
-      h.input(id, "use the configured title window")
+      h.model.next(blob(10_000), say("not reached"))
+      h.hub.input(id, "use the configured title window", "steer", h.sender, { selection: { title: "small" } })
       await eventually(h, id, "WORKFLOW_STARTED")
       expect(ofType(h, id, "WORKFLOW_STARTED")[0]).toMatchObject({ workflow: "context_management", trigger: "threshold" })
     } finally {
@@ -924,7 +919,7 @@ describe("history changes", () => {
   test("a rewind into an older checkpoint window reconciles every source against that window", async () => {
     const sources = { instructions: "V1", skills: "- `a`: one" }
     const setup = {
-      ...noAgents,
+      ...noTitles,
       userInstructions: () => {
         const text = sources.instructions
         return { source: "global" as const, path: "/config/AGENTS.md", text, sha256: String(Bun.hash(text)), metadata: { dev: 0, ino: 0, size: text.length, mtimeMs: 0, ctimeMs: 0 } }
@@ -996,7 +991,7 @@ describe("history changes", () => {
 describe("developer messages", () => {
   const sources = { instructions: "V1", mtimeMs: 0 }
   const setup = {
-    ...noAgents,
+    ...noTitles,
     userInstructions: () => {
       const text = sources.instructions
       return {
@@ -1447,7 +1442,7 @@ describe("later checkpoint windows", () => {
     let clock = Date.UTC(2026, 9, 1, 12)
     const sources = { instructions: "V1 instructions", readable: true, skills: "- `a`: one" }
     const setup = {
-      ...noAgents,
+      ...noTitles,
       userInstructions: () => {
         if (!sources.readable) throw new InstructionsUnreadable("/config/AGENTS.md", "permission denied")
         const text = sources.instructions

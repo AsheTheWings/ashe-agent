@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react"
-import { CheckIcon, CopyIcon, KeyboardIcon, PaletteIcon, SearchIcon, ShieldCheckIcon, Trash2Icon, XIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, KeyboardIcon, PaletteIcon, SearchIcon, ShieldCheckIcon, XIcon } from "lucide-react"
 import type { SessionSummary } from "@ashe-agent/protocol"
 import { cn } from "cn"
-import { useClient } from "@/app/client-context.tsx"
 import { ThemeSettingsPanel } from "@/app/theme/ThemeDialog.tsx"
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.tsx"
@@ -15,9 +13,9 @@ import { Switch } from "@/components/ui/switch.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import type { SessionProjection } from "@/session/projection.ts"
 import {
-  formatAgentLabel,
   formatAltShortcut,
   formatPrimaryClickModifier,
+  formatTitleLabel,
   type SendWhileRunningMode,
   type ShortcutPreferences,
 } from "./types.ts"
@@ -49,10 +47,78 @@ const NAV_ITEMS: ReadonlyArray<{
     id: "session",
     label: "Session",
     group: 1,
-    keywords: "session id agent model workspace forked permissions grants always allow",
+    keywords: "session id title model workspace forked",
     icon: ShieldCheckIcon,
   },
 ]
+
+export const SessionSettingsPanel = ({
+  activeSessionId,
+  projection,
+  session,
+}: {
+  readonly activeSessionId: string | null
+  readonly projection?: SessionProjection | undefined
+  readonly session?: SessionSummary | undefined
+}) => {
+  const { isCopied, copyToClipboard } = useCopyToClipboard()
+  return (
+    <div className="flex flex-col">
+      <h3 className="mb-1 text-[15px] font-semibold text-foreground">Session</h3>
+      {activeSessionId === null ? (
+        <p className="text-muted-foreground py-10 text-sm">
+          Open a session to inspect its details.
+        </p>
+      ) : (
+        <div className="divide-y divide-border/60 text-[13px]">
+          <div className="flex items-center justify-between gap-4 py-3">
+            <span className="text-foreground/90">Session ID</span>
+            <div className="flex items-center gap-1.5">
+              <code className="text-muted-foreground font-mono text-xs">{activeSessionId}</code>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Copy session ID"
+                onClick={() => copyToClipboard(activeSessionId)}
+              >
+                {isCopied ? <CheckIcon /> : <CopyIcon />}
+              </Button>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-4 py-3">
+            <span className="text-foreground/90">Applied title</span>
+            <Badge variant="secondary" className="font-mono text-[11px]">
+              {formatTitleLabel(projection?.title ?? session?.selection.title)}
+            </Badge>
+          </div>
+          <div className="flex items-center justify-between gap-4 py-3">
+            <span className="text-foreground/90">Applied model</span>
+            <span className="text-muted-foreground truncate font-mono text-xs">
+              {projection?.model ?? session?.selection.model.id ?? "none"}
+            </span>
+          </div>
+          {projection?.sessionDir && (
+            <div className="flex items-center justify-between gap-4 py-3">
+              <span className="text-foreground/90 shrink-0">Workspace</span>
+              <span className="text-muted-foreground truncate font-mono text-xs" title={projection.sessionDir}>
+                {projection.sessionDir}
+              </span>
+            </div>
+          )}
+          {projection?.forkedFrom && (
+            <div className="flex items-center justify-between gap-4 py-3">
+              <span className="text-foreground/90 shrink-0">Forked from</span>
+              <span className="text-muted-foreground truncate font-mono text-xs">
+                {projection.forkedFrom.sessionId}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export const SettingsDialog = ({
   open,
@@ -63,7 +129,6 @@ export const SettingsDialog = ({
   activeSessionId,
   session,
   projection,
-  onNotify,
 }: {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -73,15 +138,9 @@ export const SettingsDialog = ({
   readonly activeSessionId: string | null
   readonly session: SessionSummary | undefined
   readonly projection: SessionProjection | undefined
-  readonly onNotify: (message: string) => void
 }) => {
-  const client = useClient()
-  const { isCopied, copyToClipboard } = useCopyToClipboard()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [search, setSearch] = useState("")
-  const [grants, setGrants] = useState<ReadonlyArray<{ agentTitle: string; permission: string; pattern: string }>>([])
-  const [grantTitle, setGrantTitle] = useState<string | null>(null)
-  const [confirmClear, setConfirmClear] = useState(false)
 
   useEffect(() => {
     if (open) {
@@ -89,29 +148,6 @@ export const SettingsDialog = ({
       setSearch("")
     }
   }, [initialTab, open])
-
-  useEffect(() => {
-    setGrants([])
-    setGrantTitle(activeSessionId === null ? null : (session?.selection.agentTitle ?? "untitled"))
-  }, [activeSessionId, session?.selection.agentTitle])
-
-  useEffect(() => {
-    if (!open || activeSessionId === null) return
-    let cancelled = false
-    void client
-      .grants(activeSessionId)
-      .then((loaded) => {
-        if (cancelled) return
-        setGrants(loaded)
-        setGrantTitle((current) => current ?? (session?.selection.agentTitle ?? "untitled"))
-      })
-      .catch(() => {
-        if (!cancelled) onNotify("Permissions could not be loaded")
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeSessionId, client, onNotify, open, session?.selection.agentTitle])
 
   const normalizedSearch = search.trim().toLowerCase()
   const visibleNavItems =
@@ -128,34 +164,19 @@ export const SettingsDialog = ({
     }
   }, [tab, visibleNavItems])
 
-  const grantTitles = [...new Set([grantTitle, ...grants.map((grant) => grant.agentTitle)].filter((value): value is string => value !== null))]
-  const filteredGrants = grants.filter((grant) => grant.agentTitle === grantTitle)
   const clickMod = formatPrimaryClickModifier()
 
-  const clearGrants = () => {
-    if (activeSessionId === null || grantTitle === null) return
-    setConfirmClear(false)
-    void client
-      .clearGrants(activeSessionId, grantTitle)
-      .then((cleared) => {
-        setGrants((current) => current.filter((grant) => grant.agentTitle !== grantTitle))
-        onNotify(`Cleared ${cleared} grant(s) for ${formatAgentLabel(grantTitle)}`)
-      })
-      .catch(() => onNotify("Grants could not be cleared"))
-  }
-
   return (
-    <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          showCloseButton={false}
-          className="bg-popover text-popover-foreground flex h-[min(654px,85svh)] w-full max-w-[min(960px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-2xl border border-border/80 p-0 shadow-xl sm:max-w-[min(960px,calc(100vw-2rem))]"
-        >
-          <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/75 px-4 pe-2">
-            <DialogTitle className="text-[15px] font-semibold tracking-tight text-foreground">Settings</DialogTitle>
-            <DialogDescription className="sr-only">
-              Configure appearance, keyboard shortcuts, and active session permissions.
-            </DialogDescription>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="bg-popover text-popover-foreground flex h-[min(654px,85svh)] w-full max-w-[min(960px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-2xl border border-border/80 p-0 shadow-xl sm:max-w-[min(960px,calc(100vw-2rem))]"
+      >
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/75 px-4 pe-2">
+          <DialogTitle className="text-[15px] font-semibold tracking-tight text-foreground">Settings</DialogTitle>
+          <DialogDescription className="sr-only">
+            Configure appearance, keyboard shortcuts, and inspect active session details.
+          </DialogDescription>
             <button
               type="button"
               aria-label="Close settings"
@@ -333,142 +354,15 @@ export const SettingsDialog = ({
               )}
 
               {tab === "session" && (
-                <div className="flex flex-col">
-                  <h3 className="mb-1 text-[15px] font-semibold text-foreground">Session</h3>
-                  {activeSessionId === null ? (
-                    <p className="text-muted-foreground py-10 text-sm">
-                      Open a session to inspect its details and manage permission grants.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="divide-y divide-border/60 text-[13px]">
-                        <div className="flex items-center justify-between gap-4 py-3">
-                          <span className="text-foreground/90">Session ID</span>
-                          <div className="flex items-center gap-1.5">
-                            <code className="text-muted-foreground font-mono text-xs">{activeSessionId}</code>
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label="Copy session ID"
-                              onClick={() => copyToClipboard(activeSessionId)}
-                            >
-                              {isCopied ? <CheckIcon /> : <CopyIcon />}
-                            </Button>
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-4 py-3">
-                          <span className="text-foreground/90">Applied agent</span>
-                          <Badge variant="secondary" className="font-mono text-[11px]">
-                            {formatAgentLabel(projection?.agentTitle ?? session?.selection.agentTitle)}
-                          </Badge>
-                        </div>
-                        <div className="flex items-center justify-between gap-4 py-3">
-                          <span className="text-foreground/90">Applied model</span>
-                          <span className="text-muted-foreground truncate font-mono text-xs">
-                            {projection?.model ?? session?.selection.modelSettings.modelId ?? "none"}
-                          </span>
-                        </div>
-                        {projection?.sessionDir && (
-                          <div className="flex items-center justify-between gap-4 py-3">
-                            <span className="text-foreground/90 shrink-0">Workspace</span>
-                            <span className="text-muted-foreground truncate font-mono text-xs" title={projection.sessionDir}>
-                              {projection.sessionDir}
-                            </span>
-                          </div>
-                        )}
-                        {projection?.forkedFrom && (
-                          <div className="flex items-center justify-between gap-4 py-3">
-                            <span className="text-foreground/90 shrink-0">Forked from</span>
-                            <span className="text-muted-foreground truncate font-mono text-xs">
-                              {projection.forkedFrom.sessionId}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 pb-3">
-                        <div className="space-y-0.5">
-                          <h4 className="text-[14px] font-semibold text-foreground">Persisted permission grants</h4>
-                          <p className="text-muted-foreground text-xs">
-                            Always-allow approvals stored per agent profile.
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Select value={grantTitle ?? ""} onValueChange={(value) => setGrantTitle(value)}>
-                            <SelectTrigger size="sm" className="w-36 text-xs">
-                              <SelectValue placeholder="Agent">
-                                {grantTitle !== null ? formatAgentLabel(grantTitle) : "Agent"}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              {grantTitles.map((title) => (
-                                <SelectItem key={title} value={title}>
-                                  {formatAgentLabel(title)}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            className="text-destructive hover:text-destructive"
-                            disabled={grantTitle === null || filteredGrants.length === 0}
-                            onClick={() => setConfirmClear(true)}
-                          >
-                            <Trash2Icon className="size-3" />
-                            Clear all
-                          </Button>
-                        </div>
-                      </div>
-
-                      {filteredGrants.length === 0 ? (
-                        <p className="text-muted-foreground border-t border-border/60 py-4 text-xs">
-                          No persisted grants for {grantTitle !== null ? formatAgentLabel(grantTitle) : "this agent"}.
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-border/60 border-t border-border/60">
-                          {filteredGrants.map((grant, index) => (
-                            <li
-                              key={index}
-                              className="flex items-center justify-between gap-3 py-2.5 font-mono text-xs"
-                            >
-                              <Badge variant="secondary" className="text-[11px]">
-                                {grant.permission}
-                              </Badge>
-                              <span className="text-muted-foreground min-w-0 flex-1 truncate text-right">
-                                {grant.pattern}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </>
-                  )}
-                </div>
+                <SessionSettingsPanel
+                  activeSessionId={activeSessionId}
+                  projection={projection}
+                  session={session}
+                />
               )}
             </div>
           </div>
         </DialogContent>
       </Dialog>
-
-      <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear permission grants?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes every persisted “Always allow” approval for “{formatAgentLabel(grantTitle)}”. Future tool calls will prompt for permission again.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={clearGrants}>
-              Clear grants
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
   )
 }

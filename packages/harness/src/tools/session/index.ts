@@ -1,7 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs"
 import { Schema } from "effect"
-import type { SelectionPatch } from "@ashe-agent/protocol"
-import { RetainedAttachmentRef } from "@ashe-agent/protocol"
+import { PositiveInt, RetainedAttachmentRef, SelectionPatch, Temperature } from "@ashe-agent/protocol"
 import { builtinTool, type Tool, type ToolResult, type ToolRun, type ToolExecutionPolicy } from "../../agent/tools.ts"
 import { endSpan, startSpan, type ErrorClass } from "../../telemetry/signals.ts"
 
@@ -18,14 +17,16 @@ const MessageArgs = Schema.Struct({
   ),
   selection: Schema.optionalKey(
     Schema.Struct({
-      agentTitle: Schema.optionalKey(Schema.NonEmptyString),
-      modelSettings: Schema.optionalKey(
+      title: Schema.optionalKey(Schema.NonEmptyString),
+      model: Schema.optionalKey(
         Schema.Struct({
-          modelId: Schema.optionalKey(Schema.NullOr(SessionId)),
+          id: Schema.optionalKey(Schema.NullOr(SessionId)),
+          temperature: Schema.optionalKey(Schema.NullOr(Temperature)),
           reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String)),
         }),
       ),
-    }).annotate({ description: "Optional profile/model override." }),
+      maxCheckpointWindowSize: Schema.optionalKey(Schema.NullOr(PositiveInt)),
+    }).annotate({ description: "Optional title, model, and checkpoint window override." }),
   ),
   subscribe: Schema.optionalKey(
     Schema.Struct({
@@ -130,7 +131,7 @@ export interface SessionToolHost {
 }
 
 const selectionSubjects = (selection: SelectionPatch | undefined) =>
-  selection?.agentTitle === undefined ? [] : [selection.agentTitle]
+  selection?.title === undefined ? [] : [selection.title]
 
 const observed = async (
   action: "message" | "subscribe" | "unsubscribe" | "fork" | "list" | "set_title",
@@ -244,8 +245,8 @@ export const databaseGuide = (sqlite3Path: string, databasePath: string) => {
   const queries = [
     query(
       "current settings",
-      ["id", "agent_title", "model_id", "reasoning_effort", "next_seq"],
-      "SELECT s.id, ss.agent_title, ss.model_id, ss.reasoning_effort, s.next_seq FROM sessions s JOIN session_settings ss ON ss.session_id = s.id AND ss.revision = s.current_settings_revision ORDER BY s.created_at, s.id LIMIT 100",
+      ["id", "title_key", "model_id", "model_temperature", "reasoning_effort", "max_checkpoint_window_size", "next_seq"],
+      "SELECT s.id, ss.title_key, ss.model_id, ss.model_temperature, ss.reasoning_effort, ss.max_checkpoint_window_size, s.next_seq FROM sessions s JOIN session_settings ss ON ss.session_id = s.id AND ss.revision = s.current_settings_revision ORDER BY s.created_at, s.id LIMIT 100",
     ),
     query(
       "conversation history",

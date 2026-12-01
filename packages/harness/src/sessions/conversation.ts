@@ -15,7 +15,7 @@ import type {
   SelectionPatch,
 } from "@ashe-agent/protocol"
 import type { RetainedAttachmentRef, RetainedContent } from "@ashe-agent/protocol"
-import { UNTITLED_AGENT_TITLE } from "@ashe-agent/protocol"
+import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import type { ToolContent, ToolOutcome } from "../agent/window.ts"
 import { IntegrityFailure } from "../agent/failure.ts"
 import type { Component, SourceName, SourceStates } from "../context/components.ts"
@@ -48,7 +48,9 @@ export type Item = ItemBody & {
   readonly position: number
   readonly runId: string | null
   readonly model: string | null
-  readonly agentTitle: string
+  readonly temperature: number | null
+  readonly reasoningEffort: string | null
+  readonly title: string
   readonly contentId: string
   readonly modelCallId: string | null
   readonly authorshipSessionId: string
@@ -101,8 +103,10 @@ interface EntryRow {
   content_sha256: string
   content: Uint8Array
   format: string
-  agent_title: string
+  title: string
   model_id: string | null
+  model_temperature: number | null
+  model_reasoning_effort: string | null
   model_call_id: string | null
   cleared: number
   cleared_ref: string | null
@@ -128,7 +132,7 @@ interface SemanticRow extends EntryRow {
 }
 
 const entryColumns = `e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
-  c.data AS content, c.format, e.agent_title, e.model_id, e.model_call_id,
+  c.data AS content, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
   e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
   (SELECT count(*) FROM context_result_replacements r WHERE r.session_id = e.session_id AND r.entry_id = e.entry_id) AS cleared,
   (SELECT r.replacement_ref FROM context_result_replacements r WHERE r.session_id = e.session_id AND r.entry_id = e.entry_id ORDER BY r.attempt DESC LIMIT 1) AS cleared_ref,
@@ -170,7 +174,9 @@ const itemFromRow = (row: EntryRow, cleared: boolean): Item | null => {
     position: row.position,
     runId: row.owner_turn_id,
     model: row.model_id,
-    agentTitle: row.agent_title,
+    temperature: row.model_temperature,
+    reasoningEffort: row.model_reasoning_effort,
+    title: row.title,
     contentId: row.content_sha256,
     modelCallId: row.model_call_id,
     authorshipSessionId: row.authorship_session_id,
@@ -247,8 +253,12 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
     turnId: row.owner_turn_id,
     authorship: {
       sessionId: row.authorship_session_id,
-      agentTitle: row.agent_title,
-      modelId: row.model_id,
+      title: row.title,
+      model: {
+        id: row.model_id,
+        temperature: row.model_temperature,
+        reasoningEffort: row.model_reasoning_effort,
+      },
     },
     ownership: row.ownership_kind === "local"
       ? { kind: "local" as const }
@@ -396,15 +406,30 @@ const thisText = (bytes: Uint8Array) => Buffer.from(bytes).toString("utf8")
 export class Conversation {
   constructor(readonly db: Database) {}
 
-  private sessionProfile(sessionId: string): { readonly agentTitle: string; readonly modelId: string | null } {
+  private sessionProfile(sessionId: string): {
+    readonly title: string
+    readonly modelId: string | null
+    readonly temperature: number | null
+    readonly reasoningEffort: string | null
+  } {
     const row = this.db
-      .query<{ agent_title: string; model_id: string | null }, [string]>(
-        `SELECT s.agent_title, s.model_id FROM sessions x
+      .query<
+        { title_key: string; model_id: string | null; model_temperature: number | null; reasoning_effort: string | null },
+        [string]
+      >(
+        `SELECT s.title_key, s.model_id, s.model_temperature, s.reasoning_effort FROM sessions x
           JOIN session_settings s ON s.session_id = x.id AND s.revision = x.current_settings_revision
           WHERE x.id = ?`,
       )
       .get(sessionId)
-    return row === null ? { agentTitle: UNTITLED_AGENT_TITLE, modelId: null } : { agentTitle: row.agent_title, modelId: row.model_id }
+    return row === null
+      ? { title: UNTITLED_TITLE, modelId: null, temperature: null, reasoningEffort: null }
+      : {
+          title: row.title_key,
+          modelId: row.model_id,
+          temperature: row.model_temperature,
+          reasoningEffort: row.reasoning_effort,
+        }
   }
 
   private putJson(value: unknown, format = JSON_FORMAT): string {
@@ -429,7 +454,13 @@ export class Conversation {
   private appendEntry(
     sessionId: string,
     window: number,
-    owner: { readonly runId: string; readonly model: string | null; readonly agentTitle?: string } | null,
+    owner: {
+      readonly runId: string
+      readonly model: string | null
+      readonly temperature?: number | null
+      readonly reasoningEffort?: string | null
+      readonly title?: string
+    } | null,
     kind: "developer-message" | "user-message" | "agent-message" | "agent-thought" | "agent-tool",
     content: unknown,
     options: { readonly format?: string; readonly modelCallId?: string | null } = {},
@@ -442,8 +473,8 @@ export class Conversation {
       .query(
         `INSERT INTO session_entries
           (session_id, entry_id, position, owner_turn_id, kind, content_sha256, model_call_id,
-           agent_title, model_id, authorship_session_id, ownership_kind, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?)`,
+           title, model_id, model_temperature, model_reasoning_effort, authorship_session_id, ownership_kind, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?)`,
       )
       .run(
         sessionId,
@@ -453,8 +484,10 @@ export class Conversation {
         kind,
         contentId,
         options.modelCallId ?? null,
-        owner?.agentTitle ?? profile.agentTitle,
-        owner?.model ?? profile.modelId,
+        owner?.title ?? profile.title,
+        owner === null ? profile.modelId : owner.model,
+        owner?.temperature !== undefined ? owner.temperature : profile.temperature,
+        owner?.reasoningEffort !== undefined ? owner.reasoningEffort : profile.reasoningEffort,
         sessionId,
         Date.now(),
       )
@@ -540,7 +573,12 @@ export class Conversation {
     runId: string | null,
     harnessInstructions: string,
     createdAt: number,
-    owner: { readonly model: string | null; readonly agentTitle?: string } | null = null,
+    owner: {
+      readonly model: string | null
+      readonly temperature?: number | null
+      readonly reasoningEffort?: string | null
+      readonly title?: string
+    } | null = null,
   ): CheckpointWindow {
     const position =
       (this.db.query<{ p: number | null }, [string]>("SELECT max(position) AS p FROM checkpoint_windows WHERE session_id = ?").get(sessionId)?.p ?? 0) + 1
@@ -560,8 +598,8 @@ export class Conversation {
       .query(
         `INSERT INTO session_entries
           (session_id, entry_id, position, owner_turn_id, kind, content_sha256, model_call_id,
-           agent_title, model_id, authorship_session_id, ownership_kind, created_at)
-          VALUES (?, ?, ?, ?, 'system-message', ?, NULL, ?, ?, ?, 'local', ?)`,
+           title, model_id, model_temperature, model_reasoning_effort, authorship_session_id, ownership_kind, created_at)
+          VALUES (?, ?, ?, ?, 'system-message', ?, NULL, ?, ?, ?, ?, ?, 'local', ?)`,
       )
       .run(
         sessionId,
@@ -569,8 +607,10 @@ export class Conversation {
         entryPosition,
         runId,
         contentId,
-        owner?.agentTitle ?? profile.agentTitle,
-        owner?.model ?? profile.modelId,
+        owner?.title ?? profile.title,
+        owner === null ? profile.modelId : owner.model,
+        owner?.temperature !== undefined ? owner.temperature : profile.temperature,
+        owner?.reasoningEffort !== undefined ? owner.reasoningEffort : profile.reasoningEffort,
         sessionId,
         createdAt,
       )
@@ -811,7 +851,7 @@ export class Conversation {
     const rows = this.db
       .query<SemanticRow, [string]>(
         `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
-           c.data AS content, c.format, e.agent_title, e.model_id, e.model_call_id,
+           c.data AS content, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
            e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
            e.created_at, 0 AS cleared, NULL AS cleared_ref,
            a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
@@ -837,7 +877,7 @@ export class Conversation {
   } {
     type PagedSemanticRow = SemanticRow & { readonly content_bytes: number }
     const select = `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
-           c.data AS content, length(c.data) AS content_bytes, c.format, e.agent_title, e.model_id, e.model_call_id,
+           c.data AS content, length(c.data) AS content_bytes, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
            e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
            e.created_at, 0 AS cleared, NULL AS cleared_ref,
            a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
@@ -888,7 +928,7 @@ export class Conversation {
     const row = this.db
       .query<SemanticRow, [string, string]>(
         `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
-           c.data AS content, c.format, e.agent_title, e.model_id, e.model_call_id,
+           c.data AS content, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
            e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
            e.created_at, 0 AS cleared, NULL AS cleared_ref,
            a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
@@ -1319,7 +1359,13 @@ export class Conversation {
   appendItem(
     sessionId: string,
     window: number,
-    owner: { readonly runId: string; readonly model: string | null; readonly agentTitle?: string } | null,
+    owner: {
+      readonly runId: string
+      readonly model: string | null
+      readonly temperature?: number | null
+      readonly reasoningEffort?: string | null
+      readonly title?: string
+    } | null,
     body: ItemBody,
   ): Item {
     if (body.kind === "assistant") return this.appendAssistant(sessionId, window, owner!, body.message, null).item
@@ -1332,8 +1378,10 @@ export class Conversation {
       entryId: entry.entryId,
       position: entry.position,
       runId: owner?.runId ?? null,
-      model: owner?.model ?? profile.modelId,
-      agentTitle: owner?.agentTitle ?? profile.agentTitle,
+      model: owner === null ? profile.modelId : owner.model,
+      temperature: owner?.temperature !== undefined ? owner.temperature : profile.temperature,
+      reasoningEffort: owner?.reasoningEffort !== undefined ? owner.reasoningEffort : profile.reasoningEffort,
+      title: owner?.title ?? profile.title,
       contentId: entry.contentId,
       modelCallId: null,
       authorshipSessionId: sessionId,
@@ -1347,7 +1395,13 @@ export class Conversation {
   appendAssistant(
     sessionId: string,
     window: number,
-    owner: { readonly runId: string; readonly model: string | null; readonly agentTitle?: string },
+    owner: {
+      readonly runId: string
+      readonly model: string | null
+      readonly temperature?: number | null
+      readonly reasoningEffort?: string | null
+      readonly title?: string
+    },
     message: AIMessage,
     modelCallId: string | null,
   ): { readonly item: Item; readonly toolInvocationIds: ReadonlyArray<string> } {
@@ -1391,7 +1445,9 @@ export class Conversation {
       position: entry.position,
       runId: owner.runId,
       model: owner.model,
-      agentTitle: owner.agentTitle ?? profile.agentTitle,
+      temperature: owner.temperature !== undefined ? owner.temperature : profile.temperature,
+      reasoningEffort: owner.reasoningEffort !== undefined ? owner.reasoningEffort : profile.reasoningEffort,
+      title: owner.title ?? profile.title,
       contentId: entry.contentId,
       modelCallId,
       authorshipSessionId: sessionId,
@@ -1406,23 +1462,35 @@ export class Conversation {
   appendToolResult(
     sessionId: string,
     window: number,
-    owner: { readonly runId: string; readonly model: string | null; readonly agentTitle?: string },
+    owner: {
+      readonly runId: string
+      readonly model: string | null
+      readonly temperature?: number | null
+      readonly reasoningEffort?: string | null
+      readonly title?: string
+    },
     result: { readonly callId: string; readonly name: string; readonly content: ToolContent; readonly outcome: ToolOutcome },
     modelCallId: string | null,
     invocationId?: string,
   ): Item {
     const existing = invocationId === undefined
       ? this.db
-          .query<{ entry_id: string; content_sha256: string; position: number; agent_title: string }, [string, string, string]>(
-            `SELECT a.entry_id, e.content_sha256, e.position, e.agent_title FROM agent_tools a
+          .query<
+            { entry_id: string; content_sha256: string; position: number; title: string; model_temperature: number | null; model_reasoning_effort: string | null },
+            [string, string, string]
+          >(
+            `SELECT a.entry_id, e.content_sha256, e.position, e.title, e.model_temperature, e.model_reasoning_effort FROM agent_tools a
               JOIN session_entries e ON e.session_id = a.session_id AND e.entry_id = a.entry_id
               WHERE a.session_id = ? AND a.model_call_id = ? AND a.provider_call_id = ? AND a.settled_at IS NULL
               ORDER BY e.position LIMIT 1`,
           )
           .get(sessionId, modelCallId ?? "", result.callId)
       : this.db
-          .query<{ entry_id: string; content_sha256: string; position: number; agent_title: string }, [string, string, string]>(
-            `SELECT a.entry_id, e.content_sha256, e.position, e.agent_title FROM agent_tools a
+          .query<
+            { entry_id: string; content_sha256: string; position: number; title: string; model_temperature: number | null; model_reasoning_effort: string | null },
+            [string, string, string]
+          >(
+            `SELECT a.entry_id, e.content_sha256, e.position, e.title, e.model_temperature, e.model_reasoning_effort FROM agent_tools a
               JOIN session_entries e ON e.session_id = a.session_id AND e.entry_id = a.entry_id
               WHERE a.session_id = ? AND a.entry_id = ? AND a.model_call_id = ?`,
           )
@@ -1452,7 +1520,14 @@ export class Conversation {
           result.name,
           created.contentId,
         )
-      entry = { entry_id: created.entryId, content_sha256: created.contentId, position: created.position, agent_title: "" }
+      entry = {
+        entry_id: created.entryId,
+        content_sha256: created.contentId,
+        position: created.position,
+        title: owner.title ?? "",
+        model_temperature: owner.temperature ?? null,
+        model_reasoning_effort: owner.reasoningEffort ?? null,
+      }
     }
     const now = Date.now()
     const resultRef = this.putJson({
@@ -1483,7 +1558,10 @@ export class Conversation {
       position: entry.position,
       runId: owner.runId,
       model: owner.model,
-      agentTitle: entry.agent_title || profile.agentTitle,
+      temperature: entry.model_temperature ?? (owner.temperature !== undefined ? owner.temperature : profile.temperature),
+      reasoningEffort:
+        entry.model_reasoning_effort ?? (owner.reasoningEffort !== undefined ? owner.reasoningEffort : profile.reasoningEffort),
+      title: entry.title || profile.title,
       contentId: resultRef,
       modelCallId,
       authorshipSessionId: sessionId,
@@ -1833,7 +1911,7 @@ export class Conversation {
     this.db
       .query(
         `INSERT INTO waiting_input
-          (session_id, position, input_id, kind, body, agent_title_change, model_settings_change,
+          (session_id, position, input_id, kind, body, title_change, selection_change,
            delivery_metadata, provenance, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -1843,8 +1921,8 @@ export class Conversation {
         entry.inputId,
         kind,
         JSON.stringify(body),
-        selection?.agentTitle ?? null,
-        selection?.modelSettings === undefined ? null : JSON.stringify(selection.modelSettings),
+        selection?.title ?? null,
+        selection === undefined ? null : JSON.stringify(selection),
         JSON.stringify(
           entry.kind === "user"
             ? { mode: entry.mode }
@@ -1862,24 +1940,22 @@ export class Conversation {
         position: number
         kind: WaitingEntry["kind"]
         body: string
-        agent_title_change: string | null
-        model_settings_change: string | null
+        title_change: string | null
+        selection_change: string | null
       }, [string]>(
-        `SELECT position, kind, body, agent_title_change, model_settings_change FROM waiting_input
+        `SELECT position, kind, body, title_change, selection_change FROM waiting_input
           WHERE session_id = ? ORDER BY position`,
       )
       .all(sessionId)
       .map((row) => {
         const body = JSON.parse(row.body)
         if (row.kind === "user") {
-          const modelSettings = row.model_settings_change === null ? undefined : JSON.parse(row.model_settings_change)
           const selection =
-            row.agent_title_change === null && modelSettings === undefined
-              ? undefined
-              : {
-                  ...(row.agent_title_change === null ? {} : { agentTitle: row.agent_title_change }),
-                  ...(modelSettings === undefined ? {} : { modelSettings }),
-                }
+            row.selection_change !== null
+              ? (JSON.parse(row.selection_change) as SelectionPatch)
+              : row.title_change === null
+                ? undefined
+                : { title: row.title_change }
           return { position: row.position, kind: row.kind, ...body, ...(selection === undefined ? {} : { selection }) }
         }
         return { position: row.position, kind: row.kind, ...body }
@@ -1903,13 +1979,13 @@ export class Conversation {
     this.db
       .query(
         `UPDATE waiting_input
-          SET body = ?, agent_title_change = ?, model_settings_change = ?, delivery_metadata = ?
+          SET body = ?, title_change = ?, selection_change = ?, delivery_metadata = ?
           WHERE session_id = ? AND position = ? AND input_id = ?`,
       )
       .run(
         JSON.stringify(body),
-        selection?.agentTitle ?? null,
-        selection?.modelSettings === undefined ? null : JSON.stringify(selection.modelSettings),
+        selection?.title ?? null,
+        selection === undefined ? null : JSON.stringify(selection),
         JSON.stringify({ mode: entry.mode }),
         sessionId,
         position,
@@ -1994,10 +2070,10 @@ export class Conversation {
       .query(
         `INSERT INTO session_entries
           (session_id, entry_id, position, owner_turn_id, kind, content_sha256, model_call_id,
-           agent_title, model_id, authorship_session_id, ownership_kind, source_session_id,
+           title, model_id, model_temperature, model_reasoning_effort, authorship_session_id, ownership_kind, source_session_id,
            source_entry_id, created_at)
           SELECT ?, entry_id, position, owner_turn_id, kind, content_sha256, model_call_id,
-            agent_title, model_id, authorship_session_id,
+            title, model_id, model_temperature, model_reasoning_effort, authorship_session_id,
             CASE ownership_kind WHEN 'local' THEN 'inherited' ELSE ownership_kind END,
             CASE ownership_kind WHEN 'local' THEN ? ELSE source_session_id END,
             CASE ownership_kind WHEN 'local' THEN entry_id ELSE source_entry_id END,
