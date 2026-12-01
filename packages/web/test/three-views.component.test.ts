@@ -1999,4 +1999,212 @@ describe("owned three-view rendering", () => {
       }
     }
   })
+
+  test("ChatView disables Fork on an actively running turn while keeping earlier settled turns forkable and renders attachment chips cleanly", () => {
+    const runningProjection: SessionProjection = {
+      ...emptyProjection("s-fork-live"),
+      runId: "r2",
+      items: [
+        {
+          kind: "user",
+          id: "r1",
+          seq: 1,
+          runId: "r1",
+          messages: [
+            {
+              id: "u1",
+              text: "Read attached file",
+              mode: "steer",
+              sender: { kind: "login", loginId: "owner" },
+              attachmentNames: ["attach-test.txt"],
+            },
+          ],
+        },
+        {
+          kind: "agent",
+          id: "r1:1",
+          seq: 2,
+          runId: "r1",
+          status: "finished",
+          error: null,
+          parts: [{ type: "text", id: "m1", modelCallId: "mc1", text: "Done" }],
+        },
+        {
+          kind: "user",
+          id: "r2",
+          seq: 3,
+          runId: "r2",
+          messages: [{ id: "u2", text: "Long running turn", mode: "steer", sender: { kind: "login", loginId: "owner" } }],
+        },
+      ],
+    }
+    const runningObservation: SessionObservation = {
+      ...observation,
+      sessionId: "s-fork-live",
+      execution: {
+        ...observation.execution,
+        activeTurnId: "r2",
+        activity: "working",
+        canRewind: true,
+        canFork: true,
+      },
+      userTurnIds: ["r1", "r2"],
+    }
+    const html = render(
+      createElement(ChatView, {
+        projection: runningProjection,
+        observation: runningObservation,
+        onRewind: () => {},
+        onFork: () => {},
+      }),
+    )
+    const r1Start = html.indexOf('data-run-id="r1"')
+    const r2Start = html.indexOf('data-run-id="r2"')
+    expect(r1Start).toBeGreaterThan(-1)
+    expect(r2Start).toBeGreaterThan(r1Start)
+    const r1Chunk = html.slice(r1Start, r2Start)
+    const r2Chunk = html.slice(r2Start)
+    expect(r1Chunk).toContain('aria-label="Fork"')
+    expect(r1Chunk).not.toMatch(/<button[^>]*aria-label="Fork"[^>]*\sdisabled(?:=""|\s|>)/)
+    expect(r2Chunk).toMatch(/<button[^>]*aria-label="Fork"[^>]*\sdisabled(?:=""|\s|>)/)
+    expect(r1Chunk).toContain('data-slot="user-message-attachments"')
+    expect(r1Chunk).toContain("attach-test.txt")
+    expect(r1Chunk).not.toContain("[attach-test.txt]")
+  })
+
+  test("SessionView downloads user attachments by attachmentId and tool media by entry id instead of representationId", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "Node",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const dom = new Window({ url: "https://hq-wg.test/sessions/s-media-ref" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.Element = dom.Element
+    globals.HTMLElement = dom.HTMLElement
+    globals.Node = dom.Node
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const downloads: Array<readonly [string, string, string]> = []
+    const client = fakeClient()
+    client.store.setState({ activeSessionId: "s-media-ref" })
+    client.downloadContent = async (sessionId: string, contentId: string, referenceId: string) => {
+      downloads.push([sessionId, contentId, referenceId])
+      return new Blob(["ok"], { type: "text/plain" })
+    }
+
+    const entries: ReadonlyArray<SemanticPageEntry> = [
+      {
+        body: null,
+        entry: {
+          id: "entry-user-1",
+          contentId: "c-user-1",
+          position: 1,
+          turnId: "r1",
+          kind: "user-message",
+          authorship: { sessionId: "s-media-ref", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 100,
+          inputId: "in-1",
+          sender: { kind: "login", loginId: "owner" },
+          parts: [
+            { kind: "text", text: "Check file" },
+            {
+              kind: "attachment",
+              attachmentId: "att-real-id",
+              name: "attach-test.txt",
+              content: {
+                representationId: "sha-same-as-content",
+                contentId: "sha-same-as-content",
+                mediaType: "text/plain",
+                digest: "sha-same-as-content",
+                transformation: null,
+              },
+            },
+          ],
+        },
+      },
+      {
+        body: null,
+        entry: {
+          id: "entry-tool-1",
+          contentId: "c-tool-1",
+          position: 2,
+          turnId: "r1",
+          kind: "agent-tool",
+          authorship: { sessionId: "s-media-ref", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 101,
+          tool: {
+            id: "tool-1",
+            kind: "agent-tool",
+            modelCallId: "mc-1",
+            providerCallId: "tc-1",
+            parentInvocationId: null,
+            name: "file_read",
+            arguments: { id: "a1", kind: "structured", value: { path: "img.png" } },
+            startedAt: 101,
+            settledAt: 102,
+            outcome: "success",
+            result: {
+              content: [
+                {
+                  id: "media-part-1",
+                  kind: "media",
+                  name: "img.png",
+                  content: {
+                    representationId: "sha-tool-media",
+                    contentId: "sha-tool-media",
+                    mediaType: "image/png",
+                    digest: "sha-tool-media",
+                    transformation: null,
+                  },
+                },
+              ],
+              structured: null,
+            },
+            captures: [],
+          },
+        },
+      },
+    ]
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client,
+            children: createElement(SessionView, {
+              sessionId: "s-media-ref",
+              entries,
+            }),
+          }),
+        )
+      })
+      expect(downloads).toEqual([
+        ["s-media-ref", "sha-same-as-content", "att-real-id"],
+        ["s-media-ref", "sha-tool-media", "entry-tool-1"],
+      ])
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
+  })
 })

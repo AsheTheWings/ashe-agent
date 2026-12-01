@@ -59,6 +59,7 @@ export type UserItem = {
     readonly mode: InputMode
     readonly sender: MessageSender
     readonly timestamp?: number
+    readonly attachmentNames?: ReadonlyArray<string>
   }>
   readonly runId: string | null
 }
@@ -255,7 +256,17 @@ export const applyEvent = (projection: SessionProjection, event: SessionEvent): 
           (removed.has(applied.event.inputId) || body.clearedInputIds.includes(applied.event.inputId))
         ),
     )
-    return { ...kept.reduce(fold, emptyProjection(projection.sessionId)), lastSeq: event.seq }
+    const seed: SessionProjection = {
+      ...emptyProjection(projection.sessionId),
+      sessionDir: projection.sessionDir,
+      title: projection.title,
+      model: projection.model,
+      temperature: projection.temperature,
+      reasoningEffort: projection.reasoningEffort,
+      maxCheckpointWindowSize: projection.maxCheckpointWindowSize,
+      forkedFrom: projection.forkedFrom,
+    }
+    return { ...kept.reduce(fold, seed), lastSeq: event.seq }
   }
   return fold(projection, event)
 }
@@ -448,12 +459,23 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
       return { ...projection, pending: projection.pending.filter((candidate) => candidate.inputId !== event.inputId) }
     }
     case "INPUT_RECEIVED": {
+      const pending = projection.pending.find((input) => input.inputId === event.inputId)
+      const attachmentNames = pending?.attachments?.map((attachment) => attachment.name)
       const user: UserItem = {
         kind: "user",
         id: event.inputId,
         seq,
         timestamp,
-        messages: [{ id: event.inputId, text: event.text, mode: event.mode, sender: event.sender, timestamp }],
+        messages: [
+          {
+            id: event.inputId,
+            text: event.text,
+            mode: event.mode,
+            sender: event.sender,
+            timestamp,
+            ...(attachmentNames !== undefined && attachmentNames.length > 0 ? { attachmentNames } : {}),
+          },
+        ],
         runId: null,
       }
       return { ...projection, items: [...projection.items, user], pending: projection.pending.filter((input) => input.inputId !== event.inputId) }

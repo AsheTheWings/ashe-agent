@@ -15,7 +15,7 @@ import {
   formatDeveloperMessageText,
 } from "../src/session/live-views.ts"
 import { shouldDelayPendingQueueReveal } from "../src/client/InputComposer.tsx"
-import { applyEvents, emptyProjection } from "../src/session/projection.ts"
+import { applyEvent, applyEvents, emptyProjection, seedProjectionFromSummary } from "../src/session/projection.ts"
 
 const selection = {
   title: "untitled",
@@ -325,5 +325,83 @@ describe("live-views unified tail + streaming builders", () => {
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: true })).toBe(true)
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [queueInput], isRunning: true })).toBe(false)
     expect(shouldDelayPendingQueueReveal({ wasVisible: true, inputs: [steerInput], isRunning: false })).toBe(false)
+  })
+
+  test("applyEvent on SESSION_REWOUND preserves seeded sessionDir, forkedFrom, and selection on tail-loaded projections", () => {
+    const seeded = seedProjectionFromSummary(
+      undefined,
+      {
+        id: "fork-1",
+        sessionDir: "/state/sessions/fork-1",
+        title: "Forked session",
+        titleSource: "auto",
+        agent: { sessionId: "fork-1", title: "software-developer", model: { id: "test/model", temperature: null, reasoningEffort: "high" } },
+        selection: {
+          title: "software-developer",
+          model: { id: "test/model", temperature: null, reasoningEffort: "high" },
+          maxCheckpointWindowSize: null,
+        },
+        activeSelection: null,
+        titleSettings: {},
+        activity: "idle",
+        createdAt: 100,
+        lastSeq: 20,
+        forkedFrom: { sessionId: "src-1", runId: "r2" },
+      },
+      { advanceLastSeq: true },
+    )
+    const rewound = applyEvent(seeded, {
+      sessionId: "fork-1",
+      seq: 21,
+      timestamp: 200,
+      event: { type: "SESSION_REWOUND", runId: "r2", firstRemovedSeq: 12, clearedInputIds: [] },
+    })
+    expect(rewound.sessionDir).toBe("/state/sessions/fork-1")
+    expect(rewound.forkedFrom).toEqual({ sessionId: "src-1", runId: "r2" })
+    expect(rewound.title).toBe("software-developer")
+    expect(rewound.model).toBe("test/model")
+    expect(rewound.reasoningEffort).toBe("high")
+    expect(rewound.lastSeq).toBe(21)
+  })
+
+  test("buildChatProjection keeps user message text separate from attachment names", () => {
+    const entryWithAttachment: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-user-att",
+        contentId: "c-user-att",
+        position: 1,
+        turnId: "r1",
+        kind: "user-message",
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" },
+        createdAt: 10,
+        inputId: "i1",
+        sender: humanSender,
+        parts: [
+          { kind: "text", text: "Read the attached file." },
+          {
+            kind: "attachment",
+            attachmentId: "att-1",
+            name: "attach-test.txt",
+            content: {
+              representationId: "sha-att",
+              contentId: "sha-att",
+              mediaType: "text/plain",
+              digest: "sha-att",
+              transformation: null,
+            },
+          },
+        ],
+      },
+    }
+    const chat = buildChatProjection([entryWithAttachment], emptyProjection("s1"))
+    expect(chat.items).toHaveLength(1)
+    const userItem = chat.items[0]!
+    expect(userItem.kind).toBe("user")
+    if (userItem.kind === "user") {
+      expect(userItem.messages[0]?.text).toBe("Read the attached file.")
+      expect(userItem.messages[0]?.attachmentNames).toEqual(["attach-test.txt"])
+    }
   })
 })

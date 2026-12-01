@@ -487,7 +487,7 @@ export const SemanticToolBody = ({
       )}
 
       {entry.tool.result?.content.map((part) =>
-        part.kind === "media" ? <div key={part.id}><RetainedMedia entry={part} /></div> : null,
+        part.kind === "media" ? <div key={part.id}><RetainedMedia entry={part} referenceId={entry.id} /></div> : null,
       )}
 
       {entry.tool.captures.length > 0 && (
@@ -568,7 +568,7 @@ export const SemanticEntryContent = ({
           ) : (
             <div key={index} className="flex flex-col gap-1">
               <span className="font-mono text-xs text-muted-foreground">{part.name}</span>
-              <RetainedMedia entry={part} />
+              <RetainedMedia entry={part} referenceId={part.attachmentId} />
             </div>
           ),
         )}
@@ -582,7 +582,7 @@ export const SemanticEntryContent = ({
           part.kind === "text" ? (
             <MarkdownText key={index} text={part.text} />
           ) : (
-            <RetainedMedia key={index} entry={part} />
+            <RetainedMedia key={index} entry={part} referenceId={entry.id} />
           ),
         )}
       </div>

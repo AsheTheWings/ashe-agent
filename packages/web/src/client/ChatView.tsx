@@ -5,6 +5,7 @@ import {
   ChevronUpIcon,
   GitForkIcon,
   Loader2Icon,
+  PaperclipIcon,
   PencilIcon,
   RotateCcwIcon,
 } from "lucide-react"
@@ -80,7 +81,7 @@ const AgentBlock = memo(({
       {(copyableText !== "" || item.timestamp !== undefined) && (
         <div
           data-slot="agent-message-actions"
-          className="-ms-1 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          className="-ms-1 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
         >
           {copyableText !== "" && (
             <div className="flex items-center gap-0.5">
@@ -128,6 +129,7 @@ const UserBubble = memo(({
   item,
   now,
   observation,
+  activeRunId,
   modHeld,
   onRewind,
   onEdit,
@@ -138,6 +140,7 @@ const UserBubble = memo(({
   readonly item: UserItem
   readonly now: number
   readonly observation: SessionObservation | undefined
+  readonly activeRunId: string | null
   readonly modHeld: boolean
   readonly onRewind: (item: UserItem) => void
   readonly onEdit?: ((item: UserItem, text: string) => Promise<boolean>) | undefined
@@ -145,7 +148,11 @@ const UserBubble = memo(({
   readonly onOpenParentSession?: ((target: ParentSessionNavigation) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
-  const fullText = item.messages.map((message) => message.text).join("\n\n")
+  const fullText = item.messages
+    .map((message) => message.text)
+    .filter((text) => text !== "")
+    .join("\n\n")
+  const attachmentNames = item.messages.flatMap((message) => message.attachmentNames ?? [])
   const [editing, setEditing] = useState(false)
   const [draftText, setDraftText] = useState(fullText)
   const [saving, setSaving] = useState(false)
@@ -194,6 +201,14 @@ const UserBubble = memo(({
   }, [editing])
 
   const canModify = item.runId !== null && observation !== undefined && observation.execution.canRewind
+  const isActiveTurn =
+    item.runId !== null &&
+    (observation?.execution.activeTurnId === item.runId || activeRunId === item.runId)
+  const canForkTurn =
+    item.runId !== null &&
+    observation !== undefined &&
+    observation.execution.canFork &&
+    !isActiveTurn
   const canSave = !saving && draftText.trim() !== "" && draftText !== fullText
 
   const submitEdit = async () => {
@@ -264,6 +279,22 @@ const UserBubble = memo(({
               !isWideEdit && "[field-sizing:content]",
             )}
           />
+          {attachmentNames.length > 0 && (
+            <div
+              data-slot="user-message-edit-attachments"
+              className="border-border/60 flex flex-wrap items-center gap-1.5 border-t px-4 py-2 text-xs text-muted-foreground"
+            >
+              {attachmentNames.map((name, index) => (
+                <span
+                  key={`${name}:${index}`}
+                  className="bg-muted/60 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]"
+                >
+                  <PaperclipIcon className="size-3 shrink-0" />
+                  <span>{name}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-1.5">
@@ -373,7 +404,22 @@ const UserBubble = memo(({
           className={cn("min-w-0 break-words", folded && "overflow-hidden")}
         >
           {item.messages.map((message) => (
-            <PlainText key={message.id} text={message.text} className="leading-[21px]" />
+            <div key={message.id} className="flex flex-col gap-1.5">
+              {message.text !== "" && <PlainText text={message.text} className="leading-[21px]" />}
+              {message.attachmentNames !== undefined && message.attachmentNames.length > 0 && (
+                <div data-slot="user-message-attachments" className="flex flex-wrap items-center gap-1.5">
+                  {message.attachmentNames.map((name, index) => (
+                    <span
+                      key={`${name}:${index}`}
+                      className="bg-background/70 border-border/60 text-muted-foreground inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
+                    >
+                      <PaperclipIcon className="size-3 shrink-0" />
+                      <span>{name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           ))}
         </div>
 
@@ -399,7 +445,7 @@ const UserBubble = memo(({
         )}
       </div>
 
-      <div className="flex items-center justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+      <div className="flex items-center justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
         {userTimestamp !== undefined && userTimestamp > 0 && (
           <Tooltip>
             <TooltipTrigger
@@ -467,7 +513,7 @@ const UserBubble = memo(({
                     type="button"
                     aria-label="Fork"
                     className={ACTION_BTN_CLASS}
-                    disabled={!observation.execution.canFork}
+                    disabled={!canForkTurn}
                     onClick={() => onFork(item)}
                   />
                 }
@@ -625,6 +671,7 @@ export const ChatView = ({
                 item={item}
                 now={now}
                 observation={observation}
+                activeRunId={projection.runId}
                 modHeld={modHeld}
                 onRewind={onRewind}
                 onEdit={onEdit}
