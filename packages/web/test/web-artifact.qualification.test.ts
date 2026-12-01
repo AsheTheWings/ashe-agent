@@ -287,24 +287,98 @@ class BrowserPage {
 }
 
 const startBrowser = async () => {
-  const port = freePort()
   const profile = join(dir, "chrome")
   mkdirSync(profile)
-  const process = Bun.spawn(["google-chrome", "--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" })
-  const target = await waitFor("a browser target", async () => {
-    const response = await fetch(`http://127.0.0.1:${port}/json/list`).catch(() => null)
-    if (response?.status !== 200) return undefined
-    const targets = (await response.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>
-    return targets.find((entry) => entry.type === "page" && entry.webSocketDebuggerUrl !== undefined)
-  }).catch(async (error: unknown) => {
+  const stderrChunks: Array<string> = []
+  const process = Bun.spawn(
+    [
+      "google-chrome",
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-extensions",
+      "--remote-debugging-address=127.0.0.1",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "about:blank",
+    ],
+    { stdout: "ignore", stderr: "pipe" },
+  )
+  let exitedCode: number | null = null
+  void process.exited.then((code) => {
+    exitedCode = code
+  })
+  void (async () => {
+    const reader = process.stderr.getReader()
+    const decoder = new TextDecoder()
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (total < 8192) {
+          const text = decoder.decode(value, { stream: true })
+          stderrChunks.push(text)
+          total += text.length
+        }
+      }
+    } catch {
+      // Ignore stream cancellation on process shutdown.
+    }
+  })()
+  const activePortFile = join(profile, "DevToolsActivePort")
+  try {
+    const port = await waitFor(
+      "Chrome DevTools port",
+      async () => {
+        if (exitedCode !== null) {
+          throw new Error(`google-chrome exited early (${exitedCode}): ${stderrChunks.join("").trim()}`)
+        }
+        if (existsSync(activePortFile)) {
+          const parsed = Number(readFileSync(activePortFile, "utf8").split(/\r?\n/)[0]?.trim())
+          if (Number.isInteger(parsed) && parsed > 0) return parsed
+        }
+        const match = stderrChunks.join("").match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
+        if (match !== null) return Number(match[1])
+        return undefined
+      },
+      30_000,
+    )
+    const target = await waitFor(
+      "a browser target",
+      async () => {
+        if (exitedCode !== null) {
+          throw new Error(`google-chrome exited early (${exitedCode}): ${stderrChunks.join("").trim()}`)
+        }
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`).catch(() => null)
+        if (response?.status !== 200) return undefined
+        const targets = (await response.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>
+        const existing = targets.find((entry) => entry.type === "page" && entry.webSocketDebuggerUrl !== undefined)
+        if (existing !== undefined) return existing
+        const created = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" }).catch(() => null)
+        if (created?.status !== 200) return undefined
+        const entry = (await created.json()) as { type?: string; webSocketDebuggerUrl?: string }
+        return entry.webSocketDebuggerUrl !== undefined ? entry : undefined
+      },
+      30_000,
+    )
+    const page = await BrowserPage.open(target.webSocketDebuggerUrl!)
+    await page.request("Page.enable")
+    await page.request("Runtime.enable")
+    return { process, page }
+  } catch (error: unknown) {
     process.kill()
     await process.exited
+    const detail = stderrChunks.join("").trim()
+    if (detail.length > 0 && error instanceof Error && !error.message.includes(detail)) {
+      throw new Error(`${error.message}\nchrome stderr: ${detail}`)
+    }
     throw error
-  })
-  const page = await BrowserPage.open(target.webSocketDebuggerUrl!)
-  await page.request("Page.enable")
-  await page.request("Runtime.enable")
-  return { process, page }
+  }
 }
 
 describe("the exact web artifact", () => {
@@ -404,5 +478,5 @@ describe("the exact web artifact", () => {
       process.kill()
       await process.exited
     }
-  }, 40_000)
+  }, 60_000)
 })
