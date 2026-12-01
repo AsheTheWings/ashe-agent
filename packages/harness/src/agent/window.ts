@@ -1,5 +1,11 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages"
-import type { CheckpointWindowSnapshotItem, ContextMediaProjection, RepresentationRef, SemanticDeveloperComponent } from "@ashe-agent/protocol"
+import type {
+  CheckpointWindowDeveloperPart,
+  CheckpointWindowSnapshotItem,
+  ContextMediaProjection,
+  RepresentationRef,
+  SemanticDeveloperComponent,
+} from "@ashe-agent/protocol"
 import { developerBlock, systemBlock } from "../context/components.ts"
 import type { Item } from "../sessions/conversation.ts"
 import type { AttachmentBriefEntry, ProjectedAttachment } from "../content/media.ts"
@@ -434,6 +440,7 @@ export const renderWindow = (
   let blocks: Array<string> = [systemBlock(harness)]
   let blockEvidence: Array<{ sourceEntryIds: ReadonlyArray<string>; rendered: string }> = []
   let components: Array<{ text: string; sourceEntryIds: ReadonlyArray<string> }> = []
+  let contextParts: Array<CheckpointWindowDeveloperPart> = []
   let foreign: Array<Item> = []
   let foreignContent: Array<Record<string, unknown>> = []
   let foreignRepresentations: Array<Record<string, unknown>> = []
@@ -442,19 +449,29 @@ export const renderWindow = (
   const closeComponents = () => {
     if (components.length > 0) {
       const rendered = developerBlock(components)
+      const sourceEntryIds = components.flatMap((component) => component.sourceEntryIds)
       blocks.push(rendered)
-      blockEvidence.push({ sourceEntryIds: components.flatMap((component) => component.sourceEntryIds), rendered })
-      observe?.(components.flatMap((component) => component.sourceEntryIds), rendered)
+      blockEvidence.push({ sourceEntryIds, rendered })
+      observe?.(sourceEntryIds, rendered)
+      if (contextParts.length > 0) {
+        observeContext?.({
+          kind: "developer-message",
+          sourceEntryIds,
+          parts: contextParts,
+          byteLength: Buffer.byteLength(rendered),
+        })
+      }
     }
     components = []
+    contextParts = []
   }
   const closeForeign = () => {
     if (foreign.length > 0) {
       const rendered = transcriptComponent(foreign)
       const sourceEntryIds = foreign.map((item) => item.entryId)
       components.push({ text: rendered, sourceEntryIds })
-      observeContext?.({
-        kind: "developer-message",
+      contextParts.push({
+        kind: "component",
         sourceEntryIds,
         component: {
           id: `transcript:${sourceEntryIds[0]!}`,
@@ -516,8 +533,8 @@ export const renderWindow = (
       const briefComponent = attachmentsBriefComponent("Retained Attachments", foreignBrief, foreignBriefSources)
       if (briefComponent !== null) {
         components.push({ text: briefComponent.text, sourceEntryIds: foreignBriefSources })
-        observeContext?.({
-          kind: "developer-message",
+        contextParts.push({
+          kind: "component",
           sourceEntryIds: foreignBriefSources,
           component: briefComponent,
           byteLength: Buffer.byteLength(briefComponent.text),
@@ -571,10 +588,9 @@ export const renderWindow = (
     switch (item.kind) {
       case "component":
         components.push({ ...item.component, sourceEntryIds: [item.entryId] })
-        observeContext?.({
-          kind: "developer-message",
-          sourceEntryIds: [item.entryId],
-          component: null,
+        contextParts.push({
+          kind: "entry",
+          sourceEntryId: item.entryId,
           byteLength: Buffer.byteLength(item.component.text),
         })
         break
@@ -597,8 +613,8 @@ export const renderWindow = (
           observe?.([item.entryId], rendered)
           if (briefComponent !== null) {
             components.push({ text: briefComponent.text, sourceEntryIds: [item.entryId] })
-            observeContext?.({
-              kind: "developer-message",
+            contextParts.push({
+              kind: "component",
               sourceEntryIds: [item.entryId],
               component: briefComponent,
               byteLength: Buffer.byteLength(briefComponent.text),
@@ -637,8 +653,8 @@ export const renderWindow = (
         observeMessage?.([item.entryId], rendered)
         if (briefComponent !== null) {
           components.push({ text: briefComponent.text, sourceEntryIds: [item.entryId] })
-          observeContext?.({
-            kind: "developer-message",
+          contextParts.push({
+            kind: "component",
             sourceEntryIds: [item.entryId],
             component: briefComponent,
             byteLength: Buffer.byteLength(briefComponent.text),

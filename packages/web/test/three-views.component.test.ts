@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { createElement, type ReactNode } from "react"
+import { act, createElement, type ReactNode } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
-import type { CheckpointWindowSnapshot, SemanticPageEntry, SessionObservation } from "@ashe-agent/protocol"
+import { Window } from "happy-dom"
+import type { CheckpointWindowSnapshot, SemanticEntry, SemanticPageEntry, SessionObservation } from "@ashe-agent/protocol"
 import { ClientProvider } from "../src/app/client-context.tsx"
 import { SessionClient } from "../src/session/client.ts"
 import {
@@ -30,6 +32,7 @@ import {
   SessionView,
 } from "../src/client/App.tsx"
 import { composerPrimaryAction, isActionableSubmissionState } from "../src/client/InputComposer.tsx"
+import { useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
 import { findLastMeaningfulContent, WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
 import { isDegradedWebState, type WebStateView } from "../src/client/web-state-client.ts"
@@ -452,12 +455,19 @@ describe("owned three-view rendering", () => {
       ],
       items: [
         { kind: "system-message", sourceEntryId: "e0-sys", contentId: "c0-sys", byteLength: 400 },
-        { kind: "developer-message", sourceEntryIds: ["e1"], component: null, byteLength: 80 },
         {
           kind: "developer-message",
-          sourceEntryIds: ["e-foreign"],
-          component: { id: "transcript:e-foreign", type: "transcript", heading: "Transcript", text: "# Transcript\n\nEarlier model turn." },
-          byteLength: 120,
+          sourceEntryIds: ["e1", "e-foreign"],
+          parts: [
+            { kind: "entry", sourceEntryId: "e1", byteLength: 80 },
+            {
+              kind: "component",
+              sourceEntryIds: ["e-foreign"],
+              component: { id: "transcript:e-foreign", type: "transcript", heading: "Transcript", text: "# Transcript\n\nEarlier model turn." },
+              byteLength: 120,
+            },
+          ],
+          byteLength: 200,
         },
         { kind: "user-message", sourceEntryId: "e2", byteLength: 20, attachments: [] },
         { kind: "agent-thought", sourceEntryId: null, modelCallId: "m1", opaque: true, byteLength: 0 },
@@ -495,6 +505,7 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("Workspace state")
     expect(html).toContain("Transcript")
     expect(html).toContain("Earlier model turn.")
+    expect(html.match(/DEVELOPER-MESSAGE/g)).toHaveLength(1)
     expect(html).toContain("Result cleared to free context")
     expect(html).toContain("AA")
     expect(html).toContain("~100")
@@ -574,6 +585,8 @@ describe("owned three-view rendering", () => {
     expect(activeHtml).toContain("thinking about the task")
     expect(activeHtml).toContain("file_patch")
     expect(activeHtml).toContain("a.ts")
+    expect(activeHtml).toContain('data-slot="tooltip-trigger"')
+    expect(activeHtml).not.toContain('title="')
 
     const idleProjection: SessionProjection = { ...projection, runId: null }
     const idleHtml = render(createElement(ActivityPreview, { projection: idleProjection, onReveal: () => {} }))
@@ -1704,5 +1717,189 @@ describe("owned three-view rendering", () => {
     expect(html).not.toContain("insufficient credits")
     expect(html).not.toContain("the turn could not start")
     expect(html).not.toContain('role="alert"')
+  })
+
+  test("useAutoHydrateSemanticBodies recovers after multi-body partial failure and retry without stalling", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "HTMLElement",
+      "Node",
+      "IntersectionObserver",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { present: boolean; value: unknown }>()
+    for (const key of priorKeys) {
+      saved.set(key, { present: key in globals, value: globals[key] })
+    }
+
+    const dom = new Window({ url: "https://ashe.example" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.HTMLElement = dom.HTMLElement
+    globals.Node = dom.Node
+    delete globals.IntersectionObserver
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    try {
+      const client = fakeClient()
+      const calls: Array<string> = []
+      let secondFails = true
+      const fullFirst: SemanticEntry = {
+        id: "e-dev-retry-1",
+        contentId: "c-dev-retry-1",
+        position: 1,
+        turnId: "t1",
+        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: 1_710_000_000_000,
+        kind: "developer-message",
+        components: [{ id: "dc-retry-1", type: "state", heading: "Environment", text: "first developer body" }],
+      }
+      const fullSecond: SemanticEntry = {
+        id: "e-dev-retry-2",
+        contentId: "c-dev-retry-2",
+        position: 2,
+        turnId: "t1",
+        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: 1_710_000_000_000,
+        kind: "developer-message",
+        components: [{ id: "dc-retry-2", type: "title", heading: "Instructions", text: "second developer body" }],
+      }
+      client.semanticBody = async (_sessionId, entryId) => {
+        calls.push(entryId)
+        if (entryId === "e-dev-retry-1") return fullFirst
+        if (entryId === "e-dev-retry-2") {
+          if (secondFails) throw new Error("transient failure")
+          return fullSecond
+        }
+        throw new Error(`unexpected entryId: ${entryId}`)
+      }
+
+      const specs: ReadonlyArray<PendingBodySpec> = [
+        { entryId: "e-dev-retry-1", body: { contentId: "c-dev-retry-1", referenceId: "ref-1", byteLength: 2048 } },
+        { entryId: "e-dev-retry-2", body: { contentId: "c-dev-retry-2", referenceId: "ref-2", byteLength: 4096 } },
+      ]
+
+      let latest: ReturnType<typeof useAutoHydrateSemanticBodies> | null = null
+      const Probe = ({ probeSpecs }: { readonly probeSpecs: ReadonlyArray<PendingBodySpec> }) => {
+        latest = useAutoHydrateSemanticBodies("s-retry-hydrate", probeSpecs)
+        return createElement("div", { ref: latest.hostRef as unknown as React.Ref<HTMLDivElement> })
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client,
+            children: createElement(Probe, { probeSpecs: specs }),
+          }),
+        )
+      })
+
+      expect(calls).toEqual(["e-dev-retry-1", "e-dev-retry-2"])
+      expect(latest).not.toBeNull()
+      expect(latest!.loading).toBe(false)
+      expect(latest!.error).toBe("Could not load full content.")
+      expect(latest!.hydratedById.get("e-dev-retry-1")).toEqual(fullFirst)
+      expect(latest!.hydratedById.has("e-dev-retry-2")).toBe(false)
+
+      secondFails = false
+      await act(async () => {
+        latest!.retry()
+      })
+
+      expect(calls).toEqual(["e-dev-retry-1", "e-dev-retry-2", "e-dev-retry-2"])
+      expect(latest!.loading).toBe(false)
+      expect(latest!.error).toBeNull()
+      expect(latest!.hydratedById.get("e-dev-retry-1")).toEqual(fullFirst)
+      expect(latest!.hydratedById.get("e-dev-retry-2")).toEqual(fullSecond)
+
+      // Also verify that when another consumer has already populated the cache before retry,
+      // missing.length === 0 still syncs all cached entries into state and clears error.
+      const third: SemanticEntry = {
+        id: "e-dev-retry-3",
+        contentId: "c-dev-retry-3",
+        position: 3,
+        turnId: "t1",
+        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: 1_710_000_000_000,
+        kind: "developer-message",
+        components: [{ id: "dc-retry-3", type: "global", heading: "Skills", text: "third developer body" }],
+      }
+      let thirdFails = true
+      client.semanticBody = async (_sessionId, entryId) => {
+        calls.push(entryId)
+        if (entryId === "e-dev-retry-3") {
+          if (thirdFails) throw new Error("transient failure 3")
+          return third
+        }
+        throw new Error(`unexpected entryId: ${entryId}`)
+      }
+      const thirdSpecs: ReadonlyArray<PendingBodySpec> = [
+        { entryId: "e-dev-retry-3", body: { contentId: "c-dev-retry-3", referenceId: "ref-3", byteLength: 1024 } },
+      ]
+
+      let consumerA: ReturnType<typeof useAutoHydrateSemanticBodies> | null = null
+      let consumerB: ReturnType<typeof useAutoHydrateSemanticBodies> | null = null
+      const DualProbe = ({ showB }: { readonly showB: boolean }) => {
+        consumerA = useAutoHydrateSemanticBodies("s-retry-hydrate", thirdSpecs)
+        return createElement(
+          "div",
+          null,
+          createElement("div", { ref: consumerA.hostRef as unknown as React.Ref<HTMLDivElement> }),
+          showB ? createElement(ProbeB) : null,
+        )
+      }
+      const ProbeB = () => {
+        consumerB = useAutoHydrateSemanticBodies("s-retry-hydrate", thirdSpecs)
+        return createElement("div", { ref: consumerB.hostRef as unknown as React.Ref<HTMLDivElement> })
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client,
+            children: createElement(DualProbe, { showB: false }),
+          }),
+        )
+      })
+      expect(consumerA!.error).toBe("Could not load full content.")
+      expect(consumerA!.hydratedById.has("e-dev-retry-3")).toBe(false)
+
+      thirdFails = false
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client,
+            children: createElement(DualProbe, { showB: true }),
+          }),
+        )
+      })
+      expect(consumerB!.hydratedById.get("e-dev-retry-3")).toEqual(third)
+
+      const callsBeforeRetry = calls.length
+      await act(async () => {
+        consumerA!.retry()
+      })
+      expect(calls.length).toBe(callsBeforeRetry)
+      expect(consumerA!.error).toBeNull()
+      expect(consumerA!.hydratedById.get("e-dev-retry-3")).toEqual(third)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
   })
 })

@@ -19,7 +19,9 @@ import { PlainText } from "./markdown.tsx"
 import {
   SemanticBlockHeader,
   SemanticEntryContent,
+  useAutoHydrateSemanticBodies,
   useAutoHydrateSemanticBody,
+  type PendingBodySpec,
 } from "./SessionView.tsx"
 import { estimateCheckpointWindowItemTokens, estimateToolDefinitionTokens, formatTokens, formatTokensTooltip } from "./stats.ts"
 import { formatBytes } from "./types.ts"
@@ -53,6 +55,105 @@ const MediaProjectionList = ({ items }: { readonly items: ReadonlyArray<ContextM
   )
 }
 
+const CheckpointWindowDeveloperRow = memo(({
+  item,
+  index,
+  pageEntryById,
+  onOpenSession,
+}: {
+  readonly item: Extract<CheckpointWindowSnapshotItem, { kind: "developer-message" }>
+  readonly index: number
+  readonly pageEntryById: ReadonlyMap<string, SemanticPageEntry>
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined
+}) => {
+  const sessionId = useClientState((state) => state.activeSessionId)
+  const bodySpecs = useMemo<ReadonlyArray<PendingBodySpec>>(
+    () =>
+      item.parts.flatMap((part) => {
+        if (part.kind !== "entry") return []
+        const matched = pageEntryById.get(part.sourceEntryId)
+        return matched !== undefined && matched.body !== null
+          ? [{ entryId: matched.entry.id, body: matched.body }]
+          : []
+      }),
+    [item.parts, pageEntryById],
+  )
+  const { hostRef, hydratedById, loading, error, retry } = useAutoHydrateSemanticBodies(sessionId, bodySpecs)
+  const pendingSpecs = bodySpecs.filter((spec) => !hydratedById.has(spec.entryId))
+  const pendingBody = pendingSpecs.length > 0
+  const pendingByteLength = pendingSpecs.reduce((sum, spec) => sum + spec.body.byteLength, 0)
+
+  const components = useMemo(
+    () =>
+      item.parts.flatMap((part) => {
+        if (part.kind === "component") return [part.component]
+        const matched = pageEntryById.get(part.sourceEntryId)
+        const resolved = hydratedById.get(part.sourceEntryId) ?? matched?.entry
+        return resolved !== undefined && resolved.kind === "developer-message" ? resolved.components : []
+      }),
+    [hydratedById, item.parts, pageEntryById],
+  )
+
+  const firstMatched = item.sourceEntryIds
+    .map((id) => pageEntryById.get(id)?.entry)
+    .find((entry): entry is SemanticEntry => entry !== undefined)
+  const syntheticEntry: SemanticEntry = {
+    id: firstMatched?.id ?? `developer:${index + 1}`,
+    contentId: firstMatched?.contentId ?? `developer:${index + 1}`,
+    position: index + 1,
+    turnId: firstMatched?.turnId ?? null,
+    authorship: firstMatched?.authorship ?? { sessionId: sessionId ?? "session", agentTitle: "harness", modelId: null },
+    ownership: firstMatched?.ownership ?? { kind: "local" },
+    createdAt: 0,
+    kind: "developer-message",
+    components,
+  }
+  const itemTokens = estimateCheckpointWindowItemTokens(item)
+  const metaTag = (
+    <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+      <span>#{index + 1}</span>
+      <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+      <Tooltip>
+        <TooltipTrigger render={<span className="cursor-default" />}>
+          {formatTokens(itemTokens, true)}
+        </TooltipTrigger>
+        <TooltipContent>{formatTokensTooltip(itemTokens, true)}</TooltipContent>
+      </Tooltip>
+    </span>
+  )
+
+  return (
+    <li
+      ref={(node) => {
+        hostRef.current = node
+      }}
+      data-source-entry-id={item.sourceEntryIds[0] ?? undefined}
+      className="flex flex-col gap-2.5 py-5 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_180px]"
+    >
+      <SemanticBlockHeader entry={syntheticEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
+      {pendingBody ? (
+        <div className="text-muted-foreground flex items-center gap-2 py-1 text-xs">
+          {error !== null ? (
+            <>
+              <span className="text-destructive">{error}</span>
+              <Button type="button" size="xs" variant="ghost" onClick={retry}>
+                Retry
+              </Button>
+            </>
+          ) : (
+            <>
+              <Loader2Icon className={loading ? "size-3.5 shrink-0 animate-spin" : "size-3.5 shrink-0"} />
+              <span>Loading content ({formatBytes(pendingByteLength)})…</span>
+            </>
+          )}
+        </div>
+      ) : (
+        <SemanticEntryContent entry={syntheticEntry} plain />
+      )}
+    </li>
+  )
+})
+
 const CheckpointWindowItemRow = memo(({
   snapshotId,
   item,
@@ -61,7 +162,7 @@ const CheckpointWindowItemRow = memo(({
   onOpenSession,
 }: {
   readonly snapshotId: string
-  readonly item: CheckpointWindowSnapshotItem
+  readonly item: Exclude<CheckpointWindowSnapshotItem, { kind: "developer-message" }>
   readonly index: number
   readonly matchedPageEntry: SemanticPageEntry | undefined
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
@@ -140,26 +241,6 @@ const CheckpointWindowItemRow = memo(({
       )}
     </span>
   )
-
-  if (item.kind === "developer-message" && item.component !== null) {
-    const syntheticEntry: SemanticEntry = {
-      id: item.component.id,
-      contentId: item.component.id,
-      position: index + 1,
-      turnId: null,
-      authorship: { sessionId: sessionId ?? "session", agentTitle: "harness", modelId: null },
-      ownership: { kind: "local" },
-      createdAt: 0,
-      kind: "developer-message",
-      components: [item.component],
-    }
-    return (
-      <li className="flex flex-col gap-2.5 py-5 text-sm [content-visibility:auto] [contain-intrinsic-size:auto_180px]">
-        <SemanticBlockHeader entry={syntheticEntry} onOpenSession={onOpenSession} extraRight={metaTag} />
-        <SemanticEntryContent entry={syntheticEntry} plain />
-      </li>
-    )
-  }
 
   if (item.kind === "agent-thought" && resolvedEntry === undefined) {
     return (
@@ -371,10 +452,18 @@ export const CheckpointWindowView = ({
       <ol className="divide-y divide-border">
         <ToolDefinitionsBlock key={`tools:${snapshot.id}`} tools={snapshot.tools} />
         {snapshot.items.map((item, index) => {
-          const sourceId =
-            item.kind === "developer-message"
-              ? (item.component === null ? (item.sourceEntryIds[0] ?? null) : null)
-              : item.sourceEntryId
+          if (item.kind === "developer-message") {
+            return (
+              <CheckpointWindowDeveloperRow
+                key={`developer-message:${item.sourceEntryIds[0] ?? index}:${index}`}
+                item={item}
+                index={index}
+                pageEntryById={pageEntryById}
+                onOpenSession={onOpenSession}
+              />
+            )
+          }
+          const sourceId = item.sourceEntryId
           const matchedPageEntry = sourceId !== null ? pageEntryById.get(sourceId) : undefined
           return (
             <CheckpointWindowItemRow

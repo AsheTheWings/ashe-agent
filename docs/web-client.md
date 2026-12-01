@@ -77,10 +77,10 @@ conversation stream.
 Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
 `2 hours ago`, `Yesterday`) on hover/focus with exact date/time tooltips.
 Session displays full-width, horizontally padded, always-expanded canonical
-semantic blocks (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`, `USER-MESSAGE`,
-`AGENT-MESSAGE` with the `AA` monogram, `AGENT-THOUGHT`, `AGENT-TOOL`) separated
-by horizontal dividers—omitting empty text-less agent carrier entries, grouping
-each block's header metadata (including human-readable full date/time and
+semantic blocks (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`—combining all components
+of one `<developer>` block into one unified developer message—`USER-MESSAGE`, `AGENT-MESSAGE` with the `AA`
+monogram, `AGENT-THOUGHT`, `AGENT-TOOL`) separated by horizontal dividers—omitting
+empty text-less agent carrier entries, grouping each block's header metadata (including human-readable full date/time and
 compact estimated token count with exact tooltips) inline on the left, showing
 agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
 (linked to the sender session), rendering `AGENT-TOOL` input and result in

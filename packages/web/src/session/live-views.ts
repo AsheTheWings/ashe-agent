@@ -17,6 +17,8 @@ import type {
 
 export type SessionViewEntry = {
   readonly item: SemanticPageEntry
+  /** Constituent entries when adjoining developer components merge into one `<developer>` block. */
+  readonly mergedItems?: ReadonlyArray<SemanticPageEntry>
   /** True when synthesized from live streaming projection events before semantic commitment. */
   readonly live: boolean
   /**
@@ -25,6 +27,21 @@ export type SessionViewEntry = {
    */
   readonly pinAnchor: string | null
 }
+
+/** Joins one `<developer>` block's components into its unified body text without repeating existing `#` headings. */
+export const formatDeveloperMessageText = (
+  components: ReadonlyArray<{ readonly heading: string; readonly text: string }>,
+): string =>
+  components
+    .map((component) => {
+      const text = component.text.trim()
+      const heading = component.heading.trim()
+      if (text === "") return heading === "" ? "" : `# ${heading}`
+      if (heading === "" || /^#\s/.test(text)) return text
+      return `# ${heading}\n\n${text}`
+    })
+    .filter((part) => part !== "")
+    .join("\n\n")
 
 const DEFAULT_HUMAN_SENDER: MessageSender = { kind: "login", loginId: "owner" }
 
@@ -206,10 +223,40 @@ export const sessionPinAnchorForEntry = (entry: SemanticEntry): string | null =>
   return null
 }
 
+const pushSessionEntry = (list: Array<SessionViewEntry>, next: SessionViewEntry) => {
+  const prev = list.at(-1)
+  if (
+    prev !== undefined &&
+    prev.item.entry.kind === "developer-message" &&
+    next.item.entry.kind === "developer-message" &&
+    (prev.item.entry.turnId === next.item.entry.turnId || prev.item.entry.turnId === null)
+  ) {
+    const prevItems = prev.mergedItems ?? [prev.item]
+    const nextItems = next.mergedItems ?? [next.item]
+    const prevEntry = prev.item.entry
+    const nextEntry = next.item.entry
+    const mergedEntry: SemanticEntry = {
+      ...prevEntry,
+      turnId: nextEntry.turnId ?? prevEntry.turnId,
+      createdAt: prevEntry.createdAt > 0 ? prevEntry.createdAt : nextEntry.createdAt,
+      components: [...prevEntry.components, ...nextEntry.components],
+    }
+    list[list.length - 1] = {
+      item: { entry: mergedEntry, body: null },
+      mergedItems: [...prevItems, ...nextItems],
+      live: prev.live || next.live,
+      pinAnchor: nextEntry.turnId !== null ? next.pinAnchor : (prev.pinAnchor ?? next.pinAnchor),
+    }
+    return
+  }
+  list.push(next)
+}
+
 /**
  * Merges canonical committed `semanticEntries` with live streaming events from `projection`
  * so SessionView streams developer messages, user/peer messages, thoughts, agent messages,
  * and tool calls in real time just like ChatView, then seamlessly hands off on commit.
+ * Adjoining developer components belonging to one `<developer>` block merge into one entry.
  */
 export const buildSessionEntries = (
   semanticEntries: ReadonlyArray<SemanticPageEntry>,
@@ -218,7 +265,7 @@ export const buildSessionEntries = (
   const result: Array<SessionViewEntry> = []
   if (projection === undefined) {
     for (const item of semanticEntries) {
-      result.push({ item, live: false, pinAnchor: sessionPinAnchorForEntry(item.entry) })
+      pushSessionEntry(result, { item, live: false, pinAnchor: sessionPinAnchorForEntry(item.entry) })
     }
     return result
   }
@@ -271,7 +318,7 @@ export const buildSessionEntries = (
       }
     }
 
-    result.push({
+    pushSessionEntry(result, {
       item: resolvedItem,
       live: false,
       pinAnchor: sessionPinAnchorForEntry(resolvedItem.entry),
@@ -308,7 +355,7 @@ export const buildSessionEntries = (
           text: component.text,
         })),
       }
-      result.push({
+      pushSessionEntry(result, {
         item: { entry, body: null },
         live: true,
         pinAnchor: `turn:${item.runId}:developer`,

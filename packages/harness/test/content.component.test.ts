@@ -671,7 +671,13 @@ describe("content measurement and retention", () => {
       })
 
       const snapshot = h.hub.semantics(session).snapshots[0]!
-      expect(snapshot.items.some((item) => item.kind === "developer-message" && item.component?.type === "attachments")).toBe(true)
+      expect(
+        snapshot.items.some(
+          (item) =>
+            item.kind === "developer-message" &&
+            item.parts.some((part) => part.kind === "component" && part.component.type === "attachments"),
+        ),
+      ).toBe(true)
       const manifest = h.hub.store.conversation.successfulManifests(session)[0]!.manifest as {
         readonly providerInput?: { readonly contentId: string; readonly representationId: string }
       }

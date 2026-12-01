@@ -109,10 +109,12 @@ behavior.
 Each model call records its request payload and semantic
 `CheckpointWindowSnapshot` (ordered `system-message`, `developer-message`,
 `user-message`, `agent-thought`, `agent-message`, and `agent-tool` items plus
-offered tool definitions). Foreign-owner turns and call-time attachment briefs
-appear in the snapshot as synthesized `developer-message` `component` entries
-(`transcript` and `attachments`), while the fixed one-line provider
-`instructions` field and auxiliary calls stay internal to harness wire storage.
+offered tool definitions). Adjoining developer components that form one
+`<developer>` block appear as one `developer-message` item holding its ordered
+`parts` (persisted `entry` references and synthesized `component` parts for
+foreign-owner `transcript` and call-time `attachments` briefs), while the fixed
+one-line provider `instructions` field and auxiliary calls stay internal to
+harness wire storage.
 Only a successfully committed session call's snapshot is exposed to clients; a
 failed, cancelled, or interrupted attempt cannot replace the last successful
 snapshot. Every completed session model call must report provider input and

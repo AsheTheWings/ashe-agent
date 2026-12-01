@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
-import { sessionPinAnchorForEntry, type SessionViewEntry } from "@/session/live-views.ts"
+import { buildSessionEntries, formatDeveloperMessageText, type SessionViewEntry } from "@/session/live-views.ts"
 import { sessionPath } from "@/shared/routes.ts"
 import { BlockBoundary, RetainedMedia } from "./blocks.tsx"
 import {
@@ -55,26 +55,48 @@ const rememberHydratedBody = (key: string, entry: SemanticEntry) => {
   }
 }
 
-/** Auto-hydrates a page-omitted semantic body as its block approaches the viewport. */
-export const useAutoHydrateSemanticBody = (
+export type PendingBodySpec = {
+  readonly entryId: string
+  readonly body: EntryBodyReference
+}
+
+const readCachedBodies = (
   sessionId: string | null,
-  entryId: string | undefined,
-  body: EntryBodyReference | null,
+  specs: ReadonlyArray<PendingBodySpec>,
+): Map<string, SemanticEntry> => {
+  const cached = new Map<string, SemanticEntry>()
+  if (sessionId === null) return cached
+  for (const spec of specs) {
+    const entry = hydratedBodyCache.get(`${sessionId}:${spec.entryId}:${spec.body.contentId}`)
+    if (entry !== undefined) cached.set(spec.entryId, entry)
+  }
+  return cached
+}
+
+/** Auto-hydrates one or more page-omitted semantic bodies as their block approaches the viewport. */
+export const useAutoHydrateSemanticBodies = (
+  sessionId: string | null,
+  specs: ReadonlyArray<PendingBodySpec>,
 ) => {
   const client = useClient()
-  const cacheKey = sessionId !== null && entryId !== undefined && body !== null ? `${sessionId}:${entryId}:${body.contentId}` : null
-  const [hydrated, setHydrated] = useState<SemanticEntry | null>(() =>
-    cacheKey !== null ? (hydratedBodyCache.get(cacheKey) ?? null) : null,
+  const specsKey =
+    sessionId === null || specs.length === 0
+      ? ""
+      : specs.map((spec) => `${sessionId}:${spec.entryId}:${spec.body.contentId}`).join("|")
+  const [hydratedById, setHydratedById] = useState<ReadonlyMap<string, SemanticEntry>>(() =>
+    readCachedBodies(sessionId, specs),
   )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const hostRef = useRef<HTMLElement | null>(null)
+  const specsRef = useRef(specs)
+  specsRef.current = specs
 
   useEffect(() => {
-    setHydrated(cacheKey !== null ? (hydratedBodyCache.get(cacheKey) ?? null) : null)
+    setHydratedById(readCachedBodies(sessionId, specsRef.current))
     setError(null)
-  }, [cacheKey])
+  }, [sessionId, specsKey])
 
   const retry = useCallback(() => {
     setError(null)
@@ -82,11 +104,27 @@ export const useAutoHydrateSemanticBody = (
   }, [])
 
   useEffect(() => {
-    if (cacheKey === null || sessionId === null || entryId === undefined || body === null) return
-    if (hydratedBodyCache.has(cacheKey)) {
-      setHydrated(hydratedBodyCache.get(cacheKey)!)
+    if (sessionId === null || specsKey === "") return
+    const currentSpecs = specsRef.current
+    const cachedNow = readCachedBodies(sessionId, currentSpecs)
+    const missing = currentSpecs.filter((spec) => !cachedNow.has(spec.entryId))
+    if (missing.length === 0) {
+      setHydratedById((prev) => {
+        let changed = cachedNow.size !== prev.size
+        if (!changed) {
+          for (const [id, entry] of cachedNow) {
+            if (prev.get(id) !== entry) {
+              changed = true
+              break
+            }
+          }
+        }
+        return changed ? cachedNow : prev
+      })
+      setError(null)
       return
     }
+
     let cancelled = false
     let started = false
 
@@ -95,15 +133,34 @@ export const useAutoHydrateSemanticBody = (
       started = true
       setLoading(true)
       setError(null)
-      void client
-        .semanticBody(sessionId, entryId, body.contentId)
-        .then((full) => {
+      void Promise.allSettled(
+        missing.map((spec) =>
+          client.semanticBody(sessionId, spec.entryId, spec.body.contentId).then((full) => {
+            rememberHydratedBody(`${sessionId}:${spec.entryId}:${spec.body.contentId}`, full)
+            return [spec.entryId, full] as const
+          }),
+        ),
+      )
+        .then((outcomes) => {
           if (cancelled) return
-          rememberHydratedBody(cacheKey, full)
-          setHydrated(full)
-        })
-        .catch(() => {
-          if (!cancelled) setError("Could not load full content.")
+          setHydratedById((prev) => {
+            const next = new Map<string, SemanticEntry>()
+            for (const spec of currentSpecs) {
+              const fromCache = hydratedBodyCache.get(`${sessionId}:${spec.entryId}:${spec.body.contentId}`)
+              const resolved = fromCache ?? prev.get(spec.entryId)
+              if (resolved !== undefined) next.set(spec.entryId, resolved)
+            }
+            for (const outcome of outcomes) {
+              if (outcome.status === "fulfilled") {
+                const [id, full] = outcome.value
+                next.set(id, full)
+              }
+            }
+            return next
+          })
+          if (outcomes.some((outcome) => outcome.status === "rejected")) {
+            setError("Could not load full content.")
+          }
         })
         .finally(() => {
           if (!cancelled) setLoading(false)
@@ -132,8 +189,23 @@ export const useAutoHydrateSemanticBody = (
       cancelled = true
       observer.disconnect()
     }
-  }, [attempt, body, cacheKey, client, entryId, sessionId])
+  }, [attempt, client, sessionId, specsKey])
 
+  return { hostRef, hydratedById, loading, error, retry }
+}
+
+/** Auto-hydrates a page-omitted semantic body as its block approaches the viewport. */
+export const useAutoHydrateSemanticBody = (
+  sessionId: string | null,
+  entryId: string | undefined,
+  body: EntryBodyReference | null,
+) => {
+  const specs = useMemo<ReadonlyArray<PendingBodySpec>>(
+    () => (entryId !== undefined && body !== null ? [{ entryId, body }] : []),
+    [body, entryId],
+  )
+  const { hostRef, hydratedById, loading, error, retry } = useAutoHydrateSemanticBodies(sessionId, specs)
+  const hydrated = entryId !== undefined ? (hydratedById.get(entryId) ?? null) : null
   return { hostRef, hydrated, loading, error, retry }
 }
 
@@ -476,19 +548,10 @@ export const SemanticEntryContent = ({
   }
   if (entry.kind === "developer-message") {
     return (
-      <div className="flex flex-col divide-y divide-border/60">
-        {entry.components.map((component) => (
-          <div key={component.id} className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">{component.heading || component.type}</span>
-              <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[10px] uppercase">
-                {component.type}
-              </span>
-            </div>
-            <PlainText text={component.text} className="text-xs leading-relaxed text-muted-foreground" />
-          </div>
-        ))}
-      </div>
+      <PlainText
+        text={formatDeveloperMessageText(entry.components)}
+        className="text-xs leading-relaxed text-foreground/85"
+      />
     )
   }
   if (entry.kind === "user-message") {
@@ -533,6 +596,7 @@ export const SemanticEntryContent = ({
 
 const SessionBlock = memo(({
   item,
+  mergedItems,
   live = false,
   pinAnchor = null,
   deferOffscreen = false,
@@ -541,6 +605,7 @@ const SessionBlock = memo(({
   onInspectModelCall,
 }: {
   readonly item: SemanticPageEntry
+  readonly mergedItems?: ReadonlyArray<SemanticPageEntry> | undefined
   readonly live?: boolean
   readonly pinAnchor?: string | null
   readonly deferOffscreen?: boolean
@@ -549,15 +614,41 @@ const SessionBlock = memo(({
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
 }) => {
   const sessionId = useClientState((state) => state.activeSessionId)
-  const { hostRef, hydrated, loading, error, retry } = useAutoHydrateSemanticBody(sessionId, item.entry.id, item.body)
-  const entry = hydrated ?? item.entry
-  const pendingBody = hydrated === null && item.body !== null
+  const constituents = mergedItems ?? [item]
+  const bodySpecs = useMemo<ReadonlyArray<PendingBodySpec>>(
+    () =>
+      constituents.flatMap((part) =>
+        part.body === null ? [] : [{ entryId: part.entry.id, body: part.body }],
+      ),
+    [constituents],
+  )
+  const { hostRef, hydratedById, loading, error, retry } = useAutoHydrateSemanticBodies(sessionId, bodySpecs)
+  const pendingSpecs = bodySpecs.filter((spec) => !hydratedById.has(spec.entryId))
+  const pendingBody = pendingSpecs.length > 0
+  const pendingByteLength = pendingSpecs.reduce((sum, spec) => sum + spec.body.byteLength, 0)
+
+  const entry: SemanticEntry = useMemo(() => {
+    if (mergedItems === undefined) {
+      return hydratedById.get(item.entry.id) ?? item.entry
+    }
+    if (item.entry.kind !== "developer-message") return item.entry
+    const components = mergedItems.flatMap((part) => {
+      const resolved = hydratedById.get(part.entry.id) ?? part.entry
+      return resolved.kind === "developer-message" ? resolved.components : []
+    })
+    return { ...item.entry, components }
+  }, [hydratedById, item.entry, mergedItems])
+
   const hasSpecializedTool = entry.kind === "agent-tool" && hasSpecializedToolRenderer(entry.tool.name)
   const [toolViewMode, setToolViewMode] = useState<"rendered" | "raw">("rendered")
 
   if (!pendingBody && !hasVisibleSemanticContent(entry)) return null
 
-  const tokenCount = estimateEntryTokens({ entry, body: pendingBody ? item.body : null })
+  const tokenCount = constituents.reduce((sum, part) => {
+    const resolved = hydratedById.get(part.entry.id)
+    if (resolved !== undefined) return sum + estimateEntryTokens({ entry: resolved, body: null })
+    return sum + estimateEntryTokens(part)
+  }, 0)
   const inspectCallId =
     !live && (entry.kind === "agent-message" || entry.kind === "agent-thought")
       ? entry.modelCallId
@@ -638,7 +729,7 @@ const SessionBlock = memo(({
           ) : (
             <>
               <Loader2Icon className={cn("size-3.5 shrink-0", loading && "animate-spin")} />
-              <span>Loading content ({formatBytes(item.body!.byteLength)})…</span>
+              <span>Loading content ({formatBytes(pendingByteLength)})…</span>
             </>
           )}
         </div>
@@ -703,26 +794,27 @@ export const SessionView = ({
   }, [])
 
   const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(() => {
-    const source: ReadonlyArray<SessionViewEntry> =
-      liveEntries ??
-      entries.map((item) => ({
-        item,
-        live: false,
-        pinAnchor: sessionPinAnchorForEntry(item.entry),
-      }))
-    return source.filter(({ item }) => item.body !== null || hasVisibleSemanticContent(item.entry))
+    const source: ReadonlyArray<SessionViewEntry> = liveEntries ?? buildSessionEntries(entries, undefined)
+    return source.filter(({ item, mergedItems }) =>
+      item.body !== null ||
+      (mergedItems !== undefined && mergedItems.some((part) => part.body !== null)) ||
+      hasVisibleSemanticContent(item.entry),
+    )
   }, [entries, liveEntries])
 
   const getEntryKey = useCallback((entry: SessionViewEntry) => entry.item.entry.id, [])
   const ensureVisibleIndex = useMemo(() => {
     if (ensureAnchorVisible === null) return -1
-    return visibleEntries.findIndex(({ item, pinAnchor }) => {
+    return visibleEntries.findIndex(({ item, mergedItems, pinAnchor }) => {
       const entry = item.entry
       const userAnchor = entry.kind === "user-message" ? (entry.turnId ?? entry.id) : null
       const toolId = entry.kind === "agent-tool" ? (entry.tool.providerCallId ?? entry.tool.id) : null
       const thoughtId = entry.kind === "agent-thought" ? (entry.modelCallId ?? entry.id) : null
+      const mergedMatch =
+        mergedItems !== undefined && mergedItems.some((part) => part.entry.id === ensureAnchorVisible)
       return (
         entry.id === ensureAnchorVisible ||
+        mergedMatch ||
         userAnchor === ensureAnchorVisible ||
         pinAnchor === ensureAnchorVisible ||
         toolId === ensureAnchorVisible ||
@@ -788,6 +880,7 @@ export const SessionView = ({
           >
             <SessionBlock
               item={entry.item}
+              mergedItems={entry.mergedItems}
               live={entry.live}
               pinAnchor={entry.pinAnchor}
               deferOffscreen={index < exactTailStart}

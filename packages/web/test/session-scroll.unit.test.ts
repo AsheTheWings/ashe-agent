@@ -8,7 +8,13 @@ import {
   computePinElasticRoom,
   evaluateUserScroll,
 } from "../src/hooks/use-session-scroll.ts"
-import { buildChatProjection, buildSessionEntries, findLatestActivity } from "../src/session/live-views.ts"
+import {
+  buildChatProjection,
+  buildSessionEntries,
+  findLatestActivity,
+  formatDeveloperMessageText,
+} from "../src/session/live-views.ts"
+import { shouldDelayPendingQueueReveal } from "../src/client/InputComposer.tsx"
 import { applyEvents, emptyProjection } from "../src/session/projection.ts"
 
 const selection = { agentTitle: "untitled", modelSettings: { modelId: "m1", reasoningEffort: null } }
@@ -263,5 +269,52 @@ describe("live-views unified tail + streaming builders", () => {
     const activity = findLatestActivity(idleProjection, committedEntries)
     expect(activity.thought?.text).toBe("Earlier reasoning")
     expect(activity.tool).toBeNull()
+  })
+
+  test("buildSessionEntries merges adjoining developer-message components of one <developer> block and preserves separate turns", () => {
+    const devEntry = (id: string, position: number, turnId: string | null, heading: string, text: string): SemanticPageEntry => ({
+      body: null,
+      entry: {
+        id,
+        contentId: `c-${id}`,
+        position,
+        turnId,
+        kind: "developer-message",
+        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        ownership: { kind: "local" },
+        createdAt: position * 10,
+        components: [{ id: `dc-${id}`, type: turnId === null ? "seed" : "state", heading, text }],
+      },
+    })
+    const merged = buildSessionEntries(
+      [
+        devEntry("d1", 1, null, "User Instructions", "# User Instructions\n\nFollow rules."),
+        devEntry("d2", 2, null, "Session Facts", "# Session Facts\n\n- Session id: `s1`"),
+        devEntry("d3", 3, "r1", "Dates Changed", "# Dates Changed\n\n- Server date: 2026-12-01"),
+        devEntry("d4", 4, "r2", "Rewind", "# Rewind\n\nRewound."),
+      ],
+      undefined,
+    )
+    expect(merged).toHaveLength(2)
+    expect(merged[0]!.mergedItems).toHaveLength(3)
+    expect(merged[0]!.item.entry.kind).toBe("developer-message")
+    if (merged[0]!.item.entry.kind === "developer-message") {
+      expect(formatDeveloperMessageText(merged[0]!.item.entry.components)).toBe(
+        "# User Instructions\n\nFollow rules.\n\n# Session Facts\n\n- Session id: `s1`\n\n# Dates Changed\n\n- Server date: 2026-12-01",
+      )
+    }
+    expect(merged[1]!.item.entry.id).toBe("d4")
+  })
+
+  test("shouldDelayPendingQueueReveal delays idle and empty-queue steer sends without delaying while-running queues", () => {
+    const steerInput = { inputId: "i1", seq: 1, text: "hi", mode: "steer" as const, sender: humanSender }
+    const queueInput = { inputId: "i2", seq: 2, text: "next", mode: "queue" as const, sender: humanSender }
+
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [], isRunning: false })).toBe(false)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: false })).toBe(true)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [queueInput], isRunning: false })).toBe(true)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: true })).toBe(true)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [queueInput], isRunning: true })).toBe(false)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: true, inputs: [steerInput], isRunning: false })).toBe(false)
   })
 })

@@ -116,7 +116,7 @@ describe("owned semantic content", () => {
         {
           kind: "developer-message",
           sourceEntryIds: ["entry-dev"],
-          component: null,
+          parts: [{ kind: "entry", sourceEntryId: "entry-dev", byteLength: 80 }],
           byteLength: 80,
         },
         {
