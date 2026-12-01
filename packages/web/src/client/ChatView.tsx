@@ -592,51 +592,53 @@ export const ChatView = ({
   })
 
   return (
-    <div data-slot="chat-transcript" className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-6 pb-8">
-      {hasMoreAbove && (
-        <div
-          ref={topSentinelRef}
-          data-slot="history-top-sentinel"
-          className="text-muted-foreground flex items-center justify-center py-2 text-xs"
-        >
-          {loadingOlder ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Loader2Icon className="size-3.5 animate-spin" />
-              Loading earlier messages…
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={loadMore}
-              className="hover:text-foreground rounded-md px-2.5 py-1 transition-colors"
-            >
-              Load earlier messages
-            </button>
-          )}
-        </div>
-      )}
-      {visibleItems.map((item) => {
-        if (item.kind === "user") {
-          return (
-            <UserBubble
-              key={item.id}
-              sessionId={projection.sessionId}
-              item={item}
-              now={now}
-              observation={observation}
-              modHeld={modHeld}
-              onRewind={onRewind}
-              onEdit={onEdit}
-              onFork={onFork}
-              onOpenParentSession={onOpenParentSession}
-            />
-          )
-        }
-        if (item.kind === "agent") {
-          return <AgentBlock key={item.id} item={item} now={now} modHeld={modHeld} onInspectModelCall={onInspectModelCall} />
-        }
-        return null
-      })}
+    <div data-slot="chat-transcript" className="mx-auto flex w-full max-w-3xl flex-col px-4 pt-6 pb-4">
+      <div className="flex flex-col gap-3">
+        {hasMoreAbove && (
+          <div
+            ref={topSentinelRef}
+            data-slot="history-top-sentinel"
+            className="text-muted-foreground flex items-center justify-center py-2 text-xs"
+          >
+            {loadingOlder ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                Loading earlier messages…
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={loadMore}
+                className="hover:text-foreground rounded-md px-2.5 py-1 transition-colors"
+              >
+                Load earlier messages
+              </button>
+            )}
+          </div>
+        )}
+        {visibleItems.map((item) => {
+          if (item.kind === "user") {
+            return (
+              <UserBubble
+                key={item.id}
+                sessionId={projection.sessionId}
+                item={item}
+                now={now}
+                observation={observation}
+                modHeld={modHeld}
+                onRewind={onRewind}
+                onEdit={onEdit}
+                onFork={onFork}
+                onOpenParentSession={onOpenParentSession}
+              />
+            )
+          }
+          if (item.kind === "agent") {
+            return <AgentBlock key={item.id} item={item} now={now} modHeld={modHeld} onInspectModelCall={onInspectModelCall} />
+          }
+          return null
+        })}
+      </div>
       <div
         aria-hidden="true"
         data-slot="chat-extra-space"

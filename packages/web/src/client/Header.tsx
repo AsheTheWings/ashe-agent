@@ -108,57 +108,73 @@ const ActivityPreviewContent = ({
   return (
     <div className="flex h-full min-w-0 flex-1 items-stretch overflow-hidden">
       {thought !== null && (
-        <button
-          type="button"
-          onClick={() => onReveal(`thought:${thought.modelCallId ?? thought.id}`)}
-          title={thoughtLine || "Thoughts"}
-          className={cn(
-            "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 items-center gap-1.5 rounded-none px-2.5 text-start outline-none transition-colors",
-            split ? "basis-1/2 border-e border-border/70" : "flex-1",
-          )}
-        >
-          <BrainIcon className={cn("size-3.5 shrink-0", active && tool === null ? "text-primary animate-pulse" : "text-muted-foreground")} />
-          <span
-            className="text-muted-foreground min-w-0 flex-1 overflow-hidden whitespace-nowrap"
-            style={{
-              maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
-              WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
-            }}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={() => onReveal(`thought:${thought.modelCallId ?? thought.id}`)}
+                className={cn(
+                  "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 items-center gap-1.5 rounded-none px-2.5 text-start outline-none transition-colors",
+                  split ? "basis-1/2 border-e border-border/70" : "flex-1",
+                )}
+              />
+            }
           >
-            {thoughtLine || "Thinking…"}
-          </span>
-        </button>
+            <BrainIcon className={cn("size-3.5 shrink-0", active && tool === null ? "text-primary animate-pulse" : "text-muted-foreground")} />
+            <span
+              className="text-muted-foreground min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+              style={{
+                maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
+                WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
+              }}
+            >
+              {thoughtLine || "Thinking…"}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="max-w-sm break-words">
+            {thoughtLine || "Thoughts"}
+          </TooltipContent>
+        </Tooltip>
       )}
       {tool !== null && (
-        <button
-          type="button"
-          onClick={() => onReveal(`tool:${tool.id}`)}
-          title={`${tool.name}${toolSummary ? ` · ${toolSummary}` : ""}`}
-          className={cn(
-            "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 items-center gap-1.5 rounded-none px-2.5 text-start outline-none transition-colors",
-            split ? "basis-1/2" : "flex-1",
-          )}
-        >
-          {toolRunning ? (
-            <Loader2Icon className="text-primary size-3.5 shrink-0 animate-spin" />
-          ) : toolOutcome === "failed" || toolOutcome === "declined" || toolOutcome === "canceled" || toolOutcome === "interrupted" ? (
-            <XCircleIcon className="text-destructive size-3.5 shrink-0" />
-          ) : toolOutcome === "success" ? (
-            <CheckCircle2Icon className="text-positive size-3.5 shrink-0" />
-          ) : (
-            <WrenchIcon className="text-muted-foreground size-3.5 shrink-0" />
-          )}
-          <span
-            className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
-            style={{
-              maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
-              WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
-            }}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={() => onReveal(`tool:${tool.id}`)}
+                className={cn(
+                  "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 items-center gap-1.5 rounded-none px-2.5 text-start outline-none transition-colors",
+                  split ? "basis-1/2" : "flex-1",
+                )}
+              />
+            }
           >
-            <span className="font-mono text-[11px] font-medium text-foreground">{tool.name}</span>
-            {toolSummary !== "" && <span className="text-muted-foreground"> · {toolSummary}</span>}
-          </span>
-        </button>
+            {toolRunning ? (
+              <Loader2Icon className="text-primary size-3.5 shrink-0 animate-spin" />
+            ) : toolOutcome === "failed" || toolOutcome === "declined" || toolOutcome === "canceled" || toolOutcome === "interrupted" ? (
+              <XCircleIcon className="text-destructive size-3.5 shrink-0" />
+            ) : toolOutcome === "success" ? (
+              <CheckCircle2Icon className="text-positive size-3.5 shrink-0" />
+            ) : (
+              <WrenchIcon className="text-muted-foreground size-3.5 shrink-0" />
+            )}
+            <span
+              className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+              style={{
+                maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
+                WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
+              }}
+            >
+              <span className="font-mono text-[11px] font-medium text-foreground">{tool.name}</span>
+              {toolSummary !== "" && <span className="text-muted-foreground"> · {toolSummary}</span>}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="max-w-sm break-words">
+            {`${tool.name}${toolSummary ? ` · ${toolSummary}` : ""}`}
+          </TooltipContent>
+        </Tooltip>
       )}
     </div>
   )

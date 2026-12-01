@@ -2121,7 +2121,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 </div>
               ) : (
                 <>
-                  <div ref={scrollContentRef} className="flex-1 pb-6">
+                  <div ref={scrollContentRef} className="flex-1 pb-2">
                     {currentView === "chat" && (
                       <ChatView
                         projection={chatProjection ?? emptyProjection(active)}
@@ -2235,12 +2235,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     )}
                   </div>
 
-                  <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full pt-6">
+                  <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full">
                     {scrollController.showScrollBottom && currentView !== "checkpoint-window" && (
                       <button
                         type="button"
                         aria-label="Scroll to latest"
-                        className="bg-background/80 hover:bg-accent/80 border-border/80 text-foreground pointer-events-auto absolute -top-3 left-1/2 z-20 inline-flex size-9 -translate-x-1/2 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:shadow-lg"
+                        className="bg-background/80 hover:bg-accent/80 border-border/80 text-foreground pointer-events-auto absolute -top-11 left-1/2 z-20 inline-flex size-9 -translate-x-1/2 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:shadow-lg"
                         onClick={() => scrollController.scrollToBottom("smooth")}
                       >
                         <ArrowDownIcon className="size-4" />
