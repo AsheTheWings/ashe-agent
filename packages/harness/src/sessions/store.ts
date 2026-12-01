@@ -1,8 +1,19 @@
 import type { Database } from "bun:sqlite"
 import { join } from "node:path"
-import type { AgentProfile, ApprovalGrant, SessionEvent, SessionEventBody, SessionSummary, SessionTitleSource, TurnInput } from "@ashe-agent/protocol"
-import { UNTITLED_AGENT_TITLE } from "@ashe-agent/protocol"
-import type { ModelOverrides, Permission } from "../inputs/shapes.ts"
+import type {
+  Agent,
+  ApprovalGrant,
+  SessionEvent,
+  SessionEventBody,
+  SessionSelection,
+  SessionSummary,
+  SessionTitleSource,
+  TitleSettings,
+  TurnInput,
+} from "@ashe-agent/protocol"
+import { UNTITLED_TITLE } from "@ashe-agent/protocol"
+import type { Permission } from "../inputs/shapes.ts"
+import { effectiveReasoningEffort, effectiveTemperature, type ConfiguredModel } from "../models/registry.ts"
 import { Conversation } from "./conversation.ts"
 import { FileState } from "./file-state.ts"
 import { Timeline } from "./timeline.ts"
@@ -43,14 +54,16 @@ export interface SessionRecord {
   readonly titleSource: SessionTitleSource
   /** Completed turn count at which the automatic title was last evaluated. */
   readonly titleUpdatedTurn: number
-  /** The title of the session's agent, or null for the implicit agent. */
-  readonly agent: string | null
+  /** The session's applied title key (`"untitled"` for the synthetic untitled title). */
+  readonly titleKey: string
   readonly model: string | null
+  /** The temperature selected for the model, or null for its default. */
+  readonly temperature: number | null
   /** The reasoning effort selected for the model, or null for its default. */
   readonly reasoningEffort: string | null
-  /** The agent's model setting overrides, by model id, as recorded at creation. */
-  readonly modelOverrides: Readonly<Record<string, ModelOverrides>>
-  /** The agent's permission rules as recorded at creation, or null without any. */
+  /** The maximum checkpoint window size selected for the session, or null for the model default. */
+  readonly maxCheckpointWindowSize: number | null
+  /** The title's permission rules as recorded at creation or title change, or null without any. */
   readonly permission: Permission | null
   readonly createdAt: number
   readonly nextSeq: number
@@ -69,10 +82,14 @@ export interface TurnRecord {
   readonly membership: ReadonlyArray<TurnInput>
   /** The user messages the turn's starting input holds, in order; a turn holding any is a rewind and fork point. */
   readonly userMessageIds: ReadonlyArray<string>
-  readonly agentTitle: string
+  readonly title: string
   readonly model: string | null
+  /** The session's temperature selection when the turn started. */
+  readonly temperature: number | null
   /** The session's reasoning effort selection when the turn started. */
   readonly reasoningEffort: string | null
+  /** The session's maximum checkpoint window size selection when the turn started. */
+  readonly maxCheckpointWindowSize: number | null
   /** The immutable applied-settings revision this turn references. */
   readonly settingsRevision: string
   readonly status: TurnStatus
@@ -109,10 +126,11 @@ interface SessionRow {
   title_source: SessionTitleSource
   title_updated_turn: number
   current_settings_revision: string
-  agent_title: string
+  title_key: string
   model_id: string | null
+  model_temperature: number | null
   reasoning_effort: string | null
-  model_overrides: string
+  max_checkpoint_window_size: number | null
   permission: string | null
   created_at: number
   next_seq: number
@@ -124,23 +142,44 @@ const toSession = (row: SessionRow, sessionsDir: string): SessionRecord => ({
   title: row.title,
   titleSource: row.title_source,
   titleUpdatedTurn: row.title_updated_turn,
-  agent: row.agent_title === UNTITLED_AGENT_TITLE ? null : row.agent_title,
+  titleKey: row.title_key,
   model: row.model_id,
+  temperature: row.model_temperature,
   reasoningEffort: row.reasoning_effort,
-  modelOverrides: JSON.parse(row.model_overrides),
+  maxCheckpointWindowSize: row.max_checkpoint_window_size,
   permission: row.permission === null ? null : JSON.parse(row.permission),
   createdAt: row.created_at,
   nextSeq: row.next_seq,
   settingsRevision: row.current_settings_revision,
 })
 
-const profile = (session: SessionRecord): AgentProfile => ({
-  agentTitle: session.agent ?? UNTITLED_AGENT_TITLE,
-  modelSettings: {
-    modelId: session.model,
+export const selectionOf = (session: SessionRecord): SessionSelection => ({
+  title: session.titleKey,
+  model: {
+    id: session.model,
+    temperature: session.temperature,
     reasoningEffort: session.reasoningEffort,
   },
+  maxCheckpointWindowSize: session.maxCheckpointWindowSize,
 })
+
+const agentOf = (
+  sessionId: string,
+  selection: SessionSelection,
+  resolveModel?: (id: string) => ConfiguredModel | undefined,
+): Agent => {
+  const configured = selection.model.id === null ? undefined : resolveModel?.(selection.model.id)
+  return {
+    sessionId,
+    title: selection.title,
+    model: {
+      id: selection.model.id,
+      temperature: configured === undefined ? selection.model.temperature : effectiveTemperature(configured, selection.model.temperature),
+      reasoningEffort:
+        configured === undefined ? selection.model.reasoningEffort : effectiveReasoningEffort(configured, selection.model.reasoningEffort),
+    },
+  }
+}
 
 interface TurnRow {
   run_id: string
@@ -148,9 +187,11 @@ interface TurnRow {
   cause: TurnCause
   input_membership: string
   user_message_ids: string
-  agent_title: string
+  title_key: string
   model_id: string | null
+  model_temperature: number | null
   reasoning_effort: string | null
+  max_checkpoint_window_size: number | null
   settings_revision: string
   status: TurnStatus
   first_seq: number
@@ -182,9 +223,11 @@ const toTurn = (row: TurnRow): TurnRecord => ({
   cause: row.cause,
   membership: JSON.parse(row.input_membership),
   userMessageIds: JSON.parse(row.user_message_ids),
-  agentTitle: row.agent_title,
+  title: row.title_key,
   model: row.model_id,
+  temperature: row.model_temperature,
   reasoningEffort: row.reasoning_effort,
+  maxCheckpointWindowSize: row.max_checkpoint_window_size,
   settingsRevision: row.settings_revision,
   status: row.status,
   startedAt: row.started_at,
@@ -212,15 +255,15 @@ const toContextWorkflow = (row: ContextWorkflowRow): ContextWorkflowRecord => ({
 
 const turnColumns =
   "t.run_id, t.position, t.cause, t.user_message_ids, t.status, t.started_at, t.first_seq, t.context_workflow_id, t.context_start_item, " +
-  "t.settings_revision, s.agent_title, s.model_id, s.reasoning_effort, " +
+  "t.settings_revision, s.title_key, s.model_id, s.model_temperature, s.reasoning_effort, s.max_checkpoint_window_size, " +
   "(SELECT coalesce(json_group_array(json_object('kind', substr(i.entry_ref, 1, instr(i.entry_ref, ':') - 1), " +
   "'inputId', i.input_id)), '[]') FROM turn_inputs i WHERE i.session_id = t.session_id AND i.run_id = t.run_id) AS input_membership"
 const turnTables = "turns t JOIN session_settings s ON s.session_id = t.session_id AND s.revision = t.settings_revision"
 
 const sessionColumns =
-  "s.id, s.title, s.title_source, s.title_updated_turn, s.current_settings_revision, s.model_overrides, s.permission, s.forked_from_session, s.forked_from_run, " +
+  "s.id, s.title, s.title_source, s.title_updated_turn, s.current_settings_revision, s.permission, s.forked_from_session, s.forked_from_run, " +
   "s.created_at, s.next_seq, s.memory_generation, s.scratch_generation, s.memory_restore_generation, s.fork_skipped, " +
-  "ss.agent_title, ss.model_id, ss.reasoning_effort"
+  "ss.title_key, ss.model_id, ss.model_temperature, ss.reasoning_effort, ss.max_checkpoint_window_size"
 const sessionTables = "sessions s JOIN session_settings ss ON ss.session_id = s.id AND ss.revision = s.current_settings_revision"
 
 /** Session, event, and turn persistence. Every write that numbers an event takes the session's counter. */
@@ -257,35 +300,97 @@ export class SessionStore {
     return row === null ? null : toSession(row, this.sessionsDir)
   }
 
-  listSessions(activeTurn: (id: string) => TurnRecord | null): ReadonlyArray<SessionSummary> {
+  listSessions(
+    activeTurn: (id: string) => TurnRecord | null,
+    resolveModel?: (id: string) => ConfiguredModel | undefined,
+  ): ReadonlyArray<SessionSummary> {
     return this.db
       .query<SessionRow, []>(`SELECT ${sessionColumns} FROM ${sessionTables} ORDER BY s.created_at DESC, s.id`)
       .all()
-      .map((row) => this.summary(toSession(row, this.sessionsDir), activeTurn(row.id)))
+      .map((row) => this.summary(toSession(row, this.sessionsDir), activeTurn(row.id), resolveModel))
   }
 
-  summary(session: SessionRecord, activeTurn: TurnRecord | null): SessionSummary {
+  titleSettings(sessionId: string): Record<string, TitleSettings> {
+    const rows = this.db
+      .query<{
+        title_key: string
+        model_id: string | null
+        model_temperature: number | null
+        model_reasoning_effort: string | null
+        max_checkpoint_window_size: number | null
+      }, [string]>(
+        `SELECT title_key, model_id, model_temperature, model_reasoning_effort, max_checkpoint_window_size
+          FROM session_title_settings WHERE session_id = ? ORDER BY title_key`,
+      )
+      .all(sessionId)
+    const out: Record<string, TitleSettings> = {}
+    for (const row of rows) {
+      out[row.title_key] = {
+        model: {
+          id: row.model_id,
+          temperature: row.model_temperature,
+          reasoningEffort: row.model_reasoning_effort,
+        },
+        maxCheckpointWindowSize: row.max_checkpoint_window_size,
+      }
+    }
+    return out
+  }
+
+  private saveTitleSettings(sessionId: string, titleKey: string, settings: TitleSettings, updatedAt: number) {
+    this.db
+      .query(
+        `INSERT INTO session_title_settings
+          (session_id, title_key, model_id, model_temperature, model_reasoning_effort, max_checkpoint_window_size, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (session_id, title_key) DO UPDATE SET
+            model_id = excluded.model_id,
+            model_temperature = excluded.model_temperature,
+            model_reasoning_effort = excluded.model_reasoning_effort,
+            max_checkpoint_window_size = excluded.max_checkpoint_window_size,
+            updated_at = excluded.updated_at`,
+      )
+      .run(
+        sessionId,
+        titleKey,
+        settings.model.id,
+        settings.model.temperature,
+        settings.model.reasoningEffort,
+        settings.maxCheckpointWindowSize,
+        updatedAt,
+      )
+  }
+
+  summary(
+    session: SessionRecord,
+    activeTurn: TurnRecord | null,
+    resolveModel?: (id: string) => ConfiguredModel | undefined,
+  ): SessionSummary {
     const last = this.db
       .query<{ seq: number | null }, [string]>("SELECT max(seq) AS seq FROM events WHERE session_id = ?")
       .get(session.id)
+    const selection = selectionOf(session)
+    const activeSelection =
+      activeTurn === null
+        ? null
+        : (this.startedSelection(session.id, activeTurn.runId) ?? {
+            title: activeTurn.title,
+            model: {
+              id: activeTurn.model,
+              temperature: activeTurn.temperature,
+              reasoningEffort: activeTurn.reasoningEffort,
+            },
+            maxCheckpointWindowSize: activeTurn.maxCheckpointWindowSize,
+          })
     return {
       id: session.id,
       sessionDir: session.sessionDir,
       title: session.title,
       titleSource: session.titleSource,
-      identity: {
-        sessionId: session.id,
-        agentTitle: session.agent ?? UNTITLED_AGENT_TITLE,
-        modelId: session.model,
-      },
-      selection: profile(session),
-      activeSelection:
-        activeTurn === null
-          ? null
-          : (this.startedSelection(session.id, activeTurn.runId) ?? {
-              agentTitle: activeTurn.agentTitle,
-              modelSettings: { modelId: activeTurn.model, reasoningEffort: activeTurn.reasoningEffort },
-            }),
+      agent: agentOf(session.id, activeSelection ?? selection, resolveModel),
+      selection,
+      activeSelection,
+      titleSettings: this.titleSettings(session.id),
       activity: activeTurn === null ? "idle" : "working",
       createdAt: session.createdAt,
       lastSeq: last?.seq ?? 0,
@@ -307,14 +412,14 @@ export class SessionStore {
   }
 
   /** The immutable selection a turn's RUN_STARTED event recorded. */
-  private startedSelection(sessionId: string, runId: string): AgentProfile | null {
+  private startedSelection(sessionId: string, runId: string): SessionSelection | null {
     const row = this.db
       .query<{ body: string }, [string, string]>(
         `SELECT body FROM events WHERE session_id = ? AND json_extract(body, '$.type') = 'RUN_STARTED'
           AND json_extract(body, '$.runId') = ? ORDER BY seq DESC LIMIT 1`,
       )
       .get(sessionId, runId)
-    return row === null ? null : (JSON.parse(row.body).selection as AgentProfile)
+    return row === null ? null : (JSON.parse(row.body).selection as SessionSelection)
   }
 
   /** Creates a session with its `SESSION_CREATED` event as event 1. */
@@ -327,13 +432,12 @@ export class SessionStore {
       this.db
         .query(
           `INSERT INTO sessions
-            (id, current_settings_revision, model_overrides, permission, forked_from_session, forked_from_run,
+            (id, current_settings_revision, permission, forked_from_session, forked_from_run,
              created_at, next_seq)
-            VALUES (?, 'settings:1', ?, ?, ?, ?, ?, 1)`,
+            VALUES (?, 'settings:1', ?, ?, ?, ?, 1)`,
         )
         .run(
           session.id,
-          JSON.stringify(session.modelOverrides),
           session.permission === null ? null : JSON.stringify(session.permission),
           forkedFrom?.sessionId ?? null,
           forkedFrom?.runId ?? null,
@@ -341,30 +445,40 @@ export class SessionStore {
         )
       this.db
         .query(
-          `INSERT INTO session_settings (session_id, revision, agent_title, model_id, reasoning_effort, applied_at)
-            VALUES (?, 'settings:1', ?, ?, ?, ?)`,
+          `INSERT INTO session_settings
+            (session_id, revision, title_key, model_id, model_temperature, reasoning_effort, max_checkpoint_window_size, applied_at)
+            VALUES (?, 'settings:1', ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           session.id,
-          session.agent ?? UNTITLED_AGENT_TITLE,
+          session.titleKey,
           session.model,
+          session.temperature,
           session.reasoningEffort,
+          session.maxCheckpointWindowSize,
           session.createdAt,
         )
+      const initialSelection = selectionOf({
+        ...session,
+        sessionDir: this.sessionDir(session.id),
+        title: null,
+        titleSource: "auto",
+        titleUpdatedTurn: 0,
+        nextSeq: 1,
+        settingsRevision: "settings:1",
+      })
+      this.saveTitleSettings(
+        session.id,
+        session.titleKey,
+        { model: initialSelection.model, maxCheckpointWindowSize: initialSelection.maxCheckpointWindowSize },
+        session.createdAt,
+      )
       this.appendEvent(
         session.id,
         {
           type: "SESSION_CREATED",
           sessionDir: this.sessionDir(session.id),
-          selection: profile({
-            ...session,
-            sessionDir: this.sessionDir(session.id),
-            title: null,
-            titleSource: "auto",
-            titleUpdatedTurn: 0,
-            nextSeq: 1,
-            settingsRevision: "settings:1",
-          }),
+          selection: initialSelection,
           forkedFrom,
         },
         session.createdAt,
@@ -385,41 +499,64 @@ export class SessionStore {
     }
   }
 
-  /** Applies a changed title/model/effort selection as one immutable revision and returns it. */
-  setSettings(sessionId: string, profile: AgentProfile): string {
+  /** Applies a changed title/model/window selection as one immutable revision and remembers it for the title. */
+  setSettings(sessionId: string, selection: SessionSelection, permission?: Permission | null): string {
     const session = this.getSession(sessionId)
     if (session === null) throw new Error(`no session ${sessionId}`)
-    const current = this.profile(session.id)
+    const now = Date.now()
+    this.saveTitleSettings(
+      sessionId,
+      selection.title,
+      { model: selection.model, maxCheckpointWindowSize: selection.maxCheckpointWindowSize },
+      now,
+    )
+    const current = this.selection(session.id)
     if (
       current !== null &&
-      current.agentTitle === profile.agentTitle &&
-      current.modelSettings.modelId === profile.modelSettings.modelId &&
-      current.modelSettings.reasoningEffort === profile.modelSettings.reasoningEffort
+      current.title === selection.title &&
+      current.model.id === selection.model.id &&
+      current.model.temperature === selection.model.temperature &&
+      current.model.reasoningEffort === selection.model.reasoningEffort &&
+      current.maxCheckpointWindowSize === selection.maxCheckpointWindowSize
     ) {
+      if (permission !== undefined) {
+        this.db
+          .query("UPDATE sessions SET permission = ? WHERE id = ?")
+          .run(permission === null ? null : JSON.stringify(permission), sessionId)
+      }
       return session.settingsRevision
     }
     const revision = crypto.randomUUID()
     this.db
       .query(
-        `INSERT INTO session_settings (session_id, revision, agent_title, model_id, reasoning_effort, applied_at)
-          VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO session_settings
+          (session_id, revision, title_key, model_id, model_temperature, reasoning_effort, max_checkpoint_window_size, applied_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         sessionId,
         revision,
-        profile.agentTitle,
-        profile.modelSettings.modelId,
-        profile.modelSettings.reasoningEffort,
-        Date.now(),
+        selection.title,
+        selection.model.id,
+        selection.model.temperature,
+        selection.model.reasoningEffort,
+        selection.maxCheckpointWindowSize,
+        now,
       )
-    this.db.query("UPDATE sessions SET current_settings_revision = ? WHERE id = ?").run(revision, sessionId)
+    if (permission !== undefined) {
+      this.db
+        .query("UPDATE sessions SET current_settings_revision = ?, permission = ? WHERE id = ?")
+        .run(revision, permission === null ? null : JSON.stringify(permission), sessionId)
+    } else {
+      this.db.query("UPDATE sessions SET current_settings_revision = ? WHERE id = ?").run(revision, sessionId)
+    }
     return revision
   }
 
-  /** The profile of the session's current applied settings revision. */
-  profile(sessionId: string): AgentProfile | null {
+  /** The selection of the session's current applied settings revision. */
+  selection(sessionId: string): SessionSelection | null {
     const session = this.getSession(sessionId)
-    return session === null ? null : profile(session)
+    return session === null ? null : selectionOf(session)
   }
 
   setInputSettingsRevision(sessionId: string, runId: string, inputId: string, revision: string) {
@@ -430,7 +567,7 @@ export class SessionStore {
 
   /** The session's grants, as allow rules in the order they were added. */
   grants(sessionId: string, titleKey?: string): ReadonlyArray<{ readonly permission: string; readonly pattern: string }> {
-    const title = titleKey ?? this.profile(sessionId)?.agentTitle ?? UNTITLED_AGENT_TITLE
+    const title = titleKey ?? this.selection(sessionId)?.title ?? UNTITLED_TITLE
     return this.db
       .query<{ permission: string; pattern: string }, [string, string]>(
         "SELECT permission, pattern FROM session_grants WHERE session_id = ? AND title_key = ? ORDER BY position",
@@ -441,16 +578,33 @@ export class SessionStore {
   grantsForSession(sessionId: string): ReadonlyArray<ApprovalGrant> {
     return this.db
       .query<ApprovalGrant, [string]>(
-        `SELECT session_id AS sessionId, title_key AS agentTitle, position, permission, pattern
+        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern
           FROM session_grants WHERE session_id = ? ORDER BY title_key, position`,
       )
       .all(sessionId)
   }
 
-  clearGrants(sessionId: string, agentTitle: string): number {
+  grantsForTitle(sessionId: string, title: string): ReadonlyArray<ApprovalGrant> {
+    return this.db
+      .query<ApprovalGrant, [string, string]>(
+        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern
+          FROM session_grants WHERE session_id = ? AND title_key = ? ORDER BY position`,
+      )
+      .all(sessionId, title)
+  }
+
+  revokeGrant(sessionId: string, title: string, position: number): boolean {
+    return (
+      this.db
+        .query("DELETE FROM session_grants WHERE session_id = ? AND title_key = ? AND position = ?")
+        .run(sessionId, title, position).changes > 0
+    )
+  }
+
+  clearGrants(sessionId: string, title: string): number {
     return this.db
       .query("DELETE FROM session_grants WHERE session_id = ? AND title_key = ?")
-      .run(sessionId, agentTitle).changes
+      .run(sessionId, title).changes
   }
 
   addGrants(sessionId: string, title: string, permission: string, patterns: ReadonlyArray<string>) {
@@ -871,32 +1025,39 @@ export class SessionStore {
       this.db
         .query(
           `INSERT INTO session_settings
-            (session_id, revision, agent_title, model_id, reasoning_effort, applied_at)
-            SELECT ?, revision, agent_title, model_id, reasoning_effort, applied_at
+            (session_id, revision, title_key, model_id, model_temperature, reasoning_effort, max_checkpoint_window_size, applied_at)
+            SELECT ?, revision, title_key, model_id, model_temperature, reasoning_effort, max_checkpoint_window_size, applied_at
             FROM session_settings WHERE session_id = ? AND revision IN (SELECT value FROM json_each(?))`,
         )
         .run(target.id, source.id, keptRevisions)
       this.db
         .query(
           `INSERT INTO sessions
-            (id, current_settings_revision, model_overrides, permission, forked_from_session, forked_from_run,
+            (id, current_settings_revision, permission, forked_from_session, forked_from_run,
              created_at, next_seq)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           target.id,
           source.settingsRevision,
-          JSON.stringify(source.modelOverrides),
           source.permission === null ? null : JSON.stringify(source.permission),
           source.id,
           throughRunId,
           target.createdAt,
           cutoff,
         )
+      this.db
+        .query(
+          `INSERT INTO session_title_settings
+            (session_id, title_key, model_id, model_temperature, model_reasoning_effort, max_checkpoint_window_size, updated_at)
+            SELECT ?, title_key, model_id, model_temperature, model_reasoning_effort, max_checkpoint_window_size, updated_at
+            FROM session_title_settings WHERE session_id = ?`,
+        )
+        .run(target.id, source.id)
       const created: SessionEventBody = {
         type: "SESSION_CREATED",
         sessionDir: this.sessionDir(target.id),
-        selection: profile(source),
+        selection: selectionOf(source),
         forkedFrom: { sessionId: source.id, runId: throughRunId },
       }
       const insert = this.db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)")

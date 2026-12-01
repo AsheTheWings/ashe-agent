@@ -68,6 +68,16 @@ describe("migrations on a real SQLite file", () => {
         )
       })()
       db.run("INSERT INTO contents (sha256, data, format) VALUES ('digest', ?, 'text/plain')", [Buffer.from("hello")])
+      db.run("INSERT INTO contents (sha256, data, format) VALUES ('peer-user', ?, 'application/json')", [
+        Buffer.from(
+          JSON.stringify({
+            kind: "user",
+            inputId: "i-peer",
+            text: "from peer",
+            sender: { kind: "session", sessionId: "peer-1", agentTitle: "reviewer", modelId: "test/alpha" },
+          }),
+        ),
+      ])
       db.run(
         `INSERT INTO session_entries
           (session_id, entry_id, position, owner_turn_id, kind, content_sha256, agent_title, model_id,
@@ -78,23 +88,118 @@ describe("migrations on a real SQLite file", () => {
         `INSERT INTO events (session_id, seq, timestamp, body)
           VALUES ('kept', 1, 1, '{"type":"SESSION_CREATED","sessionDir":"/tmp/kept","selection":{"agentTitle":"untitled","modelSettings":{"modelId":"test/alpha","reasoningEffort":null}},"forkedFrom":null}')`,
       )
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body)
+          VALUES ('kept', 2, 2, '{"type":"INPUT_RECEIVED","inputId":"i-peer","text":"from peer","mode":"steer","sender":{"kind":"session","sessionId":"peer-1","agentTitle":"reviewer","modelId":"test/alpha"}}')`,
+      )
+      db.run(
+        `INSERT INTO waiting_input
+          (session_id, position, input_id, kind, body, agent_title_change, model_settings_change, delivery_metadata, provenance, created_at)
+          VALUES ('kept', 1, 'w-1', 'user',
+            '{"inputId":"w-1","text":"hi","mode":"steer","sender":{"kind":"session","sessionId":"peer-1","agentTitle":"reviewer","modelId":"test/alpha"}}',
+            'reviewer', '{"modelId":null,"reasoningEffort":"high"}', '{}', NULL, 2)`,
+      )
+      db.run(
+        `INSERT INTO subscription_publications
+          (publication_id, dedupe_key, source_session_id, source_message_id, category, author, text, attachments, root_id, created_at)
+          VALUES ('pub-1', 'dedupe-1', 'kept', 'm-1', 'agent_final',
+            '{"sessionId":"kept","agentTitle":"reviewer","modelId":"test/alpha"}', 'done', '[]', NULL, 3)`,
+      )
       const token = createApiToken(db, "predecessor", 1)
       expect(token.ok).toBe(true)
       const before = {
         tokens: db.query("SELECT * FROM api_tokens ORDER BY id").all(),
-        events: db.query("SELECT * FROM events ORDER BY seq").all(),
         entries: db.query("SELECT * FROM session_entries ORDER BY position").all(),
-        contents: db.query("SELECT * FROM contents ORDER BY sha256").all(),
       }
       expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(
         migrations.slice(33).map((migration) => migration.name),
       )
       expect(db.query("SELECT * FROM api_tokens ORDER BY id").all()).toEqual(before.tokens)
-      expect(db.query("SELECT * FROM events ORDER BY seq").all()).toEqual(before.events)
+      const migratedEvents = db.query<{ seq: number; body: string }, []>("SELECT seq, body FROM events ORDER BY seq").all()
+      expect(JSON.parse(migratedEvents[0]!.body)).toEqual({
+        type: "SESSION_CREATED",
+        sessionDir: "/tmp/kept",
+        selection: {
+          title: "untitled",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
+        },
+        forkedFrom: null,
+      })
+      expect(JSON.parse(migratedEvents[1]!.body)).toEqual({
+        type: "INPUT_RECEIVED",
+        inputId: "i-peer",
+        text: "from peer",
+        mode: "steer",
+        sender: {
+          kind: "session",
+          sessionId: "peer-1",
+          title: "reviewer",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+        },
+      })
+      const migratedPeerContent = db
+        .query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'peer-user'")
+        .get()!
+      expect(JSON.parse(Buffer.from(migratedPeerContent.data).toString("utf8"))).toEqual({
+        kind: "user",
+        inputId: "i-peer",
+        text: "from peer",
+        sender: {
+          kind: "session",
+          sessionId: "peer-1",
+          title: "reviewer",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+        },
+      })
+      const migratedWaiting = db
+        .query<{ body: string; title_change: string | null; selection_change: string | null }, []>(
+          "SELECT body, title_change, selection_change FROM waiting_input WHERE input_id = 'w-1'",
+        )
+        .get()!
+      expect(JSON.parse(migratedWaiting.body).sender).toEqual({
+        kind: "session",
+        sessionId: "peer-1",
+        title: "reviewer",
+        model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+      })
+      expect(JSON.parse(migratedWaiting.selection_change!)).toEqual({
+        title: "reviewer",
+        model: { id: null, reasoningEffort: "high" },
+      })
+      const migratedPublication = db
+        .query<{ author: string }, []>("SELECT author FROM subscription_publications WHERE publication_id = 'pub-1'")
+        .get()!
+      expect(JSON.parse(migratedPublication.author)).toEqual({
+        sessionId: "kept",
+        title: "reviewer",
+        model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+      })
       expect(db.query("SELECT * FROM session_entries ORDER BY position").all()).toEqual(
-        before.entries.map((entry) => ({ ...(entry as Record<string, unknown>), kind: "system-message" })),
+        before.entries.map((entry) => {
+          const { agent_title, ...rest } = entry as Record<string, unknown>
+          return {
+            ...rest,
+            title: agent_title,
+            model_temperature: null,
+            model_reasoning_effort: null,
+            kind: "system-message",
+          }
+        }),
       )
-      expect(db.query("SELECT * FROM contents ORDER BY sha256").all()).toEqual(before.contents)
+      expect(db.query("SELECT session_id, title_key, model_id, model_temperature, model_reasoning_effort, max_checkpoint_window_size FROM session_title_settings").all()).toEqual([
+        {
+          session_id: "kept",
+          title_key: "untitled",
+          model_id: "test/alpha",
+          model_temperature: null,
+          model_reasoning_effort: null,
+          max_checkpoint_window_size: null,
+        },
+      ])
+      expect(db.query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'digest'").get()!.data).toEqual(
+        new Uint8Array(Buffer.from("hello")),
+      )
       expect(db.query("SELECT harness_id FROM harness_identity").all()).toHaveLength(1)
       expect(db.query("SELECT count(*) AS n FROM input_receipts").get()).toEqual({ n: 0 })
       expect(db.query("SELECT count(*) AS n FROM history_operations").get()).toEqual({ n: 0 })
@@ -176,10 +281,11 @@ describe("migrations on a real SQLite file", () => {
       store.createSession(
         {
           id: "fresh",
-          agent: "helper",
+          titleKey: "helper",
           model: "test/alpha",
+          temperature: 0.5,
           reasoningEffort: null,
-          modelOverrides: { "test/alpha": { temperature: 0.5 } },
+          maxCheckpointWindowSize: null,
           permission: { edit: "deny" },
           createdAt: 1,
         },
@@ -187,9 +293,14 @@ describe("migrations on a real SQLite file", () => {
       )
       store.conversation.insertWindow("fresh", null, "HARNESS", 1)
       expect(store.getSession("fresh")).toMatchObject({
-        agent: "helper",
-        modelOverrides: { "test/alpha": { temperature: 0.5 } },
+        titleKey: "helper",
         permission: { edit: "deny" },
+      })
+      expect(store.titleSettings("fresh")).toEqual({
+        helper: {
+          model: { id: "test/alpha", temperature: 0.5, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
+        },
       })
       const turn = {
         settingsRevision: "settings:1",

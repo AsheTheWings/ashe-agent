@@ -104,7 +104,7 @@ describe("harness identity and owner observation", () => {
           sessionId,
           text: "queued",
           mode: "queue",
-          selection: { modelSettings: { reasoningEffort: null } },
+          selection: { model: { reasoningEffort: null } },
         }),
         client.request("session.observe", { sessionId }),
         client.request("session.observe", { sessionId }),
@@ -118,7 +118,7 @@ describe("harness identity and owner observation", () => {
       const observed = await client.request("session.observe", { sessionId })
       expect(observed.result.pending).toHaveLength(1)
       expect(observed.result.pending[0]).toMatchObject({ kind: "user", text: "queued", mode: "queue" })
-      expect(observed.result.pending[0].selection).toEqual({ modelSettings: { reasoningEffort: null } })
+      expect(observed.result.pending[0].selection).toEqual({ model: { reasoningEffort: null } })
       expect(observed.result.pending[0].attachments).toEqual([])
       expect(observed.result.execution).toMatchObject({ activity: "working", canRewind: true, canFork: false })
       expect(observed.result.execution.activeTurnId).toBeString()
@@ -147,7 +147,7 @@ describe("harness identity and owner observation", () => {
       await client.request("session.input", {
         sessionId: retrySession,
         text: "bad model",
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await waitFor("failed turn eligible for retry", async () => {
         const snap = await client.request("session.observe", { sessionId: retrySession })
@@ -156,7 +156,7 @@ describe("harness identity and owner observation", () => {
       const beforeRetryObs = (await client.request("session.observe", { sessionId: retrySession })).result
       await client.request("session.retry", {
         sessionId: retrySession,
-        selection: { modelSettings: { modelId: "test/first" } },
+        selection: { model: { id: "test/first" } },
       })
       const retryEvents = (await server.hub()).store.eventsAfter(retrySession, beforeRetryObs.cursor)
       expect(retryEvents.some((event) => event.event.type === "RUN_STARTED" && event.event.cause === "retry")).toBe(true)

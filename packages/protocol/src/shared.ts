@@ -17,6 +17,11 @@ export const Seq = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+/** A sampling temperature from 0 to 2. */
+export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
+
 /** Who sent an input or an answer: an API token, or a login of the owner. */
 export const Sender = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("token"), tokenId: Id, name: Schema.String }),
@@ -25,19 +30,37 @@ export const Sender = Schema.Union([
 
 export type Sender = typeof Sender.Type
 
-/** The always-available title that applies the global model and instruction defaults. */
-export const UNTITLED_AGENT_TITLE = "untitled" as const
+/** The always-available title that applies the global instruction and permission defaults. */
+export const UNTITLED_TITLE = "untitled" as const
 
-export const AgentTitle = Schema.NonEmptyString
+export const TitleKey = Schema.NonEmptyString
 
-export type AgentTitle = typeof AgentTitle.Type
+export type TitleKey = typeof TitleKey.Type
+
+/** Selected model id, temperature, and reasoning effort. Null id is unconfigured; null temperature or effort uses the model default. */
+export const ModelSelection = Schema.Struct({
+  id: Schema.NullOr(Id),
+  temperature: Schema.NullOr(Temperature),
+  reasoningEffort: Schema.NullOr(Schema.String),
+})
+
+export type ModelSelection = typeof ModelSelection.Type
+
+/** An agent's identity: its session, title, and model selection. */
+export const Agent = Schema.Struct({
+  sessionId: Id,
+  title: TitleKey,
+  model: ModelSelection,
+})
+
+export type Agent = typeof Agent.Type
 
 /** A session-originated message's authored identity, taken from the executing AgentTurn. */
 export const AgentSender = Schema.Struct({
   kind: Schema.Literal("session"),
   sessionId: Id,
-  agentTitle: AgentTitle,
-  modelId: Schema.NullOr(Id),
+  title: TitleKey,
+  model: ModelSelection,
 })
 
 export type AgentSender = typeof AgentSender.Type
@@ -47,46 +70,41 @@ export const MessageSender = Schema.Union([Sender, AgentSender])
 
 export type MessageSender = typeof MessageSender.Type
 
-/** The selected model and effort. A null model is explicitly unconfigured; null effort is the model default. */
-export const ModelSettings = Schema.Struct({
-  modelId: Schema.NullOr(Id),
-  reasoningEffort: Schema.NullOr(Schema.String),
+/** A session's applied title, model selection, and maximum checkpoint window size override. */
+export const SessionSelection = Schema.Struct({
+  title: TitleKey,
+  model: ModelSelection,
+  maxCheckpointWindowSize: Schema.NullOr(PositiveInt),
 })
 
-export type ModelSettings = typeof ModelSettings.Type
+export type SessionSelection = typeof SessionSelection.Type
 
-/** A session's applied title and model selection. */
-export const AgentProfile = Schema.Struct({
-  agentTitle: AgentTitle,
-  modelSettings: ModelSettings,
+/** Remembered per-title model and checkpoint window settings on a session. */
+export const TitleSettings = Schema.Struct({
+  model: ModelSelection,
+  maxCheckpointWindowSize: Schema.NullOr(PositiveInt),
 })
 
-export type AgentProfile = typeof AgentProfile.Type
+export type TitleSettings = typeof TitleSettings.Type
 
 /**
  * A request to change selected values. Omitted fields inherit. A null
- * model clears the model, and a null effort returns to its model default.
+ * model id clears the model; null temperature, reasoningEffort, or
+ * maxCheckpointWindowSize returns to the model default.
  */
 export const SelectionPatch = Schema.Struct({
-  agentTitle: Schema.optionalKey(AgentTitle),
-  modelSettings: Schema.optionalKey(
+  title: Schema.optionalKey(TitleKey),
+  model: Schema.optionalKey(
     Schema.Struct({
-      modelId: Schema.optionalKey(Schema.NullOr(Id)),
+      id: Schema.optionalKey(Schema.NullOr(Id)),
+      temperature: Schema.optionalKey(Schema.NullOr(Temperature)),
       reasoningEffort: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
+  maxCheckpointWindowSize: Schema.optionalKey(Schema.NullOr(PositiveInt)),
 })
 
 export type SelectionPatch = typeof SelectionPatch.Type
-
-/** A session address with its applied title and model; effort is not part of identity. */
-export const AgentIdentity = Schema.Struct({
-  sessionId: Id,
-  agentTitle: AgentTitle,
-  modelId: Schema.NullOr(Id),
-})
-
-export type AgentIdentity = typeof AgentIdentity.Type
 
 export const Activity = Schema.Literals(["working", "idle"])
 
@@ -107,17 +125,21 @@ export const EntryKind = Schema.Literals(["open", "done", "decision", "problem",
 
 export type EntryKind = typeof EntryKind.Type
 
-/** A configured model: its `<provider>/<model>` id, display name, capabilities, and reasoning effort setting. */
+/** A configured model: its `<provider>/<model>` id, display name, capabilities, and default settings. */
 export const Model = Schema.Struct({
   id: Id,
   name: Schema.String,
   /** The model's context window, in tokens. */
-  contextLimit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  contextLimit: PositiveInt,
   /** The model's default maximum checkpoint window size, in tokens. */
-  maxCheckpointWindowSize: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  maxCheckpointWindowSize: PositiveInt,
   imageInput: Schema.Boolean,
   /** Whether the model accepts native PDF input. */
   pdfInput: Schema.Boolean,
+  /** Whether the model accepts a temperature. */
+  temperatureCapable: Schema.Boolean,
+  /** The model entry's own temperature setting, if any. */
+  temperature: Schema.NullOr(Temperature),
   /** The reasoning efforts the model lists; empty for a model without reasoning. */
   reasoningEfforts: Schema.Array(Schema.String),
   /** The model entry's own reasoning effort setting, if any. */
@@ -138,11 +160,14 @@ export const SessionSummary = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   /** Who owns the current title: automatic derivation/generation, the user, or an agent. */
   titleSource: SessionTitleSource,
-  identity: AgentIdentity,
+  /** The session's current agent identity. */
+  agent: Agent,
   /** The currently applied selection, including an explicitly null model. */
-  selection: AgentProfile,
+  selection: SessionSelection,
   /** The selection a running AgentTurn is using, or null while idle. */
-  activeSelection: Schema.NullOr(AgentProfile),
+  activeSelection: Schema.NullOr(SessionSelection),
+  /** Remembered per-title settings for this session, keyed by title key. */
+  titleSettings: Schema.Record(Schema.String, TitleSettings),
   /** Current coordinated activity, distinct from historical turn outcomes. */
   activity: Activity,
   createdAt: Timestamp,
@@ -188,18 +213,33 @@ export const TitleFileState = Schema.Union([
   Schema.Struct({ state: Schema.Literal("refused"), reason: Schema.String }),
 ])
 
-/** A configured agent, keyed by its title. */
-export const Agent = Schema.Struct({
+/** Optional preferred model configuration attached to a title. */
+export const PreferredModel = Schema.Struct({
+  id: Id,
+  temperature: Schema.optionalKey(Temperature),
+  reasoningEffort: Schema.optionalKey(Schema.NonEmptyString),
+})
+
+export type PreferredModel = typeof PreferredModel.Type
+
+/** Optional preferred model and checkpoint window settings attached to a title. */
+export const PreferredSettings = Schema.Struct({
+  model: Schema.optionalKey(PreferredModel),
+  maxCheckpointWindowSize: Schema.optionalKey(PositiveInt),
+})
+
+export type PreferredSettings = typeof PreferredSettings.Type
+
+/** A configured title: its key, display label, title-file description, and optional preferred settings. */
+export const Title = Schema.Struct({
   key: Id,
   /** The key in words, such as "Code Reviewer" for `code-reviewer`. */
   title: Schema.String,
   /** The title file's description, or null without a present title file. */
   description: Schema.NullOr(Schema.String),
-  /** The model the agent starts sessions with, or null when it names none. */
-  model: Schema.NullOr(Id),
-  /** The agent's reasoning effort overrides, by model id. */
-  reasoningEfforts: Schema.Record(Schema.String, Schema.String),
+  /** Optional model and checkpoint window preferences suggested when selecting this title. */
+  preferredSettings: Schema.NullOr(PreferredSettings),
   titleFile: TitleFileState,
 })
 
-export type Agent = typeof Agent.Type
+export type Title = typeof Title.Type

@@ -1,23 +1,21 @@
 import { Schema } from "effect"
 import {
-  AgentProfile,
-  AgentTitle,
+  Agent,
   Count,
   EntryKind,
   Id,
   MessageSender,
-  ModelSettings,
+  ModelSelection,
+  PositiveInt,
   SelectionPatch,
   Seq,
+  SessionSelection,
   Timestamp,
+  TitleKey,
 } from "./shared.ts"
 
 /** Who originally authored content, independent of the session that now owns it. */
-export const Authorship = Schema.Struct({
-  sessionId: Id,
-  agentTitle: AgentTitle,
-  modelId: Schema.NullOr(Id),
-})
+export const Authorship = Agent
 
 export type Authorship = typeof Authorship.Type
 
@@ -47,7 +45,7 @@ export const Turn = Schema.Struct({
   /** User messages in their admitted order. */
   userMessageIds: Schema.Array(Id),
   /** The effective selection established at this UserTurn boundary. */
-  profile: AgentProfile,
+  selection: SessionSelection,
   /** The immutable applied-settings revision referenced by this turn. */
   settingsRevision: Id,
   /** Null while the AgentTurn is unsettled. */
@@ -535,8 +533,9 @@ export const AppliedSettingsRevision = Schema.Struct({
   id: Id,
   sessionId: Id,
   revision: Seq,
-  settings: ModelSettings,
-  agentTitle: AgentTitle,
+  title: TitleKey,
+  model: ModelSelection,
+  maxCheckpointWindowSize: Schema.NullOr(PositiveInt),
   appliedAt: Timestamp,
 })
 

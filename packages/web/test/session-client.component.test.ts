@@ -22,18 +22,19 @@ const SERVER_URL = "ws://server.test/v1/ws"
 const SESSION = "s1"
 const START = 1_800_000_000_000
 const models: Array<Model> = [
-  { id: "alpha", name: "Alpha", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
-  { id: "beta", name: "Beta", contextLimit: 480_000, maxCheckpointWindowSize: 480_000, imageInput: true, pdfInput: true, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
+  { id: "alpha", name: "Alpha", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, temperatureCapable: false, temperature: null, reasoningEfforts: [], reasoningEffort: null },
+  { id: "beta", name: "Beta", contextLimit: 480_000, maxCheckpointWindowSize: 480_000, imageInput: true, pdfInput: true, temperatureCapable: true, temperature: 0.7, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
 ]
-const selection = { agentTitle: "untitled", modelSettings: { modelId: "alpha", reasoningEffort: null } }
+const selection = { title: "untitled", model: { id: "alpha", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }
 const summary = {
   id: SESSION,
   sessionDir: "/state/sessions/s1",
   title: null,
   titleSource: "auto" as const,
-  identity: { sessionId: SESSION, agentTitle: "untitled", modelId: "alpha" },
+  agent: { sessionId: SESSION, title: "untitled", model: { id: "alpha", temperature: null, reasoningEffort: null } },
   selection,
   activeSelection: null,
+  titleSettings: {},
   activity: "idle" as const,
   createdAt: START,
   lastSeq: 0,
@@ -115,8 +116,8 @@ class FakeServer {
         return { result: { principal } }
       case "models.list":
         return { result: { models, defaultModel: "alpha" } }
-      case "agents.list":
-        return { result: { agents: [], defaultAgent: null } }
+      case "titles.list":
+        return { result: { titles: [], defaultTitle: null } }
       case "session.list":
         return { result: { sessions: [summary] } }
       case "session.subscribe":
@@ -197,14 +198,23 @@ class FakeServer {
             trimmedOpenCount: 0,
           },
         }
-      case "session.permissions.list":
+      case "session.title.get": {
+        const title = (request.params.title as string | undefined) ?? "untitled"
         return {
           result: {
-            agentTitle: (request.params.agentTitle as string | undefined) ?? "untitled",
+            title,
+            displayTitle: title === "untitled" ? "Untitled" : title,
+            description: null,
+            preferredSettings: null,
+            instructions: { source: "none", text: null },
             rules: [{ permission: "shell", pattern: "*", action: "ask", granted: false }],
+            grants: [],
             hasGrants: false,
           },
         }
+      }
+      case "session.grants.revoke":
+        return { result: { revoked: true } }
       case "session.grants.clear":
         return { result: { cleared: 1 } }
       default:
@@ -345,50 +355,49 @@ describe("session client", () => {
     expect(state.status).toBe("connected")
     expect(state.models.map((model) => model.id)).toEqual(["alpha", "beta"])
     expect(state.defaultModel).toBe("alpha")
-    expect(state.defaultAgent).toBeNull()
+    expect(state.defaultTitle).toBeNull()
     expect(state.serverUrl).toBe(SERVER_URL)
     expect(storage.entries.get(storageKeys.refreshToken(SERVER_URL))).toBe("refresh-1")
     expect([...storage.entries.values()]).not.toContain("access-1")
     expect(server.last().methods()).toEqual([
       "auth.exchange",
       "models.list",
-      "agents.list",
+      "titles.list",
       "session.list",
       "actions.list",
       "client.setActions",
     ])
   })
 
-  test("sign-in waits for initial agent, model, and session lists before publishing connected state and signOut clears catalogs", async () => {
+  test("sign-in waits for initial title, model, and session lists before publishing connected state and signOut clears catalogs", async () => {
     const server = new FakeServer()
     const baseAnswer = server.answer.bind(server)
     server.answer = (request) => {
-      if (request.method === "agents.list") {
+      if (request.method === "titles.list") {
         return {
           result: {
-            agents: [
+            titles: [
               {
                 key: "software-developer",
                 title: "Software Developer",
                 description: null,
-                model: null,
-                reasoningEfforts: {},
+                preferredSettings: null,
                 titleFile: { state: "absent" },
               },
             ],
-            defaultAgent: "software-developer",
+            defaultTitle: "software-developer",
           },
         }
       }
       return baseAnswer(request)
     }
-    server.held.add("agents.list")
+    server.held.add("titles.list")
     const h = fakePorts(server)
     const client = new SessionClient(h.ports)
     await client.signIn()
     h.setFragment("#signIn=code")
     client.resume()
-    await until("agents.list held", () => server.pending.length === 1)
+    await until("titles.list held", () => server.pending.length === 1)
     expect(client.store.getState().status).toBe("connecting")
     expect(client.store.getState().principal).toBeNull()
     expect(client.store.getState().restoring).toBe(true)
@@ -400,8 +409,8 @@ describe("session client", () => {
     expect(connected.principal).toEqual(principal)
     expect(connected.restoring).toBe(false)
     expect(connected.sessionsLoaded).toBe(true)
-    expect(connected.defaultAgent).toBe("software-developer")
-    expect(connected.agents.map((agent) => agent.key)).toEqual(["software-developer"])
+    expect(connected.defaultTitle).toBe("software-developer")
+    expect(connected.titles.map((title) => title.key)).toEqual(["software-developer"])
     expect(connected.defaultModel).toBe("alpha")
     expect(connected.models.map((model) => model.id)).toEqual(["alpha", "beta"])
 
@@ -409,8 +418,8 @@ describe("session client", () => {
     const signedOut = client.store.getState()
     expect(signedOut.models).toEqual([])
     expect(signedOut.defaultModel).toBeNull()
-    expect(signedOut.agents).toEqual([])
-    expect(signedOut.defaultAgent).toBeNull()
+    expect(signedOut.titles).toEqual([])
+    expect(signedOut.defaultTitle).toBeNull()
     expect(signedOut.sessions).toEqual([])
     expect(signedOut.sessionsLoaded).toBe(false)
   })
@@ -516,7 +525,7 @@ describe("session client", () => {
     expect(socket.requests.some((request) =>
       request.method === "session.retry" &&
       request.params.sessionId === SESSION &&
-      JSON.stringify(request.params.selection) === JSON.stringify({ modelSettings: { modelId: "beta", reasoningEffort: "high" } }),
+      JSON.stringify(request.params.selection) === JSON.stringify({ model: { id: "beta", temperature: null, reasoningEffort: "high" }, maxCheckpointWindowSize: null }),
     )).toBe(true)
     expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
 
@@ -548,7 +557,8 @@ describe("session client", () => {
     await client.setModel("beta", "high")
     expect(socket.requests).toHaveLength(before)
     expect(client.store.getState().requestedSelections[SESSION]).toEqual({
-      modelSettings: { modelId: "beta", reasoningEffort: "high" },
+      model: { id: "beta", temperature: null, reasoningEffort: "high" },
+      maxCheckpointWindowSize: null,
     })
 
     await client.send("use the new model")
@@ -557,12 +567,12 @@ describe("session client", () => {
       params: {
         sessionId: SESSION,
         text: "use the new model",
-        selection: { modelSettings: { modelId: "beta", reasoningEffort: "high" } },
+        selection: { model: { id: "beta", temperature: null, reasoningEffort: "high" }, maxCheckpointWindowSize: null },
       },
     })
     expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
 
-    const applied = { agentTitle: "untitled", modelSettings: { modelId: "beta", reasoningEffort: "high" } }
+    const applied = { title: "untitled", model: { id: "beta", temperature: null, reasoningEffort: "high" }, maxCheckpointWindowSize: null }
     socket.push(1, { type: "SELECTION_CHANGED", selection: applied, settingsRevisionId: "s2", sender })
     socket.push(2, {
       type: "RUN_STARTED",
@@ -584,7 +594,7 @@ describe("session client", () => {
       params: {
         sessionId: SESSION,
         runId: "r1",
-        selection: { modelSettings: { modelId: "alpha", reasoningEffort: null } },
+        selection: { model: { id: "alpha", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
       },
     })
   })
@@ -594,59 +604,59 @@ describe("session client", () => {
     await client.open(SESSION)
     const socket = server.last()
 
-    await client.setAgentTitle("writer")
-    expect(client.store.getState().requestedSelections[SESSION]).toEqual({ agentTitle: "writer" })
-    await client.setSelection({ modelSettings: { modelId: "beta" } })
+    await client.setTitleKey("writer")
+    expect(client.store.getState().requestedSelections[SESSION]).toEqual({ title: "writer" })
+    await client.setSelection({ model: { id: "beta" } })
     await client.setReasoningEffort("high")
     expect(client.store.getState().requestedSelections[SESSION]).toEqual({
-      agentTitle: "writer",
-      modelSettings: { modelId: "beta", reasoningEffort: "high" },
+      title: "writer",
+      model: { id: "beta", reasoningEffort: "high" },
     })
     await client.setReasoningEffort(null)
-    expect(client.store.getState().requestedSelections[SESSION]?.modelSettings).toEqual({
-      modelId: "beta",
+    expect(client.store.getState().requestedSelections[SESSION]?.model).toEqual({
+      id: "beta",
       reasoningEffort: null,
     })
     await client.send("use these settings")
     expect(socket.requests.at(-1)?.params.selection).toEqual({
-      agentTitle: "writer",
-      modelSettings: { modelId: "beta", reasoningEffort: null },
+      title: "writer",
+      model: { id: "beta", reasoningEffort: null },
     })
     expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
 
     await client.clearModel()
     expect(client.store.getState().requestedSelections[SESSION]).toEqual({
-      modelSettings: { modelId: null, reasoningEffort: null },
+      model: { id: null, temperature: null, reasoningEffort: null },
+      maxCheckpointWindowSize: null,
     })
   })
 
   test("selection controls follow requested values, preserve default effort, and represent no model", () => {
-    expect(modelControlValue({ modelSettings: { modelId: "beta" } }, "alpha")).toBe("beta")
-    expect(modelControlValue({ modelSettings: { modelId: null } }, "alpha")).toBeNull()
-    expect(effortControlValue({ modelSettings: { reasoningEffort: null } }, "high", "low")).toBe("low")
-    expect(effortControlValue({ modelSettings: { modelId: "beta" } }, "high", "low")).toBe("high")
+    expect(modelControlValue({ model: { id: "beta" } }, "alpha")).toBe("beta")
+    expect(modelControlValue({ model: { id: null } }, "alpha")).toBeNull()
+    expect(effortControlValue({ model: { reasoningEffort: null } }, "high", "low")).toBe("low")
+    expect(effortControlValue({ model: { id: "beta" } }, "high", "low")).toBe("high")
     expect(effortRequestValue("low", "low")).toBeNull()
     expect(effortRequestValue("high", "low")).toBe("high")
-    const agents = [
+    const titles = [
       {
         key: "code-reviewer",
         title: "Code Reviewer",
         description: null,
-        model: null,
-        reasoningEfforts: {},
+        preferredSettings: null,
         titleFile: { state: "absent" as const },
       },
     ]
-    expect(titleOptions(agents)).toEqual([
+    expect(titleOptions(titles)).toEqual([
       { value: "code-reviewer", label: "Code Reviewer" },
       { value: "untitled", label: "Untitled" },
     ])
     expect(titleControlValue(undefined, "code-reviewer")).toBe("code-reviewer")
-    const active = { agentTitle: "untitled", modelSettings: { modelId: "alpha", reasoningEffort: null } }
-    const requested = { agentTitle: "code-reviewer", modelSettings: { modelId: "beta", reasoningEffort: "high" } }
+    const active = { title: "untitled", model: { id: "alpha", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }
+    const requested = { title: "code-reviewer", model: { id: "beta", reasoningEffort: "high" } }
     expect(titleControlValue(requested, "untitled")).toBe("code-reviewer")
-    expect(modelControlValue(requested, active.modelSettings.modelId)).toBe("beta")
-    const applied = { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } }
+    expect(modelControlValue(requested, active.model.id)).toBe("beta")
+    const applied = { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }
     const readout = renderToStaticMarkup(SelectionReadouts({ applied, requested, active }))
     expect(readout).toContain("applied: untitled · no model · default effort")
     expect(readout).toContain("requested: code-reviewer · beta · high")
@@ -665,12 +675,14 @@ describe("session client", () => {
     server.pending.shift()!()
     await sending
     expect(client.store.getState().requestedSelections[SESSION]).toEqual({
-      modelSettings: { modelId: "beta", reasoningEffort: null },
+      model: { id: "beta", temperature: null, reasoningEffort: null },
+      maxCheckpointWindowSize: null,
     })
     server.held.delete("session.input")
     await client.send("second")
     expect(socket.requests.at(-1)?.params.selection).toEqual({
-      modelSettings: { modelId: "beta", reasoningEffort: null },
+      model: { id: "beta", temperature: null, reasoningEffort: null },
+      maxCheckpointWindowSize: null,
     })
     expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
   })
@@ -903,7 +915,7 @@ describe("session client", () => {
     expect(second.methods()).toEqual([
       "auth.authenticate",
       "models.list",
-      "agents.list",
+      "titles.list",
       "session.list",
       "actions.list",
       "client.setActions",
@@ -1126,7 +1138,7 @@ describe("session client", () => {
         position,
         turnId: `r-${position}`,
         kind: "user-message" as const,
-        authorship: { sessionId: SESSION, agentTitle: "untitled", modelId: "alpha" },
+        authorship: { sessionId: SESSION, title: "untitled", model: { id: "alpha", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" as const },
         createdAt: START + position,
         parts: [{ kind: "text" as const, text }],
@@ -1386,7 +1398,7 @@ describe("GitHub browser sign-in", () => {
     client.signOut()
   })
 
-  test("opening a session preloads and caches both timelines and permissions and refreshes them on updates", async () => {
+  test("opening a session preloads and caches timelines and title view and refreshes them on updates", async () => {
     const waitFor = async (what: string, condition: () => boolean) => {
       const deadline = Date.now() + 2_000
       while (!condition()) {
@@ -1396,9 +1408,9 @@ describe("GitHub browser sign-in", () => {
     }
     const { server, client } = await signedIn()
     await client.open(SESSION)
-    await waitFor("preloaded timelines and permissions", () => {
+    await waitFor("preloaded timelines and title view", () => {
       const state = client.store.getState()
-      return state.timelines[SESSION] !== undefined && state.permissions[SESSION] !== undefined
+      return state.timelines[SESSION] !== undefined && state.titleViews[SESSION] !== undefined
     })
     expect(client.store.getState().timelines[SESSION]).toEqual({
       currentCheckpointWindowPosition: 1,
@@ -1406,9 +1418,14 @@ describe("GitHub browser sign-in", () => {
       primaryTimeline: [],
       trimmedOpenCount: 0,
     })
-    expect(client.store.getState().permissions[SESSION]).toEqual({
-      agentTitle: "untitled",
+    expect(client.store.getState().titleViews[SESSION]).toEqual({
+      title: "untitled",
+      displayTitle: "Untitled",
+      description: null,
+      preferredSettings: null,
+      instructions: { source: "none", text: null },
       rules: [{ permission: "shell", pattern: "*", action: "ask", granted: false }],
+      grants: [],
       hasGrants: false,
     })
     const socket = server.last()
@@ -1421,10 +1438,15 @@ describe("GitHub browser sign-in", () => {
     await waitFor("refreshed timelines after TIMELINE_ENTRY", () =>
       socket.methods().filter((m) => m === "session.timelines.get").length > beforeTimelines,
     )
-    const beforePerms = socket.methods().filter((m) => m === "session.permissions.list").length
+    const beforeRevoke = socket.methods().filter((m) => m === "session.title.get").length
+    expect(await client.revokeGrant(SESSION, "untitled", 1)).toBe(true)
+    await waitFor("refreshed title view after revokeGrant", () =>
+      socket.methods().filter((m) => m === "session.title.get").length > beforeRevoke,
+    )
+    const beforeClear = socket.methods().filter((m) => m === "session.title.get").length
     await client.clearGrants(SESSION, "untitled")
-    await waitFor("refreshed permissions after clearGrants", () =>
-      socket.methods().filter((m) => m === "session.permissions.list").length > beforePerms,
+    await waitFor("refreshed title view after clearGrants", () =>
+      socket.methods().filter((m) => m === "session.title.get").length > beforeClear,
     )
     client.signOut()
   })

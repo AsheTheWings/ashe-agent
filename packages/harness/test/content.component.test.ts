@@ -152,7 +152,9 @@ describe("content measurement and retention", () => {
       position,
       runId: "run",
       model: "model",
-      agentTitle: "untitled",
+      temperature: null,
+      reasoningEffort: null,
+      title: "untitled",
       contentId: representationId,
       modelCallId: null,
       authorshipSessionId: "session",
@@ -282,7 +284,9 @@ describe("content measurement and retention", () => {
       position: 1,
       runId: "run",
       model: "model",
-      agentTitle: "untitled",
+      temperature: null,
+      reasoningEffort: null,
+      title: "untitled",
       contentId: "result-ref",
       modelCallId: null,
       authorshipSessionId: "session",
@@ -372,7 +376,9 @@ describe("content measurement and retention", () => {
       position: 1,
       runId: "run",
       model: "model",
-      agentTitle: "untitled",
+      temperature: null,
+      reasoningEffort: null,
+      title: "untitled",
       contentId: "result-ref",
       modelCallId: null,
       authorshipSessionId: "session",
@@ -713,7 +719,7 @@ describe("content measurement and retention", () => {
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1)
       h.model.next(say("text history"))
-      h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/text" } } })
+      h.hub.input(session, "switch", "steer", h.sender, { selection: { model: { id: "test/text" } } })
       await h.turnsEnded(session, 2)
       expect(converter.calls).toHaveLength(1)
       const messages = JSON.stringify(h.model.last().messages)
@@ -737,7 +743,7 @@ describe("content measurement and retention", () => {
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1)
       h.model.next(say("second"))
-      h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/vision-b" } } })
+      h.hub.input(session, "switch", "steer", h.sender, { selection: { model: { id: "test/vision-b" } } })
       await h.turnsEnded(session, 2)
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain('"type":"input_image"')
@@ -760,7 +766,7 @@ describe("content measurement and retention", () => {
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1)
       h.model.next(say("second"))
-      h.hub.input(session, "switch", "steer", h.sender, { selection: { modelSettings: { modelId: "test/text-b" } } })
+      h.hub.input(session, "switch", "steer", h.sender, { selection: { model: { id: "test/text-b" } } })
       await h.turnsEnded(session, 2)
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain("readable historical text")
@@ -791,7 +797,7 @@ describe("content measurement and retention", () => {
       expect(converter.calls.map((call) => call.mode)).toEqual(["images"])
 
       h.model.next(say("native answer"))
-      h.hub.input(session, "summarize", "steer", h.sender, { selection: { modelSettings: { modelId: "test/native" } } })
+      h.hub.input(session, "summarize", "steer", h.sender, { selection: { model: { id: "test/native" } } })
       await h.turnsEnded(session, 2)
       expect(converter.calls.map((call) => call.mode)).toEqual(["images", "pdf"])
       const secondMessages = JSON.stringify(h.model.last().messages)
@@ -832,7 +838,9 @@ describe("content measurement and retention", () => {
         position: 1,
         runId: null,
         model: "test/native",
-        agentTitle: "untitled",
+        temperature: null,
+        reasoningEffort: null,
+        title: "untitled",
         contentId: "c1",
         modelCallId: null,
         authorshipSessionId: "s1",

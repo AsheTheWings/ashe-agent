@@ -33,9 +33,11 @@ const context = builtinTool({
 const run = () => ({
   sessionId: "session",
   runId: "run",
-  agentTitle: "untitled",
+  title: "untitled",
   modelId: "test/alpha",
+  temperature: null,
   reasoningEffort: null,
+  maxCheckpointWindowSize: null,
   toolCallId: "call",
   cwd: "/tmp",
   imageInput: false,

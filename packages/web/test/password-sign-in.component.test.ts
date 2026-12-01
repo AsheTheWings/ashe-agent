@@ -174,7 +174,7 @@ describe("development password sign-in", () => {
     const { ports } = fakePorts((request) => {
       if (request.method === "auth.refresh") return answerExchange()
       if (request.method === "models.list") return { models: [], defaultModel: "model-a" }
-      if (request.method === "agents.list") return { agents: [], defaultAgent: null }
+      if (request.method === "titles.list") return { titles: [], defaultTitle: null }
       if (request.method === "session.list") return { sessions: [] }
       if (request.method === "actions.list") return { actions: [] }
       return {}

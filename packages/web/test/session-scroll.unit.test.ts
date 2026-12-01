@@ -17,9 +17,18 @@ import {
 import { shouldDelayPendingQueueReveal } from "../src/client/InputComposer.tsx"
 import { applyEvents, emptyProjection } from "../src/session/projection.ts"
 
-const selection = { agentTitle: "untitled", modelSettings: { modelId: "m1", reasoningEffort: null } }
+const selection = {
+  title: "untitled",
+  model: { id: "m1", temperature: null, reasoningEffort: null },
+  maxCheckpointWindowSize: null,
+}
 const humanSender = { kind: "login" as const, loginId: "alice" }
-const peerSender = { kind: "session" as const, sessionId: "peer-9", agentTitle: "reviewer", modelId: "m2" }
+const peerSender = {
+  kind: "session" as const,
+  sessionId: "peer-9",
+  title: "reviewer",
+  model: { id: "m2", temperature: null, reasoningEffort: null },
+}
 
 describe("session scroll state machine", () => {
   test("captureScrollState records bottom mode when stuck or within threshold and offset when scrolled up", () => {
@@ -115,7 +124,7 @@ describe("live-views unified tail + streaming builders", () => {
         position: 1,
         turnId: "r1",
         kind: "developer-message",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 10,
         components: [{ id: "dc1", type: "state", heading: "Dates", text: "2026-11-29" }],
@@ -130,7 +139,7 @@ describe("live-views unified tail + streaming builders", () => {
         turnId: "r1",
         kind: "user-message",
         sender: humanSender,
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 20,
         parts: [{ kind: "text", text: "Hello history" }],
@@ -145,7 +154,7 @@ describe("live-views unified tail + streaming builders", () => {
         turnId: "r1",
         kind: "agent-thought",
         modelCallId: "mc1",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 25,
         text: "Earlier reasoning",
@@ -160,7 +169,7 @@ describe("live-views unified tail + streaming builders", () => {
         turnId: "r1",
         kind: "agent-message",
         modelCallId: "mc1",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 30,
         parts: [{ kind: "text", text: "Committed reply" }],
@@ -280,7 +289,7 @@ describe("live-views unified tail + streaming builders", () => {
         position,
         turnId,
         kind: "developer-message",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: position * 10,
         components: [{ id: `dc-${id}`, type: turnId === null ? "seed" : "state", heading, text }],

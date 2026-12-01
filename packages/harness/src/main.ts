@@ -15,7 +15,7 @@ import { catalog } from "./inputs/catalog.ts"
 import { ProtocolServer, serveProgram } from "./server/serve.ts"
 import { protocolUrl } from "./server/websocket.ts"
 import { Sessions } from "./sessions/hub.ts"
-import { AgentRegistry } from "./agents/agents.ts"
+import { TitleRegistry } from "./agents/agents.ts"
 import { fileSetup } from "./agents/setup.ts"
 import { configuredModels } from "./models/registry.ts"
 import { databasePath, openDatabase, openDatabaseReadonly, Store } from "./store/database.ts"
@@ -223,7 +223,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
           memoryDir: join(inputs.stateDir, "memory"),
           scratchRoot: inputs.scratchRoot,
           setup: fileSetup({
-            agents: new AgentRegistry(inputs.agents, inputs.defaultAgent, inputs.titlesDir),
+            titles: new TitleRegistry(inputs.titles, inputs.defaultTitle, inputs.titlesDir),
             instructionsFile: inputs.instructionsFile,
             skillRoots: inputs.skillRoots,
             codeMode: sessionCodeModeCatalog(() => mcp.tools(false)),

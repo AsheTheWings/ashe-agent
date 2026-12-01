@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { SessionEvent } from "@ashe-agent/protocol"
-import { AgentRegistry } from "../src/agents/agents.ts"
+import { TitleRegistry } from "../src/agents/agents.ts"
 import { skillTool } from "../src/agents/skill-tool.ts"
 import { fileSetup } from "../src/agents/setup.ts"
-import type { Agents, Permission } from "../src/inputs/shapes.ts"
+import type { Permission, Titles } from "../src/inputs/shapes.ts"
 import type { ConfiguredModel } from "../src/models/registry.ts"
 import { AgentHarness, agentModels, callTools, configuredModel, messageText, say, testTools } from "./support/agent.ts"
 
@@ -17,7 +17,7 @@ const withConfig = async (
   files: Record<string, string>,
   body: (h: AgentHarness, config: string) => Promise<void>,
   permission?: Permission,
-  agents: { readonly agents?: Agents; readonly defaultAgent?: string; readonly models?: ReadonlyArray<ConfiguredModel> } = {},
+  configOptions: { readonly titles?: Titles; readonly defaultTitle?: string; readonly models?: ReadonlyArray<ConfiguredModel> } = {},
 ) => {
   const config = mkdtempSync(join(tmpdir(), "ashe-agent-config-"))
   const write = (path: string, text: string) => {
@@ -29,11 +29,11 @@ const withConfig = async (
   const h = new AgentHarness({
     tools: [...testTools(), skillTool([skills])],
     setup: fileSetup({
-      agents: new AgentRegistry(agents.agents ?? {}, agents.defaultAgent ?? null, join(config, "titles")),
+      titles: new TitleRegistry(configOptions.titles ?? {}, configOptions.defaultTitle ?? null, join(config, "titles")),
       instructionsFile: join(config, "AGENTS.md"),
       skillRoots: [skills],
     }),
-    ...(agents.models === undefined ? {} : { models: agents.models }),
+    ...(configOptions.models === undefined ? {} : { models: configOptions.models }),
     ...(permission === undefined ? {} : { permission }),
   })
   try {
@@ -96,17 +96,17 @@ describe("instructions and skills", () => {
   })
 })
 
-describe("agents", () => {
+describe("titles", () => {
   const warm = configuredModel("test/warm", { contextLimit: 200_000, temperatureCapable: true, settings: { temperature: 1 } })
   const title = (description: string, body: string) => `---\ndescription: ${description}\n---\n${body}`
 
-  test("an agent's title file replaces the global instructions, and its overrides and permission stay as created", async () => {
+  test("a title file replaces the global instructions, and its preferred settings and permission apply", async () => {
     await withConfig(
       { "AGENTS.md": "GLOBAL", "titles/helper.md": title("Helps", "HELPER BODY") },
       async (h, config) => {
-        const id = h.create({ agent: "helper" })
+        const id = h.create({ title: "helper" })
         expect(h.hub.summary(id)).toMatchObject({
-          identity: { agentTitle: "helper", modelId: warm.id },
+          agent: { title: "helper", model: { id: warm.id, temperature: 0.25, reasoningEffort: null } },
         })
         writeFileSync(join(config, "titles", "helper.md"), title("Helps", "EDITED BODY"))
         h.model.next(callTools([{ name: "touch", args: { paths: ["x"] } }]), say("done"))
@@ -118,14 +118,22 @@ describe("agents", () => {
         // The edit before the first input reaches the model as a diff after the seed's version.
         expect(firstText(h)).toContain("-HELPER BODY\n\\ No newline at end of file\n+EDITED BODY")
         expect(ofType(h.events(id), "TOOL_CALL_RESULT")[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
-        expect(() => h.create({ agent: "missing" })).toThrow("no agent missing")
+        expect(() => h.create({ title: "missing" })).toThrow("no title missing")
       },
       undefined,
-      { agents: { helper: { model: warm.id, models: { [warm.id]: { temperature: 0.25 } }, permission: { edit: { "*": "deny", kept: "allow" } } } }, models: [agentModels[0]!, warm] },
+      {
+        titles: {
+          helper: {
+            preferredSettings: { model: { id: warm.id, temperature: 0.25 } },
+            permission: { edit: { "*": "deny", kept: "allow" } },
+          },
+        },
+        models: [agentModels[0]!, warm],
+      },
     )
   })
 
-  test("title selection applies model and effort defaults, explicit values win, and reselecting reapplies the preset", async () => {
+  test("title selection applies preferredSettings on first visit, remembers settings per title across switches, and resets settings on model change", async () => {
     const fast = configuredModel("test/fast", {
       temperatureCapable: true,
       efforts: ["low", "high"],
@@ -139,58 +147,81 @@ describe("agents", () => {
     await withConfig(
       {},
       async (h) => {
-        const id = h.create({ agent: "planner" })
+        const id = h.create({ title: "planner" })
         expect(h.hub.summary(id)).toMatchObject({
-          selection: { agentTitle: "planner", modelSettings: { modelId: fast.id, reasoningEffort: "high" } },
+          selection: {
+            title: "planner",
+            model: { id: fast.id, temperature: 0.25, reasoningEffort: "high" },
+            maxCheckpointWindowSize: null,
+          },
         })
         h.model.next(say("one"))
         h.input(id, "one")
         await h.turnsEnded(id, 1)
         expect(h.model.last()).toMatchObject({ model: fast.id, temperature: 0.25, reasoning: { effort: "high" } })
 
+        // Manually switching model under planner resets temperature/effort to null (deep's defaults).
         h.model.next(say("two"))
         h.hub.input(id, "two", "steer", h.sender, {
-          selection: { agentTitle: "planner", modelSettings: { modelId: deep.id } },
+          selection: { model: { id: deep.id } },
         })
         await h.turnsEnded(id, 2)
-        expect(h.model.last()).toMatchObject({ model: deep.id, temperature: 0.6, reasoning: { effort: "low" } })
+        expect(h.model.last()).toMatchObject({ model: deep.id, temperature: 0.6, reasoning: { effort: "medium" } })
 
+        // Explicitly setting effort to low is remembered for planner.
         h.model.next(say("three"))
         h.hub.input(id, "three", "steer", h.sender, {
-          selection: { modelSettings: { reasoningEffort: null } },
+          selection: { model: { reasoningEffort: "low" } },
         })
         await h.turnsEnded(id, 3)
         expect(h.model.last().reasoning).toEqual({ effort: "low", summary: "auto" })
 
+        // Switching to an unvisited title with preferredSettings applies writer's preferred settings.
         h.model.next(say("four"))
         h.hub.input(id, "four", "steer", h.sender, {
-          selection: { agentTitle: "planner" },
+          selection: { title: "writer" },
         })
         await h.turnsEnded(id, 4)
-        expect(h.model.last()).toMatchObject({ model: fast.id, reasoning: { effort: "high" } })
+        expect(h.model.last()).toMatchObject({ model: fast.id, temperature: 0.4, reasoning: { effort: "low" } })
 
+        // Switching back to planner restores its remembered settings (deep.id, low effort).
         h.model.next(say("five"))
         h.hub.input(id, "five", "steer", h.sender, {
-          selection: { modelSettings: { modelId: deep.id } },
+          selection: { title: "planner" },
         })
         await h.turnsEnded(id, 5)
-        expect(h.model.last().reasoning).toEqual({ effort: "low", summary: "auto" })
+        expect(h.model.last()).toMatchObject({ model: deep.id, temperature: 0.6, reasoning: { effort: "low" } })
 
+        // Switching to unvisited untitled (no preferredSettings) keeps current session model settings.
         h.model.next(say("six"))
         h.hub.input(id, "six", "steer", h.sender, {
-          selection: { agentTitle: "untitled", modelSettings: { modelId: deep.id } },
+          selection: { title: "untitled" },
         })
         await h.turnsEnded(id, 6)
-        expect(h.model.last().reasoning).toEqual({ effort: "medium", summary: "auto" })
+        expect(h.model.last()).toMatchObject({ model: deep.id, reasoning: { effort: "low" } })
+
+        // Fork preserves remembered per-title settings.
+        const fork = h.hub.fork(id, undefined)
+        expect(fork.titleSettings.planner).toEqual({
+          model: { id: deep.id, temperature: null, reasoningEffort: "low" },
+          maxCheckpointWindowSize: null,
+        })
+        expect(fork.titleSettings.writer).toEqual({
+          model: { id: fast.id, temperature: 0.4, reasoningEffort: "low" },
+          maxCheckpointWindowSize: null,
+        })
       },
       undefined,
       {
-        agents: {
+        titles: {
           planner: {
-            model: fast.id,
-            models: {
-              [fast.id]: { temperature: 0.25, reasoningEffort: "high" },
-              [deep.id]: { temperature: 0.6, reasoningEffort: "low" },
+            preferredSettings: {
+              model: { id: fast.id, temperature: 0.25, reasoningEffort: "high" },
+            },
+          },
+          writer: {
+            preferredSettings: {
+              model: { id: fast.id, temperature: 0.4, reasoningEffort: "low" },
             },
           },
         },
@@ -199,46 +230,46 @@ describe("agents", () => {
     )
   })
 
-  test("sessions without an agent run as the default agent, else as the implicit agent with the global instructions", async () => {
+  test("sessions without a title run as the default title, else as untitled with the global instructions", async () => {
     await withConfig(
       { "AGENTS.md": "GLOBAL", "titles/writer.md": title("Writes", "WRITER BODY") },
       async (h) => {
         const id = h.create()
-        expect(h.hub.summary(id).identity.agentTitle).toBe("writer")
+        expect(h.hub.summary(id).agent.title).toBe("writer")
         h.model.next(say("ok"))
         h.input(id, "hi")
         await h.turnsEnded(id, 1)
         expect(firstText(h)).toContain("WRITER BODY")
       },
       undefined,
-      { agents: { writer: {} }, defaultAgent: "writer" },
+      { titles: { writer: {} }, defaultTitle: "writer" },
     )
     await withConfig({ "AGENTS.md": "GLOBAL" }, async (h) => {
       const id = h.create()
       expect(h.hub.summary(id)).toMatchObject({
-        identity: { agentTitle: "untitled", modelId: agentModels[0]!.id },
+        agent: { title: "untitled", model: { id: agentModels[0]!.id, temperature: null, reasoningEffort: null } },
       })
       h.model.next(say("ok"))
       h.input(id, "hi")
       await h.turnsEnded(id, 1)
       expect(firstText(h)).toContain("GLOBAL")
       expect(h.model.last().temperature).toBeUndefined()
-    }, undefined, { agents: { writer: {} } })
+    }, undefined, { titles: { writer: {} } })
   })
 
-  test("an agent without a title file has the global instructions, and a refused title file fails creation", async () => {
+  test("a title without a title file has the global instructions, and a refused title file fails creation", async () => {
     await withConfig(
       { "AGENTS.md": "GLOBAL", "titles/broken.md": "---\nmode: primary\n---\nBROKEN" },
       async (h) => {
-        const id = h.create({ agent: "plain" })
+        const id = h.create({ title: "plain" })
         h.model.next(say("ok"))
         h.input(id, "hi")
         await h.turnsEnded(id, 1)
         expect(firstText(h)).toContain("GLOBAL")
-        expect(() => h.create({ agent: "broken" })).toThrow('its frontmatter holds "mode", not only description')
+        expect(() => h.create({ title: "broken" })).toThrow('its frontmatter holds "mode", not only description')
       },
       undefined,
-      { agents: { plain: {}, broken: {} } },
+      { titles: { plain: {}, broken: {} } },
     )
   })
 
@@ -247,27 +278,27 @@ describe("agents", () => {
     await withConfig(
       { "titles/alpha.md": title("Alpha", "ALPHA BODY"), "titles/beta.md": title("Beta", "BETA BODY") },
       async (h) => {
-        const id = h.create({ agent: "alpha" })
+        const id = h.create({ title: "alpha" })
         h.model.next(say("alpha reply"), say("beta reply"), say("alpha again"))
         h.input(id, "first")
         await h.turnsEnded(id, 1)
-        h.hub.input(id, "second", "steer", h.sender, { selection: { agentTitle: "beta" } })
+        h.hub.input(id, "second", "steer", h.sender, { selection: { title: "beta" } })
         await h.turnsEnded(id, 2)
         const beta = h.model.last().messages.map(messageText).join("\n")
         expect(beta).toContain(`Source session: \`${id}\`; title: \`alpha\`; model: \`test/title\``)
-        expect(beta).toContain("<agent model=\"test/title\">\nalpha reply\n</agent>")
+        expect(beta).toContain('<agent model_id="test/title">\nalpha reply\n</agent>')
         expect(beta).toContain("BETA BODY")
         expect(beta).not.toContain("ALPHA BODY")
 
-        h.hub.input(id, "third", "steer", h.sender, { selection: { agentTitle: "alpha" } })
+        h.hub.input(id, "third", "steer", h.sender, { selection: { title: "alpha" } })
         await h.turnsEnded(id, 3)
         const alpha = h.model.last().messages.map(messageText).join("\n")
         expect(alpha).toContain(`Source session: \`${id}\`; title: \`beta\`; model: \`test/title\``)
-        expect(alpha).toContain("<agent model=\"test/title\">\nbeta reply\n</agent>")
+        expect(alpha).toContain('<agent model_id="test/title">\nbeta reply\n</agent>')
         expect(alpha).toContain("ALPHA BODY")
       },
       undefined,
-      { agents: { alpha: {}, beta: {} }, models: [only] },
+      { titles: { alpha: {}, beta: {} }, models: [only] },
     )
   })
 
@@ -277,7 +308,7 @@ describe("agents", () => {
       async (h, config) => {
         const file = join(config, "titles", "code-helper.md")
         const lastInput = () => messageText(h.model.last().messages.at(-1)!)
-        const id = h.create({ agent: "code-helper" })
+        const id = h.create({ title: "code-helper" })
         h.model.next(say("one"))
         h.input(id, "t1")
         await h.turnsEnded(id, 1)
@@ -328,7 +359,7 @@ describe("agents", () => {
         writeFileSync(join(config, "AGENTS.md"), "GLOBAL RULE, LONGER NOW")
 
         const implicit = h.create()
-        expect(h.hub.summary(implicit).identity.agentTitle).toBe("untitled")
+        expect(h.hub.summary(implicit).agent.title).toBe("untitled")
         h.model.next(say("plain"))
         h.input(implicit, "hi")
         await h.turnsEnded(implicit, 1)
@@ -336,7 +367,7 @@ describe("agents", () => {
         expect(firstText(h)).not.toContain("Your title")
       },
       undefined,
-      { agents: { "code-helper": {} } },
+      { titles: { "code-helper": {} } },
     )
   })
 })

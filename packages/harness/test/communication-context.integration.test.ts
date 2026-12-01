@@ -49,9 +49,11 @@ describe("cross-session input through a context workflow restart", () => {
       const peerRun = {
         sessionId: sender,
         runId: hub.store.turns(sender)[0]!.runId,
-        agentTitle: "untitled",
+        title: "untitled",
         modelId: mid.id,
+        temperature: null,
         reasoningEffort: null,
+        maxCheckpointWindowSize: null,
       } as any
       let sent = false
       main.next(

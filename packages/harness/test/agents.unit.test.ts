@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AgentRegistry } from "../src/agents/agents.ts"
+import { TitleRegistry } from "../src/agents/agents.ts"
 import type { ConfigFiles } from "../src/agents/files.ts"
 import { fileSetup } from "../src/agents/setup.ts"
 import { discoverSkills, parseSkill, skillCatalog } from "../src/agents/skills.ts"
@@ -55,7 +55,7 @@ describe("skills", () => {
 
   test("the skill catalog leaves out skills the session's rules deny under the skill permission", () => {
     const setup = fileSetup({
-      agents: new AgentRegistry({}, null, "/titles"),
+      titles: new TitleRegistry({}, null, "/titles"),
       instructionsFile: "/config/AGENTS.md",
       skillRoots: ["/skills"],
       files: memoryFiles({ "/skills/open/SKILL.md": skill("open", "Open"), "/skills/secret/SKILL.md": skill("secret", "Secret") }),

@@ -40,7 +40,8 @@ import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import type { Draft } from "../src/client/drafts.ts"
 import { computeCheckpointWindowStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
-import { formatAgentLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
+import { formatTitleLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
+import { SessionSettingsPanel } from "../src/client/SettingsDialog.tsx"
 import { applyEvents, emptyProjection, type SessionProjection } from "../src/session/projection.ts"
 
 const fakeClient = () =>
@@ -62,12 +63,14 @@ const projection: SessionProjection = {
   lastSeq: 4,
   events: [],
   sessionDir: "/tmp/s1",
-  agentTitle: "untitled",
+  title: "untitled",
   model: "model-a",
+  temperature: null,
   reasoningEffort: null,
+  maxCheckpointWindowSize: null,
   forkedFrom: null,
   runId: "r1",
-  activeSelection: { agentTitle: "untitled", modelSettings: { modelId: "model-a", reasoningEffort: null } },
+  activeSelection: { title: "untitled", model: { id: "model-a", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
   items: [
     { kind: "user", id: "r1", seq: 1, runId: "r1", messages: [{ id: "i1", text: "hello there", mode: "steer", sender: { kind: "login", loginId: "alice" } }] },
     { kind: "developer", id: "d1", seq: 2, runId: "r1", components: [{ type: "notification", heading: "Developer secret", text: "peer details stay in Session" }] },
@@ -96,8 +99,9 @@ const observation: SessionObservation = {
   sessionId: "s1",
   revision: "rev-1",
   cursor: 4,
-  selection: { agentTitle: "untitled", modelSettings: { modelId: "model-a", reasoningEffort: null } },
+  selection: { title: "untitled", model: { id: "model-a", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
   activeSelection: projection.activeSelection,
+  titleSettings: {},
   pending: [],
   execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
   userTurnIds: ["r1"],
@@ -114,7 +118,7 @@ const sampleEntries: ReadonlyArray<SemanticPageEntry> = [
       position: 1,
       turnId: null,
       kind: "developer-message",
-      authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+      authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
       ownership: { kind: "inherited", sourceSessionId: "source", sourceEntryId: "e0" },
       createdAt: 1,
       components: [
@@ -131,7 +135,7 @@ const sampleEntries: ReadonlyArray<SemanticPageEntry> = [
       position: 2,
       turnId: "r1",
       kind: "user-message",
-      authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+      authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
       ownership: { kind: "local" },
       createdAt: 2,
       parts: [{ kind: "text", text: "hello there" }],
@@ -145,7 +149,7 @@ const sampleEntries: ReadonlyArray<SemanticPageEntry> = [
       position: 3,
       turnId: "r1",
       kind: "agent-tool",
-      authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+      authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
       ownership: { kind: "local" },
       createdAt: 3,
       tool: {
@@ -177,7 +181,7 @@ const sampleEntries: ReadonlyArray<SemanticPageEntry> = [
       turnId: "r1",
       kind: "agent-message",
       modelCallId: "m1",
-      authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+      authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
       ownership: { kind: "local" },
       createdAt: 4,
       parts: [{ kind: "text", text: "All done!" }],
@@ -255,8 +259,8 @@ describe("owned three-view rendering", () => {
         position: 5,
         turnId: "r2",
         kind: "user-message",
-        sender: { kind: "session", sessionId: "peer-1", agentTitle: "reviewer", modelId: "peer-model" },
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        sender: { kind: "session", sessionId: "peer-1", title: "reviewer", model: { id: "peer-model", temperature: null, reasoningEffort: null } },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 5,
         parts: [{ kind: "text", text: "hi from peer" }],
@@ -271,7 +275,7 @@ describe("owned three-view rendering", () => {
         turnId: "r2",
         kind: "agent-message",
         modelCallId: "m2",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 6,
         parts: [],
@@ -286,7 +290,7 @@ describe("owned three-view rendering", () => {
         turnId: "r1",
         kind: "agent-thought",
         modelCallId: "m1",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 8,
         text: "thinking about the task",
@@ -300,7 +304,7 @@ describe("owned three-view rendering", () => {
         position: 9,
         turnId: "r1",
         kind: "agent-tool",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 9,
         tool: {
@@ -370,7 +374,7 @@ describe("owned three-view rendering", () => {
         turnId: "r2",
         kind: "agent-message",
         modelCallId: "m3",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 7,
         parts: [{ kind: "text", text: "   " }],
@@ -427,7 +431,7 @@ describe("owned three-view rendering", () => {
                 turnId: "r9",
                 kind: "agent-message",
                 modelCallId: "mc9",
-                authorship: { sessionId: "s1", agentTitle: "untitled", modelId: "m1" },
+                authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
                 ownership: { kind: "local" },
                 createdAt: 99,
                 parts: [{ kind: "text", text: "Live streamed session text" }],
@@ -484,7 +488,7 @@ describe("owned three-view rendering", () => {
         position: 1,
         turnId: null,
         kind: "system-message",
-        authorship: { sessionId: "s1", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 1,
         content: { id: "e0-sys", kind: "text", text: "Harness rules for the session" },
@@ -788,22 +792,45 @@ describe("owned three-view rendering", () => {
           maxCheckpointWindowSize: 200_000,
           imageInput: false,
           pdfInput: false,
+          temperatureCapable: true,
+          temperature: 0.7,
           reasoningEfforts: ["low", "medium", "high"],
           reasoningEffort: "high",
         },
+        {
+          id: "model-b",
+          name: "Model B",
+          contextLimit: 400_000,
+          maxCheckpointWindowSize: 400_000,
+          imageInput: false,
+          pdfInput: false,
+          temperatureCapable: true,
+          temperature: 0.5,
+          reasoningEfforts: ["low", "high"],
+          reasoningEffort: "low",
+        },
       ],
-      agents: [
+      titles: [
         {
           key: "untitled",
           title: "Untitled",
           description: null,
-          model: null,
-          reasoningEfforts: {},
+          preferredSettings: null,
+          titleFile: { state: "absent" },
+        },
+        {
+          key: "reviewer",
+          title: "Reviewer",
+          description: "Code reviewer",
+          preferredSettings: {
+            model: { id: "model-b", temperature: 0.2, reasoningEffort: "high" },
+            maxCheckpointWindowSize: 250_000,
+          },
           titleFile: { state: "absent" },
         },
       ],
       defaultModel: "model-a",
-      defaultAgent: "untitled",
+      defaultTitle: "untitled",
     })
     clientWithCatalog.store.getInitialState = clientWithCatalog.store.getState
     const renderWithCatalog = (node: ReactNode) =>
@@ -823,14 +850,14 @@ describe("owned three-view rendering", () => {
     )
     expect(emptyRunningHtml).toContain('aria-label="Stop"')
     expect(emptyRunningHtml).not.toContain(">Send<")
-    // Concrete resolved thinking effort ("High") is shown, never "Default", using the same text-xs size as the View menu.
+    // Concrete resolved reasoning effort ("High") is shown, never "Default", using the same text-xs size as the View menu.
     expect(emptyRunningHtml).toContain('aria-label="Model: Model A High"')
     expect(emptyRunningHtml).toMatch(/aria-label="Model: Model A High"[^>]*class="[^"]*\btext-xs\b/)
     expect(emptyRunningHtml).toContain(">High<")
     expect(emptyRunningHtml).not.toContain(">Default<")
-    // Agent picker shows "Untitled" verbatim with no agent icon and uses text-xs.
+    // Title picker shows "Untitled" verbatim with no agent icon and uses text-xs.
     expect(emptyRunningHtml).toContain(">Untitled<")
-    expect(emptyRunningHtml).toMatch(/aria-label="Agent"[^>]*class="[^"]*\btext-xs\b/)
+    expect(emptyRunningHtml).toMatch(/aria-label="Title"[^>]*class="[^"]*\btext-xs\b/)
     expect(emptyRunningHtml).not.toContain("Default agent")
     expect(emptyRunningHtml).not.toContain("lucide-bot")
 
@@ -843,7 +870,7 @@ describe("owned three-view rendering", () => {
         sessionId: "s1",
         draftStore: null,
         authority: null,
-        draft: { ...baseDraft, selection: { modelSettings: { modelId: "model-a", reasoningEffort: "low" } } },
+        draft: { ...baseDraft, selection: { model: { id: "model-a", reasoningEffort: "low" } } },
         onDraft: () => {},
         projection: { ...projection, runId: null },
         observation: idleObservation,
@@ -872,7 +899,7 @@ describe("owned three-view rendering", () => {
     )
     expect(centeredHtml).toContain('data-slot="composer-centered-host"')
     expect(centeredHtml).toContain('data-variant="centered"')
-    expect(centeredHtml).toContain('aria-label="Agent"')
+    expect(centeredHtml).toContain('aria-label="Title"')
     expect(centeredHtml).toContain('aria-label="Model: Model A High"')
     expect(centeredHtml).toContain(">Send<")
 
@@ -894,6 +921,32 @@ describe("owned three-view rendering", () => {
     expect(baseRouteHtml).not.toContain("Applies next turn")
     expect(baseRouteHtml).toContain(">Send<")
 
+    // New sessions apply defaultTitle and its preferredSettings automatically.
+    const defaultTitleClient = fakeClient()
+    defaultTitleClient.store.setState({
+      ...clientWithCatalog.store.getState(),
+      defaultTitle: "reviewer",
+    })
+    defaultTitleClient.store.getInitialState = defaultTitleClient.store.getState
+    const defaultTitleNewHtml = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: defaultTitleClient,
+        children: createElement(InputComposer, {
+          variant: "centered",
+          sessionId: null,
+          draftStore: null,
+          authority: null,
+          draft: baseDraft,
+          onDraft: () => {},
+          projection: undefined,
+          observation: undefined,
+          pending: [],
+        }),
+      }),
+    )
+    expect(defaultTitleNewHtml).toContain(">Reviewer<")
+    expect(defaultTitleNewHtml).toContain('aria-label="Model: Model B High"')
+
     // New sessions ignore unconfigured model preferences and fall back to the configured default model.
     const unconfiguredPrefHtml = renderWithCatalog(
       createElement(InputComposer, {
@@ -901,7 +954,7 @@ describe("owned three-view rendering", () => {
         sessionId: null,
         draftStore: null,
         authority: null,
-        draft: { ...baseDraft, text: "Hello", selection: { modelSettings: { modelId: "removed-model" } } },
+        draft: { ...baseDraft, text: "Hello", selection: { model: { id: "removed-model" } } },
         onDraft: () => {},
         projection: undefined,
         observation: undefined,
@@ -914,7 +967,7 @@ describe("owned three-view rendering", () => {
 
     // Without a configured model, "No model" is shown as a client-only state and Send/Retry remain disabled.
     const noModelClient = fakeClient()
-    noModelClient.store.setState({ status: "connected", models: [], defaultModel: null, agents: [], defaultAgent: null })
+    noModelClient.store.setState({ status: "connected", models: [], defaultModel: null, titles: [], defaultTitle: null })
     noModelClient.store.getInitialState = noModelClient.store.getState
     const noModelNewHtml = renderToStaticMarkup(
       createElement(ClientProvider, {
@@ -963,9 +1016,9 @@ describe("owned three-view rendering", () => {
     expect(formatFriendlyRelativeTime(now - 60_000, now)).toBe("1 min ago")
     expect(formatRelativeTime(now - 60_000, now)).toBe("1m ago")
 
-    expect(formatAgentLabel("untitled")).toBe("Untitled")
-    expect(formatAgentLabel(null)).toBe("Untitled")
-    expect(formatAgentLabel("reviewer")).toBe("reviewer")
+    expect(formatTitleLabel("untitled")).toBe("Untitled")
+    expect(formatTitleLabel(null)).toBe("Untitled")
+    expect(formatTitleLabel("reviewer")).toBe("reviewer")
 
     const insightsPanelHtml = render(
       createElement(CheckpointWindowInsightsPanel, {
@@ -1033,16 +1086,18 @@ describe("owned three-view rendering", () => {
     const chatTabsHtml = render(
       createElement(SessionInspectorHeaderTabs, {
         mode: "chat",
-        tab: "timelines",
+        tab: "title",
         onTabChange: () => {},
         pendingPermissions: 2,
       }),
     )
     expect(chatTabsHtml).toContain('data-slot="secondary-window-tabs"')
     expect(chatTabsHtml).not.toContain("Insights")
+    expect(chatTabsHtml).toContain("Title")
     expect(chatTabsHtml).toContain("Timelines")
-    expect(chatTabsHtml).toContain("Permissions")
+    expect(chatTabsHtml).not.toContain("Permissions")
     expect(chatTabsHtml).toContain(">2<")
+    expect(chatTabsHtml.indexOf("Title")).toBeLessThan(chatTabsHtml.indexOf("Timelines"))
 
     const sessionTabsHtml = render(
       createElement(SessionInspectorHeaderTabs, {
@@ -1052,9 +1107,11 @@ describe("owned three-view rendering", () => {
         pendingPermissions: 0,
       }),
     )
-    expect(sessionTabsHtml).toContain("Insights")
+    expect(sessionTabsHtml).toContain("Title")
     expect(sessionTabsHtml).toContain("Timelines")
-    expect(sessionTabsHtml).toContain("Permissions")
+    expect(sessionTabsHtml).toContain("Insights")
+    expect(sessionTabsHtml.indexOf("Title")).toBeLessThan(sessionTabsHtml.indexOf("Timelines"))
+    expect(sessionTabsHtml.indexOf("Timelines")).toBeLessThan(sessionTabsHtml.indexOf("Insights"))
 
     const inspectorBodyHtml = render(
       createElement(SessionInspectorBody, {
@@ -1067,7 +1124,7 @@ describe("owned three-view rendering", () => {
     )
     expect(inspectorBodyHtml).toContain('data-slot="session-insights-panel"')
 
-    // Uncached timelines/permissions omit instant loading text to avoid fast-RPC flashes.
+    // Uncached timelines/title view omit instant loading text to avoid fast-RPC flashes.
     const uncachedTimelinesHtml = render(
       createElement(SessionInspectorBody, {
         sessionId: "s1",
@@ -1081,7 +1138,7 @@ describe("owned three-view rendering", () => {
     expect(uncachedTimelinesHtml).not.toContain("Loading timelines")
     expect(uncachedTimelinesHtml).not.toContain("No timelines yet.")
 
-    // Preloaded/cached timelines and permissions render immediately when the tab opens.
+    // Preloaded/cached timelines and title view render immediately when the tab opens.
     const preloadedClient = fakeClient()
     preloadedClient.store.setState({
       timelines: {
@@ -1092,10 +1149,18 @@ describe("owned three-view rendering", () => {
           trimmedOpenCount: 0,
         },
       },
-      permissions: {
+      titleViews: {
         s1: {
-          agentTitle: "untitled",
+          title: "reviewer",
+          displayTitle: "Reviewer",
+          description: "Reviews changes",
+          preferredSettings: {
+            model: { id: "model-b", temperature: 0.2, reasoningEffort: "high" },
+            maxCheckpointWindowSize: 250_000,
+          },
+          instructions: { source: "title", text: "Check every diff carefully." },
           rules: [{ permission: "shell", pattern: "git status*", action: "allow", granted: true }],
+          grants: [{ sessionId: "s1", title: "reviewer", position: 1, permission: "shell", pattern: "git status*" }],
           hasGrants: true,
         },
       },
@@ -1117,21 +1182,53 @@ describe("owned three-view rendering", () => {
     expect(preloadedTimelinesHtml).toContain("No timelines yet.")
     expect(preloadedTimelinesHtml).not.toContain("Loading timelines")
 
-    const preloadedPermissionsHtml = renderToStaticMarkup(
+    const preloadedTitleHtml = renderToStaticMarkup(
       createElement(ClientProvider, {
         client: preloadedClient,
         children: createElement(SessionInspectorBody, {
           sessionId: "s1",
           mode: "chat",
-          tab: "permissions",
+          tab: "title",
           projection,
           semanticEntries: sampleEntries,
         }),
       }),
     )
-    expect(preloadedPermissionsHtml).toContain('data-slot="permissions-tab"')
-    expect(preloadedPermissionsHtml).toContain("git status*")
-    expect(preloadedPermissionsHtml).not.toContain("Loading permissions")
+    expect(preloadedTitleHtml).toContain('data-slot="title-tab"')
+    expect(preloadedTitleHtml).toContain("Reviewer")
+    expect(preloadedTitleHtml).toContain("Reviews changes")
+    expect(preloadedTitleHtml).toContain("Check every diff carefully.")
+    expect(preloadedTitleHtml).toContain("git status*")
+    expect(preloadedTitleHtml).toContain("Revoke")
+    expect(preloadedTitleHtml).toContain("Reset grants")
+    expect(preloadedTitleHtml).not.toContain("Loading title")
+  })
+
+  test("SettingsDialog Session tab shows Applied title without duplicating persisted grants management", () => {
+    const html = render(
+      createElement(SessionSettingsPanel, {
+        activeSessionId: "s1",
+        projection: { ...projection, title: "reviewer" },
+        session: {
+          id: "s1",
+          sessionDir: "/tmp/s1",
+          title: "Review run",
+          titleSource: "auto",
+          agent: { sessionId: "s1", title: "reviewer", model: { id: "model-a", temperature: null, reasoningEffort: null } },
+          selection: { title: "reviewer", model: { id: "model-a", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
+          activeSelection: null,
+          titleSettings: {},
+          activity: "idle",
+          createdAt: 1,
+          lastSeq: 1,
+        },
+      }),
+    )
+    expect(html).toContain("Applied title")
+    expect(html).toContain("reviewer")
+    expect(html).not.toContain("Applied agent")
+    expect(html).not.toContain("Persisted grants")
+    expect(html).not.toContain("Reset grants")
   })
 
   test("auto-clears unread on visible chat/session views while preserving local and cross-tab Mark unread", () => {
@@ -1380,7 +1477,7 @@ describe("owned three-view rendering", () => {
               id: "inp-peer-1",
               text: "please check the diff",
               mode: "steer",
-              sender: { kind: "session", sessionId: "parent-1", agentTitle: "reviewer", modelId: "model-a" },
+              sender: { kind: "session", sessionId: "parent-1", title: "reviewer", model: { id: "model-a", temperature: null, reasoningEffort: null } },
             },
           ],
         },
@@ -1441,7 +1538,7 @@ describe("owned three-view rendering", () => {
         position: 5,
         turnId: "r2",
         kind: "agent-tool",
-        authorship: { sessionId: "parent-1", agentTitle: "reviewer", modelId: "model-a" },
+        authorship: { sessionId: "parent-1", title: "reviewer", model: { id: "model-a", temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 5,
         tool: {
@@ -1755,7 +1852,7 @@ describe("owned three-view rendering", () => {
         contentId: "c-dev-retry-1",
         position: 1,
         turnId: "t1",
-        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s-retry-hydrate", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 1_710_000_000_000,
         kind: "developer-message",
@@ -1766,7 +1863,7 @@ describe("owned three-view rendering", () => {
         contentId: "c-dev-retry-2",
         position: 2,
         turnId: "t1",
-        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s-retry-hydrate", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 1_710_000_000_000,
         kind: "developer-message",
@@ -1827,7 +1924,7 @@ describe("owned three-view rendering", () => {
         contentId: "c-dev-retry-3",
         position: 3,
         turnId: "t1",
-        authorship: { sessionId: "s-retry-hydrate", agentTitle: "untitled", modelId: null },
+        authorship: { sessionId: "s-retry-hydrate", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: 1_710_000_000_000,
         kind: "developer-message",

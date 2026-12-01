@@ -12,11 +12,11 @@ import type { ContentReferences, ContentPolicy } from "../../src/content/retenti
 import { agentRunner } from "../../src/agent/runner.ts"
 import { measureCall } from "../../src/agent/measurement.ts"
 import { builtinTool, type Tool, type ToolClock } from "../../src/agent/tools.ts"
-import type { AuxiliaryModels, ModelOverrides, Permission } from "../../src/inputs/shapes.ts"
+import type { AuxiliaryModels, ModelDefaults, Permission } from "../../src/inputs/shapes.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
 import { permissionPath } from "../../src/permissions/paths.ts"
 import { SessionHub, type SessionSetup } from "../../src/sessions/hub.ts"
-import { noAgents } from "../../src/sessions/setup.ts"
+import { noTitles } from "../../src/sessions/setup.ts"
 import { removeTree, SessionFiles } from "../../src/sessions/files.ts"
 import { SessionStore } from "../../src/sessions/store.ts"
 import { openDatabase } from "../../src/store/database.ts"
@@ -34,7 +34,7 @@ export const configuredModel = (
     readonly pdfInput?: boolean
     readonly temperatureCapable?: boolean
     readonly efforts?: ReadonlyArray<string>
-    readonly settings?: ModelOverrides
+    readonly settings?: ModelDefaults
   } = {},
 ): ConfiguredModel => ({
   id,
@@ -353,7 +353,7 @@ export class AgentHarness {
       ...(this.options.auxiliaryModels === undefined ? {} : { auxiliaryModels: this.options.auxiliaryModels }),
       autoTitle: this.options.autoTitle ?? false,
       defaultModel: models[0]!.id,
-      setup: this.options.setup ?? noAgents,
+      setup: this.options.setup ?? noTitles,
       tools: typeof tools === "function" ? tools : () => tools,
       ...(this.options.permission === undefined ? {} : { permission: this.options.permission }),
       ...(this.options.userTimeZone === undefined ? {} : { userTimeZone: this.options.userTimeZone }),
@@ -409,7 +409,15 @@ export class AgentHarness {
     this.hub = this.makeHub()
   }
 
-  create(params: { model?: string | null; agent?: string; reasoningEffort?: string | null } = {}) {
+  create(
+    params: {
+      title?: string
+      model?: string | null
+      temperature?: number | null
+      reasoningEffort?: string | null
+      maxCheckpointWindowSize?: number | null
+    } = {},
+  ) {
     const id = this.hub.create(params).id
     if (this.options.clientActions !== false) this.attachClient(id)
     return id

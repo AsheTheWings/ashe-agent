@@ -42,7 +42,7 @@ const nothing = () => undefined
 const never = () => false
 
 let position = 0
-const item = (body: ItemBody, runId: string | null = "r1"): Item => ({ ...body, position: ++position, runId, model: "test/alpha" }) as Item
+const item = (body: ItemBody, runId: string | null = "r1"): Item => ({ ...body, position: ++position, runId, model: "test/alpha", reasoningEffort: null }) as Item
 const user = (text: string) => item({ kind: "user", inputId: text, text, sender: { kind: "login", loginId: "u" } })
 const reply = (text: string, calls: Array<string> = []) =>
   item({ kind: "assistant", message: new AIMessage({ content: text, tool_calls: calls.map((id) => ({ id, name: "echo", args: {}, type: "tool_call" as const })) }) })

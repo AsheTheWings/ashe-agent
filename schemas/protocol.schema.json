@@ -331,7 +331,7 @@
             "method": {
               "type": "string",
               "enum": [
-                "agents.list"
+                "titles.list"
               ]
             },
             "params": {
@@ -419,18 +419,30 @@
                 "selection": {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -449,6 +461,18 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -718,18 +742,30 @@
                 "selection": {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -748,6 +784,18 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -911,18 +959,30 @@
                 "selection": {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -941,6 +1001,18 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -1265,18 +1337,30 @@
                 "selection": {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -1295,6 +1379,18 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -1879,7 +1975,7 @@
             "method": {
               "type": "string",
               "enum": [
-                "session.permissions.list"
+                "session.title.get"
               ]
             },
             "params": {
@@ -1889,7 +1985,7 @@
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 }
@@ -1981,6 +2077,66 @@
             "method": {
               "type": "string",
               "enum": [
+                "session.grants.revoke"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "position": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "sessionId",
+                "title",
+                "position"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "session.grants.clear"
               ]
             },
@@ -1991,14 +2147,14 @@
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 }
               },
               "required": [
                 "sessionId",
-                "agentTitle"
+                "title"
               ],
               "additionalProperties": false
             }
@@ -2126,18 +2282,30 @@
                 "selection": {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -2156,6 +2324,18 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -2803,18 +2983,30 @@
                         "selection": {
                           "type": "object",
                           "properties": {
-                            "agentTitle": {
+                            "title": {
                               "type": "string",
                               "minLength": 1
                             },
-                            "modelSettings": {
+                            "model": {
                               "type": "object",
                               "properties": {
-                                "modelId": {
+                                "id": {
                                   "anyOf": [
                                     {
                                       "type": "string",
                                       "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "temperature": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 2
                                     },
                                     {
                                       "type": "null"
@@ -2833,15 +3025,29 @@
                                 }
                               },
                               "required": [
-                                "modelId",
+                                "id",
+                                "temperature",
                                 "reasoningEffort"
                               ],
                               "additionalProperties": false
+                            },
+                            "maxCheckpointWindowSize": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": [
-                            "agentTitle",
-                            "modelSettings"
+                            "title",
+                            "model",
+                            "maxCheckpointWindowSize"
                           ],
                           "additionalProperties": false
                         },
@@ -3609,18 +3815,30 @@
                         "selection": {
                           "type": "object",
                           "properties": {
-                            "agentTitle": {
+                            "title": {
                               "type": "string",
                               "minLength": 1
                             },
-                            "modelSettings": {
+                            "model": {
                               "type": "object",
                               "properties": {
-                                "modelId": {
+                                "id": {
                                   "anyOf": [
                                     {
                                       "type": "string",
                                       "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "temperature": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 2
                                     },
                                     {
                                       "type": "null"
@@ -3639,15 +3857,29 @@
                                 }
                               },
                               "required": [
-                                "modelId",
+                                "id",
+                                "temperature",
                                 "reasoningEffort"
                               ],
                               "additionalProperties": false
+                            },
+                            "maxCheckpointWindowSize": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": [
-                            "agentTitle",
-                            "modelSettings"
+                            "title",
+                            "model",
+                            "maxCheckpointWindowSize"
                           ],
                           "additionalProperties": false
                         },
@@ -3778,27 +4010,60 @@
                                   "type": "string",
                                   "minLength": 1
                                 },
-                                "agentTitle": {
+                                "title": {
                                   "type": "string",
                                   "minLength": 1
                                 },
-                                "modelId": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "minLength": 1
+                                "model": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
                                     },
-                                    {
-                                      "type": "null"
+                                    "temperature": {
+                                      "anyOf": [
+                                        {
+                                          "type": "number",
+                                          "minimum": 0,
+                                          "maximum": 2
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "reasoningEffort": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
                                     }
-                                  ]
+                                  },
+                                  "required": [
+                                    "id",
+                                    "temperature",
+                                    "reasoningEffort"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
                                 "kind",
                                 "sessionId",
-                                "agentTitle",
-                                "modelId"
+                                "title",
+                                "model"
                               ],
                               "additionalProperties": false
                             }
@@ -4032,27 +4297,60 @@
                                   "type": "string",
                                   "minLength": 1
                                 },
-                                "agentTitle": {
+                                "title": {
                                   "type": "string",
                                   "minLength": 1
                                 },
-                                "modelId": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "minLength": 1
+                                "model": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
                                     },
-                                    {
-                                      "type": "null"
+                                    "temperature": {
+                                      "anyOf": [
+                                        {
+                                          "type": "number",
+                                          "minimum": 0,
+                                          "maximum": 2
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "reasoningEffort": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
                                     }
-                                  ]
+                                  },
+                                  "required": [
+                                    "id",
+                                    "temperature",
+                                    "reasoningEffort"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
                                 "kind",
                                 "sessionId",
-                                "agentTitle",
-                                "modelId"
+                                "title",
+                                "model"
                               ],
                               "additionalProperties": false
                             }
@@ -4080,18 +4378,30 @@
                         "selection": {
                           "type": "object",
                           "properties": {
-                            "agentTitle": {
+                            "title": {
                               "type": "string",
                               "minLength": 1
                             },
-                            "modelSettings": {
+                            "model": {
                               "type": "object",
                               "properties": {
-                                "modelId": {
+                                "id": {
                                   "anyOf": [
                                     {
                                       "type": "string",
                                       "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "temperature": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 2
                                     },
                                     {
                                       "type": "null"
@@ -4110,15 +4420,29 @@
                                 }
                               },
                               "required": [
-                                "modelId",
+                                "id",
+                                "temperature",
                                 "reasoningEffort"
                               ],
                               "additionalProperties": false
+                            },
+                            "maxCheckpointWindowSize": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": [
-                            "agentTitle",
-                            "modelSettings"
+                            "title",
+                            "model",
+                            "maxCheckpointWindowSize"
                           ],
                           "additionalProperties": false
                         },
@@ -5204,18 +5528,30 @@
             "selection": {
               "type": "object",
               "properties": {
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -5234,15 +5570,29 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -6010,18 +6360,30 @@
             "selection": {
               "type": "object",
               "properties": {
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -6040,15 +6402,29 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -6179,27 +6555,60 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "kind",
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 }
@@ -6433,27 +6842,60 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "kind",
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 }
@@ -6481,18 +6923,30 @@
             "selection": {
               "type": "object",
               "properties": {
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -6511,15 +6965,29 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -7824,6 +8292,21 @@
               "pdfInput": {
                 "type": "boolean"
               },
+              "temperatureCapable": {
+                "type": "boolean"
+              },
+              "temperature": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "reasoningEfforts": {
                 "type": "array",
                 "items": {
@@ -7848,6 +8331,8 @@
               "maxCheckpointWindowSize",
               "imageInput",
               "pdfInput",
+              "temperatureCapable",
+              "temperature",
               "reasoningEfforts",
               "reasoningEffort"
             ],
@@ -7865,13 +8350,13 @@
       ],
       "additionalProperties": false
     },
-    "agents.list.params": {
+    "titles.list.params": {
       "type": "object"
     },
-    "agents.list.result": {
+    "titles.list.result": {
       "type": "object",
       "properties": {
-        "agents": {
+        "titles": {
           "type": "array",
           "items": {
             "type": "object",
@@ -7893,22 +8378,45 @@
                   }
                 ]
               },
-              "model": {
+              "preferredSettings": {
                 "anyOf": [
                   {
-                    "type": "string",
-                    "minLength": 1
+                    "type": "object",
+                    "properties": {
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "temperature": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          "reasoningEffort": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxCheckpointWindowSize": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "additionalProperties": false
                   },
                   {
                     "type": "null"
                   }
                 ]
-              },
-              "reasoningEfforts": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
               },
               "titleFile": {
                 "anyOf": [
@@ -7968,14 +8476,13 @@
               "key",
               "title",
               "description",
-              "model",
-              "reasoningEfforts",
+              "preferredSettings",
               "titleFile"
             ],
             "additionalProperties": false
           }
         },
-        "defaultAgent": {
+        "defaultTitle": {
           "anyOf": [
             {
               "type": "string",
@@ -7988,8 +8495,8 @@
         }
       },
       "required": [
-        "agents",
-        "defaultAgent"
+        "titles",
+        "defaultTitle"
       ],
       "additionalProperties": false
     },
@@ -8029,51 +8536,37 @@
                   "agent"
                 ]
               },
-              "identity": {
+              "agent": {
                 "type": "object",
                 "properties": {
                   "sessionId": {
                     "type": "string",
                     "minLength": 1
                   },
-                  "agentTitle": {
+                  "title": {
                     "type": "string",
                     "minLength": 1
                   },
-                  "modelId": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "sessionId",
-                  "agentTitle",
-                  "modelId"
-                ],
-                "additionalProperties": false
-              },
-              "selection": {
-                "type": "object",
-                "properties": {
-                  "agentTitle": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "modelSettings": {
+                  "model": {
                     "type": "object",
                     "properties": {
-                      "modelId": {
+                      "id": {
                         "anyOf": [
                           {
                             "type": "string",
                             "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
                           },
                           {
                             "type": "null"
@@ -8092,15 +8585,88 @@
                       }
                     },
                     "required": [
-                      "modelId",
+                      "id",
+                      "temperature",
                       "reasoningEffort"
                     ],
                     "additionalProperties": false
                   }
                 },
                 "required": [
-                  "agentTitle",
-                  "modelSettings"
+                  "sessionId",
+                  "title",
+                  "model"
+                ],
+                "additionalProperties": false
+              },
+              "selection": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "temperature",
+                      "reasoningEffort"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "title",
+                  "model",
+                  "maxCheckpointWindowSize"
                 ],
                 "additionalProperties": false
               },
@@ -8109,18 +8675,30 @@
                   {
                     "type": "object",
                     "properties": {
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelSettings": {
+                      "model": {
                         "type": "object",
                         "properties": {
-                          "modelId": {
+                          "id": {
                             "anyOf": [
                               {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
                               },
                               {
                                 "type": "null"
@@ -8139,15 +8717,29 @@
                           }
                         },
                         "required": [
-                          "modelId",
+                          "id",
+                          "temperature",
                           "reasoningEffort"
                         ],
                         "additionalProperties": false
+                      },
+                      "maxCheckpointWindowSize": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
-                      "agentTitle",
-                      "modelSettings"
+                      "title",
+                      "model",
+                      "maxCheckpointWindowSize"
                     ],
                     "additionalProperties": false
                   },
@@ -8155,6 +8747,75 @@
                     "type": "null"
                   }
                 ]
+              },
+              "titleSettings": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "model",
+                    "maxCheckpointWindowSize"
+                  ],
+                  "additionalProperties": false
+                }
               },
               "activity": {
                 "type": "string",
@@ -8211,9 +8872,10 @@
               "sessionDir",
               "title",
               "titleSource",
-              "identity",
+              "agent",
               "selection",
               "activeSelection",
+              "titleSettings",
               "activity",
               "createdAt",
               "lastSeq"
@@ -8236,18 +8898,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -8266,6 +8940,18 @@
                 }
               },
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -8304,51 +8990,37 @@
                 "agent"
               ]
             },
-            "identity": {
+            "agent": {
               "type": "object",
               "properties": {
                 "sessionId": {
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "sessionId",
-                "agentTitle",
-                "modelId"
-              ],
-              "additionalProperties": false
-            },
-            "selection": {
-              "type": "object",
-              "properties": {
-                "agentTitle": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -8367,15 +9039,88 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "sessionId",
+                "title",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoningEffort": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "temperature",
+                    "reasoningEffort"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -8384,18 +9129,30 @@
                 {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -8414,15 +9171,29 @@
                         }
                       },
                       "required": [
-                        "modelId",
+                        "id",
+                        "temperature",
                         "reasoningEffort"
                       ],
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
-                    "agentTitle",
-                    "modelSettings"
+                    "title",
+                    "model",
+                    "maxCheckpointWindowSize"
                   ],
                   "additionalProperties": false
                 },
@@ -8430,6 +9201,75 @@
                   "type": "null"
                 }
               ]
+            },
+            "titleSettings": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "temperature",
+                      "reasoningEffort"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "maxCheckpointWindowSize"
+                ],
+                "additionalProperties": false
+              }
             },
             "activity": {
               "type": "string",
@@ -8486,9 +9326,10 @@
             "sessionDir",
             "title",
             "titleSource",
-            "identity",
+            "agent",
             "selection",
             "activeSelection",
+            "titleSettings",
             "activity",
             "createdAt",
             "lastSeq"
@@ -8556,51 +9397,37 @@
                 "agent"
               ]
             },
-            "identity": {
+            "agent": {
               "type": "object",
               "properties": {
                 "sessionId": {
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "sessionId",
-                "agentTitle",
-                "modelId"
-              ],
-              "additionalProperties": false
-            },
-            "selection": {
-              "type": "object",
-              "properties": {
-                "agentTitle": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -8619,15 +9446,88 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "sessionId",
+                "title",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoningEffort": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "temperature",
+                    "reasoningEffort"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -8636,18 +9536,30 @@
                 {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -8666,15 +9578,29 @@
                         }
                       },
                       "required": [
-                        "modelId",
+                        "id",
+                        "temperature",
                         "reasoningEffort"
                       ],
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
-                    "agentTitle",
-                    "modelSettings"
+                    "title",
+                    "model",
+                    "maxCheckpointWindowSize"
                   ],
                   "additionalProperties": false
                 },
@@ -8682,6 +9608,75 @@
                   "type": "null"
                 }
               ]
+            },
+            "titleSettings": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "temperature",
+                      "reasoningEffort"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "maxCheckpointWindowSize"
+                ],
+                "additionalProperties": false
+              }
             },
             "activity": {
               "type": "string",
@@ -8738,9 +9733,10 @@
             "sessionDir",
             "title",
             "titleSource",
-            "identity",
+            "agent",
             "selection",
             "activeSelection",
+            "titleSettings",
             "activity",
             "createdAt",
             "lastSeq"
@@ -8810,51 +9806,37 @@
                 "agent"
               ]
             },
-            "identity": {
+            "agent": {
               "type": "object",
               "properties": {
                 "sessionId": {
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "sessionId",
-                "agentTitle",
-                "modelId"
-              ],
-              "additionalProperties": false
-            },
-            "selection": {
-              "type": "object",
-              "properties": {
-                "agentTitle": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -8873,15 +9855,88 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "sessionId",
+                "title",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoningEffort": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "temperature",
+                    "reasoningEffort"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -8890,18 +9945,30 @@
                 {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -8920,15 +9987,29 @@
                         }
                       },
                       "required": [
-                        "modelId",
+                        "id",
+                        "temperature",
                         "reasoningEffort"
                       ],
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
-                    "agentTitle",
-                    "modelSettings"
+                    "title",
+                    "model",
+                    "maxCheckpointWindowSize"
                   ],
                   "additionalProperties": false
                 },
@@ -8936,6 +10017,75 @@
                   "type": "null"
                 }
               ]
+            },
+            "titleSettings": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "temperature",
+                      "reasoningEffort"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "maxCheckpointWindowSize"
+                ],
+                "additionalProperties": false
+              }
             },
             "activity": {
               "type": "string",
@@ -8992,9 +10142,10 @@
             "sessionDir",
             "title",
             "titleSource",
-            "identity",
+            "agent",
             "selection",
             "activeSelection",
+            "titleSettings",
             "activity",
             "createdAt",
             "lastSeq"
@@ -9042,18 +10193,30 @@
                       "selection": {
                         "type": "object",
                         "properties": {
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelSettings": {
+                          "model": {
                             "type": "object",
                             "properties": {
-                              "modelId": {
+                              "id": {
                                 "anyOf": [
                                   {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
                                   },
                                   {
                                     "type": "null"
@@ -9072,15 +10235,29 @@
                               }
                             },
                             "required": [
-                              "modelId",
+                              "id",
+                              "temperature",
                               "reasoningEffort"
                             ],
                             "additionalProperties": false
+                          },
+                          "maxCheckpointWindowSize": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
-                          "agentTitle",
-                          "modelSettings"
+                          "title",
+                          "model",
+                          "maxCheckpointWindowSize"
                         ],
                         "additionalProperties": false
                       },
@@ -9848,18 +11025,30 @@
                       "selection": {
                         "type": "object",
                         "properties": {
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelSettings": {
+                          "model": {
                             "type": "object",
                             "properties": {
-                              "modelId": {
+                              "id": {
                                 "anyOf": [
                                   {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
                                   },
                                   {
                                     "type": "null"
@@ -9878,15 +11067,29 @@
                               }
                             },
                             "required": [
-                              "modelId",
+                              "id",
+                              "temperature",
                               "reasoningEffort"
                             ],
                             "additionalProperties": false
+                          },
+                          "maxCheckpointWindowSize": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
-                          "agentTitle",
-                          "modelSettings"
+                          "title",
+                          "model",
+                          "maxCheckpointWindowSize"
                         ],
                         "additionalProperties": false
                       },
@@ -10017,27 +11220,60 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "kind",
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           }
@@ -10271,27 +11507,60 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "kind",
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           }
@@ -10319,18 +11588,30 @@
                       "selection": {
                         "type": "object",
                         "properties": {
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelSettings": {
+                          "model": {
                             "type": "object",
                             "properties": {
-                              "modelId": {
+                              "id": {
                                 "anyOf": [
                                   {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
                                   },
                                   {
                                     "type": "null"
@@ -10349,15 +11630,29 @@
                               }
                             },
                             "required": [
-                              "modelId",
+                              "id",
+                              "temperature",
                               "reasoningEffort"
                             ],
                             "additionalProperties": false
+                          },
+                          "maxCheckpointWindowSize": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
-                          "agentTitle",
-                          "modelSettings"
+                          "title",
+                          "model",
+                          "maxCheckpointWindowSize"
                         ],
                         "additionalProperties": false
                       },
@@ -11387,18 +12682,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -11417,6 +12724,18 @@
                 }
               },
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -11633,18 +12952,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -11663,6 +12994,18 @@
                 }
               },
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -11792,18 +13135,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -11822,15 +13177,29 @@
                 }
               },
               "required": [
-                "modelId",
+                "id",
+                "temperature",
                 "reasoningEffort"
               ],
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
-            "agentTitle",
-            "modelSettings"
+            "title",
+            "model",
+            "maxCheckpointWindowSize"
           ],
           "additionalProperties": false
         },
@@ -11839,18 +13208,30 @@
             {
               "type": "object",
               "properties": {
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -11869,15 +13250,29 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -11885,6 +13280,75 @@
               "type": "null"
             }
           ]
+        },
+        "titleSettings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "temperature": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 2
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reasoningEffort": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "temperature",
+                  "reasoningEffort"
+                ],
+                "additionalProperties": false
+              },
+              "maxCheckpointWindowSize": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "model",
+              "maxCheckpointWindowSize"
+            ],
+            "additionalProperties": false
+          }
         },
         "pending": {
           "type": "array",
@@ -11983,27 +13447,60 @@
                             "type": "string",
                             "minLength": 1
                           },
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelId": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "minLength": 1
+                          "model": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               },
-                              {
-                                "type": "null"
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reasoningEffort": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               }
-                            ]
+                            },
+                            "required": [
+                              "id",
+                              "temperature",
+                              "reasoningEffort"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
                           "kind",
                           "sessionId",
-                          "agentTitle",
-                          "modelId"
+                          "title",
+                          "model"
                         ],
                         "additionalProperties": false
                       }
@@ -12052,18 +13549,30 @@
                       {
                         "type": "object",
                         "properties": {
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelSettings": {
+                          "model": {
                             "type": "object",
                             "properties": {
-                              "modelId": {
+                              "id": {
                                 "anyOf": [
                                   {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
                                   },
                                   {
                                     "type": "null"
@@ -12082,6 +13591,18 @@
                               }
                             },
                             "additionalProperties": false
+                          },
+                          "maxCheckpointWindowSize": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "additionalProperties": false
@@ -12329,6 +13850,7 @@
         "cursor",
         "selection",
         "activeSelection",
+        "titleSettings",
         "pending",
         "execution",
         "userTurnIds",
@@ -12390,18 +13912,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -12420,6 +13954,18 @@
                 }
               },
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -12532,21 +14078,33 @@
                   "minLength": 1
                 }
               },
-              "profile": {
+              "selection": {
                 "type": "object",
                 "properties": {
-                  "agentTitle": {
+                  "title": {
                     "type": "string",
                     "minLength": 1
                   },
-                  "modelSettings": {
+                  "model": {
                     "type": "object",
                     "properties": {
-                      "modelId": {
+                      "id": {
                         "anyOf": [
                           {
                             "type": "string",
                             "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
                           },
                           {
                             "type": "null"
@@ -12565,15 +14123,29 @@
                       }
                     },
                     "required": [
-                      "modelId",
+                      "id",
+                      "temperature",
                       "reasoningEffort"
                     ],
                     "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
-                  "agentTitle",
-                  "modelSettings"
+                  "title",
+                  "model",
+                  "maxCheckpointWindowSize"
                 ],
                 "additionalProperties": false
               },
@@ -12607,7 +14179,7 @@
               "admittedAt",
               "inputEntryIds",
               "userMessageIds",
-              "profile",
+              "selection",
               "settingsRevision",
               "outcome",
               "contextMaintenance"
@@ -12653,26 +14225,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -12803,26 +14408,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -12969,26 +14607,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -13110,27 +14781,60 @@
                             "type": "string",
                             "minLength": 1
                           },
-                          "agentTitle": {
+                          "title": {
                             "type": "string",
                             "minLength": 1
                           },
-                          "modelId": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "minLength": 1
+                          "model": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               },
-                              {
-                                "type": "null"
+                              "temperature": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 2
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reasoningEffort": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               }
-                            ]
+                            },
+                            "required": [
+                              "id",
+                              "temperature",
+                              "reasoningEffort"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
                           "kind",
                           "sessionId",
-                          "agentTitle",
-                          "modelId"
+                          "title",
+                          "model"
                         ],
                         "additionalProperties": false
                       }
@@ -13272,26 +14976,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -13493,26 +15230,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -13634,26 +15404,59 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelId": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "minLength": 1
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reasoningEffort": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
-                        ]
+                        },
+                        "required": [
+                          "id",
+                          "temperature",
+                          "reasoningEffort"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "sessionId",
-                      "agentTitle",
-                      "modelId"
+                      "title",
+                      "model"
                     ],
                     "additionalProperties": false
                   },
@@ -14859,21 +16662,33 @@
                       "minLength": 1
                     }
                   },
-                  "profile": {
+                  "selection": {
                     "type": "object",
                     "properties": {
-                      "agentTitle": {
+                      "title": {
                         "type": "string",
                         "minLength": 1
                       },
-                      "modelSettings": {
+                      "model": {
                         "type": "object",
                         "properties": {
-                          "modelId": {
+                          "id": {
                             "anyOf": [
                               {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "temperature": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 2
                               },
                               {
                                 "type": "null"
@@ -14892,15 +16707,29 @@
                           }
                         },
                         "required": [
-                          "modelId",
+                          "id",
+                          "temperature",
                           "reasoningEffort"
                         ],
                         "additionalProperties": false
+                      },
+                      "maxCheckpointWindowSize": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
-                      "agentTitle",
-                      "modelSettings"
+                      "title",
+                      "model",
+                      "maxCheckpointWindowSize"
                     ],
                     "additionalProperties": false
                   },
@@ -14934,7 +16763,7 @@
                   "admittedAt",
                   "inputEntryIds",
                   "userMessageIds",
-                  "profile",
+                  "selection",
                   "settingsRevision",
                   "outcome",
                   "contextMaintenance"
@@ -15028,26 +16857,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -15178,26 +17040,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -15344,26 +17239,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -15485,27 +17413,60 @@
                                     "type": "string",
                                     "minLength": 1
                                   },
-                                  "agentTitle": {
+                                  "title": {
                                     "type": "string",
                                     "minLength": 1
                                   },
-                                  "modelId": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "minLength": 1
+                                  "model": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       },
-                                      {
-                                        "type": "null"
+                                      "temperature": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 2
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reasoningEffort": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       }
-                                    ]
+                                    },
+                                    "required": [
+                                      "id",
+                                      "temperature",
+                                      "reasoningEffort"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [
                                   "kind",
                                   "sessionId",
-                                  "agentTitle",
-                                  "modelId"
+                                  "title",
+                                  "model"
                                 ],
                                 "additionalProperties": false
                               }
@@ -15647,26 +17608,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -15868,26 +17862,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -16009,26 +18036,59 @@
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "agentTitle": {
+                              "title": {
                                 "type": "string",
                                 "minLength": 1
                               },
-                              "modelId": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "minLength": 1
+                              "model": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   },
-                                  {
-                                    "type": "null"
+                                  "temperature": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 2
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "reasoningEffort": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "temperature",
+                                  "reasoningEffort"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
                               "sessionId",
-                              "agentTitle",
-                              "modelId"
+                              "title",
+                              "model"
                             ],
                             "additionalProperties": false
                           },
@@ -16542,26 +18602,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -16692,26 +18785,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -16858,26 +18984,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -16999,27 +19158,60 @@
                           "type": "string",
                           "minLength": 1
                         },
-                        "agentTitle": {
+                        "title": {
                           "type": "string",
                           "minLength": 1
                         },
-                        "modelId": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "minLength": 1
+                        "model": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
-                            {
-                              "type": "null"
+                            "temperature": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 2
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "reasoningEffort": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
-                          ]
+                          },
+                          "required": [
+                            "id",
+                            "temperature",
+                            "reasoningEffort"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
                         "kind",
                         "sessionId",
-                        "agentTitle",
-                        "modelId"
+                        "title",
+                        "model"
                       ],
                       "additionalProperties": false
                     }
@@ -17161,26 +19353,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -17382,26 +19607,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -17523,26 +19781,59 @@
                       "type": "string",
                       "minLength": 1
                     },
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
-                        {
-                          "type": "null"
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      },
+                      "required": [
+                        "id",
+                        "temperature",
+                        "reasoningEffort"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "sessionId",
-                    "agentTitle",
-                    "modelId"
+                    "title",
+                    "model"
                   ],
                   "additionalProperties": false
                 },
@@ -19164,14 +21455,14 @@
       ],
       "additionalProperties": false
     },
-    "session.permissions.list.params": {
+    "session.title.get.params": {
       "type": "object",
       "properties": {
         "sessionId": {
           "type": "string",
           "minLength": 1
         },
-        "agentTitle": {
+        "title": {
           "type": "string",
           "minLength": 1
         }
@@ -19181,12 +21472,149 @@
       ],
       "additionalProperties": false
     },
-    "session.permissions.list.result": {
+    "session.title.get.result": {
       "type": "object",
       "properties": {
-        "agentTitle": {
+        "title": {
           "type": "string",
           "minLength": 1
+        },
+        "displayTitle": {
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preferredSettings": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "temperature": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
+                    },
+                    "reasoningEffort": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instructions": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "title"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "global"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "none"
+                  ]
+                },
+                "text": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "source",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "refused"
+                  ]
+                },
+                "text": {
+                  "type": "null"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "text",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
         },
         "rules": {
           "type": "array",
@@ -19220,13 +21648,53 @@
             "additionalProperties": false
           }
         },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "position": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "permission": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sessionId",
+              "title",
+              "position",
+              "permission",
+              "pattern"
+            ],
+            "additionalProperties": false
+          }
+        },
         "hasGrants": {
           "type": "boolean"
         }
       },
       "required": [
-        "agentTitle",
+        "title",
+        "displayTitle",
+        "description",
+        "preferredSettings",
+        "instructions",
         "rules",
+        "grants",
         "hasGrants"
       ],
       "additionalProperties": false
@@ -19256,7 +21724,7 @@
                 "type": "string",
                 "minLength": 1
               },
-              "agentTitle": {
+              "title": {
                 "type": "string",
                 "minLength": 1
               },
@@ -19274,7 +21742,7 @@
             },
             "required": [
               "sessionId",
-              "agentTitle",
+              "title",
               "position",
               "permission",
               "pattern"
@@ -19288,6 +21756,42 @@
       ],
       "additionalProperties": false
     },
+    "session.grants.revoke.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "sessionId",
+        "title",
+        "position"
+      ],
+      "additionalProperties": false
+    },
+    "session.grants.revoke.result": {
+      "type": "object",
+      "properties": {
+        "revoked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "revoked"
+      ],
+      "additionalProperties": false
+    },
     "session.grants.clear.params": {
       "type": "object",
       "properties": {
@@ -19295,14 +21799,14 @@
           "type": "string",
           "minLength": 1
         },
-        "agentTitle": {
+        "title": {
           "type": "string",
           "minLength": 1
         }
       },
       "required": [
         "sessionId",
-        "agentTitle"
+        "title"
       ],
       "additionalProperties": false
     },
@@ -19378,51 +21882,37 @@
                 "agent"
               ]
             },
-            "identity": {
+            "agent": {
               "type": "object",
               "properties": {
                 "sessionId": {
                   "type": "string",
                   "minLength": 1
                 },
-                "agentTitle": {
+                "title": {
                   "type": "string",
                   "minLength": 1
                 },
-                "modelId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "sessionId",
-                "agentTitle",
-                "modelId"
-              ],
-              "additionalProperties": false
-            },
-            "selection": {
-              "type": "object",
-              "properties": {
-                "agentTitle": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "modelSettings": {
+                "model": {
                   "type": "object",
                   "properties": {
-                    "modelId": {
+                    "id": {
                       "anyOf": [
                         {
                           "type": "string",
                           "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
                         },
                         {
                           "type": "null"
@@ -19441,15 +21931,88 @@
                     }
                   },
                   "required": [
-                    "modelId",
+                    "id",
+                    "temperature",
                     "reasoningEffort"
                   ],
                   "additionalProperties": false
                 }
               },
               "required": [
-                "agentTitle",
-                "modelSettings"
+                "sessionId",
+                "title",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "temperature": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 2
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoningEffort": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "temperature",
+                    "reasoningEffort"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxCheckpointWindowSize": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "model",
+                "maxCheckpointWindowSize"
               ],
               "additionalProperties": false
             },
@@ -19458,18 +22021,30 @@
                 {
                   "type": "object",
                   "properties": {
-                    "agentTitle": {
+                    "title": {
                       "type": "string",
                       "minLength": 1
                     },
-                    "modelSettings": {
+                    "model": {
                       "type": "object",
                       "properties": {
-                        "modelId": {
+                        "id": {
                           "anyOf": [
                             {
                               "type": "string",
                               "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "temperature": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 2
                             },
                             {
                               "type": "null"
@@ -19488,15 +22063,29 @@
                         }
                       },
                       "required": [
-                        "modelId",
+                        "id",
+                        "temperature",
                         "reasoningEffort"
                       ],
                       "additionalProperties": false
+                    },
+                    "maxCheckpointWindowSize": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
-                    "agentTitle",
-                    "modelSettings"
+                    "title",
+                    "model",
+                    "maxCheckpointWindowSize"
                   ],
                   "additionalProperties": false
                 },
@@ -19504,6 +22093,75 @@
                   "type": "null"
                 }
               ]
+            },
+            "titleSettings": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "temperature": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "temperature",
+                      "reasoningEffort"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxCheckpointWindowSize": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "maxCheckpointWindowSize"
+                ],
+                "additionalProperties": false
+              }
             },
             "activity": {
               "type": "string",
@@ -19560,9 +22218,10 @@
             "sessionDir",
             "title",
             "titleSource",
-            "identity",
+            "agent",
             "selection",
             "activeSelection",
+            "titleSettings",
             "activity",
             "createdAt",
             "lastSeq"
@@ -19600,18 +22259,30 @@
         "selection": {
           "type": "object",
           "properties": {
-            "agentTitle": {
+            "title": {
               "type": "string",
               "minLength": 1
             },
-            "modelSettings": {
+            "model": {
               "type": "object",
               "properties": {
-                "modelId": {
+                "id": {
                   "anyOf": [
                     {
                       "type": "string",
                       "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "temperature": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 2
                     },
                     {
                       "type": "null"
@@ -19630,6 +22301,18 @@
                 }
               },
               "additionalProperties": false
+            },
+            "maxCheckpointWindowSize": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false

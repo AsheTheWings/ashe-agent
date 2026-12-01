@@ -63,7 +63,7 @@ export type RetainedContentUnavailable = typeof RetainedContentUnavailable.Type
 /** A persisted always-approval scoped to one session and one title. */
 export const ApprovalGrant = Schema.Struct({
   sessionId: Id,
-  agentTitle: Id,
+  title: Id,
   position: Seq,
   permission: Schema.String,
   pattern: Schema.String,

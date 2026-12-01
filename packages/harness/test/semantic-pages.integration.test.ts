@@ -169,10 +169,12 @@ describe("bounded semantic reads", () => {
         trimmedOpenCount: 0,
       })
 
-      const permissions = await client.request("session.permissions.list", { sessionId })
-      expect(permissions.error).toBeUndefined()
-      expect(permissions.result.rules.length).toBeGreaterThan(0)
-      expect(permissions.result.hasGrants).toBe(false)
+      const titleView = await client.request("session.title.get", { sessionId })
+      expect(titleView.error).toBeUndefined()
+      expect(titleView.result.title).toBe("untitled")
+      expect(titleView.result.rules.length).toBeGreaterThan(0)
+      expect(titleView.result.grants).toEqual([])
+      expect(titleView.result.hasGrants).toBe(false)
 
       const usage = await client.request("session.modelCalls.usage", {
         sessionId,
@@ -394,8 +396,8 @@ describe("bounded semantic reads", () => {
       expect(peerUserEntry.entry.sender).toEqual({
         kind: "session",
         sessionId: sourceSessionId,
-        agentTitle: "untitled",
-        modelId: models[0]!.id,
+        title: "untitled",
+        model: { id: models[0]!.id, temperature: null, reasoningEffort: "low" },
       })
     } finally {
       await server.cleanup()

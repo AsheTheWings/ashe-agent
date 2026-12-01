@@ -30,9 +30,10 @@ const summary = {
   sessionDir: "/tmp/session-artifact",
   title: "session-artifact",
   titleSource: "auto",
-  identity: { sessionId: "session-artifact", agentTitle: "untitled", modelId: "model-artifact" },
-  selection: { agentTitle: "untitled", modelSettings: { modelId: "model-artifact", reasoningEffort: null } },
+  agent: { sessionId: "session-artifact", title: "untitled", model: { id: "model-artifact", temperature: null, reasoningEffort: null } },
+  selection: { title: "untitled", model: { id: "model-artifact", temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
   activeSelection: null,
+  titleSettings: {},
   activity: "idle",
   createdAt: 1,
   lastSeq: 0,
@@ -143,8 +144,8 @@ beforeAll(async () => {
           refreshToken: "browser-refresh",
           refreshTokenExpiresAt: Date.now() + 2_592_000_000,
         })
-        else if (request.method === "models.list") respond({ models: [{ id: "model-artifact", name: "Model Artifact", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, reasoningEfforts: [], reasoningEffort: null }], defaultModel: "model-artifact" })
-        else if (request.method === "agents.list") respond({ agents: [], defaultAgent: null })
+        else if (request.method === "models.list") respond({ models: [{ id: "model-artifact", name: "Model Artifact", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, temperatureCapable: false, temperature: null, reasoningEfforts: [], reasoningEffort: null }], defaultModel: "model-artifact" })
+        else if (request.method === "titles.list") respond({ titles: [], defaultTitle: null })
         else if (request.method === "actions.list") respond({ actions: [] })
         else if (request.method === "client.setActions") respond({})
         else if (request.method === "session.list") respond({ sessions: [summary] })
@@ -166,6 +167,7 @@ beforeAll(async () => {
           cursor: 1,
           selection: summary.selection,
           activeSelection: null,
+          titleSettings: {},
           pending: [],
           execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, activeWorkflow: "none", restorePending: false },
           userTurnIds: [],
@@ -185,8 +187,17 @@ beforeAll(async () => {
         else if (request.method === "session.timelines.get") {
           respond({ currentCheckpointWindowPosition: 1, secondaryTimelines: [], primaryTimeline: [], trimmedOpenCount: 0 })
         }
-        else if (request.method === "session.permissions.list") {
-          respond({ agentTitle: "untitled", rules: [], hasGrants: false })
+        else if (request.method === "session.title.get") {
+          respond({
+            title: "untitled",
+            displayTitle: "Untitled",
+            description: null,
+            preferredSettings: null,
+            instructions: { source: "none", text: null },
+            rules: [],
+            grants: [],
+            hasGrants: false,
+          })
         }
         else respond({})
       },

@@ -126,8 +126,9 @@ describe("session communication through a real WebSocket and provider", () => {
       await finished(targetView, 1)
       const targetListed = (await client.request("session.list")).result.sessions.find((session: any) => session.id === target)
       expect(targetListed.selection).toMatchObject({
-        agentTitle: "untitled",
-        modelSettings: { modelId: "test/alpha", reasoningEffort: null },
+        title: "untitled",
+        model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
       })
       const db = new Database(server.databasePath, { readonly: true })
       try {
@@ -419,7 +420,7 @@ describe("session communication through a real WebSocket and provider", () => {
       await client.request("session.input", {
         sessionId: source,
         text: "invalid",
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await finished(observerView, 2)
       const seen = main.calls.map(({ call }) => call.messages.map(messageText).join("\n"))
@@ -543,9 +544,11 @@ describe("session communication through a real WebSocket and provider", () => {
         hub.subscription({
           sessionId: observer,
           runId: hub.store.turns(observer).at(-1)!.runId,
-          agentTitle: "untitled",
+          title: "untitled",
           modelId: planned.id,
+          temperature: null,
           reasoningEffort: null,
+          maxCheckpointWindowSize: null,
           toolCallId: "test",
           cwd: server.sessionsDir,
           imageInput: false,
@@ -607,7 +610,7 @@ describe("session communication through a real WebSocket and provider", () => {
       await client.request("session.input", {
         sessionId: source,
         text: "fail source",
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       await finished(sourceView, 3)
       expect(hub.store.conversation.waiting(observer)).toHaveLength(1)
@@ -726,7 +729,7 @@ describe("session communication through a real WebSocket and provider", () => {
       const hub = await server.hub()
       const automaticId = crypto.randomUUID()
       const explicitId = crypto.randomUUID()
-      const sender = { kind: "session" as const, sessionId: origin, agentTitle: "untitled", modelId: planned.id }
+      const sender = { kind: "session" as const, sessionId: origin, title: "untitled", model: { id: planned.id, temperature: null, reasoningEffort: null } }
       hub.store.db.transaction(() => {
         hub.store.conversation.addWaiting(target, {
           kind: "notification",

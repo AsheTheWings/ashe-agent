@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
-import { implicitAgent } from "../src/agents/agents.ts"
+import { untitledTitle } from "../src/agents/agents.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { AgentHarness, agentModels, callTools, configuredModel, failWith, gate, hold, messageText, say } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
@@ -15,7 +15,7 @@ describe("turn admission ownership", () => {
     const h = new AgentHarness()
     try {
       const id = h.create({ model: null })
-      expect(h.hub.summary(id).identity.modelId).toBeNull()
+      expect(h.hub.summary(id).agent.model.id).toBeNull()
       h.input(id, "not runnable yet")
       await h.turnsEnded(id, 1)
       expect(h.hub.store.turns(id)).toMatchObject([{ model: null, status: "failed" }])
@@ -24,7 +24,7 @@ describe("turn admission ownership", () => {
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
 
       await h.restart()
-      expect(h.hub.summary(id)).toMatchObject({ identity: { modelId: null }, activity: "idle" })
+      expect(h.hub.summary(id)).toMatchObject({ agent: { model: { id: null } }, activity: "idle" })
       h.input(id, "still not runnable")
       await h.turnsEnded(id, 2)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ model: null, status: "failed" })
@@ -37,32 +37,31 @@ describe("turn admission ownership", () => {
   test("a removed title keeps its session selection and fails the admitted turn explicitly", async () => {
     let configured = true
     const setup: SessionSetup = {
-      resolve: (agent) => {
-        if (agent === "reviewer" && configured) return { ...implicitAgent, key: "reviewer" }
-        if (agent === null) return implicitAgent
-        throw new Error(`no agent ${agent}`)
+      resolve: (title) => {
+        if (title === "reviewer" && configured) return { ...untitledTitle, key: "reviewer" }
+        if (title === null) return untitledTitle
+        throw new Error(`no title ${title}`)
       },
       userInstructions: () => null,
       catalogs: () => ({ skills: null, codeMode: null }),
-      agents: () => ({
-        agents: configured
+      titles: () => ({
+        titles: configured
           ? [
               {
                 key: "reviewer",
                 title: "Reviewer",
                 description: null,
-                model: null,
-                reasoningEfforts: {},
+                preferredSettings: null,
                 titleFile: { state: "absent" },
               },
             ]
           : [],
-        defaultAgent: null,
+        defaultTitle: null,
       }),
     }
     const h = new AgentHarness({ setup })
     try {
-      const id = h.create({ agent: "reviewer" })
+      const id = h.create({ title: "reviewer" })
       h.model.next(say("ok"))
       h.input(id, "before removal")
       await h.turnsEnded(id, 1)
@@ -72,13 +71,13 @@ describe("turn admission ownership", () => {
       h.input(id, "after removal")
       await h.turnsEnded(id, 2)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({
-        agentTitle: "reviewer",
+        title: "reviewer",
         model: agentModels[0]!.id,
         status: "failed",
       })
       expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
       expect(h.model.calls).toHaveLength(calls)
-      expect(h.hub.summary(id).selection).toMatchObject({ agentTitle: "reviewer", modelSettings: { modelId: agentModels[0]!.id } })
+      expect(h.hub.summary(id).selection).toMatchObject({ title: "reviewer", model: { id: agentModels[0]!.id } })
     } finally {
       await h.cleanup()
     }
@@ -93,8 +92,9 @@ describe("turn admission ownership", () => {
     try {
       const id = h.create({ model: thoughtful.id, reasoningEffort: "high" })
       await h.restart()
-      expect(h.hub.summary(id).selection.modelSettings).toEqual({
-        modelId: thoughtful.id,
+      expect(h.hub.summary(id).selection.model).toEqual({
+        id: thoughtful.id,
+        temperature: null,
         reasoningEffort: "high",
       })
       h.model.next(say("after restart"))
@@ -169,8 +169,8 @@ describe("turn admission ownership", () => {
       h.hub.input(id, "peer steer", "steer", {
         kind: "session",
         sessionId: peer,
-        agentTitle: "untitled",
-        modelId: "test/alpha",
+        title: "untitled",
+        model: { id: "test/alpha", temperature: null, reasoningEffort: null },
       })
       h.hub.updateWaitingInput(id, q2.inputId, h.sender, { text: "queue updated" })
       h.hub.deleteWaitingInput(id, q1.inputId)
@@ -209,12 +209,20 @@ describe("turn admission ownership", () => {
       h.model.next(hold(first.promise), hold(second.promise), say("done"))
       h.input(id, "first")
       await h.calls(1)
-      h.hub.store.setSettings(id, { agentTitle: "writer", modelSettings: { modelId: beta!.id, reasoningEffort: null } })
-      expect(h.hub.summary(id)).toMatchObject({
-        selection: { agentTitle: "writer", modelSettings: { modelId: beta!.id } },
-        activeSelection: { agentTitle: "untitled", modelSettings: { modelId: alpha!.id } },
+      h.hub.store.setSettings(id, {
+        title: "writer",
+        model: { id: beta!.id, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
       })
-      h.hub.store.setSettings(id, { agentTitle: "untitled", modelSettings: { modelId: beta!.id, reasoningEffort: null } })
+      expect(h.hub.summary(id)).toMatchObject({
+        selection: { title: "writer", model: { id: beta!.id } },
+        activeSelection: { title: "untitled", model: { id: alpha!.id } },
+      })
+      h.hub.store.setSettings(id, {
+        title: "untitled",
+        model: { id: beta!.id, temperature: null, reasoningEffort: null },
+        maxCheckpointWindowSize: null,
+      })
       h.input(id, "steer")
       first.open()
       await h.calls(2)
@@ -222,7 +230,7 @@ describe("turn admission ownership", () => {
       expect(h.model.calls[1]!.call.model).toBe(beta!.id)
       second.open()
       await h.turnsEnded(id, 2)
-      expect(h.hub.summary(id)).toMatchObject({ selection: { modelSettings: { modelId: beta!.id } }, activeSelection: null })
+      expect(h.hub.summary(id)).toMatchObject({ selection: { model: { id: beta!.id } }, activeSelection: null })
     } finally {
       await h.cleanup()
     }
@@ -237,11 +245,11 @@ describe("turn admission ownership", () => {
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       h.hub.input(id, "second", "steer", h.sender, {
-        selection: { agentTitle: "untitled", modelSettings: { modelId: beta!.id, reasoningEffort: null } },
+        selection: { title: "untitled", model: { id: beta!.id, reasoningEffort: null } },
       })
       await h.turnsEnded(id, 2)
       const turns = h.hub.store.turns(id)
-      expect(turns[1]).toMatchObject({ model: beta!.id, agentTitle: "untitled" })
+      expect(turns[1]).toMatchObject({ model: beta!.id, title: "untitled" })
       expect(turns[1]!.settingsRevision).not.toBe(turns[0]!.settingsRevision)
       const revisions = h.hub.store.db
         .query<{ revision: string; model_id: string | null }, [string]>("SELECT revision, model_id FROM session_settings WHERE session_id = ? ORDER BY applied_at")
@@ -256,7 +264,7 @@ describe("turn admission ownership", () => {
         turns[1]!.settingsRevision,
       ])
 
-      h.hub.input(id, "third", "steer", h.sender, { selection: { modelSettings: { modelId: "test/missing" } } })
+      h.hub.input(id, "third", "steer", h.sender, { selection: { model: { id: "test/missing" } } })
       await h.turnsEnded(id, 3)
       const failed = h.hub.store.turns(id)[2]!
       expect(failed).toMatchObject({ model: "test/missing", status: "failed" })
@@ -277,10 +285,10 @@ describe("turn admission ownership", () => {
       h.input(id, "first")
       await h.calls(1)
       h.hub.input(id, "queued", "queue", h.sender, {
-        selection: { modelSettings: { modelId: alpha!.id } },
+        selection: { model: { id: alpha!.id } },
       })
       h.hub.input(id, "invalid", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       first.open()
       await h.turnsEnded(id, 2)
@@ -289,7 +297,7 @@ describe("turn admission ownership", () => {
       expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
       expect(h.hub.summary(id).activity).toBe("idle")
 
-      h.hub.retry(id, { modelSettings: { modelId: alpha!.id } })
+      h.hub.retry(id, { model: { id: alpha!.id } })
       await h.turnsEnded(id, 4)
       expect(h.model.calls).toHaveLength(3)
       expect(messageText(h.model.calls[2]!.call.messages.at(-1)!)).toContain("queued")
@@ -321,10 +329,10 @@ describe("turn admission ownership", () => {
       h.input(id, "first")
       await h.calls(1)
       h.hub.input(id, "queued", "queue", h.sender, {
-        selection: { modelSettings: { modelId: alpha!.id } },
+        selection: { model: { id: alpha!.id } },
       })
       h.hub.input(id, "invalid", "steer", h.sender, {
-        selection: { modelSettings: { modelId: "test/missing" } },
+        selection: { model: { id: "test/missing" } },
       })
       first.open()
       await h.turnsEnded(id, 2)
@@ -333,7 +341,7 @@ describe("turn admission ownership", () => {
       expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
 
-      h.hub.retry(id, { modelSettings: { modelId: alpha!.id } })
+      h.hub.retry(id, { model: { id: alpha!.id } })
       await h.turnsEnded(id, 4)
       expect(h.model.calls).toHaveLength(3)
       expect(messageText(h.model.calls[2]!.call.messages.at(-1)!)).toContain("queued")
@@ -356,10 +364,10 @@ describe("turn admission ownership", () => {
       h.input(id, "first")
       await h.calls(1)
       h.hub.input(id, "one", "steer", h.sender, {
-        selection: { modelSettings: { modelId: beta!.id, reasoningEffort: "unsupported" } },
+        selection: { model: { id: beta!.id, reasoningEffort: "unsupported" } },
       })
       h.hub.input(id, "two", "steer", h.sender, {
-        selection: { modelSettings: { modelId: alpha!.id, reasoningEffort: null } },
+        selection: { model: { id: alpha!.id, reasoningEffort: null } },
       })
       first.open()
       await h.turnsEnded(id, 2)
@@ -367,27 +375,27 @@ describe("turn admission ownership", () => {
       expect(turns).toHaveLength(2)
       expect(turns[1]).toMatchObject({ model: alpha!.id })
       expect(turns[1]!.userMessageIds).toHaveLength(1)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.selection).toMatchObject({ modelSettings: { modelId: alpha!.id } })
+      expect(ofType(h, id, "RUN_STARTED").at(-1)!.selection).toMatchObject({ model: { id: alpha!.id } })
 
       h.hub.input(id, "three", "steer", h.sender, {
-        selection: { modelSettings: { modelId: alpha!.id, reasoningEffort: "unsupported" } },
+        selection: { model: { id: alpha!.id, reasoningEffort: "unsupported" } },
       })
       await h.turnsEnded(id, 3)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ model: alpha!.id, status: "failed" })
       expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "reasoning_effort_unavailable" })
 
       h.hub.input(id, "four", "steer", h.sender, {
-        selection: { agentTitle: "missing-title", modelSettings: { modelId: beta!.id } },
+        selection: { title: "missing-title", model: { id: beta!.id } },
       })
       await h.turnsEnded(id, 4)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({
-        agentTitle: "missing-title",
+        title: "missing-title",
         model: beta!.id,
         status: "failed",
       })
       expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
       expect(h.hub.summary(id)).toMatchObject({
-        selection: { agentTitle: "missing-title", modelSettings: { modelId: beta!.id } },
+        selection: { title: "missing-title", model: { id: beta!.id } },
       })
     } finally {
       first.open()
@@ -449,12 +457,12 @@ describe("turn admission ownership", () => {
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
 
       const devBefore = ofType(h, id, "DEVELOPER_MESSAGE").length
-      h.hub.retry(id, { modelSettings: { modelId: beta!.id } })
+      h.hub.retry(id, { model: { id: beta!.id } })
       await h.turnsEnded(id, 3)
       expect(ofType(h, id, "RUN_STARTED").at(-1)).toMatchObject({
         cause: "retry",
         userMessageIds: [],
-        selection: { modelSettings: { modelId: beta!.id } },
+        selection: { model: { id: beta!.id } },
       })
       // No continuation developer component is injected on retry.
       expect(ofType(h, id, "DEVELOPER_MESSAGE")).toHaveLength(devBefore)

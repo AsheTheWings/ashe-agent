@@ -1,8 +1,7 @@
 import { Schema } from "effect"
-import { UNTITLED_AGENT_TITLE } from "@ashe-agent/protocol"
+import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import {
   AbsolutePath,
-  Agents,
   AuxiliaryModels,
   CodeModeLimits,
   ExporterSelection,
@@ -17,6 +16,7 @@ import {
   Profile,
   Providers,
   TimeZone,
+  Titles,
   ToolTimeoutOverrides,
   WebSocketUrl,
 } from "./shapes.ts"
@@ -134,7 +134,7 @@ export const catalog = {
     defaults: {},
   }),
   defaultModel: configuration({
-    description: "The <provider>/<model> id sessions start with when neither the request nor the agent names a model.",
+    description: "The <provider>/<model> id sessions start with when neither the request nor the title's preferredSettings names a model.",
     env: "ASHE_AGENT_DEFAULT_MODEL",
     codec: "string",
     schema: ModelId,
@@ -292,29 +292,29 @@ export const catalog = {
     defaults: both(() => 64),
   }),
   instructionsFile: configuration({
-    description: "Global instructions file, the user instructions of sessions whose agent has no title file.",
+    description: "Global instructions file, the user instructions of sessions whose title has no title file.",
     env: "ASHE_AGENT_INSTRUCTIONS_FILE",
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
     defaults: both((dirs) => `${dirs.configHome}/ashe-agent/AGENTS.md`),
   }),
-  agents: configuration({
-    description: "Agents by title, each with an optional starting model, per-model setting overrides, and permission rules; the key untitled is reserved.",
-    env: "ASHE_AGENT_AGENTS",
+  titles: configuration({
+    description: "Configured titles by key, each an instructions and permissions template with optional preferredSettings; the key untitled is reserved.",
+    env: "ASHE_AGENT_TITLES",
     codec: "json",
-    schema: Agents,
+    schema: Titles,
     processes: serve,
     defaults: both(() => ({})),
   }),
-  defaultAgent: configuration({
-    description: "Optional title of the agent sessions created without one run as; the synthetic untitled title is not configurable.",
-    env: "ASHE_AGENT_DEFAULT_AGENT",
+  defaultTitle: configuration({
+    description: "Optional key of the title new sessions start with by default; the synthetic untitled title is not configurable.",
+    env: "ASHE_AGENT_DEFAULT_TITLE",
     codec: "string",
     schema: Schema.NullOr(
       Schema.NonEmptyString.check(
         Schema.makeFilter((value: string) =>
-          value === UNTITLED_AGENT_TITLE ? "must not be the reserved untitled title" : true,
+          value === UNTITLED_TITLE ? "must not be the reserved untitled title" : true,
         ),
       ),
     ),
@@ -322,7 +322,7 @@ export const catalog = {
     defaults: both(() => null),
   }),
   titlesDir: configuration({
-    description: "Directory of title files, <title>.md, holding each agent's description and user instructions.",
+    description: "Directory of title files, <title>.md, holding each title's description and user instructions.",
     env: "ASHE_AGENT_TITLES_DIR",
     codec: "string",
     schema: AbsolutePath,

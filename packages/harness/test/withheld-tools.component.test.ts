@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
 import { Redacted, Schema } from "effect"
 import { builtinTool, type Tool } from "../src/agent/tools.ts"
-import { AgentRegistry } from "../src/agents/agents.ts"
+import { TitleRegistry } from "../src/agents/agents.ts"
 import { fileSetup } from "../src/agents/setup.ts"
 import type { Permission } from "../src/inputs/shapes.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
@@ -49,7 +49,7 @@ const withTools = async (permission: Permission, body: (h: AgentHarness) => Prom
     tools: [...builtin, mcpTool("docs", "search"), executeTool(() => codeMode, {})],
     permission,
     setup: fileSetup({
-      agents: new AgentRegistry({}, null, join(config, "titles")),
+      titles: new TitleRegistry({}, null, join(config, "titles")),
       instructionsFile: join(config, "AGENTS.md"),
       skillRoots: [join(config, "skills")],
       codeMode: sessionCodeModeCatalog(() => codeMode),

@@ -3,14 +3,14 @@ import { join } from "node:path"
 import { ErrorCode } from "@ashe-agent/protocol"
 import { evaluate, type Rule } from "../permissions/rules.ts"
 import { ProtocolError } from "../server/websocket.ts"
-import type { Catalogs, SessionSetup, UserInstructions } from "../sessions/hub.ts"
-import type { AgentRegistry, SessionAgent } from "./agents.ts"
+import type { SessionSetup, UserInstructions } from "../sessions/hub.ts"
+import type { SessionTitle, TitleRegistry } from "./agents.ts"
 import { diskFiles, type ConfigFiles } from "./files.ts"
 import { discoverSkills, skillCatalog } from "./skills.ts"
 import { readFileText, type FileMetadata } from "./titles.ts"
 
 export interface FileSetupOptions {
-  readonly agents: AgentRegistry
+  readonly titles: TitleRegistry
   readonly instructionsFile: string
   readonly skillRoots: ReadonlyArray<string>
   /** The code mode catalog of the tools the rules leave offered, or null without one. */
@@ -39,25 +39,26 @@ export interface KnownInstructions {
 }
 
 /**
- * The user instructions of a session of `agent`, read now: its agent's
- * title file while that file exists, else the global instructions file;
- * null when neither exists, and "unchanged", unread, when the chosen file
- * is `known`'s with the same metadata. A title file that exists but is
- * refused, or a chosen file that cannot be read, throws
- * `InstructionsUnreadable`.
+ * The user instructions of a session using `title`, read now: its title file
+ * while that file exists, else the global instructions file; null when neither
+ * exists, and "unchanged", unread, when the chosen file is `known`'s with the
+ * same metadata. A title file that exists but is refused, or a chosen file that
+ * cannot be read, throws `InstructionsUnreadable`.
  */
 export const readUserInstructions = (
-  agent: SessionAgent,
-  registry: AgentRegistry,
+  title: SessionTitle,
+  registry: TitleRegistry,
   globalFile: string,
   known?: KnownInstructions,
 ): UserInstructions | null | "unchanged" => {
   const gate = (path: string) => (known !== undefined && known.path === path ? known.metadata : undefined)
-  if (agent.key !== null) {
-    const title = registry.titleFile(agent.key, gate(join(registry.titlesDir, `${agent.key}.md`)))
-    if (title.state === "unchanged") return "unchanged"
-    if (title.state === "refused") throw new InstructionsUnreadable(title.path, title.reason)
-    if (title.state === "present") return { source: "title", path: title.path, text: title.body, sha256: sha256(title.body), metadata: title.metadata }
+  if (title.key !== null) {
+    const file = registry.titleFile(title.key, gate(join(registry.titlesDir, `${title.key}.md`)))
+    if (file.state === "unchanged") return "unchanged"
+    if (file.state === "refused") throw new InstructionsUnreadable(file.path, file.reason)
+    if (file.state === "present") {
+      return { source: "title", path: file.path, text: file.body, sha256: sha256(file.body), metadata: file.metadata }
+    }
   }
   const unchangedFrom = gate(globalFile)
   const global = readFileText(globalFile, unchangedFrom === undefined ? {} : { unchangedFrom })
@@ -68,7 +69,7 @@ export const readUserInstructions = (
 }
 
 /**
- * Session setup from the configured agents, their title files, the global
+ * Session setup from the configured titles, their title files, the global
  * instructions file, and the skill roots, all read when they are needed.
  * Nothing is read from a session's directory.
  */
@@ -76,15 +77,15 @@ export const fileSetup = (options: FileSetupOptions): SessionSetup => {
   const files = options.files ?? diskFiles
   return {
     resolve: (key) => {
-      const agent = options.agents.resolve(key)
-      if (agent === null) throw invalid(`no agent ${key}`)
-      return agent
+      const title = options.titles.resolve(key)
+      if (title === null) throw invalid(`no title ${key}`)
+      return title
     },
-    userInstructions: (agent, known) => readUserInstructions(agent, options.agents, options.instructionsFile, known),
+    userInstructions: (title, known) => readUserInstructions(title, options.titles, options.instructionsFile, known),
     catalogs: (rules) => ({
       skills: skillCatalog(discoverSkills(options.skillRoots, files).filter((skill) => evaluate(rules, "skill", skill.name) !== "deny")),
       codeMode: options.codeMode?.(rules) ?? null,
     }),
-    agents: () => ({ agents: options.agents.list(), defaultAgent: options.agents.defaultAgent }),
+    titles: () => ({ titles: options.titles.list(), defaultTitle: options.titles.defaultTitle }),
   }
 }

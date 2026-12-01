@@ -38,9 +38,11 @@ describe("cross-session input through context workflows", () => {
       const peerRun = {
         sessionId: sender,
         runId: h.hub.store.turns(sender)[0]!.runId,
-        agentTitle: "untitled",
+        title: "untitled",
         modelId: mid.id,
+        temperature: null,
         reasoningEffort: null,
+        maxCheckpointWindowSize: null,
       } as any
       h.model.next(
         blob(5_000),

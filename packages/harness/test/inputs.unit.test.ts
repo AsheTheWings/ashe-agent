@@ -77,8 +77,8 @@ describe("defaults", () => {
     expect(resolution.inputs.titlesDir).toBe("/home/owner/.config/ashe-agent/titles")
     expect(resolution.inputs.scratchRoot).toBe("/home/owner/.cache/ashe-agent/scratch")
     expect(resolution.inputs.userTimeZone).toBe("UTC")
-    expect(resolution.inputs.agents).toEqual({})
-    expect(resolution.inputs.defaultAgent).toBeNull()
+    expect(resolution.inputs.titles).toEqual({})
+    expect(resolution.inputs.defaultTitle).toBeNull()
     expect(resolution.inputs.auxiliaryModels).toEqual({})
     expect(resolution.inputs.skillRoots).toEqual([
       "/home/owner/.agents/skills",

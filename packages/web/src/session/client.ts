@@ -12,11 +12,11 @@ import {
   QUESTIONS_ACTION,
   QuestionsActionArgs,
   PROTOCOL_VERSION,
-  type Agent,
   type ApprovalGrant,
   type InputMode,
   type InputReceipt,
   type SessionObservation,
+  type SessionTitleView,
   type SemanticEntry,
   type SemanticPageEntry,
   type Turn,
@@ -24,7 +24,6 @@ import {
   type CheckpointWindowSnapshotSummary,
   type CheckpointWindowSummary,
   type ModelCallUsage,
-  type ResolvedPermissionRule,
   type SessionTimelines,
   type HistoryOperationResult,
   type MethodName,
@@ -37,6 +36,7 @@ import {
   type Sender,
   type SessionEvent,
   type SessionSummary,
+  type Title,
 } from "@ashe-agent/protocol"
 import { Schema } from "effect"
 import { createStore, type StoreApi } from "zustand/vanilla"
@@ -57,12 +57,6 @@ export type SemanticSessionState = {
   readonly loadingOlderEntries: boolean
 }
 
-export type SessionPermissionsState = {
-  readonly agentTitle: string
-  readonly rules: ReadonlyArray<ResolvedPermissionRule>
-  readonly hasGrants: boolean
-}
-
 export type ClientState = {
   readonly status: ConnectionStatus
   /** True while resuming a stored session or completing a sign-in callback before authentication settles. */
@@ -74,8 +68,8 @@ export type ClientState = {
   readonly error: string | null
   readonly models: ReadonlyArray<Model>
   readonly defaultModel: string | null
-  readonly agents: ReadonlyArray<Agent>
-  readonly defaultAgent: string | null
+  readonly titles: ReadonlyArray<Title>
+  readonly defaultTitle: string | null
   readonly sessions: ReadonlyArray<SessionSummary>
   readonly sessionsLoaded: boolean
   readonly activeSessionId: string | null
@@ -85,7 +79,7 @@ export type ClientState = {
   readonly observations: Readonly<Record<string, SessionObservation>>
   readonly semantic: Readonly<Record<string, SemanticSessionState>>
   readonly timelines: Readonly<Record<string, SessionTimelines>>
-  readonly permissions: Readonly<Record<string, SessionPermissionsState>>
+  readonly titleViews: Readonly<Record<string, SessionTitleView>>
   /** Question set and permission request ids whose live action this connection owns. */
   readonly owned: { readonly questions: ReadonlyArray<string>; readonly permissions: ReadonlyArray<string> }
 }
@@ -127,19 +121,25 @@ export const mergeSelectionPatch = (
   current: SelectionPatch | undefined,
   patch: SelectionPatch,
 ): SelectionPatch => {
-  const agentTitle = Object.hasOwn(patch, "agentTitle") ? patch.agentTitle : current?.agentTitle
-  let modelSettings: { modelId?: string | null; reasoningEffort?: string | null } | undefined =
-    current?.modelSettings === undefined ? undefined : { ...current.modelSettings }
-  if (patch.modelSettings !== undefined) {
-    modelSettings ??= {}
-    if (Object.hasOwn(patch.modelSettings, "modelId")) modelSettings.modelId = patch.modelSettings.modelId!
-    if (Object.hasOwn(patch.modelSettings, "reasoningEffort")) {
-      modelSettings.reasoningEffort = patch.modelSettings.reasoningEffort!
+  const title = Object.hasOwn(patch, "title") ? patch.title : current?.title
+  let model: { id?: string | null; temperature?: number | null; reasoningEffort?: string | null } | undefined =
+    current?.model === undefined ? undefined : { ...current.model }
+  if (patch.model !== undefined) {
+    model ??= {}
+    if (Object.hasOwn(patch.model, "id")) model.id = patch.model.id!
+    if (Object.hasOwn(patch.model, "temperature")) model.temperature = patch.model.temperature!
+    if (Object.hasOwn(patch.model, "reasoningEffort")) {
+      model.reasoningEffort = patch.model.reasoningEffort!
     }
   }
+  const hasWindow = Object.hasOwn(patch, "maxCheckpointWindowSize")
+  const maxCheckpointWindowSize = hasWindow
+    ? patch.maxCheckpointWindowSize
+    : current?.maxCheckpointWindowSize
   return {
-    ...(agentTitle === undefined ? {} : { agentTitle }),
-    ...(modelSettings === undefined ? {} : { modelSettings }),
+    ...(title === undefined ? {} : { title }),
+    ...(model === undefined ? {} : { model }),
+    ...(maxCheckpointWindowSize === undefined ? {} : { maxCheckpointWindowSize }),
   }
 }
 
@@ -175,10 +175,10 @@ export class SessionClient {
   private readonly timelinesPending = new Set<string>()
   private readonly timelinesScheduled = new Set<string>()
   private readonly timelinesSeq = new Map<string, number>()
-  private readonly permissionsInFlight = new Set<string>()
-  private readonly permissionsPending = new Map<string, string | undefined>()
-  private readonly permissionsScheduled = new Map<string, string | undefined>()
-  private readonly permissionsSeq = new Map<string, number>()
+  private readonly titleViewInFlight = new Set<string>()
+  private readonly titleViewPending = new Map<string, string | undefined>()
+  private readonly titleViewScheduled = new Map<string, string | undefined>()
+  private readonly titleViewSeq = new Map<string, number>()
   private readonly pendingDeltas: Array<SessionEvent> = []
   private cancelDeltaFrame: (() => void) | null = null
   /** Bumped on sign-in and sign-out, so work of an earlier connection ends quietly. */
@@ -194,8 +194,8 @@ export class SessionClient {
       error: null,
       models: [],
       defaultModel: null,
-      agents: [],
-      defaultAgent: null,
+      titles: [],
+      defaultTitle: null,
       sessions: [],
       sessionsLoaded: false,
       activeSessionId: null,
@@ -204,7 +204,7 @@ export class SessionClient {
       observations: {},
       semantic: {},
       timelines: {},
-      permissions: {},
+      titleViews: {},
       owned: { questions: [], permissions: [] },
     }))
   }
@@ -365,14 +365,14 @@ export class SessionClient {
       principal: null,
       models: [],
       defaultModel: null,
-      agents: [],
-      defaultAgent: null,
+      titles: [],
+      defaultTitle: null,
       activeSessionId: null,
       projections: {},
       observations: {},
       semantic: {},
       timelines: {},
-      permissions: {},
+      titleViews: {},
       sessions: [],
       sessionsLoaded: false,
       requestedSelections: {},
@@ -539,9 +539,9 @@ export class SessionClient {
 
   /** Loads catalogs and sessions before marking connected, then registers actions and resubscribes. */
   private async load(connection: Connection, principal: Sender, current: () => boolean) {
-    const [{ models, defaultModel }, { agents, defaultAgent }, { sessions }] = await Promise.all([
+    const [{ models, defaultModel }, { titles, defaultTitle }, { sessions }] = await Promise.all([
       connection.request("models.list", {}),
-      connection.request("agents.list", {}),
+      connection.request("titles.list", {}),
       connection.request("session.list", {}),
     ])
     if (!current()) return
@@ -552,8 +552,8 @@ export class SessionClient {
       error: null,
       models,
       defaultModel: defaultModel ?? null,
-      agents,
-      defaultAgent: defaultAgent ?? null,
+      titles,
+      defaultTitle: defaultTitle ?? null,
       sessions,
       sessionsLoaded: true,
     })
@@ -609,7 +609,7 @@ export class SessionClient {
         void this.refreshSemanticTail(sessionId).catch(() => {})
       }
       this.scheduleTimelinesRefresh(sessionId)
-      this.schedulePermissionsRefresh(sessionId)
+      this.scheduleTitleViewRefresh(sessionId)
     }, 0)
   }
 
@@ -638,32 +638,32 @@ export class SessionClient {
     }, 0)
   }
 
-  private schedulePermissionsRefresh(sessionId: string, agentTitle?: string) {
-    if (this.permissionsInFlight.has(sessionId)) {
-      this.permissionsPending.set(sessionId, agentTitle)
+  private scheduleTitleViewRefresh(sessionId: string, title?: string) {
+    if (this.titleViewInFlight.has(sessionId)) {
+      this.titleViewPending.set(sessionId, title)
       return
     }
-    if (this.permissionsScheduled.has(sessionId)) {
-      this.permissionsScheduled.set(sessionId, agentTitle)
+    if (this.titleViewScheduled.has(sessionId)) {
+      this.titleViewScheduled.set(sessionId, title)
       return
     }
-    this.permissionsScheduled.set(sessionId, agentTitle)
+    this.titleViewScheduled.set(sessionId, title)
     setTimeout(() => {
-      const requestedTitle = this.permissionsScheduled.get(sessionId)
-      this.permissionsScheduled.delete(sessionId)
-      if (this.permissionsInFlight.has(sessionId)) {
-        this.permissionsPending.set(sessionId, requestedTitle)
+      const requestedTitle = this.titleViewScheduled.get(sessionId)
+      this.titleViewScheduled.delete(sessionId)
+      if (this.titleViewInFlight.has(sessionId)) {
+        this.titleViewPending.set(sessionId, requestedTitle)
         return
       }
-      this.permissionsInFlight.add(sessionId)
-      void this.refreshPermissions(sessionId, requestedTitle)
+      this.titleViewInFlight.add(sessionId)
+      void this.refreshTitleView(sessionId, requestedTitle)
         .catch(() => {})
         .finally(() => {
-          this.permissionsInFlight.delete(sessionId)
-          if (this.permissionsPending.has(sessionId)) {
-            const nextTitle = this.permissionsPending.get(sessionId)
-            this.permissionsPending.delete(sessionId)
-            this.schedulePermissionsRefresh(sessionId, nextTitle)
+          this.titleViewInFlight.delete(sessionId)
+          if (this.titleViewPending.has(sessionId)) {
+            const nextTitle = this.titleViewPending.get(sessionId)
+            this.titleViewPending.delete(sessionId)
+            this.scheduleTitleViewRefresh(sessionId, nextTitle)
           }
         })
     }, 0)
@@ -780,7 +780,7 @@ export class SessionClient {
     if (event.event.type === "SESSION_REWOUND") {
       void this.reloadSemantic(event.sessionId).catch(() => {})
       this.scheduleTimelinesRefresh(event.sessionId)
-      this.schedulePermissionsRefresh(event.sessionId)
+      this.scheduleTitleViewRefresh(event.sessionId)
     } else if (
       ["RUN_STARTED", "MODEL_CALL_COMMITTED", "TOOL_CALL_RESULT", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED"].includes(
         event.event.type,
@@ -796,7 +796,7 @@ export class SessionClient {
       this.scheduleTimelinesRefresh(event.sessionId)
     }
     if (["SELECTION_CHANGED", "PERMISSION_RESOLVED"].includes(event.event.type)) {
-      this.schedulePermissionsRefresh(event.sessionId)
+      this.scheduleTitleViewRefresh(event.sessionId)
     }
   }
 
@@ -900,20 +900,30 @@ export class SessionClient {
   }
 
   async createSession(options: {
+    readonly title?: string
     readonly model?: string | null
-    readonly agent?: string
+    readonly temperature?: number | null
     readonly reasoningEffort?: string | null
+    readonly maxCheckpointWindowSize?: number | null
   }) {
+    const hasModel =
+      options.model !== undefined ||
+      options.temperature !== undefined ||
+      options.reasoningEffort !== undefined
     const selection: SelectionPatch = {
-      ...(options.agent === undefined ? {} : { agentTitle: options.agent }),
-      ...(options.model === undefined && options.reasoningEffort === undefined
-        ? {}
-        : {
-            modelSettings: {
-              ...(options.model === undefined ? {} : { modelId: options.model }),
+      ...(options.title === undefined ? {} : { title: options.title }),
+      ...(hasModel
+        ? {
+            model: {
+              ...(options.model === undefined ? {} : { id: options.model }),
+              ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
               ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
             },
-          }),
+          }
+        : {}),
+      ...(options.maxCheckpointWindowSize === undefined
+        ? {}
+        : { maxCheckpointWindowSize: options.maxCheckpointWindowSize }),
     }
     const { session } = await this.call(
       "session.create",
@@ -1049,23 +1059,29 @@ export class SessionClient {
   }
 
   /** Requests a title change without changing an omitted model or effort. */
-  async setAgentTitle(agentTitle: string) {
-    await this.setSelection({ agentTitle })
+  async setTitleKey(title: string) {
+    await this.setSelection({ title })
   }
 
-  /** Requests a model change, starting at its default effort unless one is given. */
-  async setModel(model: string, reasoningEffort?: string) {
-    await this.setSelection({ modelSettings: { modelId: model, reasoningEffort: reasoningEffort ?? null } })
+  /** Requests a model change, resetting temperature, effort, and checkpoint window size unless specified. */
+  async setModel(model: string, reasoningEffort?: string | null) {
+    await this.setSelection({
+      model: { id: model, temperature: null, reasoningEffort: reasoningEffort ?? null },
+      maxCheckpointWindowSize: null,
+    })
   }
 
   /** Requests an explicit effort, or null for the requested model's default. */
   async setReasoningEffort(reasoningEffort: string | null) {
-    await this.setSelection({ modelSettings: { reasoningEffort } })
+    await this.setSelection({ model: { reasoningEffort } })
   }
 
   /** Requests the explicitly unconfigured model state. */
   async clearModel() {
-    await this.setSelection({ modelSettings: { modelId: null, reasoningEffort: null } })
+    await this.setSelection({
+      model: { id: null, temperature: null, reasoningEffort: null },
+      maxCheckpointWindowSize: null,
+    })
   }
 
   /** Answers the open session's question set; a question without a selection or note is skipped. */
@@ -1481,30 +1497,30 @@ export class SessionClient {
     }
   }
 
-  async refreshPermissions(sessionId: string, agentTitle?: string): Promise<SessionPermissionsState | null> {
+  async refreshTitleView(sessionId: string, title?: string): Promise<SessionTitleView | null> {
     const connection = this.connection
     if (connection === null || this.state.status !== "connected") return null
-    const seq = (this.permissionsSeq.get(sessionId) ?? 0) + 1
-    this.permissionsSeq.set(sessionId, seq)
+    const seq = (this.titleViewSeq.get(sessionId) ?? 0) + 1
+    this.titleViewSeq.set(sessionId, seq)
     try {
-      const loaded = await connection.request("session.permissions.list", {
+      const loaded = await connection.request("session.title.get", {
         sessionId,
-        ...(agentTitle === undefined ? {} : { agentTitle }),
+        ...(title === undefined ? {} : { title }),
       })
       if (
         this.connection !== connection ||
         this.state.status !== "connected" ||
-        this.permissionsSeq.get(sessionId) !== seq
+        this.titleViewSeq.get(sessionId) !== seq
       ) {
         return null
       }
-      this.set({ permissions: { ...this.state.permissions, [sessionId]: loaded } })
+      this.set({ titleViews: { ...this.state.titleViews, [sessionId]: loaded } })
       return loaded
     } catch (error) {
       if (
         error instanceof ConnectionClosed ||
         this.connection !== connection ||
-        this.permissionsSeq.get(sessionId) !== seq
+        this.titleViewSeq.get(sessionId) !== seq
       ) {
         return null
       }
@@ -1518,12 +1534,12 @@ export class SessionClient {
     return loaded
   }
 
-  async permissions(sessionId: string, agentTitle?: string): Promise<SessionPermissionsState> {
-    const loaded = await this.call("session.permissions.list", {
+  async titleView(sessionId: string, title?: string): Promise<SessionTitleView> {
+    const loaded = await this.call("session.title.get", {
       sessionId,
-      ...(agentTitle === undefined ? {} : { agentTitle }),
+      ...(title === undefined ? {} : { title }),
     })
-    this.set({ permissions: { ...this.state.permissions, [sessionId]: loaded } })
+    this.set({ titleViews: { ...this.state.titleViews, [sessionId]: loaded } })
     return loaded
   }
 
@@ -1552,9 +1568,15 @@ export class SessionClient {
     return (await this.call("session.grants.list", { sessionId })).grants
   }
 
-  async clearGrants(sessionId: string, agentTitle: string): Promise<number> {
-    const cleared = (await this.call("session.grants.clear", { sessionId, agentTitle })).cleared
-    this.schedulePermissionsRefresh(sessionId, agentTitle)
+  async revokeGrant(sessionId: string, title: string, position: number): Promise<boolean> {
+    const revoked = (await this.call("session.grants.revoke", { sessionId, title, position })).revoked
+    this.scheduleTitleViewRefresh(sessionId, title)
+    return revoked
+  }
+
+  async clearGrants(sessionId: string, title: string): Promise<number> {
+    const cleared = (await this.call("session.grants.clear", { sessionId, title })).cleared
+    this.scheduleTitleViewRefresh(sessionId, title)
     return cleared
   }
 

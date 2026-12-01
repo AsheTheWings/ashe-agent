@@ -191,7 +191,7 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
   }
 
   // Inputs whose relations the shapes cannot check are checked together once each decodes.
-  const related: ReadonlyArray<keyof ModelConfig> = ["providers", "defaultModel", "agents", "defaultAgent", "auxiliaryModels"]
+  const related: ReadonlyArray<keyof ModelConfig> = ["providers", "defaultModel", "titles", "defaultTitle", "auxiliaryModels"]
   if (related.every((key) => Object.hasOwn(values, key))) {
     for (const issue of modelConfigIssues(values as unknown as ModelConfig)) {
       issues.push({ input: catalog[issue.key].env, problem: issue.problem })

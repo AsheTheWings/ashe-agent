@@ -657,13 +657,14 @@ describe("sessions", () => {
       )
       const listed = await client.request("session.grants.list", { sessionId: id })
       expect(listed.result.grants).toMatchObject([
-        { agentTitle: "reviewer", permission: "edit", pattern: "/one" },
-        { agentTitle: "reviewer", permission: "shell", pattern: "git status" },
-        { agentTitle: "writer", permission: "edit", pattern: "/two" },
+        { title: "reviewer", position: 1, permission: "edit", pattern: "/one" },
+        { title: "reviewer", position: 2, permission: "shell", pattern: "git status" },
+        { title: "writer", position: 1, permission: "edit", pattern: "/two" },
       ])
-      expect((await client.request("session.grants.clear", { sessionId: id, agentTitle: "reviewer" })).result).toEqual({ cleared: 2 })
+      expect((await client.request("session.grants.revoke", { sessionId: id, title: "reviewer", position: 1 })).result).toEqual({ revoked: true })
+      expect((await client.request("session.grants.clear", { sessionId: id, title: "reviewer" })).result).toEqual({ cleared: 1 })
       expect((await client.request("session.grants.list", { sessionId: id })).result.grants).toMatchObject([
-        { agentTitle: "writer", permission: "edit", pattern: "/two" },
+        { title: "writer", permission: "edit", pattern: "/two" },
       ])
     })
   })
@@ -674,8 +675,8 @@ describe("sessions", () => {
       const invalidSelections = [
         { temperature: 0.2 },
         { checkpointWindowSize: 200_000 },
-        { modelSettings: { modelId: models[0]!.id, temperature: 0.2 } },
-        { modelSettings: { modelId: models[0]!.id, checkpointWindowSize: 200_000 } },
+        { model: { id: models[0]!.id, maxCheckpointWindowSize: 200_000 } },
+        { modelSettings: { modelId: models[0]!.id } },
       ]
       for (const selection of invalidSelections) {
         expect((await client.request("session.create", { selection })).error.code).toBe(-32602)
@@ -696,7 +697,7 @@ describe("sessions", () => {
       const client = await connect(server.url, token)
       expect((await client.request("session.create", { cwd: server.dir })).error.code).toBe(-32602)
       expect((await client.request("session.create", {
-        selection: { modelSettings: { modelId: "other/model" } },
+        selection: { model: { id: "other/model" } },
       })).error.code).toBe(-32007)
       const id = await createSession(client)
       const sessionDir = join(server.sessionsDir, id)
@@ -706,7 +707,7 @@ describe("sessions", () => {
       expect(listed.map((session: any) => session.id)).toEqual([id])
       expect(listed[0]).toMatchObject({
         sessionDir,
-        identity: { agentTitle: "untitled", modelId: models[0]!.id },
+        agent: { title: "untitled", model: { id: models[0]!.id } },
         activity: "idle",
         lastSeq: 2,
       })
@@ -715,8 +716,30 @@ describe("sessions", () => {
       expect(view.events[0].event.sessionDir).toBe(sessionDir)
       expect((await client.request("models.list")).result).toEqual({
         models: [
-          { id: "test/first", name: "test/first", contextLimit: 400_000, maxCheckpointWindowSize: 400_000, imageInput: false, pdfInput: false, reasoningEfforts: ["low", "high"], reasoningEffort: "low" },
-          { id: "test/second", name: "test/second", contextLimit: 300_000, maxCheckpointWindowSize: 300_000, imageInput: true, pdfInput: false, reasoningEfforts: [], reasoningEffort: null },
+          {
+            id: "test/first",
+            name: "test/first",
+            contextLimit: 400_000,
+            maxCheckpointWindowSize: 400_000,
+            imageInput: false,
+            pdfInput: false,
+            temperatureCapable: false,
+            temperature: null,
+            reasoningEfforts: ["low", "high"],
+            reasoningEffort: "low",
+          },
+          {
+            id: "test/second",
+            name: "test/second",
+            contextLimit: 300_000,
+            maxCheckpointWindowSize: 300_000,
+            imageInput: true,
+            pdfInput: false,
+            temperatureCapable: false,
+            temperature: null,
+            reasoningEfforts: [],
+            reasoningEffort: null,
+          },
         ],
         defaultModel: "test/first",
       })
@@ -727,11 +750,11 @@ describe("sessions", () => {
     await withServer(async (server, token) => {
       const client = await connect(server.url, token)
       const created = await client.request("session.create", {
-        selection: { modelSettings: { modelId: null } },
+        selection: { model: { id: null } },
       })
       expect(created.result.session).toMatchObject({
-        identity: { agentTitle: "untitled", modelId: null },
-        selection: { modelSettings: { modelId: null, reasoningEffort: null } },
+        agent: { title: "untitled", model: { id: null } },
+        selection: { model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null },
       })
       const id = created.result.session.id
       const view = await SessionView.open(server.url, token, id)
@@ -742,34 +765,37 @@ describe("sessions", () => {
         )
       })
       expect(view.events.find((event) => event.event.type === "RUN_STARTED")!.event).toMatchObject({
-        selection: { modelSettings: { modelId: null } },
+        selection: { model: { id: null } },
       })
-      expect((await client.request("session.list")).result.sessions[0].identity.modelId).toBeNull()
+      expect((await client.request("session.list")).result.sessions[0].agent.model.id).toBeNull()
     })
   })
 
   test("Untitled is always listed and can be explicitly selected without named titles", async () => {
     await withServer(async (server, token) => {
       const client = await connect(server.url, token)
-      expect((await client.request("agents.list")).result).toEqual({
-        agents: [
+      expect((await client.request("titles.list")).result).toEqual({
+        titles: [
           {
             key: "untitled",
             title: "Untitled",
             description: null,
-            model: models[0]!.id,
-            reasoningEfforts: {},
+            preferredSettings: null,
             titleFile: { state: "absent" },
           },
         ],
-        defaultAgent: null,
+        defaultTitle: null,
       })
       const created = await client.request("session.create", {
-        selection: { agentTitle: "untitled" },
+        selection: { title: "untitled" },
       })
       expect(created.result.session).toMatchObject({
-        identity: { agentTitle: "untitled", modelId: models[0]!.id },
-        selection: { agentTitle: "untitled", modelSettings: { modelId: models[0]!.id, reasoningEffort: null } },
+        agent: { title: "untitled", model: { id: models[0]!.id } },
+        selection: {
+          title: "untitled",
+          model: { id: models[0]!.id, temperature: null, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
+        },
       })
     })
   })
@@ -1081,7 +1107,7 @@ describe("fork and rewind", () => {
     const control = await connect(server.url, token)
     const id = await createSession(
       control,
-      model === undefined ? undefined : { modelSettings: { modelId: model } },
+      model === undefined ? undefined : { model: { id: model } },
     )
     const view = await SessionView.open(server.url, token, id)
     for (const [index, text] of ["t1", "t2", "t3"].entries()) {
@@ -1103,7 +1129,7 @@ describe("fork and rewind", () => {
       await control.request("session.input", {
         sessionId: id,
         text: "second",
-        selection: { modelSettings: { modelId: models[1]!.id } },
+        selection: { model: { id: models[1]!.id } },
       })
       server.script.release("second")
       await view.waitFor("the second turn", (v) => finishedRuns(v) === 2)
@@ -1112,15 +1138,15 @@ describe("fork and rewind", () => {
         sessionId: id,
         runId: second,
         text: "rewound",
-        selection: { modelSettings: { modelId: models[0]!.id } },
+        selection: { model: { id: models[0]!.id } },
       })).error).toBeUndefined()
       await view.waitFor("the rewound selection", (v) => {
         const start = v.events.filter((event) => event.event.type === "RUN_STARTED").at(-1)
-        return start?.event.selection.modelSettings.modelId === models[0]!.id
+        return start?.event.selection.model.id === models[0]!.id
       })
       server.script.release("rewound")
       await view.waitFor("the rewound turn", (v) => finishedRuns(v) === 1)
-      expect((await control.request("session.list")).result.sessions[0].selection.modelSettings.modelId).toBe(models[0]!.id)
+      expect((await control.request("session.list")).result.sessions[0].selection.model.id).toBe(models[0]!.id)
     })
   })
 
@@ -1131,7 +1157,7 @@ describe("fork and rewind", () => {
       const sourceBefore = [...view.events]
       const forked = (await forkSession(control, { sessionId: id, runId: second })).result.session
       expect(forked).toMatchObject({
-        selection: { modelSettings: { modelId: models[1]!.id } },
+        selection: { model: { id: models[1]!.id } },
         sessionDir: join(server.sessionsDir, forked.id),
       })
       expect(forked.sessionDir).not.toBe(sourceBefore[0].event.sessionDir)
@@ -1174,7 +1200,7 @@ describe("fork and rewind", () => {
         await copy.waitFor("the copy", (v) => v.lastSeq === forked.lastSeq)
         expect(copy.types()).not.toContain("SESSION_REWOUND")
         expect(copy.types()).not.toContain("SELECTION_CHANGED")
-        expect(copy.events[0].event.selection.modelSettings.modelId).toBe(models[1]!.id)
+        expect(copy.events[0].event.selection.model.id).toBe(models[1]!.id)
         expect(copy.texts()).toEqual(through === undefined ? ["echo: t1", "echo: t2 again"] : ["echo: t1"])
         expect(runIds(copy)).toEqual(through === undefined ? runIds(view) : [first!])
       }

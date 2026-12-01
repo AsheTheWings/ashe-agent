@@ -5,9 +5,9 @@ import {
   TOOL_DEFINITIONS_ALLOWANCE,
   WORKING_MARGIN,
 } from "../context/constants.ts"
-import type { AgentEntry, Agents, AuxiliaryModels, ModelOverrides, Providers } from "../inputs/shapes.ts"
+import type { AuxiliaryModels, ModelDefaults, Providers, Titles } from "../inputs/shapes.ts"
 
-/** A configured model: its id, where it is served, its capabilities, and its settings. */
+/** A configured model: its id, where it is served, its capabilities, and its defaults. */
 export interface ConfiguredModel {
   /** `<provider>/<model>`. */
   readonly id: string
@@ -24,7 +24,7 @@ export interface ConfiguredModel {
   readonly temperatureCapable: boolean
   /** The reasoning efforts the model lists; empty for a model without reasoning. */
   readonly efforts: ReadonlyArray<string>
-  readonly settings: ModelOverrides
+  readonly settings: ModelDefaults
 }
 
 /** Every model the providers register, in the order the config lists them. */
@@ -52,11 +52,11 @@ export const configuredModels = (providers: Providers): ReadonlyArray<Configured
   )
 
 /**
- * A model's maximum checkpoint window size for an agent: the agent's override,
- * else the model entry's setting, else its context limit capped at 480,000.
+ * A model's maximum checkpoint window size: an explicit selection when set,
+ * else the model entry's default, else its context limit capped at 480,000.
  */
-export const maxCheckpointWindowSize = (model: ConfiguredModel, overrides: ModelOverrides | undefined): number =>
-  overrides?.maxCheckpointWindowSize ?? model.settings.maxCheckpointWindowSize ?? Math.min(model.contextLimit, CHECKPOINT_WINDOW_CAP)
+export const maxCheckpointWindowSize = (model: ConfiguredModel, selected: number | null | undefined = null): number =>
+  selected ?? model.settings.maxCheckpointWindowSize ?? Math.min(model.contextLimit, CHECKPOINT_WINDOW_CAP)
 
 /** What a maximum checkpoint window size leaves after the seed, the tool definitions, and the reserve. */
 export const workingMargin = (size: number) => size - SEED_ALLOWANCE - TOOL_DEFINITIONS_ALLOWANCE - RESERVE
@@ -100,38 +100,46 @@ export const defaultReasoningEffort = (model: ConfiguredModel): string | null =>
       ? model.settings.reasoningEffort
       : (highestEffort(model.efforts) ?? null)
 
+/** The effective reasoning effort a call to `model` runs with, or null when the model has no reasoning efforts. */
+export const effectiveReasoningEffort = (model: ConfiguredModel, selected: string | null): string | null => {
+  if (model.efforts.length === 0) return null
+  if (selected !== null && model.efforts.includes(selected)) return selected
+  return defaultReasoningEffort(model)
+}
+
+/** The effective temperature a call to `model` sends, or null when unconfigured or unsupported. */
+export const effectiveTemperature = (model: ConfiguredModel, selected: number | null): number | null => {
+  if (!model.temperatureCapable) return null
+  return selected ?? model.settings.temperature ?? null
+}
+
 /**
- * The settings of a call to `model`. Its reasoning effort is `selection`,
- * the selection the turn recorded, when `model` is the turn's model and
- * lists it, else the agent's override, else the model entry's setting, else
- * its highest listed effort; a model listing efforts always gets a reasoning
- * summary. Its temperature is the agent's override, else the entry's setting,
- * and only a model that accepts one gets it.
+ * The settings of a call to `model`. Its reasoning effort is `selected.reasoningEffort`
+ * when listed, else the model entry's setting, else its highest listed effort; a model
+ * listing efforts always gets a reasoning summary. Its temperature is `selected.temperature`,
+ * else the model entry's setting, and only a model that accepts one gets it.
  */
 export const callSettings = (
   model: ConfiguredModel,
-  overrides: ModelOverrides | undefined,
-  selection: string | null,
+  selected: { readonly temperature: number | null; readonly reasoningEffort: string | null } = {
+    temperature: null,
+    reasoningEffort: null,
+  },
 ): CallSettings => {
-  const listed = (effort: string | undefined) => (effort !== undefined && model.efforts.includes(effort) ? effort : undefined)
-  const effort =
-    listed(selection ?? undefined) ??
-    listed(overrides?.reasoningEffort) ??
-    listed(model.settings.reasoningEffort) ??
-    highestEffort(model.efforts)
-  const temperature = overrides?.temperature ?? model.settings.temperature
+  const effort = effectiveReasoningEffort(model, selected.reasoningEffort)
+  const temperature = effectiveTemperature(model, selected.temperature)
   return {
-    ...(model.temperatureCapable && temperature !== undefined ? { temperature } : {}),
-    ...(model.efforts.length === 0 ? {} : { reasoning: { ...(effort === undefined ? {} : { effort }), summary: "auto" as const } }),
+    ...(temperature !== null ? { temperature } : {}),
+    ...(model.efforts.length === 0 ? {} : { reasoning: { ...(effort === null ? {} : { effort }), summary: "auto" as const } }),
   }
 }
 
-/** The configuration the model and agent checks need. */
+/** The configuration the model and title checks need. */
 export interface ModelConfig {
   readonly providers: Providers
   readonly defaultModel: string
-  readonly agents: Agents
-  readonly defaultAgent: string | null
+  readonly titles: Titles
+  readonly defaultTitle: string | null
   readonly auxiliaryModels: AuxiliaryModels
 }
 
@@ -142,7 +150,7 @@ export interface ConfigIssue {
 }
 
 /** The problems of one set of settings for `model`: a setting its capabilities refuse, or a size over its context limit. */
-const settingProblems = (model: ConfiguredModel, settings: ModelOverrides): ReadonlyArray<string> => [
+const settingProblems = (model: ConfiguredModel, settings: ModelDefaults): ReadonlyArray<string> => [
   ...(settings.temperature !== undefined && !model.temperatureCapable ? [`sets a temperature, which ${model.id} does not accept`] : []),
   ...(settings.reasoningEffort !== undefined && !model.efforts.includes(settings.reasoningEffort)
     ? [`sets the reasoning effort ${JSON.stringify(settings.reasoningEffort)}, which ${model.id} does not list`]
@@ -153,10 +161,10 @@ const settingProblems = (model: ConfiguredModel, settings: ModelOverrides): Read
 ]
 
 /**
- * The relations between the model and agent inputs that their shapes
+ * The relations between the model and title inputs that their shapes
  * cannot check: every named model is configured, every setting has its
- * capability, and every pair of a model and an agent, the implicit agent
- * included, leaves the working margin.
+ * capability, and every configured model and preferred checkpoint window size
+ * leaves the working margin.
  */
 export const modelConfigIssues = (config: ModelConfig): ReadonlyArray<ConfigIssue> => {
   const issues: Array<ConfigIssue> = []
@@ -164,34 +172,57 @@ export const modelConfigIssues = (config: ModelConfig): ReadonlyArray<ConfigIssu
   const byId = new Map(models.map((model) => [model.id, model]))
   if (models.length === 0) issues.push({ key: "providers", problem: "must register at least one model" })
   for (const model of models) {
-    for (const problem of settingProblems(model, model.settings)) issues.push({ key: "providers", problem: `the model ${model.id} ${problem}` })
+    for (const problem of settingProblems(model, model.settings)) {
+      issues.push({ key: "providers", problem: `the model ${model.id} ${problem}` })
+    }
+    const margin = workingMargin(maxCheckpointWindowSize(model, null))
+    if (margin < WORKING_MARGIN) {
+      issues.push({
+        key: "providers",
+        problem: `the model ${model.id} leaves a working margin of ${margin} tokens, below ${WORKING_MARGIN}`,
+      })
+    }
   }
   if (models.length > 0 && !byId.has(config.defaultModel)) {
     issues.push({ key: "defaultModel", problem: `names ${JSON.stringify(config.defaultModel)}, which no provider registers` })
   }
   for (const [task, id] of Object.entries(config.auxiliaryModels)) {
-    if (id !== undefined && !byId.has(id)) issues.push({ key: "auxiliaryModels", problem: `${task} names ${JSON.stringify(id)}, which no provider registers` })
-  }
-  if (config.defaultAgent !== null && !Object.hasOwn(config.agents, config.defaultAgent)) {
-    issues.push({ key: "defaultAgent", problem: `names ${JSON.stringify(config.defaultAgent)}, which is no agent` })
-  }
-  const agents: ReadonlyArray<[string, AgentEntry]> = [["the implicit agent", {}], ...Object.entries(config.agents).map(([key, agent]): [string, AgentEntry] => [`the agent ${key}`, agent])]
-  for (const [label, agent] of agents) {
-    if (agent.model !== undefined && !byId.has(agent.model)) {
-      issues.push({ key: "agents", problem: `${label} starts with ${JSON.stringify(agent.model)}, which no provider registers` })
+    if (id !== undefined && !byId.has(id)) {
+      issues.push({ key: "auxiliaryModels", problem: `${task} names ${JSON.stringify(id)}, which no provider registers` })
     }
-    for (const [id, overrides] of Object.entries(agent.models ?? {})) {
-      const model = byId.get(id)
-      if (model === undefined) issues.push({ key: "agents", problem: `${label} overrides ${JSON.stringify(id)}, which no provider registers` })
-      else for (const problem of settingProblems(model, overrides)) issues.push({ key: "agents", problem: `${label} ${problem}` })
-    }
-    for (const model of models) {
-      const margin = workingMargin(maxCheckpointWindowSize(model, agent.models?.[model.id]))
+  }
+  if (config.defaultTitle !== null && !Object.hasOwn(config.titles, config.defaultTitle)) {
+    issues.push({ key: "defaultTitle", problem: `names ${JSON.stringify(config.defaultTitle)}, which is no title` })
+  }
+  for (const [key, title] of Object.entries(config.titles)) {
+    const label = `the title ${key}`
+    const preferred = title.preferredSettings
+    if (preferred === undefined) continue
+    if (preferred.maxCheckpointWindowSize !== undefined) {
+      const margin = workingMargin(preferred.maxCheckpointWindowSize)
       if (margin < WORKING_MARGIN) {
         issues.push({
-          key: agent === agents[0]![1] ? "providers" : "agents",
-          problem: `the model ${model.id} with ${label} leaves a working margin of ${margin} tokens, below ${WORKING_MARGIN}`,
+          key: "titles",
+          problem: `${label} sets a maxCheckpointWindowSize that leaves a working margin of ${margin} tokens, below ${WORKING_MARGIN}`,
         })
+      }
+    }
+    if (preferred.model !== undefined) {
+      const model = byId.get(preferred.model.id)
+      if (model === undefined) {
+        issues.push({
+          key: "titles",
+          problem: `${label} prefers ${JSON.stringify(preferred.model.id)}, which no provider registers`,
+        })
+      } else {
+        const preferredCheck: ModelDefaults = {
+          ...(preferred.model.temperature === undefined ? {} : { temperature: preferred.model.temperature }),
+          ...(preferred.model.reasoningEffort === undefined ? {} : { reasoningEffort: preferred.model.reasoningEffort }),
+          ...(preferred.maxCheckpointWindowSize === undefined ? {} : { maxCheckpointWindowSize: preferred.maxCheckpointWindowSize }),
+        }
+        for (const problem of settingProblems(model, preferredCheck)) {
+          issues.push({ key: "titles", problem: `${label} ${problem}` })
+        }
       }
     }
   }

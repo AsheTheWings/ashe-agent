@@ -357,8 +357,8 @@ describe("API token lifecycle", () => {
   }, 20_000)
 })
 
-describe("agents over a real WebSocket", () => {
-  test("an authenticated client lists the configured agents with their title file states and the default agent", async () => {
+describe("titles over a real WebSocket", () => {
+  test("an authenticated client lists the configured titles with their title file states and the default title", async () => {
     await withRun(
       async (run, url) => {
         const dir = join(run.dir, ".config", "ashe-agent", "titles")
@@ -366,42 +366,68 @@ describe("agents over a real WebSocket", () => {
         writeFileSync(join(dir, "helper.md"), "---\ndescription: Helps\n---\nBody")
         writeFileSync(join(dir, "broken.md"), "---\nmode: sometimes\n---\n")
         const { client } = await login(url)
-        expect((await client.request("agents.list")).result).toEqual({
-          agents: [
+        expect((await client.request("titles.list")).result).toEqual({
+          titles: [
             {
               key: "untitled",
               title: "Untitled",
               description: null,
-              model: "test/model",
-              reasoningEfforts: {},
+              preferredSettings: null,
               titleFile: { state: "absent" },
             },
-            { key: "helper", title: "Helper", description: "Helps", model: "test/model", reasoningEfforts: {}, titleFile: { state: "present" } },
+            {
+              key: "helper",
+              title: "Helper",
+              description: "Helps",
+              preferredSettings: { model: { id: "test/model" } },
+              titleFile: { state: "present" },
+            },
             {
               key: "broken",
               title: "Broken",
               description: null,
-              model: null,
-              reasoningEfforts: {},
+              preferredSettings: null,
               titleFile: { state: "refused", reason: 'its frontmatter holds "mode", not only description' },
             },
           ],
-          defaultAgent: "helper",
+          defaultTitle: "helper",
         })
         const created = await client.request("session.create", {})
         expect(created.result.session).toMatchObject({
-          identity: { agentTitle: "helper", modelId: "test/model" },
+          agent: { title: "helper", model: { id: "test/model" } },
         })
         const untitled = await client.request("session.create", {
-          selection: { agentTitle: "untitled" },
+          selection: { title: "untitled" },
         })
         expect(untitled.result.session).toMatchObject({
-          identity: { agentTitle: "untitled", modelId: "test/model" },
-          selection: { agentTitle: "untitled", modelSettings: { modelId: "test/model", reasoningEffort: null } },
+          agent: { title: "untitled", model: { id: "test/model" } },
+          selection: {
+            title: "untitled",
+            model: { id: "test/model", temperature: null, reasoningEffort: null },
+            maxCheckpointWindowSize: null,
+          },
+        })
+        const titleView = await client.request("session.title.get", { sessionId: created.result.session.id })
+        expect(titleView.result).toMatchObject({
+          title: "helper",
+          displayTitle: "Helper",
+          description: "Helps",
+          preferredSettings: { model: { id: "test/model" } },
+          instructions: { source: "title", text: "Body" },
+          grants: [],
+          hasGrants: false,
         })
         client.close()
       },
-      { env: { ASHE_AGENT_AGENTS: JSON.stringify({ helper: { model: "test/model" }, broken: {} }), ASHE_AGENT_DEFAULT_AGENT: "helper" } },
+      {
+        env: {
+          ASHE_AGENT_TITLES: JSON.stringify({
+            helper: { preferredSettings: { model: { id: "test/model" } } },
+            broken: {},
+          }),
+          ASHE_AGENT_DEFAULT_TITLE: "helper",
+        },
+      },
     )
   })
 })
