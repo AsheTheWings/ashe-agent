@@ -64,17 +64,22 @@ A client connects to `/v1/ws`, authenticates with its first request as
 the next section explains, and then sends any of these:
 
 - `models.list` gives the configured models, each with its id, display
-  name, context limit, declared text, image, and native PDF input
-  capabilities, the reasoning efforts it lists, and its configured effort,
-  and the default model. `agents.list` gives each agent with its title
-  file's state and the default agent, as
-  [agents and skills](agents-and-skills.md) explains.
-- `session.list` gives every session's summary (including `title` and
-  `titleSource`), `session.create` starts one from an optional selection,
-  and `session.setTitle` sets or clears a session's title with source
-  `user`. An omitted model applies the title and configured defaults; an
-  explicit `modelId: null` keeps the session durably unconfigured. An
-  explicit `reasoningEffort: null` requests the model's default effort.
+  name, context limit, max checkpoint window size, declared text, image,
+  and native PDF input capabilities, temperature capability and default,
+  the reasoning efforts it lists, and its configured effort, plus the
+  default model. `titles.list` gives each configured title (plus synthetic
+  `untitled`) with its display title, title-file state, `preferredSettings`,
+  and `defaultTitle`, as [titles and skills](agents-and-skills.md) explains.
+- `session.list` gives every session's summary (including `title`,
+  `titleSource`, `agent`, `selection`, `activeSelection`, and remembered
+  `titleSettings`), `session.create` starts one from an optional selection,
+  and `session.setTitle` sets or clears a session's conversation title with
+  source `user`. A selection carries `title`, `model` (`id`, `temperature`,
+  `reasoningEffort`), and `maxCheckpointWindowSize`. An omitted model
+  applies the title's `preferredSettings` and `defaultModel`; an explicit
+  `model: { id: null }` keeps the session durably unconfigured. Explicit
+  `null` on `temperature`, `reasoningEffort`, or `maxCheckpointWindowSize`
+  uses the model's default.
 - `session.subscribe` streams a session's events, as
   [session events](#session-events) explains, and `session.unsubscribe`
   stops them. Passing `replay: "compact"` coalesces persisted streaming deltas
@@ -112,9 +117,11 @@ the next section explains, and then sends any of these:
 - `session.timelines.get` returns the session's exact agent-visible indexed
   secondary timelines and untrimmed primary timeline entries (with
   `createdInCurrentCheckpointWindow`, `resolvedBy`, and `trimmedOpenCount`).
-- `session.permissions.list` returns the active or requested agent title's
-  resolved effective permission rules, where persisted session grants update
-  matching base rules in place alongside a `hasGrants` indicator.
+- `session.title.get` returns the active or requested title's display title,
+  description, `preferredSettings`, configured instructions (`source`:
+  `title`, `global`, `none`, or `refused`), persisted session grants,
+  `hasGrants` indicator, and resolved effective permission rules (where
+  persisted session grants update matching base rules in place).
 - `session.history.inspect` returns a pending-aware mutation scope and target.
   `session.rewind` and `session.fork` require its token and a stable
   `operationId`; `session.history.result` resolves that operation, reports it
@@ -186,7 +193,8 @@ the next section explains, and then sends any of these:
   session event is an invalidation, and the snapshot itself creates no model
   input or agent wakeup.
 - `session.grants.list` returns persisted always-approval rules for a
-  session across title scopes, and `session.grants.clear` removes one
+  session across title scopes, `session.grants.revoke` removes one grant
+  by `title` and `position`, and `session.grants.clear` removes all of one
   title's rules.
 
 `GET /v1/auth/identity` accepts an access or API credential in an
@@ -303,9 +311,9 @@ cover what AG-UI does not:
 
 | Event | Meaning |
 | --- | --- |
-| `SESSION_CREATED` | The session's first event: its `sessionDir`, agent, model, reasoning effort, and fork source. |
+| `SESSION_CREATED` | The session's first event: its `sessionDir`, selection (`title`, `model`, `maxCheckpointWindowSize`), and fork source. |
 | `SESSION_TITLE_UPDATED` | The session's `title` (nullable) and `titleSource` (`auto`, `agent`, or `user`) changed. |
-| `SELECTION_CHANGED` | A new immutable applied selection revision, with its title, nullable model and effort, and revision id. |
+| `SELECTION_CHANGED` | A new immutable applied selection revision, with its `title`, `model` (`id`, `temperature`, `reasoningEffort`), `maxCheckpointWindowSize`, and revision id. |
 | `CHECKPOINT_WINDOW_SEEDED` | A checkpoint window's construction, with its `checkpointWindow` position and each seed component's type, heading, and text; `runId` is null for the first window and names the workflow run that built a later one. |
 | `INPUT_WAITING` | A message stored as waiting input, with its id, text, mode, and sender: the user or the session whose agent submitted it. |
 | `INPUT_WAITING_UPDATED` | A waiting human input was edited, coalesced, or promoted, carrying its updated `inputId`, `text`, `mode`, attachments, and selection. |

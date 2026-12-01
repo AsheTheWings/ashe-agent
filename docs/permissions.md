@@ -123,15 +123,17 @@ timeout, bounds the wait ([tools](tools.md#execution-budget)).
 A session's grants survive a server restart and a rewind, and a fork
 starts with its source's grants. Grants are stored in the
 `session_grants` table. Owner clients list grants across title scopes with
-`session.grants.list` and clear one title's grants with
-`session.grants.clear`; clearing one branch changes no other branch.
+`session.grants.list`, inspect one title's instructions, grants, and
+effective rules with `session.title.get`, revoke an individual grant with
+`session.grants.revoke`, and clear all of one title's grants with
+`session.grants.clear`; modifying one branch changes no other branch.
 Each grant is scoped by session and title. Switching to another title uses
 that title's grants, and switching back restores the first title's grants.
 Starting with stricter configuration does not revoke persisted grants.
 
-The built-in web client's Session details surface defaults to the current
-title, lets the owner choose another persisted title scope, lists that
-scope's grants, and clears all of them only after confirmation. It does
-not edit the configured rules or offer individual-grant revocation. The
-current connection's assigned approval action remains the only way to
-answer a live permission request.
+The built-in web client's Secondary Window **Title** tab shows the active
+title's instructions, preferred settings, pending permission requests,
+session grants (with individual revocation and full reset after
+confirmation), and resolved effective permission rules. It does not edit
+configured rules. The current connection's assigned approval action remains
+the only way to answer a live permission request.

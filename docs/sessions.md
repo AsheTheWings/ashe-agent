@@ -7,7 +7,8 @@ history. Every client of the owner sees every session.
 
 Creating a session takes no working directory: `session.create` refuses
 a request naming `cwd`. It may start with an explicitly null model,
-which persists as `modelId: null` without requiring a runnable model.
+which persists as `model: { id: null, temperature: null, reasoningEffort: null }`
+without requiring a runnable model.
 The server creates the session's directory,
 `<state-dir>/sessions/<session-id>/`, readable by the server user alone,
 when it creates the session. That directory is the session's starting
@@ -109,20 +110,23 @@ waiting inputs drain automatically again once a turn finishes normally.
 
 At admission, the batch's requested settings apply in arrival order. An
 immutable `session_settings` revision is written for each effective change,
-and the AgentTurn references the final revision established at its turn
-boundary. Selecting a title resolves its default model, an explicit model
-takes precedence, its effort preset applies for that model, and an explicit
-effort applies last; when neither the selection nor the agent specifies an
-effort for a reasoning-capable model, the harness resolves the model's
-configured default effort or else its highest listed effort. A model change
-clears inherited effort the model does not list and applies any agent
-effort preset for the target model; an explicitly supplied unsupported
-effort reaches execution and fails the admitted turn. Its history entries
-retain that title and model, including when the turn later fails. A model
-or effort change, and a steering, context, or continuation handoff, affects
-the next AgentTurn. An unconfigured, unknown, or removed selection is
-admitted and then fails the turn explicitly. Its input stays part of that
-failed turn.
+the title's remembered `{ model, maxCheckpointWindowSize }` is stored in
+`session_title_settings`, and the AgentTurn references the final revision
+established at its turn boundary. Switching to a previously visited title
+restores its remembered `{ model, maxCheckpointWindowSize }`; switching to
+an unvisited title applies its `preferredSettings` when configured or
+preserves the current settings otherwise. Changing `model.id` clears
+`temperature`, `reasoningEffort`, and `maxCheckpointWindowSize` to `null`
+unless the same patch sets them explicitly. When `reasoningEffort` is
+`null` on a reasoning-capable model, the harness resolves the model's
+configured default effort or else its highest listed effort. An explicitly
+supplied unsupported effort, unsupported temperature, or out-of-range
+`maxCheckpointWindowSize` reaches execution and fails the admitted turn.
+Its history entries retain the full `Agent` identity (`sessionId`, `title`,
+`model`), including when the turn later fails. A selection change, and a
+steering, context, or continuation handoff, affects the next AgentTurn. An
+unconfigured, unknown, or removed selection is admitted and then fails the
+turn explicitly. Its input stays part of that failed turn.
 
 `session.retry` starts a `retry` turn on an idle session whose latest turn
 ended abnormally (`failed`, `cancelled`, or `interrupted`), optionally
@@ -205,12 +209,15 @@ mode inventory.
   named `sessionId` with `titleSource: "agent"` and locks it against
   automatic title updates.
 
-A peer message records the sender's session id, effective title, and
-effective model from the executing tool turn and reaches the recipient's
-model context as a top-level `<agent>` block. The recipient never trusts
-an origin supplied in the message body. Retained attachments become
-recipient-owned references when the input is accepted and remain readable
-when the sender later rewinds or no longer references them.
+A peer message records the sender's `Agent` identity (`sessionId`,
+effective `title`, and effective `model`) from the executing tool turn and
+reaches the recipient's model context as a top-level
+`<agent session_id="…" title="…" model_id="…"[ model_reasoning_effort="…"]>`
+block (`model_reasoning_effort` is omitted when null and `temperature` is
+always omitted). The recipient never trusts an origin supplied in the
+message body. Retained attachments become recipient-owned references when
+the input is accepted and remain readable when the sender later rewinds or
+no longer references them.
 
 ## Publications and subscriptions
 
@@ -321,11 +328,11 @@ that AgentTurn and before the next UserTurn even while the source executes
 later work, keeping their event numbers and leaving the source unchanged.
 An unsettled point is refused, as is a request with no eligible pair.
 The new session gets its own new session directory. Its `SESSION_CREATED`
-event gives the source's applied selection and agent settings, which it
-starts with. It also keeps the conversation state that no copied turn or a
-copied turn owns, preserving inherited authorship while sharing immutable
-content, and the source's
-[session grants](permissions.md#session-grants). The source's
+event gives the source's applied selection, which it starts with, and the
+fork copies the source's remembered per-title settings (`session_title_settings`).
+It also keeps the conversation state that no copied turn or a copied turn
+owns, preserving inherited authorship while sharing immutable content, and
+the source's [session grants](permissions.md#session-grants). The source's
 `SESSION_REWOUND` and `SELECTION_CHANGED` events, pending input, active
 client actions, and shell processes are not copied. Its first eligible
 delivery carries the fork component, which reconciles identity and file

@@ -130,27 +130,29 @@ model does not list or a temperature for a model that accepts none, and
 so is a `maxCheckpointWindowSize` above `limit.context`. `name` is shown to
 clients; it defaults to the id.
 
-`defaultModel` is the model a session starts with when neither its agent
-nor the request names one. Every model id an input names, the default
-model's and each agent's included, must be registered.
+`defaultModel` is the model a session starts with when neither its title's
+`preferredSettings` nor the request names one. Every model id an input
+names, `defaultModel` and each title's `preferredSettings.model.id`
+included, must be registered.
 
 ### Selected and derived settings
 
-A session's selection is its title, model id, and reasoning effort. A
-requested selection can explicitly clear its model or effort; omission
-preserves the applied value. Admission persists a new immutable selection
-revision only when those selected values change. Reselecting a title
-applies that title's model default and effort preset again. A model
-change clears inherited effort the new model does not list; an explicitly
-requested unsupported effort is admitted and fails execution.
+A session's selection is its `title`, `model` (`id`, `temperature`,
+`reasoningEffort`), and `maxCheckpointWindowSize`. A requested selection can
+explicitly clear `model.id`, `model.temperature`, `model.reasoningEffort`,
+or `maxCheckpointWindowSize` to `null`; omission preserves the active value.
+Admission persists a new immutable selection revision only when those
+selected values change, and remembers each title's `{ model,
+maxCheckpointWindowSize }` in `session_title_settings` so switching titles
+back and forth restores each title's preferences. Changing `model.id` resets
+`temperature`, `reasoningEffort`, and `maxCheckpointWindowSize` to `null`
+unless the same selection patch sets them explicitly.
 
-Temperature and checkpoint window size are derived execution settings,
-not persisted selections. At the next UserTurn, the active title's
-per-model override supplies each value before the model entry's setting
-and the default. A running AgentTurn keeps the values and title policy it
-started with. A model call's reasoning effort is the first that the model
-lists of the turn's selected effort and the model entry's setting.
-[Agents and skills](agents-and-skills.md#agents) owns title selection and
+When a selected `temperature`, `reasoningEffort`, or
+`maxCheckpointWindowSize` is `null`, the turn falls back to the active
+model entry's setting and default. A running AgentTurn keeps the selection
+and title policy it started with.
+[Titles and skills](agents-and-skills.md#titles) owns title selection and
 [model context](model-context.md) explains what each call sends.
 
 The server loads titles, model entries, and permission policy once at
@@ -158,14 +160,15 @@ startup. Changing them requires a restart.
 
 ### The working margin
 
-A model's max checkpoint window size for an agent is the agent's
-`maxCheckpointWindowSize` override for the model, else the model entry's
-setting, else `limit.context` capped at 480,000 tokens. After the seed's
-allowance of 106,000 tokens, 8,000 for tool definitions, and a reserve of
-40,000, each model and agent pair must leave a working margin of at
-least 100,000 tokens. The check covers every configured model with every
-agent and with the implicit agent, and a pair below the margin stops the
-process, naming the model, the agent, and the margin.
+A turn's max checkpoint window size is its selected
+`maxCheckpointWindowSize`, else the model entry's `maxCheckpointWindowSize`,
+else `limit.context` capped at 480,000 tokens. After the seed's allowance of
+106,000 tokens, 8,000 for tool definitions, and a reserve of 40,000, every
+configured model and every title's `preferredSettings.maxCheckpointWindowSize`
+must leave a working margin of at least 100,000 tokens and must not exceed
+the model's `limit.context`. Startup stops on any violation, naming the
+model or title and the margin. Dynamic per-session and per-turn selections
+enforce the same bounds.
 
 ### Auxiliary models
 
@@ -196,10 +199,10 @@ of this isolation.
 ## Changing configuration
 
 The server reads its inputs once, at start. Changing the providers, the
-agents, the default agent, or any other input takes a server restart.
+titles, `defaultTitle`, or any other input takes a server restart.
 Title files, the global instructions file, and the skills are read when a
 session is created and again with each delivery into a turn, as
-[agents and skills](agents-and-skills.md#title-files-and-user-instructions)
+[titles and skills](agents-and-skills.md#title-files-and-user-instructions)
 explains. Their changes reach a running session only at a UserTurn
 boundary; they do not replace the active AgentTurn's profile.
 
@@ -224,9 +227,8 @@ owns its call and output limits.
 The schema names every input; these docs explain what each group does:
 
 - [Permissions](permissions.md): the permission rules.
-- [Agents and skills](agents-and-skills.md): the agents, the default
-  agent, the titles directory, the global instructions file, and the
-  skill roots.
+- [Titles and skills](agents-and-skills.md): the titles, `defaultTitle`,
+  the titles directory, the global instructions file, and the skill roots.
 - [Tools](tools.md): the shell defaults, such as each command's yield
   time, output budget, and environment file, and the processes a session
   may hold; the Exa API key file, whose presence offers the web tools; and

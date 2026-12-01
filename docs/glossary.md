@@ -13,17 +13,18 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Owner**: the one person a server serves, who signs in with GitHub
   or acts through API tokens.
 - **Session**: a durable conversation: its canonical history, applied
-  selection, session directory, shell processes, and permission grants.
-- **Agent profile**: a session's applied selection: its title, nullable
-  model id, and nullable reasoning effort. The applied values are the only
-  persisted selection; temperature, checkpoint sizing, and permission
-  policy are derived from startup configuration.
-- **Agent identity**: the session id, applied title, and nullable model id
-  used to attribute work or address the agent. A null model means the model
-  is explicitly unconfigured; reasoning effort is not part of identity.
-- **Applied selection revision**: an immutable stored Agent profile,
-  written only when its title, model id, or reasoning effort changes. A
-  UserTurn and its AgentTurn can share one revision.
+  selection, remembered per-title settings, session directory, shell
+  processes, and permission grants.
+- **Session selection**: a session's applied `title`, `model` (`id`,
+  `temperature`, `reasoningEffort`), and `maxCheckpointWindowSize`.
+- **Agent**: an identity across three aspects: `sessionId`, `title`
+  (instructions and permissions template), and `model` (`id`, `temperature`,
+  `reasoningEffort`). Used to attribute work and address peers. In `<agent>`
+  tags, `model_id` and optional `model_reasoning_effort` are emitted while
+  `temperature` is omitted.
+- **Applied selection revision**: an immutable stored session selection,
+  written only when its `title`, `model`, or `maxCheckpointWindowSize`
+  changes. A UserTurn and its AgentTurn can share one revision.
 - **UserTurn**: one immutable, admitted, ordered input bundle.
 - **AgentTurn**: the model and tool activity following a UserTurn until the
   next admitted UserTurn or settlement to idle.
@@ -54,9 +55,9 @@ The terms these docs use, with the meaning they have in AsheAgent.
   session creation: its harness instructions and its items, the developer
   components, user messages, assistant messages, and tool results every
   model call sends.
-- **Max checkpoint window size** (`maxCheckpointWindowSize`): the configured or
-  capped ceiling of tokens a model call of a checkpoint window may send, per
-  model and agent.
+- **Max checkpoint window size** (`maxCheckpointWindowSize`): the selected,
+  configured, or capped ceiling of tokens a model call of a checkpoint
+  window may send.
 - **Checkpoint window size** (`checkpointWindowSize`): the current token size of
   a session's active checkpoint window, anchored on provider-reported usage from
   the latest committed call plus estimated delta items added since.
@@ -135,15 +136,13 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Harness instructions**: the content of the `<system>` block that
   opens the first user input of every model call.
 - **User instructions**: the content of the global instructions file, or
-  of the body of the title file of the session's agent.
-- **Agent**: the configuration a session runs as, keyed by its title:
-  its starting model, model setting overrides, and permission rules; see
-  [agents and skills](agents-and-skills.md). It is distinct from the agent
-  identity, the speaker of the model's own replies.
-- **Title**: an agent's key, 1 to 64 characters of `a-z` and `0-9` words
-  joined by single dashes, shown as its display title, such as
-  `Code Reviewer`.
-- **Title file**: `<title>.md` in the titles directory, holding an agent's
+  of the body of the title file of the session's title.
+- **Title**: an instructions and permissions template applied to a session,
+  keyed by 1 to 64 characters of `a-z` and `0-9` words joined by single
+  dashes (displayed as capitalized words, e.g. `Code Reviewer`), with
+  optional `preferredSettings` and `permission` rules; see
+  [titles and skills](agents-and-skills.md).
+- **Title file**: `<title>.md` in the titles directory, holding a title's
   description and user instructions.
 - **Provider**: one OpenAI Responses endpoint with its API key file and
   the models it serves; see [configuration](configuration.md).
@@ -151,8 +150,9 @@ The terms these docs use, with the meaning they have in AsheAgent.
   provider's own id of the model.
 - **Capabilities**: what a model entry says the model accepts: its input
   types, a temperature, and its reasoning efforts.
-- **Settings**: a model's `maxCheckpointWindowSize`, `temperature`, and
-  `reasoningEffort`, set by its entry and overridden by an agent.
+- **Model settings**: `model` (`id`, `temperature`, `reasoningEffort`) and
+  `maxCheckpointWindowSize`, defaulted by the model entry and title
+  `preferredSettings` and remembered per title within a session.
 - **Skill**: an Agent Skills directory whose instructions the model loads
   when it needs them.
 - **Tool namespace**: a group of tools, such as `file` or one MCP server's,

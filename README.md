@@ -101,7 +101,7 @@ method (**Continue with GitHub** or, in development, the password form).
   rewind, and restarts.
 - [Permissions](docs/permissions.md): how permission rules decide tool
   calls, and how clients answer permission requests.
-- [Agents and skills](docs/agents-and-skills.md): agents, title files,
+- [Titles and skills](docs/agents-and-skills.md): titles, title files,
   user instructions, and skills, and where the server reads them.
 - [Tools](docs/tools.md): the built-in tools, their permissions, and what
   they read and write.
