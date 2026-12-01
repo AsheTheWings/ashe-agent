@@ -92,11 +92,13 @@ export const DisclosureCard = ({
 
 export const RetainedMedia = ({
   entry,
+  referenceId,
 }: {
   readonly entry: {
     readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
     readonly name: string
   }
+  readonly referenceId: string
 }) => {
   const client = useClient()
   const sessionId = useClientState((state) => state.activeSessionId)
@@ -109,7 +111,7 @@ export const RetainedMedia = ({
     let active = true
     let created: string | null = null
     void client
-      .downloadContent(sessionId, entry.content.contentId, entry.content.representationId)
+      .downloadContent(sessionId, entry.content.contentId, referenceId)
       .then((blob) => {
         if (!active) return
         created = URL.createObjectURL(blob)
@@ -123,7 +125,7 @@ export const RetainedMedia = ({
       active = false
       if (created !== null) URL.revokeObjectURL(created)
     }
-  }, [client, entry.content.contentId, entry.content.representationId, sessionId])
+  }, [client, entry.content.contentId, referenceId, sessionId])
 
   const safeImage = /^image\/(png|jpeg|webp|gif)$/.test(entry.content.mediaType)
   if (error !== null) return <span className="text-destructive text-xs">{error}</span>

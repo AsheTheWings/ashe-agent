@@ -55,13 +55,16 @@ const parseToolArgs = (argsText: string): unknown => {
   }
 }
 
-const userTextFromEntry = (entry: Extract<SemanticEntry, { kind: "user-message" }>): string => {
-  const parts: Array<string> = []
+const userPartsFromEntry = (
+  entry: Extract<SemanticEntry, { kind: "user-message" }>,
+): { readonly text: string; readonly attachmentNames: ReadonlyArray<string> } => {
+  const textParts: Array<string> = []
+  const attachmentNames: Array<string> = []
   for (const part of entry.parts) {
-    if (part.kind === "text" && part.text !== "") parts.push(part.text)
-    else if (part.kind === "attachment") parts.push(`[${part.name}]`)
+    if (part.kind === "text" && part.text !== "") textParts.push(part.text)
+    else if (part.kind === "attachment") attachmentNames.push(part.name)
   }
-  return parts.join("\n")
+  return { text: textParts.join("\n"), attachmentNames }
 }
 
 const agentTextFromEntry = (entry: Extract<SemanticEntry, { kind: "agent-message" }>): string =>
@@ -115,15 +118,17 @@ export const buildChatProjection = (
     if (entry.kind === "user-message") {
       committedUserEntryIds.add(entry.id)
       if (entry.turnId !== null) committedUserTurnIds.add(entry.turnId)
+      const extracted = userPartsFromEntry(entry)
       const text = pageItem.body !== null && entry.parts.length === 0
         ? `[Large message (${Math.round(pageItem.body.byteLength / 1024)} KB) — open Session view for full content]`
-        : userTextFromEntry(entry)
+        : extracted.text
       const msg: UserItem["messages"][number] = {
         id: entry.inputId ?? entry.id,
         text,
         mode: "steer",
         sender: entry.sender ?? DEFAULT_HUMAN_SENDER,
         timestamp: entry.createdAt,
+        ...(extracted.attachmentNames.length === 0 ? {} : { attachmentNames: extracted.attachmentNames }),
       }
       if (pendingUserGroup !== null && entry.turnId !== null && pendingUserGroup.turnId === entry.turnId) {
         pendingUserGroup.messages.push(msg)
