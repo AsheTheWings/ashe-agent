@@ -1450,4 +1450,167 @@ describe("GitHub browser sign-in", () => {
     )
     client.signOut()
   })
+
+  test("SESSION_REWOUND followed immediately by RUN_STARTED prunes rewound semantic entries and replaces them without stale duplicates", async () => {
+    const waitFor = async (what: string, condition: () => boolean) => {
+      const deadline = Date.now() + 2_000
+      while (!condition()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+        await new Promise<void>((resolve) => setTimeout(resolve, 5))
+      }
+    }
+    const turn = (id: string, position: number) => ({
+      id,
+      position,
+      admittedAt: START + position * 10,
+      inputEntryIds: [`u-${id}`],
+      userMessageIds: [`in-${id}`],
+      selection,
+      settingsRevision: "s1",
+      outcome: "completed" as const,
+      contextMaintenance: false,
+    })
+    const userEntry = (id: string, position: number, turnId: string, text: string) => ({
+      body: null,
+      entry: {
+        id,
+        contentId: `c-${id}`,
+        position,
+        turnId,
+        kind: "user-message" as const,
+        authorship: { sessionId: SESSION, title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" as const },
+        createdAt: START + position,
+        inputId: `in-${turnId}`,
+        sender,
+        parts: [{ kind: "text" as const, text }],
+      },
+    })
+    const agentEntry = (id: string, position: number, turnId: string, text: string) => ({
+      body: null,
+      entry: {
+        id,
+        contentId: `c-${id}`,
+        position,
+        turnId,
+        kind: "agent-message" as const,
+        authorship: { sessionId: SESSION, title: "untitled", model: { id: "alpha", temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" as const },
+        createdAt: START + position,
+        modelCallId: `mc-${turnId}`,
+        parts: [{ kind: "text" as const, text }],
+      },
+    })
+    const snap = (id: string, turnId: string) => ({
+      id,
+      modelCallId: `mc-${turnId}`,
+      turnId,
+      checkpointWindowPosition: 1,
+      committedAt: START + 5,
+      itemCount: 2,
+      toolCount: 0,
+      body: { contentId: `c-${id}`, referenceId: id, byteLength: 64 },
+    })
+
+    let phase: "before" | "after" = "before"
+    const { server, client } = await signedIn()
+    const prevAnswer = server.answer.bind(server)
+    server.answer = (request) => {
+      if (request.method === "session.semantics.page") {
+        if (request.params.object === "entries") {
+          return {
+            result: {
+              object: "entries",
+              revision: phase === "before" ? "rev-1" : "rev-2",
+              latestCheckpointWindowSnapshotId: phase === "before" ? "snap-r2" : "snap-r2-new",
+              nextCursor: null,
+              items:
+                phase === "before"
+                  ? [
+                      userEntry("u1", 1, "r1", "turn 1"),
+                      agentEntry("a1", 2, "r1", "reply 1"),
+                      userEntry("u2-old", 3, "r2", "turn 2 old"),
+                      agentEntry("a2-old", 4, "r2", "reply 2 old"),
+                    ]
+                  : [
+                      userEntry("u1", 1, "r1", "turn 1"),
+                      agentEntry("a1", 2, "r1", "reply 1"),
+                      userEntry("u2-new", 3, "r2-new", "turn 2 edited"),
+                      agentEntry("a2-new", 4, "r2-new", "reply 2 edited"),
+                    ],
+            },
+          }
+        }
+        return {
+          result: {
+            object: "turns",
+            revision: phase === "before" ? "rev-1" : "rev-2",
+            latestCheckpointWindowSnapshotId: phase === "before" ? "snap-r2" : "snap-r2-new",
+            nextCursor: null,
+            items:
+              phase === "before"
+                ? [turn("r1", 1), turn("r2", 2)]
+                : [turn("r1", 1), turn("r2-new", 2)],
+          },
+        }
+      }
+      if (request.method === "session.checkpointWindows.snapshots") {
+        return {
+          result: {
+            items:
+              phase === "before"
+                ? [snap("snap-r1", "r1"), snap("snap-r2", "r2")]
+                : [snap("snap-r1", "r1"), snap("snap-r2-new", "r2-new")],
+            nextCursor: null,
+            latestSnapshotId: phase === "before" ? "snap-r2" : "snap-r2-new",
+          },
+        }
+      }
+      return prevAnswer(request)
+    }
+
+    await client.open(SESSION)
+    await waitFor("initial semantic load", () => client.store.getState().semantic[SESSION]?.revision === "rev-1")
+    expect(client.store.getState().semantic[SESSION]!.entries.map((item) => item.entry.id)).toEqual([
+      "u1",
+      "a1",
+      "u2-old",
+      "a2-old",
+    ])
+
+    // Hold semantic page responses so RUN_STARTED arrives while reloadSemantic is still in flight.
+    phase = "after"
+    server.held.add("session.semantics.page")
+    const socket = server.last()
+    socket.push(10, { type: "SESSION_REWOUND", runId: "r2", firstRemovedSeq: 5, clearedInputIds: [] })
+
+    // Synchronous pruning removes rewound turn 2 entries/turns/snapshots immediately.
+    const pruned = client.store.getState().semantic[SESSION]!
+    expect(pruned.entries.map((item) => item.entry.id)).toEqual(["u1", "a1"])
+    expect(pruned.turns.map((item) => item.id)).toEqual(["r1"])
+    expect(pruned.checkpointWindowSnapshots.map((item) => item.id)).toEqual(["snap-r1"])
+
+    // Immediate RUN_STARTED for the rerun turn must NOT cancel the full reload or union-merge stale turn 2 back in.
+    socket.push(11, { type: "INPUT_RECEIVED", inputId: "in-r2-new", text: "turn 2 edited", mode: "steer", sender })
+    socket.push(12, {
+      type: "RUN_STARTED",
+      threadId: SESSION,
+      runId: "r2-new",
+      selection,
+      settingsRevision: "s1",
+      cause: "user",
+      userMessageIds: ["in-r2-new"],
+      membership: [{ kind: "user", inputId: "in-r2-new" }],
+    })
+
+    server.held.delete("session.semantics.page")
+    while (server.pending.length > 0) server.pending.shift()!()
+    await waitFor("post-rewind full semantic reload", () => client.store.getState().semantic[SESSION]?.revision === "rev-2")
+
+    const reloaded = client.store.getState().semantic[SESSION]!
+    expect(reloaded.entries.map((item) => item.entry.id)).toEqual(["u1", "a1", "u2-new", "a2-new"])
+    expect(reloaded.turns.map((item) => item.id)).toEqual(["r1", "r2-new"])
+    expect(reloaded.checkpointWindowSnapshots.map((item) => item.id)).toEqual(["snap-r1", "snap-r2-new"])
+    client.signOut()
+  })
 })

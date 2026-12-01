@@ -167,6 +167,8 @@ export class SessionClient {
   /** Monotonic counter per session so superseded semantic reloads never overwrite newer state. */
   private readonly semanticReloadSeq = new Map<string, number>()
   private readonly semanticResetSeq = new Map<string, number>()
+  private readonly semanticNeedsFullReload = new Set<string>()
+  private readonly semanticRewindEpoch = new Map<string, number>()
   private readonly observeInFlight = new Set<string>()
   private readonly observePending = new Set<string>()
   private readonly semanticRefreshInFlight = new Set<string>()
@@ -691,7 +693,10 @@ export class SessionClient {
       return
     }
     this.semanticRefreshInFlight.add(sessionId)
-    void this.refreshSemanticTail(sessionId)
+    const run = this.semanticNeedsFullReload.has(sessionId)
+      ? this.reloadSemantic(sessionId)
+      : this.refreshSemanticTail(sessionId)
+    void run
       .catch(() => {})
       .finally(() => {
         this.semanticRefreshInFlight.delete(sessionId)
@@ -699,6 +704,96 @@ export class SessionClient {
           this.scheduleSemanticRefresh(sessionId)
         }
       })
+  }
+
+  /** Synchronously drops turns, entries, and window snapshots from a rewound turn onward until full reload lands. */
+  private pruneSemanticForRewind(sessionId: string, rewoundRunId: string) {
+    const current = this.state.semantic[sessionId]
+    if (current === undefined) return
+    const targetTurn = current.turns.find((turn) => turn.id === rewoundRunId)
+    if (targetTurn !== undefined) {
+      const removedTurnIds = new Set(
+        current.turns.filter((turn) => turn.position >= targetTurn.position).map((turn) => turn.id),
+      )
+      let firstRemovedPos = Number.POSITIVE_INFINITY
+      for (const pageItem of current.entries) {
+        if (pageItem.entry.turnId !== null && removedTurnIds.has(pageItem.entry.turnId)) {
+          firstRemovedPos = Math.min(firstRemovedPos, pageItem.entry.position)
+        }
+      }
+      const turns = current.turns.filter((turn) => turn.position < targetTurn.position)
+      const entries = current.entries.filter(
+        (pageItem) =>
+          pageItem.entry.position < firstRemovedPos &&
+          (pageItem.entry.turnId === null || !removedTurnIds.has(pageItem.entry.turnId)),
+      )
+      const checkpointWindowSnapshots = current.checkpointWindowSnapshots.filter(
+        (snapshot) => !removedTurnIds.has(snapshot.turnId),
+      )
+      const latestCheckpointWindowSnapshotId =
+        current.latestCheckpointWindowSnapshotId !== null &&
+        checkpointWindowSnapshots.some((snapshot) => snapshot.id === current.latestCheckpointWindowSnapshotId)
+          ? current.latestCheckpointWindowSnapshotId
+          : null
+      this.set({
+        semantic: {
+          ...this.state.semantic,
+          [sessionId]: {
+            ...current,
+            turns,
+            entries,
+            checkpointWindowSnapshots,
+            latestCheckpointWindowSnapshotId,
+          },
+        },
+      })
+      return
+    }
+    let firstRemovedPos = Number.POSITIVE_INFINITY
+    for (const pageItem of current.entries) {
+      if (pageItem.entry.turnId === rewoundRunId) {
+        firstRemovedPos = Math.min(firstRemovedPos, pageItem.entry.position)
+      }
+    }
+    if (Number.isFinite(firstRemovedPos)) {
+      const entries = current.entries.filter((pageItem) => pageItem.entry.position < firstRemovedPos)
+      const checkpointWindowSnapshots = current.checkpointWindowSnapshots.filter(
+        (snapshot) => snapshot.turnId !== rewoundRunId,
+      )
+      const latestCheckpointWindowSnapshotId =
+        current.latestCheckpointWindowSnapshotId !== null &&
+        checkpointWindowSnapshots.some((snapshot) => snapshot.id === current.latestCheckpointWindowSnapshotId)
+          ? current.latestCheckpointWindowSnapshotId
+          : null
+      this.set({
+        semantic: {
+          ...this.state.semantic,
+          [sessionId]: {
+            ...current,
+            entries,
+            checkpointWindowSnapshots,
+            latestCheckpointWindowSnapshotId,
+          },
+        },
+      })
+      return
+    }
+    if (current.olderEntriesCursor !== null) {
+      this.set({
+        semantic: {
+          ...this.state.semantic,
+          [sessionId]: {
+            ...current,
+            turns: [],
+            entries: [],
+            checkpointWindowSnapshots: [],
+            latestCheckpointWindowSnapshotId: null,
+            olderEntriesCursor: null,
+            loadingOlderEntries: false,
+          },
+        },
+      })
+    }
   }
 
   private upsert(session: SessionSummary) {
@@ -778,7 +873,11 @@ export class SessionClient {
       this.scheduleObserve(event.sessionId)
     }
     if (event.event.type === "SESSION_REWOUND") {
-      void this.reloadSemantic(event.sessionId).catch(() => {})
+      this.semanticRewindEpoch.set(event.sessionId, (this.semanticRewindEpoch.get(event.sessionId) ?? 0) + 1)
+      this.semanticNeedsFullReload.add(event.sessionId)
+      this.semanticReloadSeq.set(event.sessionId, (this.semanticReloadSeq.get(event.sessionId) ?? 0) + 1)
+      this.pruneSemanticForRewind(event.sessionId, event.event.runId)
+      this.scheduleSemanticRefresh(event.sessionId)
       this.scheduleTimelinesRefresh(event.sessionId)
       this.scheduleTitleViewRefresh(event.sessionId)
     } else if (
@@ -1136,6 +1235,7 @@ export class SessionClient {
   async reloadSemantic(sessionId: string): Promise<void> {
     const connection = this.connection
     if (connection === null || this.state.status !== "connected") return
+    const rewindEpoch = this.semanticRewindEpoch.get(sessionId) ?? 0
     const seq = (this.semanticReloadSeq.get(sessionId) ?? 0) + 1
     this.semanticReloadSeq.set(sessionId, seq)
     this.semanticResetSeq.set(sessionId, (this.semanticResetSeq.get(sessionId) ?? 0) + 1)
@@ -1190,6 +1290,9 @@ export class SessionClient {
             },
           },
         })
+        if ((this.semanticRewindEpoch.get(sessionId) ?? 0) === rewindEpoch) {
+          this.semanticNeedsFullReload.delete(sessionId)
+        }
         return
       } catch (error) {
         if (error instanceof ProtocolError && error.code === ErrorCode.conflict) {
@@ -1205,7 +1308,7 @@ export class SessionClient {
   /** Incrementally merges the latest tail page into already-loaded semantic history, keeping older loaded pages intact. */
   async refreshSemanticTail(sessionId: string): Promise<void> {
     const existing = this.state.semantic[sessionId]
-    if (existing === undefined || existing.entries.length === 0) {
+    if (this.semanticNeedsFullReload.has(sessionId) || existing === undefined || existing.entries.length === 0) {
       await this.reloadSemantic(sessionId)
       return
     }
@@ -1217,7 +1320,8 @@ export class SessionClient {
     const isCurrent = () =>
       this.connection === connection &&
       this.state.status === "connected" &&
-      this.semanticReloadSeq.get(sessionId) === seq
+      this.semanticReloadSeq.get(sessionId) === seq &&
+      !this.semanticNeedsFullReload.has(sessionId)
 
     const maxAttempts = 3
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
