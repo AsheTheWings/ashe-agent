@@ -766,6 +766,7 @@ describe("owned three-view rendering", () => {
 
     const clientWithCatalog = fakeClient()
     clientWithCatalog.store.setState({
+      status: "connected",
       models: [
         {
           id: "model-a",
@@ -809,12 +810,14 @@ describe("owned three-view rendering", () => {
     )
     expect(emptyRunningHtml).toContain('aria-label="Stop"')
     expect(emptyRunningHtml).not.toContain(">Send<")
-    // Concrete resolved thinking effort ("High") is shown, never "Default".
+    // Concrete resolved thinking effort ("High") is shown, never "Default", using the same text-xs size as the View menu.
     expect(emptyRunningHtml).toContain('aria-label="Model: Model A High"')
+    expect(emptyRunningHtml).toMatch(/aria-label="Model: Model A High"[^>]*class="[^"]*\btext-xs\b/)
     expect(emptyRunningHtml).toContain(">High<")
     expect(emptyRunningHtml).not.toContain(">Default<")
-    // Agent picker shows "Untitled" verbatim with no agent icon.
+    // Agent picker shows "Untitled" verbatim with no agent icon and uses text-xs.
     expect(emptyRunningHtml).toContain(">Untitled<")
+    expect(emptyRunningHtml).toMatch(/aria-label="Agent"[^>]*class="[^"]*\btext-xs\b/)
     expect(emptyRunningHtml).not.toContain("Default agent")
     expect(emptyRunningHtml).not.toContain("lucide-bot")
 
@@ -877,6 +880,67 @@ describe("owned three-view rendering", () => {
     expect(baseRouteHtml).toContain('data-variant="centered"')
     expect(baseRouteHtml).not.toContain("Applies next turn")
     expect(baseRouteHtml).toContain(">Send<")
+
+    // New sessions ignore unconfigured model preferences and fall back to the configured default model.
+    const unconfiguredPrefHtml = renderWithCatalog(
+      createElement(InputComposer, {
+        variant: "centered",
+        sessionId: null,
+        draftStore: null,
+        authority: null,
+        draft: { ...baseDraft, text: "Hello", selection: { modelSettings: { modelId: "removed-model" } } },
+        onDraft: () => {},
+        projection: undefined,
+        observation: undefined,
+        pending: [],
+      }),
+    )
+    expect(unconfiguredPrefHtml).toContain('aria-label="Model: Model A High"')
+    expect(unconfiguredPrefHtml).not.toContain("No model")
+    expect(unconfiguredPrefHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?Send<\/span><\/button>/)
+
+    // Without a configured model, "No model" is shown as a client-only state and Send/Retry remain disabled.
+    const noModelClient = fakeClient()
+    noModelClient.store.setState({ status: "connected", models: [], defaultModel: null, agents: [], defaultAgent: null })
+    noModelClient.store.getInitialState = noModelClient.store.getState
+    const noModelNewHtml = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: noModelClient,
+        children: createElement(InputComposer, {
+          variant: "centered",
+          sessionId: null,
+          draftStore: null,
+          authority: null,
+          draft: { ...baseDraft, text: "Cannot submit without model" },
+          onDraft: () => {},
+          projection: undefined,
+          observation: undefined,
+          pending: [],
+        }),
+      }),
+    )
+    expect(noModelNewHtml).toContain('aria-label="Model: No model"')
+    expect(noModelNewHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?Send<\/span><\/button>/)
+
+    const retryWithoutModelHtml = renderWithCatalog(
+      createElement(InputComposer, {
+        sessionId: "s1",
+        draftStore: null,
+        authority: null,
+        draft: { ...baseDraft, text: "Still blocked" },
+        onDraft: () => {},
+        projection: { ...projection, runId: null, model: null },
+        observation: {
+          ...idleObservation,
+          execution: { ...idleObservation.execution, canRetry: true, retryReason: "failed" },
+        },
+        pending: [],
+        onRetry: () => {},
+      }),
+    )
+    expect(retryWithoutModelHtml).toContain('aria-label="Model: No model"')
+    expect(retryWithoutModelHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?Send<\/span><\/button>/)
+    expect(retryWithoutModelHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?<span>Retry<\/span><\/button>/)
   })
 
   test("formats sub-minute times, Untitled labels, 2D Checkpoint Window tabs, Window size ring, and inspector header tabs", () => {

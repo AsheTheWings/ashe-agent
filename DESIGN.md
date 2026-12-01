@@ -301,7 +301,7 @@ incoming updates when the user has scrolled up.
   (no icon), the percentage-colored **Window size** ring (tooltip showing
   `Window size <pct>% · <current> / <triggerBudget>`; clicking jumps to the
   latest Window snapshot), and a combined Model + concrete Thinking Effort menu
-  that configures reasoning effort in a nested `Effort` submenu.
+  that opens each model's thinking effort choices in a nested hover submenu.
 - **Data visualization:** Use a segmented horizontal semantic distribution bar
   (`--chart-1`–`--chart-5`, `--primary`) in the Window snapshots `ViewPanel`
   and Secondary Window to visualize token distribution across **Harness**,
