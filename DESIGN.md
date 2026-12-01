@@ -98,13 +98,12 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   composer) and an optional right-hand **Secondary Window** (`36%` default,
   clamped `24%`–`60%`, persisted in browser storage, separated by the same
   vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
-  appears whenever a session is open: Chat and Session share the **Session
-  inspector** Secondary Window (placing **Timelines** and **Permissions** tabs
-  directly in its `44px` header bar in Chat, plus **Insights** in Session,
-  preloaded on session open), while **Window
-  snapshots** displays the snapshot breakdown and checkpoint window/snapshot
-  switcher; clicking the Session or Window snapshots `ViewPanel` toggles the
-  Secondary Window. When open on desktop, the toggle button moves into the
+  appears whenever a session is open: Chat and Session share the **Session inspector** Secondary Window (placing
+**Title** and **Timelines** tabs directly in its `44px` header bar in Chat,
+plus **Insights** in Session, defaulting to **Title** and preloaded on
+session open), while **Window snapshots** displays the snapshot breakdown
+and checkpoint window/snapshot switcher; clicking the Session or Window
+snapshots `ViewPanel` toggles the Secondary Window. When open on desktop, the toggle button moves into the
   Secondary Window's `44px` header while the Primary Window header keeps a
   fixed slot reserved so adjacent controls never shift horizontally.
 - **Mobile (`< 48rem`):** The sidebar opens as a left `Sheet` drawer and the
@@ -144,8 +143,8 @@ compact `36px` strip below the primary bar.
     placeholder).
   - **Session:** Compact session insights (total/user/agent messages, tool call
     count and most-used tool, compact estimated token count); clicking toggles
-    the shared **Session inspector** Secondary Window (**Insights**,
-    **Timelines**, and **Permissions** tabs).
+    the shared **Session inspector** Secondary Window (**Title**,
+    **Timelines**, and **Insights** tabs).
   - **Window snapshots:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
@@ -210,9 +209,8 @@ from the sidebar footer (`Alt+S`):
 - **Shortcuts & Input:** While-running `Enter` / `Ctrl+Enter` delivery mapping
   (`Steer` vs `Queue`), type-to-compose behavior, and fixed workspace shortcut
   reference (`Alt+I`, `Alt+.`, `Alt+S`, `Alt+N`, `Escape`).
-- **Session:** Active session metadata (copyable session ID, workspace path,
-  applied profile/model) and title-scoped permission grants with `AlertDialog`
-  confirmation before clearing.
+- **Session:** Active session metadata (copyable session ID, applied title
+  and model, workspace path, fork provenance).
 
 ### Scrollbars
 
@@ -247,9 +245,9 @@ incoming updates when the user has scrolled up.
 
 ## Voice & Content Strategy
 
-- Use clear, user-facing labels: **Agent** (for agent profile selection),
-  **Model**, **Effort**, **File** / **Reopen** (for session filing), **Send**,
-  **Stop**, **Retry** / **Resume**.
+- Use clear, user-facing labels: **Title** (for title selection),
+  **Model**, **Reasoning effort**, **File** / **Reopen** (for session
+  filing), **Send**, **Stop**, **Retry** / **Resume**.
 - Show applied vs. requested selection differences only when the draft differs
   from the applied session state rather than printing raw internal IDs on every
   idle screen.
@@ -278,8 +276,8 @@ incoming updates when the user has scrolled up.
 - **Composer (`InputComposer` & `InputComposerBanner`):** On `/` (before any
   session exists; created on first send) and on an empty session in Chat, a
   vertically centered starter card (`16px` radius, spacious multi-line input,
-  internal bottom toolbar with `+` attach, agent selector without an agent
-  icon, Model + concrete Thinking Effort menu, and primary Send arrow) sits
+  internal bottom toolbar with `+` attach, title selector without an icon,
+  Model + concrete Reasoning Effort menu, and primary Send arrow) sits
   beneath the `AA` mark and `"Start a conversation"` heading. Once conversation
   history exists (or on Session and Window snapshots views), a sticky bottom
   overlay card (`14px` radius, hairline ring and soft shadow with hover/focus
@@ -297,11 +295,11 @@ incoming updates when the user has scrolled up.
   full-width scrollable multi-line editor with a bottom action row when lines
   wrap or attachments are added. Image and document attachments render as
   `120×120px` cards in a horizontally scrollable strip with edge fades and
-  hover remove buttons. A quiet footer row below holds the agent title selector
+  hover remove buttons. A quiet footer row below holds the title selector
   (no icon), the percentage-colored **Window size** ring (tooltip showing
   `Window size <pct>% · <current> / <triggerBudget>`; clicking jumps to the
-  latest Window snapshot), and a combined Model + concrete Thinking Effort menu
-  that opens each model's thinking effort choices in a nested hover submenu.
+  latest Window snapshot), and a combined Model + concrete Reasoning Effort menu
+  that opens each model's reasoning effort choices in a nested hover submenu.
 - **Data visualization:** Use a segmented horizontal semantic distribution bar
   (`--chart-1`–`--chart-5`, `--primary`) in the Window snapshots `ViewPanel`
   and Secondary Window to visualize token distribution across **Harness**,

@@ -13,21 +13,27 @@ copy a consistent dump instead.
 A session's canonical history is its ordered `session_entries`:
 `system-message`, `developer-message`, `user-message`, `agent-message`,
 `agent-thought`, and `agent-tool` entries, each with an immutable content
-reference, authorship, local or inherited ownership, and the title and
-model that established it. `window_entries` records which entries each
-checkpoint window includes. The content store keeps immutable bytes by
-SHA-256 and content references retain them while any entry, model call,
-manifest, attachment, snapshot, or baseline needs them. `window_items`,
-`developer_components`, and `tool_result_clearings` are read-only views of
-that history for the context and timeline paths. They translate content to
-the former text shape and clearing positions to their numeric entry
-positions, and omit a tool invocation until it has a result.
+reference, local or inherited ownership, and the full `Agent` authorship
+(`authorship_session_id`, `title`, `model_id`, `model_temperature`, and
+`model_reasoning_effort`) that established it. `window_entries` records
+which entries each checkpoint window includes. The content store keeps
+immutable bytes by SHA-256 and content references retain them while any
+entry, model call, manifest, attachment, snapshot, or baseline needs them.
+`window_items`, `developer_components`, and `tool_result_clearings` are
+read-only views of that history for the context and timeline paths. They
+translate content to the former text shape and clearing positions to their
+numeric entry positions, and omit a tool invocation until it has a result.
 
-The session's applied title, model, and effort are immutable rows in
-`session_settings`; `sessions.current_settings_revision` names the current
-one. A turn references the applied revision established at its UserTurn
-boundary, and `turn_inputs` records its ordered input membership and which
-input applied a settings revision. A turn also records its cause,
+The session's applied selection (`title_key`, `model_id`,
+`model_temperature`, `reasoning_effort`, and `max_checkpoint_window_size`)
+is stored as immutable rows in `session_settings`;
+`sessions.current_settings_revision` names the current one.
+`session_title_settings` remembers each title's last applied `model_id`,
+`model_temperature`, `model_reasoning_effort`, and
+`max_checkpoint_window_size` per session so switching titles back and forth
+restores per-title preferences. A turn references the applied revision
+established at its UserTurn boundary, and `turn_inputs` records its ordered
+input membership and which input applied a settings revision. A turn also records its cause,
 settlement, first event, and context workflow association.
 `context_workflows` keeps one workflow's trigger, participating turn, start
 position, clearing and validation counts, clearing allowance, and
@@ -94,10 +100,10 @@ again. Original user attachments come from their retained identities, and
 the same transaction claims them for the reconstructed input before old
 references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.
-A fork copies the rows that no turn owns and those owned by its settled prefix,
-excluding rows created by
-the next UserTurn and later work, and preserves inherited authorship while
-sharing immutable content. A context workflow's durable state follows its
+A fork copies the rows that no turn owns and those owned by its settled prefix
+(including `session_title_settings` and `session_grants`), excluding rows
+created by the next UserTurn and later work, and preserves inherited
+authorship while sharing immutable content. A context workflow's durable state follows its
 participating turns without making a later window or auxiliary result part
 of an earlier prefix.
 

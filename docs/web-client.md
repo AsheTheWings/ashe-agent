@@ -61,15 +61,15 @@ for unknown paths).
 
 Chat is the default view when opening a session from the sidebar or with
 no saved choice; direct URL navigation and cross-session links restore the
-session's saved view. When a session
-has no messages yet, Chat centers a tall starter composer card with the attach,
-agent, model/effort, and send controls inside its bottom toolbar. Once messages
-exist, Chat shows user messages in bubbles, grouping messages admitted by one
-turn (with peer-agent messages styled on a distinct secondary-accent surface
-with the `AA` mark, sending session ID, and agent title header, showing a
-pointer cursor while `Ctrl` (or `Cmd` on macOS) is held and navigating to the
-sending session on `Ctrl+click`/`Cmd+click`, scrolled to the nearest upward
-user message in Chat or the exact tool block in Session and Window snapshots),
+session's saved view. When a session has no messages yet, Chat centers a tall starter composer
+card with the attach, title, model/effort, and send controls inside its
+bottom toolbar. Once messages exist, Chat shows user messages in bubbles,
+grouping messages admitted by one turn (with peer-agent messages styled on
+a distinct secondary-accent surface with the `AA` mark, sending session ID,
+and title header, showing a pointer cursor while `Ctrl` (or `Cmd` on macOS)
+is held and navigating to the sending session on `Ctrl+click`/`Cmd+click`,
+scrolled to the nearest upward user message in Chat or the exact tool block
+in Session and Window snapshots),
 and agent output inline with safe GitHub Flavored Markdown
 rendering, keeping thoughts, tools, developer blocks, continuation marks,
 timeline entries, errors, and answered question cards out of the
@@ -109,12 +109,11 @@ hosting the sidebar toggle (when floating or on mobile), the session title, a
 centered inset `ViewPanel` owned by the active view, the view selector dropdown
 (`Chat` and `Session`, displaying `Window snapshots` as the active trigger label
 when inspecting a snapshot), and a reserved right-hand slot for
-the Secondary Window toggle button so adjacent controls never shift. In the
-docked composer footer immediately to the right of the agent title dropdown, a
-compact **Window size** progress ring displays current checkpoint window usage
-against the trigger budget (`maxCheckpointWindowSize - reserve`) with the
-percentage and token ratio in its tooltip; clicking it opens the latest snapshot
-in Window snapshots. On narrow
+the Secondary Window toggle button so adjacent controls never shift. In the docked composer footer immediately to the right of the title
+dropdown, a compact **Window size** progress ring displays current
+checkpoint window usage against the trigger budget
+(`maxCheckpointWindowSize - reserve`) with the percentage and token ratio
+in its tooltip; clicking it opens the latest snapshot in Window snapshots. On narrow
 mobile viewports (`< 48rem`), `ViewPanel` drops to a `36px` strip beneath the
 primary bar. Whenever actionable alerts, errors, or retryable stops exist
 across sessions (including connection/app errors, active and cross-session
@@ -149,17 +148,19 @@ appear in `NotificationBar` and never overlay the page.
   the selected checkpoint window.
 
 In Chat and Session, the Secondary Window places its tabs directly inside its
-`44px` header bar beside the close button (`Timelines` and `Permissions` in
-Chat; `Insights`, `Timelines`, and `Permissions` in Session). Opening a session
-preloads and caches both **Timelines** and **Permissions** in client state so
-tabs render immediately when opened and refresh in place as events arrive.
-**Timelines** displays the exact agent-visible indexed secondary timelines and
-untrimmed primary timeline entries (with a `Created in this window` divider
-separating earlier-window entries from current-window entries, or a centered
-empty message when none exist). **Permissions** shows pending approval requests
-alongside the resolved effective permission rules for the active agent title,
-where persisted session grants update matching base rules in place, with a reset
-action when grants are active.
+`44px` header bar beside the close button (`Title` and `Timelines` in Chat;
+`Title`, `Timelines`, and `Insights` in Session, defaulting to `Title` with
+a pending-permission count badge). Opening a session preloads and caches
+both **Title** and **Timelines** in client state so tabs render immediately
+when opened and refresh in place as events arrive. **Title** displays the
+active title's display name, description, preferred settings, configured
+instructions (with source badge), pending approval requests, session grants
+with per-grant revocation (`session.grants.revoke`) and full reset
+(`session.grants.clear`), and resolved effective permission rules.
+**Timelines** displays the exact agent-visible indexed secondary timelines
+and untrimmed primary timeline entries (with a `Created in this window`
+divider separating earlier-window entries from current-window entries, or a
+centered empty message when none exist).
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
 the last non-snapshot view) even when the composer has focus, `Alt+.` toggles the
@@ -198,27 +199,34 @@ configuration into tabs:
 - **Shortcuts & Input:** While-running `Enter` / `Ctrl+Enter` delivery mapping
   (`Steer` on `Enter` with `Queue` on `Ctrl+Enter`, or swapped), the
   type-to-compose switch, and the fixed workspace keyboard shortcut reference.
-- **Session:** Active session metadata (copyable session
-  ID, applied agent and model, workspace path, fork provenance) and
-  title-scoped permission grants, defaulting to the current agent and
-  clearing all grants for the selected agent after confirmation.
+- **Session:** Active session metadata (copyable session ID, applied title
+  and model, workspace path, fork provenance).
 
 ## Composer and recovery
 
 One sticky `InputComposer` overlays the bottom of every view over a soft top
 fade, keeping text, attachments (rendered as square thumbnail and document
-cards in a horizontally scrollable strip), agent profile (rendered with its
-configured title, e.g. `Untitled`, without an agent icon), configured model
-(listing only configured models, tagging the active agent or server default
-with `default`, and treating `No model` strictly as a client-only
-empty/unconfigured state that disables Send and Retry until a configured model
-is selected), concrete resolved reasoning effort (configured from each model
-entry's nested thinking effort submenu, with a subtle `default` tag on the
-inherited effort), and delivery mode while views change. Send is always Send; while a turn runs, Stop occupies the right-hand action
-slot targeting the observed turn identity when the draft is empty, Send
-replaces it once a submission is ready, and `Enter` vs `Ctrl+Enter` selects
-Steer or Queue according to the **Shortcuts & Input** preference (with a
-split-button delivery selector beside Send when a submission is ready).
+cards in a horizontally scrollable strip), title (rendered with its
+configured display title, e.g. `Untitled`, without an icon), configured
+model (listing only configured models, tagging the title's preferred model
+or server default with `default`, and treating `No model` strictly as a
+client-only empty/unconfigured state that disables Send and Retry until a
+configured model is selected), concrete resolved reasoning effort
+(configured from each model entry's nested reasoning effort submenu, with a
+subtle `default` tag on the model's default effort), and delivery mode while
+views change. New sessions on `/` always initialize to `defaultTitle` (or
+`untitled`) with that title's `preferredSettings` (falling back to
+`defaultModel` and model defaults). Within a session, switching titles back
+and forth restores each title's remembered `{ model,
+maxCheckpointWindowSize }` settings; switching to an unvisited title applies
+its `preferredSettings` when configured or keeps the current settings
+otherwise. Manually selecting a different model resets `temperature`,
+`reasoningEffort`, and `maxCheckpointWindowSize` to `null`. Send is always
+Send; while a turn runs, Stop occupies the right-hand action slot targeting
+the observed turn identity when the draft is empty, Send replaces it once a
+submission is ready, and `Enter` vs `Ctrl+Enter` selects Steer or Queue
+according to the **Shortcuts & Input** preference (with a split-button
+delivery selector beside Send when a submission is ready).
 
 An attached `InputComposerBanner` emerges directly from the top edge of
 `InputComposer` when open agent questions, pending permission requests, waiting
@@ -239,9 +247,9 @@ free of badges:
   pending draft selection. When idle with pending draft selection changes, the
   banner shows `Applies next turn` with a `Reset` button.
 
-Requests for agent, model, or effort stay local until Send, Retry, or a rewind.
-An omitted field inherits the applied selection, and a null effort returns to
-the model default.
+Requests for title, model, or reasoning effort stay local until Send, Retry,
+or a rewind. An omitted field inherits the applied selection, and a null
+reasoning effort returns to the model default.
 
 Send detaches an immutable snapshot and its submission identity before the
 network call. The next draft is committed in the same browser storage
@@ -284,10 +292,10 @@ A steering message resolves that browser's question as replied-by-message after
 input acceptance; Queue leaves it open. Plain message text never approves a
 permission request.
 
-Session permission grants are managed under **Settings → Session**, which
-lists grants for the selected stored agent and clears all grants for that
-agent after confirmation. It neither edits permission rules nor revokes an
-individual grant.
+Session permission grants are managed in the Secondary Window's **Title**
+tab, which shows the active title's instructions, preferred settings,
+effective rules, and session grants with individual revocation and
+confirmed full reset. It does not edit configured permission rules.
 
 ## Attention and inbox
 
@@ -333,9 +341,9 @@ When a browser already holds a stored refresh token or a pending sign-in
 callback, startup keeps a neutral themed boot surface (revealing a
 connecting indicator only if restoration takes longer) instead of mounting
 the sign-in form; if restoration fails, the sign-in page opens with the
-reason. Both interactive sign-in and restoration load the initial model,
-agent, and session lists before mounting the workspace so the configured
-default agent and model appear on the first workspace paint.
+reason. Both interactive sign-in and restoration load the initial model, title, and
+session lists before mounting the workspace so the configured default title
+and preferred model appear on the first workspace paint.
 
 The sign-in page queries `GET /v1/auth/methods` on the configured harness
 and offers whichever sign-in methods the server accepts: **Continue with

@@ -86,12 +86,10 @@ sets `instructions` to the fixed line `You're a helpful assistant.`.
 
 A call to a model that lists reasoning efforts sends the `reasoning`
 field with `summary: "auto"` and, when one resolves, the `effort`: the
-turn's selected effort when it started, else the model entry's configured
-effort. Title effort presets enter that selection when the title is
-selected. A call to a model without reasoning efforts sends no
-`reasoning` field. A call sends a temperature only to a model that
-accepts one: the active title's override for that model, else the model
-entry's setting.
+turn's selected `model.reasoningEffort`, else the model entry's configured
+effort. A call to a model without reasoning efforts sends no `reasoning`
+field. A call sends a temperature only to a model that accepts one: the
+turn's selected `model.temperature`, else the model entry's setting.
 
 [Configuration](configuration.md) explains the model entries.
 
@@ -222,10 +220,11 @@ text it starts from.
 
 Each turn runs every model call with the model selected when it started.
 A call sends the items that model's turns made, and those of no turn,
-such as the seed, as ordinary messages and items. Each run of
-consecutive items other models' turns made becomes one transcript
-component in the surrounding developer block: it holds each user message
-as a `<user>` block, each reply as an `<agent model="…">` block, each tool
+such as the seed, as ordinary messages and items. Each run of consecutive items other models' turns made becomes one
+transcript component in the surrounding developer block: it holds each user
+message as a `<user>` block, each reply as an
+`<agent model_id="…"[ model_reasoning_effort="…"]>` block (omitting
+`model_reasoning_effort` when null and omitting temperature), each tool
 call and result as `<tool_call>` and `<tool_result>` blocks, and each
 developer component as a nested `<developer>` block. A transcript leaves
 out the other model's reasoning and shows each image a tool result
@@ -236,9 +235,9 @@ transcript component.
 
 ## Sizes
 
-Each model and agent pair has a max checkpoint window size
-(`maxCheckpointWindowSize`), which [configuration](configuration.md) explains
-with the working margin it must leave. The harness seed has allowances in
+Each turn has a max checkpoint window size (`maxCheckpointWindowSize`),
+which [configuration](configuration.md) explains with the working margin
+it must leave. The harness seed has allowances in
 estimated tokens: 4,000 for the harness instructions, 12,000 for the user
 instructions, 4,000 each for the skill and code mode catalogs, 2,000 for the
 session facts, and 80,000 for the session checkpoint, of which 60,000 are its
