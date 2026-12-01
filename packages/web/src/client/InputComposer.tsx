@@ -21,7 +21,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -284,105 +283,122 @@ const AttachmentsStrip = ({
 const ModelAndEffortPicker = ({
   models,
   selectedAgent,
+  defaultModelId,
   model,
   effort,
   onSelectModel,
-  onSelectEffort,
   side = "top",
 }: {
   readonly models: ReadonlyArray<Model>
   readonly selectedAgent: Agent | undefined
+  readonly defaultModelId: string | null
   readonly model: string | null
   readonly effort: string | null
-  readonly onSelectModel: (modelId: string | null) => void
-  readonly onSelectEffort: (effort: string | null) => void
+  readonly onSelectModel: (modelId: string, effort: string | null) => void
   readonly side?: "top" | "bottom"
 }) => {
+  const [open, setOpen] = useState(false)
+  const lastPointerTypeRef = useRef<string>("mouse")
   const selected = models.find((candidate) => candidate.id === model)
   const efforts = selected?.reasoningEfforts ?? []
   const inheritedEffort = selected !== undefined ? defaultEffort(selected, selectedAgent) : null
   const effectiveEffort = effort ?? inheritedEffort
-  const displayName = selected?.name ?? model ?? "No model"
+  const displayName = selected?.name ?? (models.length === 0 || model === null ? "No model" : model)
   const displayEffort = efforts.length > 0 ? formatEffortLabel(effectiveEffort) : null
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <button
             type="button"
             aria-label={displayEffort === null ? `Model: ${displayName}` : `Model: ${displayName} ${displayEffort}`}
-            className="hover:bg-accent/70 focus-visible:ring-ring/50 inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] leading-5 outline-none transition-colors focus-visible:ring-2"
+            className="hover:bg-accent/70 focus-visible:ring-ring/50 inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-xs leading-5 outline-none transition-colors focus-visible:ring-2"
           />
         }
       >
-        <span className="truncate font-medium text-foreground">{displayName}</span>
+        <span className={cn("min-w-0 truncate font-medium", selected === undefined ? "text-muted-foreground" : "text-foreground")}>
+          {displayName}
+        </span>
         {displayEffort !== null && (
           <span className="text-muted-foreground shrink-0 font-normal">{displayEffort}</span>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side={side} sideOffset={6} className="w-72 rounded-xl p-1.5 shadow-lg">
+      <DropdownMenuContent align="end" side={side} sideOffset={6} className="w-72 rounded-xl p-1 shadow-lg">
         <div className="scrollbar-compact max-h-64 overflow-y-auto">
-          {models.map((candidate) => {
-            const active = model === candidate.id
-            return (
-              <DropdownMenuItem
-                key={candidate.id}
-                className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-2"
-                onClick={() => onSelectModel(candidate.id)}
-              >
+          {models.length === 0 ? (
+            <p className="text-muted-foreground px-2.5 py-2 text-xs">No models configured</p>
+          ) : (
+            models.map((candidate) => {
+              const active = model === candidate.id
+              const isDefaultModel = candidate.id === defaultModelId
+              const candidateEfforts = candidate.reasoningEfforts
+              const modelLabel = (
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-foreground">{candidate.name}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-xs font-medium text-foreground">{candidate.name}</span>
+                    {isDefaultModel && <span className="text-muted-foreground shrink-0 text-[11px]">default</span>}
+                  </span>
                   <span className="text-muted-foreground block truncate font-mono text-[11px]">{candidate.id}</span>
                 </span>
-                {active && <CheckIcon className="text-ring mt-0.5 size-4 shrink-0" />}
-              </DropdownMenuItem>
-            )
-          })}
-          <DropdownMenuItem
-            className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
-            onClick={() => onSelectModel(null)}
-          >
-            <span className="text-muted-foreground text-[13px]">No model</span>
-            {model === null && <CheckIcon className="text-ring size-4 shrink-0" />}
-          </DropdownMenuItem>
+              )
+              if (candidateEfforts.length === 0) {
+                return (
+                  <DropdownMenuItem
+                    key={candidate.id}
+                    className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+                    onClick={() => onSelectModel(candidate.id, null)}
+                  >
+                    {modelLabel}
+                    {active && <CheckIcon className="text-ring mt-0.5 size-3.5 shrink-0" />}
+                  </DropdownMenuItem>
+                )
+              }
+              const candidateInheritedEffort = defaultEffort(candidate, selectedAgent)
+              return (
+                <DropdownMenuSub key={candidate.id}>
+                  <DropdownMenuSubTrigger
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs [&_svg:not([class*='size-'])]:size-3.5"
+                    onPointerDown={(event) => {
+                      lastPointerTypeRef.current = event.pointerType
+                    }}
+                    onClick={(event) => {
+                      if (event.detail > 0 && lastPointerTypeRef.current === "mouse") {
+                        onSelectModel(candidate.id, null)
+                        setOpen(false)
+                      }
+                    }}
+                  >
+                    {modelLabel}
+                    {active && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent side="right" sideOffset={6} className="w-52 rounded-xl p-1 shadow-lg">
+                    <p className="text-muted-foreground px-2.5 pt-1.5 pb-1.5 text-[11px] leading-snug">
+                      Higher effort means more thorough responses, but takes longer.
+                    </p>
+                    {candidateEfforts.map((choice) => {
+                      const isInherited = choice === candidateInheritedEffort
+                      const isActive = active && effectiveEffort === choice
+                      return (
+                        <DropdownMenuItem
+                          key={choice}
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+                          onClick={() => onSelectModel(candidate.id, isInherited ? null : choice)}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span>{formatEffortLabel(choice)}</span>
+                            {isInherited && <span className="text-muted-foreground text-[11px]">default</span>}
+                          </span>
+                          {isActive && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )
+            })
+          )}
         </div>
-
-        {efforts.length > 0 && (
-          <>
-            <DropdownMenuSeparator className="my-1.5" />
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="rounded-lg px-2.5 py-2 text-[13px]">
-                <span className="font-medium text-foreground">Effort</span>
-                {displayEffort !== null && (
-                  <span className="text-muted-foreground ml-auto pr-1 text-xs">{displayEffort}</span>
-                )}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent side="left" sideOffset={6} className="w-56 rounded-xl p-1.5 shadow-lg">
-                <p className="text-muted-foreground px-2.5 pt-1.5 pb-2 text-xs leading-snug">
-                  Higher effort means more thorough responses, but takes longer.
-                </p>
-                {efforts.map((choice) => {
-                  const isInherited = choice === inheritedEffort
-                  const isActive = effectiveEffort === choice
-                  return (
-                    <DropdownMenuItem
-                      key={choice}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px]"
-                      onClick={() => onSelectEffort(isInherited ? null : choice)}
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <span>{formatEffortLabel(choice)}</span>
-                        {isInherited && <span className="text-muted-foreground text-[11px]">default</span>}
-                      </span>
-                      {isActive && <CheckIcon className="text-ring size-4 shrink-0" />}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -704,6 +720,7 @@ export const InputComposerBanner = ({
   canRetry,
   retryReason,
   retrying = false,
+  retryDisabled = false,
   pendingSelectionSummary,
   onSendNow,
   onEdit,
@@ -721,6 +738,7 @@ export const InputComposerBanner = ({
   readonly canRetry: boolean
   readonly retryReason: RetryReason | null
   readonly retrying?: boolean
+  readonly retryDisabled?: boolean
   readonly pendingSelectionSummary: string | null
   readonly onSendNow: (entry: PendingInput) => void
   readonly onEdit: (entry: PendingInput) => void
@@ -810,7 +828,7 @@ export const InputComposerBanner = ({
               type="button"
               size="xs"
               variant="outline"
-              disabled={retrying}
+              disabled={retrying || retryDisabled}
               className="h-6 gap-1 px-2.5 text-[11px]"
               onClick={onRetry}
             >
@@ -957,24 +975,33 @@ export const InputComposer = ({
   }, [pending])
   const ready = draft?.attachments.filter((attachment) => attachment.state === "ready") ?? []
   const blocked = draft?.attachments.some((attachment) => attachment.state !== "ready") ?? false
+  const appliedAgent = sessionId === null ? (defaultAgent ?? "untitled") : (projection?.agentTitle ?? "untitled")
+  const requested = draft?.selection ?? {}
+  const agent = requested.agentTitle ?? appliedAgent
+  const selectedAgent = agentNamed(agents, agent)
+  const appliedAgentObj = agentNamed(agents, appliedAgent)
+  const effectiveDefaultModel = selectedAgent?.model ?? defaultModel ?? models[0]?.id ?? null
+  const appliedModel = sessionId === null ? effectiveDefaultModel : (projection?.model ?? null)
+  const appliedEffort = projection?.reasoningEffort ?? null
+  const requestedModelId = requested.modelSettings?.modelId
+  const model =
+    requestedModelId === undefined
+      ? appliedModel
+      : sessionId === null && models.length > 0 && !models.some((candidate) => candidate.id === requestedModelId)
+        ? appliedModel
+        : requestedModelId
+  const effort = requested.modelSettings?.reasoningEffort === undefined ? appliedEffort : requested.modelSettings.reasoningEffort
+  const selectedModelObj = models.find((candidate) => candidate.id === model)
+  const appliedModelObj = models.find((candidate) => candidate.id === appliedModel)
+  const hasConfiguredModel = selectedModelObj !== undefined
   const canSend =
     connected &&
     !creatingSession &&
     !savingEdit &&
     draft !== null &&
+    (editingEntry !== null || hasConfiguredModel) &&
     (draft.text.trim() !== "" || ready.length > 0) &&
     !blocked
-  const appliedAgent = sessionId === null ? (defaultAgent ?? "untitled") : (projection?.agentTitle ?? "untitled")
-  const appliedModel = sessionId === null ? (defaultModel ?? models[0]?.id ?? null) : (projection?.model ?? null)
-  const appliedEffort = projection?.reasoningEffort ?? null
-  const requested = draft?.selection ?? {}
-  const agent = requested.agentTitle ?? appliedAgent
-  const model = requested.modelSettings?.modelId === undefined ? appliedModel : requested.modelSettings.modelId
-  const effort = requested.modelSettings?.reasoningEffort === undefined ? appliedEffort : requested.modelSettings.reasoningEffort
-  const selectedAgent = agentNamed(agents, agent)
-  const appliedAgentObj = agentNamed(agents, appliedAgent)
-  const selectedModelObj = models.find((candidate) => candidate.id === model)
-  const appliedModelObj = models.find((candidate) => candidate.id === appliedModel)
   const effectiveEffort = effort ?? (selectedModelObj !== undefined ? defaultEffort(selectedModelObj, selectedAgent) : null)
   const effectiveAppliedEffort =
     appliedEffort ?? (appliedModelObj !== undefined ? defaultEffort(appliedModelObj, appliedAgentObj) : null)
@@ -1122,7 +1149,7 @@ export const InputComposer = ({
     })
   }, [authority, draftStore, pendingIdsKey, record, sessionId, statusNotice, storageNotice])
 
-  const updateSelection = (change: { agentTitle?: string; modelId?: string | null; reasoningEffort?: string | null }) => {
+  const updateSelection = (change: { agentTitle?: string; modelId?: string; reasoningEffort?: string | null }) => {
     const selection = {
       ...requested,
       ...(change.agentTitle === undefined ? {} : { agentTitle: change.agentTitle }),
@@ -1138,14 +1165,20 @@ export const InputComposer = ({
     }
     save({ selection })
     try {
-      localStorage.setItem(
-        PREFS_KEY,
-        JSON.stringify({
-          agent: selection.agentTitle ?? appliedAgent,
-          model: selection.modelSettings?.modelId === undefined ? appliedModel : selection.modelSettings.modelId,
-          reasoningEffort: selection.modelSettings?.reasoningEffort === undefined ? effort : selection.modelSettings.reasoningEffort,
-        }),
-      )
+      const explicitModel = selection.modelSettings?.modelId
+      const persistedModel =
+        typeof explicitModel === "string" && (models.length === 0 || models.some((candidate) => candidate.id === explicitModel))
+          ? explicitModel
+          : undefined
+      const prefs: { agent: string; model?: string; reasoningEffort?: string | null } = {
+        agent: selection.agentTitle ?? appliedAgent,
+      }
+      if (persistedModel !== undefined) {
+        prefs.model = persistedModel
+        prefs.reasoningEffort =
+          selection.modelSettings?.reasoningEffort === undefined ? effort : selection.modelSettings.reasoningEffort
+      }
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
     } catch {}
   }
 
@@ -1236,10 +1269,11 @@ export const InputComposer = ({
   }
 
   const send = async (overrideMode?: InputMode) => {
-    if (draft === null || !canSend) return
+    if (draft === null || !canSend || !hasConfiguredModel) return
     const isNewSession = sessionId === null
     if (!isNewSession && (draftStore === null || authority === null)) return
     const effectiveMode: InputMode = overrideMode ?? (isRunning ? primaryRunningMode : "steer")
+    const outgoingSelection: Draft["selection"] = isNewSession ? {} : draft.selection
     let targetSessionId = sessionId
     if (targetSessionId === null) {
       if (onCreateSession === undefined) return
@@ -1263,7 +1297,7 @@ export const InputComposer = ({
       submissionId,
       text: draft.text,
       mode: effectiveMode,
-      selection: isNewSession ? {} : draft.selection,
+      selection: outgoingSelection,
       attachments: draft.attachments,
     }
     if (draftStore !== null && authority !== null) {
@@ -1545,9 +1579,11 @@ export const InputComposer = ({
   }) === "stop"
   const clickMod = formatPrimaryClickModifier()
   const sendTooltip = !canSend
-    ? connected
-      ? "Write a message to send"
-      : "Reconnect to send"
+    ? !connected
+      ? "Reconnect to send"
+      : !hasConfiguredModel
+        ? "Select a configured model to send"
+        : "Write a message to send"
     : editingEntry !== null
       ? "Save edit (Enter)"
       : isRunning
@@ -1583,19 +1619,23 @@ export const InputComposer = ({
         size="sm"
         aria-label="Agent"
         className={cn(
-          "text-muted-foreground hover:bg-accent/70 hover:text-foreground border-transparent bg-transparent px-2 text-xs shadow-none dark:bg-transparent dark:hover:bg-accent/70",
+          "text-muted-foreground hover:bg-accent/70 hover:text-foreground min-w-0 max-w-full overflow-hidden border-transparent bg-transparent px-2 text-xs shadow-none dark:bg-transparent dark:hover:bg-accent/70",
           centered ? "h-7 rounded-[8px]" : "h-6",
         )}
       >
-        <SelectValue>{formatAgentLabel(agent, agentChoices)}</SelectValue>
+        <SelectValue className="min-w-0 truncate">{formatAgentLabel(agent, agentChoices)}</SelectValue>
       </SelectTrigger>
-      <SelectContent align="start" side={dropdownSide}>
+      <SelectContent align="start" side={dropdownSide} sideOffset={6} className="rounded-xl p-1 shadow-lg">
         {agentChoices.map((candidate) => (
-          <SelectItem key={candidate.key} value={candidate.key}>
-            <span className="flex items-center gap-1.5">
-              <span>{candidate.title}</span>
+          <SelectItem
+            key={candidate.key}
+            value={candidate.key}
+            className="rounded-lg py-1.5 pr-8 pl-2.5 text-xs"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{candidate.title}</span>
               {candidate.key === effectiveDefaultAgent && (
-                <span className="text-muted-foreground text-[11px]">default</span>
+                <span className="text-muted-foreground shrink-0 text-[11px]">default</span>
               )}
             </span>
           </SelectItem>
@@ -1608,11 +1648,11 @@ export const InputComposer = ({
     <ModelAndEffortPicker
       models={models}
       selectedAgent={selectedAgent}
+      defaultModelId={effectiveDefaultModel}
       model={model}
       effort={effort}
       side={dropdownSide}
-      onSelectModel={(nextModel) => updateSelection({ modelId: nextModel, reasoningEffort: null })}
-      onSelectEffort={(nextEffort) => updateSelection({ reasoningEffort: nextEffort })}
+      onSelectModel={(nextModel, nextEffort) => updateSelection({ modelId: nextModel, reasoningEffort: nextEffort })}
     />
   )
 
@@ -1734,6 +1774,7 @@ export const InputComposer = ({
       canRetry={canRetry}
       retryReason={retryReason}
       retrying={retrying}
+      retryDisabled={!hasConfiguredModel}
       pendingSelectionSummary={pendingSelectionSummary}
       onSendNow={(entry) => void sendNowQueueEntry(entry)}
       onEdit={beginEditQueueEntry}
@@ -1776,12 +1817,12 @@ export const InputComposer = ({
               }
             }}
           />
-          <div className="mt-1 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1">
+          <div className="mt-1 flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 shrink items-center gap-1">
               {attachButton}
               {agentPicker}
             </div>
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 shrink items-center gap-1.5">
               {modelPicker}
               {rightActions}
             </div>
@@ -1863,12 +1904,12 @@ export const InputComposer = ({
         </div>
 
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {agentPicker}
             {checkpointWindowControl}
           </div>
 
-          <div className="ml-auto flex items-center">
+          <div className="ml-auto flex min-w-0 max-w-full items-center">
             {modelPicker}
           </div>
         </div>

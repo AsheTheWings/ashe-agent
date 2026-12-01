@@ -208,9 +208,13 @@ configuration into tabs:
 One sticky `InputComposer` overlays the bottom of every view over a soft top
 fade, keeping text, attachments (rendered as square thumbnail and document
 cards in a horizontally scrollable strip), agent profile (rendered with its
-configured title, e.g. `Untitled`, without an agent icon), model, concrete
-resolved reasoning effort (with a subtle `default` tag on the inherited effort
-in the Effort submenu), and delivery mode while views change. Send is always Send; while a turn runs, Stop occupies the right-hand action
+configured title, e.g. `Untitled`, without an agent icon), configured model
+(listing only configured models, tagging the active agent or server default
+with `default`, and treating `No model` strictly as a client-only
+empty/unconfigured state that disables Send and Retry until a configured model
+is selected), concrete resolved reasoning effort (configured from each model
+entry's nested thinking effort submenu, with a subtle `default` tag on the
+inherited effort), and delivery mode while views change. Send is always Send; while a turn runs, Stop occupies the right-hand action
 slot targeting the observed turn identity when the draft is empty, Send
 replaces it once a submission is ready, and `Enter` vs `Ctrl+Enter` selects
 Steer or Queue according to the **Shortcuts & Input** preference (with a
@@ -236,8 +240,8 @@ free of badges:
   banner shows `Applies next turn` with a `Reset` button.
 
 Requests for agent, model, or effort stay local until Send, Retry, or a rewind.
-An omitted field inherits the applied selection; an explicit null model and
-null effort remain distinct.
+An omitted field inherits the applied selection, and a null effort returns to
+the model default.
 
 Send detaches an immutable snapshot and its submission identity before the
 network call. The next draft is committed in the same browser storage
@@ -329,7 +333,9 @@ When a browser already holds a stored refresh token or a pending sign-in
 callback, startup keeps a neutral themed boot surface (revealing a
 connecting indicator only if restoration takes longer) instead of mounting
 the sign-in form; if restoration fails, the sign-in page opens with the
-reason.
+reason. Both interactive sign-in and restoration load the initial model,
+agent, and session lists before mounting the workspace so the configured
+default agent and model appear on the first workspace paint.
 
 The sign-in page queries `GET /v1/auth/methods` on the configured harness
 and offers whichever sign-in methods the server accepts: **Continue with

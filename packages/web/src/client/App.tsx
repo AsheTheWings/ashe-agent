@@ -308,7 +308,7 @@ const createStarterDraft = (): Draft => {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY)
     if (raw !== null) {
-      const prefs = JSON.parse(raw) as { model?: string | null; agent?: string; reasoningEffort?: string | null }
+      const prefs = JSON.parse(raw) as { model?: string; agent?: string; reasoningEffort?: string | null }
       selection = {
         ...(prefs.agent === undefined ? {} : { agentTitle: prefs.agent }),
         ...(prefs.model === undefined && prefs.reasoningEffort === undefined
@@ -1234,8 +1234,25 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     pendingFirstMessageSessionId,
   })
 
+  const sessionHasConfiguredModel = useCallback(
+    (targetSessionId: string) => {
+      const targetDraft = targetSessionId === active ? draft : (drafts[targetSessionId] ?? null)
+      const targetProjection = targetSessionId === active ? (chatProjection ?? projection) : allProjections[targetSessionId]
+      const targetSummary = sessions.find((candidate) => candidate.id === targetSessionId)
+      const targetModelId =
+        targetDraft?.selection.modelSettings?.modelId ??
+        targetProjection?.model ??
+        targetSummary?.selection.modelSettings?.modelId ??
+        targetSummary?.identity.modelId ??
+        null
+      return targetModelId !== null && models.some((candidate) => candidate.id === targetModelId)
+    },
+    [active, allProjections, chatProjection, draft, drafts, models, projection, sessions],
+  )
+
   const handleRetrySession = useCallback(
     async (targetSessionId: string) => {
+      if (!sessionHasConfiguredModel(targetSessionId)) return
       setRetryingSessionId(targetSessionId)
       const targetDraft = targetSessionId === active ? draft : null
       const selection =
@@ -1260,7 +1277,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         setRetryingSessionId((current) => (current === targetSessionId ? null : current))
       }
     },
-    [active, authority, client, draft, draftsStore],
+    [active, authority, client, draft, draftsStore, sessionHasConfiguredModel],
   )
 
   useEffect(() => {
@@ -1401,7 +1418,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       })
     }
 
-    const activeCanRetry = active !== null && observation?.execution.canRetry === true
+    const activeCanRetry =
+      active !== null && observation?.execution.canRetry === true && sessionHasConfiguredModel(active)
     const activeRetryReason = observation?.execution.retryReason ?? null
     const activeRetryLabel = activeRetryReason === "failed" ? "Retry" : "Resume"
 
@@ -1598,6 +1616,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       const candidateNeedsHuman =
         web.sessions[candidate.id]?.needsHuman === true || (candidateObs?.attention.length ?? 0) > 0
       const candidateCanRetry = candidateObs?.execution.canRetry === true
+      const candidateRetryEnabled = candidateCanRetry && sessionHasConfiguredModel(candidate.id)
       const candidateRetryReason = candidateObs?.execution.retryReason ?? null
       if (!candidateNeedsHuman && !candidateCanRetry) continue
       const candidateTitle = sessionDisplayTitle(candidate, allProjections[candidate.id], models, candidate.id)
@@ -1633,8 +1652,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 : "Last turn interrupted",
           secondaryActionLabel: "Open",
           onSecondaryAction: () => openSession(candidate.id, false),
-          actionLabel: candidateRetryReason === "failed" ? "Retry" : "Resume",
-          onAction: () => void handleRetrySession(candidate.id),
+          ...(candidateRetryEnabled
+            ? {
+                actionLabel: candidateRetryReason === "failed" ? "Retry" : "Resume",
+                onAction: () => void handleRetrySession(candidate.id),
+              }
+            : {}),
         })
       }
     }
@@ -1672,6 +1695,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     openSession,
     projection,
     recoverables,
+    sessionHasConfiguredModel,
     sessions,
     switchView,
     unsupportedDrafts,

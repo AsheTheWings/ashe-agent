@@ -28,10 +28,10 @@ mkdirSync(state, { recursive: true, mode: 0o700 })
 const summary = {
   id: "session-artifact",
   sessionDir: "/tmp/session-artifact",
-  title: null,
+  title: "session-artifact",
   titleSource: "auto",
-  identity: { sessionId: "session-artifact", agentTitle: "untitled", modelId: null },
-  selection: { agentTitle: "untitled", modelSettings: { modelId: null, reasoningEffort: null } },
+  identity: { sessionId: "session-artifact", agentTitle: "untitled", modelId: "model-artifact" },
+  selection: { agentTitle: "untitled", modelSettings: { modelId: "model-artifact", reasoningEffort: null } },
   activeSelection: null,
   activity: "idle",
   createdAt: 1,
@@ -143,13 +143,13 @@ beforeAll(async () => {
           refreshToken: "browser-refresh",
           refreshTokenExpiresAt: Date.now() + 2_592_000_000,
         })
-        else if (request.method === "models.list") respond({ models: [], defaultModel: "model-artifact" })
+        else if (request.method === "models.list") respond({ models: [{ id: "model-artifact", name: "Model Artifact", contextLimit: 200_000, maxCheckpointWindowSize: 200_000, imageInput: false, pdfInput: false, reasoningEfforts: [], reasoningEffort: null }], defaultModel: "model-artifact" })
         else if (request.method === "agents.list") respond({ agents: [], defaultAgent: null })
         else if (request.method === "actions.list") respond({ actions: [] })
         else if (request.method === "client.setActions") respond({})
         else if (request.method === "session.list") respond({ sessions: [summary] })
         else if (request.method === "session.subscribe") {
-          respond({ session: summary })
+          respond({ session: summary, events: [] })
           if (socketRoles.get(socket) === "browser") {
             socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: summary.id, seq: 1, timestamp: Date.now(), event: { type: "QUESTIONS_ASKED", runId: "artifact-run", toolCallId: "artifact-tool", questionSetId: "artifact-q", questions: [{ id: "one", header: "Artifact", question: "Pick?", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }] } } }))
             socket.send(JSON.stringify({ jsonrpc: "2.0", method: "action.execute", params: { actionId: "artifact-question", sessionId: summary.id, name: "questions.answer", arguments: { questionSetId: "artifact-q", questions: [{ id: "one", header: "Artifact", question: "Pick?", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }] } } }))
