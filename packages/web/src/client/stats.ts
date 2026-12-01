@@ -9,6 +9,8 @@ import {
   type SemanticPageEntry,
 } from "@ashe-agent/protocol"
 
+import { formatDeveloperMessageText } from "@/session/live-views.ts"
+
 /** Formats a token count compactly (`754`, `~754`, `4.7K`, `79.1K`, `1.2M`). */
 export const formatTokens = (tokens: number, estimated = false): string => {
   const prefix = estimated ? "~" : ""
@@ -72,7 +74,7 @@ export const estimateEntryTokens = (item: SemanticPageEntry): number => {
     case "system-message":
       return estimateText(entry.content.text)
     case "developer-message":
-      return entry.components.reduce((sum, component) => sum + estimateText(`${component.heading}\n${component.text}`), 0)
+      return estimateText(formatDeveloperMessageText(entry.components))
     case "user-message":
       return entry.parts.reduce((sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500), 0)
     case "agent-message":
@@ -349,11 +351,11 @@ export const computeCheckpointWindowStats = (
         break
       case "developer-message": {
         developerTokens += byteTokens(item.byteLength)
-        if (item.component !== null) {
-          developerLabels.add(item.component.heading || "Developer")
-        } else {
-          for (const sourceId of item.sourceEntryIds) {
-            const matched = entryById.get(sourceId)
+        for (const part of item.parts) {
+          if (part.kind === "component") {
+            developerLabels.add(part.component.heading.trim() || "Developer")
+          } else {
+            const matched = entryById.get(part.sourceEntryId)
             if (matched?.kind === "developer-message") {
               for (const component of matched.components) {
                 developerLabels.add(component.heading.trim() || component.type)

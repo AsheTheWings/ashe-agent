@@ -99,13 +99,33 @@ describe("windows", () => {
       item("b", { kind: "assistant", message: new AIMessage("foreign reply") }, "foreign-run"),
     ]
     const groups: Array<{ ids: ReadonlyArray<string>; rendered: string }> = []
-    renderWindow("HARNESS", items, "a", false, "untitled", (ids, rendered) => groups.push({ ids, rendered }))
+    const contextItems: Array<import("@ashe-agent/protocol").CheckpointWindowSnapshotItem> = []
+    renderWindow(
+      "HARNESS",
+      items,
+      "a",
+      false,
+      "untitled",
+      (ids, rendered) => groups.push({ ids, rendered }),
+      undefined,
+      false,
+      undefined,
+      undefined,
+      (entry) => contextItems.push(entry),
+    )
     expect(groups).toHaveLength(1)
     expect(groups[0]!.ids).toEqual(items.map((value) => value.entryId))
     expect(groups[0]!.rendered).toStartWith("<developer>\n# A")
     expect(groups[0]!.rendered).toContain("# Transcript")
     expect(groups[0]!.rendered).toContain("<user>\nforeign\n</user>")
     expect(groups[0]!.rendered).toContain('<agent model="b">\nforeign reply\n</agent>')
+    expect(contextItems).toHaveLength(1)
+    expect(contextItems[0]!.kind).toBe("developer-message")
+    if (contextItems[0]!.kind === "developer-message") {
+      expect(contextItems[0]!.sourceEntryIds).toEqual(items.map((value) => value.entryId))
+      expect(contextItems[0]!.parts.map((part) => part.kind)).toEqual(["entry", "entry", "component"])
+      expect(contextItems[0]!.byteLength).toBe(Buffer.byteLength(groups[0]!.rendered))
+    }
   })
 
   test("transcripts escape content and turn images into placeholders, which models with image input receive as images", () => {

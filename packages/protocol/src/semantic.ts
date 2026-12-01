@@ -301,6 +301,23 @@ export const ContextMediaProjection = Schema.Union([
 
 export type ContextMediaProjection = typeof ContextMediaProjection.Type
 
+/** One ordered constituent part of a rendered `<developer>` block inside a checkpoint window snapshot. */
+export const CheckpointWindowDeveloperPart = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("entry"),
+    sourceEntryId: Id,
+    byteLength: Count,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("component"),
+    sourceEntryIds: Schema.Array(Id),
+    component: SemanticDeveloperComponent,
+    byteLength: Count,
+  }),
+])
+
+export type CheckpointWindowDeveloperPart = typeof CheckpointWindowDeveloperPart.Type
+
 /** One ordered semantic item inside a committed checkpoint window snapshot. */
 export const CheckpointWindowSnapshotItem = Schema.Union([
   Schema.Struct({
@@ -312,7 +329,7 @@ export const CheckpointWindowSnapshotItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("developer-message"),
     sourceEntryIds: Schema.Array(Id),
-    component: Schema.NullOr(SemanticDeveloperComponent),
+    parts: Schema.Array(CheckpointWindowDeveloperPart),
     byteLength: Count,
   }),
   Schema.Struct({

@@ -14139,49 +14139,105 @@
                             "minLength": 1
                           }
                         },
-                        "component": {
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "minLength": 1
+                        "parts": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "entry"
+                                    ]
+                                  },
+                                  "sourceEntryId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "byteLength": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
                                 },
-                                "type": {
-                                  "type": "string",
-                                  "enum": [
-                                    "seed",
-                                    "state",
-                                    "notification",
-                                    "title",
-                                    "global",
-                                    "transcript",
-                                    "attachments"
-                                  ]
-                                },
-                                "heading": {
-                                  "type": "string"
-                                },
-                                "text": {
-                                  "type": "string"
-                                },
-                                "source": {
-                                  "type": "string"
-                                }
+                                "required": [
+                                  "kind",
+                                  "sourceEntryId",
+                                  "byteLength"
+                                ],
+                                "additionalProperties": false
                               },
-                              "required": [
-                                "id",
-                                "type",
-                                "heading",
-                                "text"
-                              ],
-                              "additionalProperties": false
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "component"
+                                    ]
+                                  },
+                                  "sourceEntryIds": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "component": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
+                                          "seed",
+                                          "state",
+                                          "notification",
+                                          "title",
+                                          "global",
+                                          "transcript",
+                                          "attachments"
+                                        ]
+                                      },
+                                      "heading": {
+                                        "type": "string"
+                                      },
+                                      "text": {
+                                        "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "type",
+                                      "heading",
+                                      "text"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "byteLength": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "sourceEntryIds",
+                                  "component",
+                                  "byteLength"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
                         },
                         "byteLength": {
                           "type": "integer",
@@ -14192,7 +14248,7 @@
                       "required": [
                         "kind",
                         "sourceEntryIds",
-                        "component",
+                        "parts",
                         "byteLength"
                       ],
                       "additionalProperties": false
@@ -18248,49 +18304,105 @@
                           "minLength": 1
                         }
                       },
-                      "component": {
-                        "anyOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string",
-                                "minLength": 1
+                      "parts": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "entry"
+                                  ]
+                                },
+                                "sourceEntryId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
                               },
-                              "type": {
-                                "type": "string",
-                                "enum": [
-                                  "seed",
-                                  "state",
-                                  "notification",
-                                  "title",
-                                  "global",
-                                  "transcript",
-                                  "attachments"
-                                ]
-                              },
-                              "heading": {
-                                "type": "string"
-                              },
-                              "text": {
-                                "type": "string"
-                              },
-                              "source": {
-                                "type": "string"
-                              }
+                              "required": [
+                                "kind",
+                                "sourceEntryId",
+                                "byteLength"
+                              ],
+                              "additionalProperties": false
                             },
-                            "required": [
-                              "id",
-                              "type",
-                              "heading",
-                              "text"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "component"
+                                  ]
+                                },
+                                "sourceEntryIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "component": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "type": {
+                                      "type": "string",
+                                      "enum": [
+                                        "seed",
+                                        "state",
+                                        "notification",
+                                        "title",
+                                        "global",
+                                        "transcript",
+                                        "attachments"
+                                      ]
+                                    },
+                                    "heading": {
+                                      "type": "string"
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    },
+                                    "source": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "type",
+                                    "heading",
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "sourceEntryIds",
+                                "component",
+                                "byteLength"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
                       },
                       "byteLength": {
                         "type": "integer",
@@ -18301,7 +18413,7 @@
                     "required": [
                       "kind",
                       "sourceEntryIds",
-                      "component",
+                      "parts",
                       "byteLength"
                     ],
                     "additionalProperties": false
