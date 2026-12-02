@@ -132,11 +132,7 @@ export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): 
     else if (entry.kind === "agent-thought") thoughts += 1
     else if (entry.kind === "agent-tool") {
       toolCalls += 1
-      const failed =
-        entry.tool.outcome === "failed" ||
-        entry.tool.outcome === "declined" ||
-        entry.tool.outcome === "canceled" ||
-        entry.tool.outcome === "interrupted"
+      const failed = entry.tool.outcome === "failed"
       if (failed) failedTools += 1
       const toolBucket = toolsMap.get(entry.tool.name) ?? { count: 0, failed: 0 }
       toolBucket.count += 1

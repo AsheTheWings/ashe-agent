@@ -12,8 +12,18 @@ import { Sheet, SheetContent } from "@/components/ui/sheet.tsx"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import type { AgentTurnItem, ErrorItem, PendingInput, SessionProjection, UserItem } from "../session/projection.ts"
 import { emptyProjection } from "../session/projection.ts"
-import { buildChatProjection, buildSessionEntries } from "../session/live-views.ts"
-import { useSessionScroll, type PinTarget } from "../hooks/use-session-scroll.ts"
+import {
+  applyPendingRewindOverlay,
+  buildChatProjection,
+  buildSessionEntries,
+  createPendingRewindOverlay,
+  type PendingRewindOverlay,
+} from "../session/live-views.ts"
+import {
+  selectFocusedChatAnchor,
+  useSessionScroll,
+  type PinTarget,
+} from "../hooks/use-session-scroll.ts"
 import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
 import { ChatView, type ParentSessionNavigation } from "./ChatView.tsx"
 import { CheckpointWindowView } from "./CheckpointWindowView.tsx"
@@ -422,13 +432,50 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const scroller = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
-  const pendingSessionAnchorRef = useRef<{ readonly anchor: string; readonly offsetFromHeader: number } | null>(null)
+  const preservedPinIdRef = useRef<string | null>(null)
   const [ensureAnchorVisible, setEnsureAnchorVisible] = useState<string | null>(null)
   const pendingParentNavigationRef = useRef<ParentSessionNavigation | null>(null)
   const [pendingParentNavigation, setPendingParentNavigation] = useState<ParentSessionNavigation | null>(null)
   const pendingPinRef = useRef(false)
   const [pinTarget, setPinTarget] = useState<PinTarget | null>(null)
   const lastSeenPinKeyRef = useRef<string | null>(null)
+  const seenPinKeysRef = useRef<Set<string>>(new Set())
+  const [pendingRewind, setPendingRewind] = useState<PendingRewindOverlay | null>(null)
+  const [optimisticWorkingSessionId, setOptimisticWorkingSessionId] = useState<string | null>(null)
+  const optimisticWorkingTimerRef = useRef<number | null>(null)
+
+  const markOptimisticWorking = useCallback((sessionId: string) => {
+    setOptimisticWorkingSessionId(sessionId)
+    if (optimisticWorkingTimerRef.current !== null) {
+      window.clearTimeout(optimisticWorkingTimerRef.current)
+    }
+    optimisticWorkingTimerRef.current = window.setTimeout(() => {
+      optimisticWorkingTimerRef.current = null
+      setOptimisticWorkingSessionId((current) => (current === sessionId ? null : current))
+    }, 3000)
+  }, [])
+
+  const clearOptimisticWorking = useCallback((sessionId?: string) => {
+    if (optimisticWorkingTimerRef.current !== null && (sessionId === undefined || optimisticWorkingSessionId === sessionId)) {
+      window.clearTimeout(optimisticWorkingTimerRef.current)
+      optimisticWorkingTimerRef.current = null
+    }
+    setOptimisticWorkingSessionId((current) => (sessionId === undefined || current === sessionId ? null : current))
+  }, [optimisticWorkingSessionId])
+
+  useEffect(() => {
+    if (optimisticWorkingSessionId === null) return
+    const obs = observations[optimisticWorkingSessionId]
+    if (obs?.execution.activity === "working") {
+      clearOptimisticWorking(optimisticWorkingSessionId)
+    }
+  }, [clearOptimisticWorking, observations, optimisticWorkingSessionId])
+
+  useEffect(() => () => {
+    if (optimisticWorkingTimerRef.current !== null) {
+      window.clearTimeout(optimisticWorkingTimerRef.current)
+    }
+  }, [])
   const initialUrlHandledRef = useRef(false)
   const [initialUrlPending, setInitialUrlPending] = useState<boolean>(() => {
     if (typeof window === "undefined") return false
@@ -511,10 +558,20 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [])
 
   const session = active === null ? undefined : sessions.find((candidate) => candidate.id === active)
-  const chatProjection = useMemo(
+  const baseChatProjection = useMemo(
     () => (active === null ? undefined : buildChatProjection(semantic?.entries, projection ?? emptyProjection(active))),
     [active, projection, semantic?.entries],
   )
+  const {
+    projection: chatProjection,
+    placeholderActive: rewindPlaceholderActive,
+    completed: rewindCompleted,
+  } = useMemo(() => {
+    if (baseChatProjection === undefined) {
+      return { projection: undefined, placeholderActive: false, completed: false }
+    }
+    return applyPendingRewindOverlay(baseChatProjection, pendingRewind)
+  }, [baseChatProjection, pendingRewind])
   const sessionViewEntries = useMemo(
     () => (active === null ? [] : buildSessionEntries(semantic?.entries ?? [], projection)),
     [active, projection, semantic?.entries],
@@ -540,22 +597,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         ? `${active ?? ""}:session:${sessionViewEntries.length}:${semantic?.revision ?? ""}:${projection?.lastSeq ?? 0}`
         : `${active ?? ""}:cw:${checkpointWindowSnapshotState?.snapshot.id ?? ""}`
 
-  const alignPendingSessionAnchor = useCallback((): boolean => {
-    const anchorRequest = currentView === "session" ? pendingSessionAnchorRef.current : null
-    const el = scroller.current
-    if (anchorRequest === null || el === null) return false
-    const target = el.querySelector<HTMLElement>(`[data-user-anchor="${escapeAttr(anchorRequest.anchor)}"]`)
-    if (target === null) return false
-    pendingSessionAnchorRef.current = null
-    const scrollerRect = el.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    const headerHeight =
-      el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-    const targetTopInContent = targetRect.top - scrollerRect.top + el.scrollTop
-    el.scrollTop = Math.max(0, targetTopInContent - headerHeight - anchorRequest.offsetFromHeader)
-    return true
-  }, [currentView])
-
   const clearPinTarget = useCallback(() => {
     setPinTarget(null)
   }, [])
@@ -569,7 +610,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     contentReady,
     pinTarget,
     onPinSettled: clearPinTarget,
-    alignInitialAnchor: currentView === "session" ? alignPendingSessionAnchor : undefined,
     externalNavigationPending:
       pendingParentNavigation !== null && pendingParentNavigation.sessionId === active,
     contentVersion,
@@ -582,42 +622,48 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       if (sessionId === active && scrollerEl !== null) {
         scrollController.saveCurrentPosition(`${sessionId}:${currentView}`)
         if (currentView === "chat" && next === "session") {
-          if (scrollController.isStuckToBottom()) {
-            pendingSessionAnchorRef.current = null
-            setEnsureAnchorVisible(null)
-            scrollController.markBottomDesired(`${sessionId}:session`)
+          const scrollerRect = scrollerEl.getBoundingClientRect()
+          const headerHeight =
+            scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+          const headerBottom = scrollerRect.top + headerHeight
+          const viewportBottom = scrollerRect.bottom
+          const anchors = [...scrollerEl.querySelectorAll<HTMLElement>("[data-user-anchor]")].flatMap((node) => {
+            const anchor = node.dataset.userAnchor
+            if (!anchor) return []
+            const rect = node.getBoundingClientRect()
+            return [{ anchor, top: rect.top, bottom: rect.bottom }]
+          })
+          const nextAnchor = selectFocusedChatAnchor({
+            metrics: {
+              scrollTop: scrollerEl.scrollTop,
+              scrollHeight: scrollerEl.scrollHeight,
+              clientHeight: scrollerEl.clientHeight,
+            },
+            headerBottom,
+            viewportBottom,
+            anchors,
+          })
+          if (nextAnchor !== null) {
+            const nextPinId = `transition:${sessionId}:${nextAnchor}:${Date.now()}`
+            preservedPinIdRef.current = nextPinId
+            setPinTarget({
+              id: nextPinId,
+              memoryKey: `${sessionId}:session`,
+              selector: `[data-user-anchor="${escapeAttr(nextAnchor)}"]`,
+              spacerSelector: "[data-slot='session-extra-space']",
+              transcriptSelector: "[data-slot='session-transcript']",
+              mode: "anchor",
+              allowElasticSpace: false,
+              topGap: 12,
+            })
           } else {
-            const scrollerRect = scrollerEl.getBoundingClientRect()
-            const headerHeight =
-              scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-            const headerBottom = scrollerRect.top + headerHeight
-            const viewportBottom = scrollerRect.bottom
-            const nodes = [...scrollerEl.querySelectorAll<HTMLElement>("[data-user-anchor]")]
-            let chosen: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
-            let straddling: { readonly anchor: string; readonly offsetFromHeader: number } | null = null
-            let lastAbove: string | null = null
-            for (const node of nodes) {
-              const anchor = node.dataset.userAnchor
-              if (!anchor) continue
-              const rect = node.getBoundingClientRect()
-              if (rect.bottom <= headerBottom) {
-                lastAbove = anchor
-                continue
-              }
-              if (rect.top >= viewportBottom - 24) break
-              if (rect.top >= headerBottom) {
-                chosen = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
-                break
-              }
-              straddling = { anchor, offsetFromHeader: Math.max(12, Math.round(rect.top - headerBottom)) }
-            }
-            const nextAnchor =
-              chosen ?? straddling ?? (lastAbove !== null ? { anchor: lastAbove, offsetFromHeader: 16 } : null)
-            pendingSessionAnchorRef.current = nextAnchor
-            setEnsureAnchorVisible(nextAnchor?.anchor ?? null)
+            preservedPinIdRef.current = null
+            setPinTarget(null)
           }
+          setEnsureAnchorVisible(nextAnchor)
         } else {
-          pendingSessionAnchorRef.current = null
+          preservedPinIdRef.current = null
+          setPinTarget(null)
           setEnsureAnchorVisible(null)
         }
       }
@@ -706,6 +752,46 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [active, client, semantic])
 
   useEffect(() => {
+    if (active === null || semantic === undefined) return
+    const refs: Array<{ readonly contentId: string; readonly referenceId: string; readonly mediaType: string }> = []
+    for (const pageItem of semantic.entries) {
+      const entry = pageItem.entry
+      if (entry.kind === "user-message") {
+        for (const part of entry.parts) {
+          if (part.kind === "attachment") {
+            refs.push({
+              contentId: part.content.contentId,
+              referenceId: part.attachmentId,
+              mediaType: part.content.mediaType,
+            })
+          }
+        }
+      } else if (entry.kind === "agent-message") {
+        for (const part of entry.parts) {
+          if (part.kind !== "text") {
+            refs.push({
+              contentId: part.content.contentId,
+              referenceId: entry.id,
+              mediaType: part.content.mediaType,
+            })
+          }
+        }
+      } else if (entry.kind === "agent-tool") {
+        for (const part of entry.tool.result?.content ?? []) {
+          if (part.kind === "media") {
+            refs.push({
+              contentId: part.content.contentId,
+              referenceId: entry.id,
+              mediaType: part.content.mediaType,
+            })
+          }
+        }
+      }
+    }
+    if (refs.length > 0) client.preloadImageMedia(active, refs)
+  }, [active, client, semantic])
+
+  useEffect(() => {
     if (typeof document === "undefined") return
     const onVisibility = () => setPageVisible(document.visibilityState === "visible")
     document.addEventListener("visibilitychange", onVisibility)
@@ -755,17 +841,32 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       })
   }, [active, autoReadResetTick, currentView, pageVisible, web.sessions, web.status, webClient])
 
-  // Reset pin-at-top tracking whenever the active session or view changes.
+  useEffect(() => {
+    if (pendingRewind === null) return
+    if (
+      pendingRewind.sessionId !== active ||
+      rewindCompleted ||
+      projection?.items.some((item) => item.kind === "error" && item.seq > pendingRewind.baseLastSeq) === true
+    ) {
+      setPendingRewind(null)
+    }
+  }, [active, pendingRewind, projection?.items, rewindCompleted])
+
+  // Reset pin-at-top tracking whenever the active session or view changes,
+  // preserving an anchor pin intentionally scheduled for this transition (fork or Chat -> Session).
   useLayoutEffect(() => {
     pendingPinRef.current = false
     lastSeenPinKeyRef.current = null
-    setPinTarget(null)
+    seenPinKeysRef.current.clear()
+    const preservedId = preservedPinIdRef.current
+    preservedPinIdRef.current = null
+    setPinTarget((current) => (preservedId !== null && current?.id === preservedId ? current : null))
   }, [active, currentView])
 
-  // Detect newly arrived user-role blocks and trigger pin-at-top with elastic room:
+  // Detect newly arrived user-role blocks and trigger pin-at-top with elastic room before paint:
   // - In Chat view: human user and external peer-agent bubbles.
   // - In Session view: developer messages, human user messages, and external peer-agent messages.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (active === null || !contentReady) return
     if (currentView === "chat") {
       if (chatProjection === undefined) return
@@ -780,15 +881,40 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       const stableId = latestUser === undefined ? "" : (latestUser.messages[0]?.id ?? latestUser.id)
       const latestKey = latestUser === undefined ? "" : `chat:${stableId}:${latestUser.messages.length}`
       if (lastSeenPinKeyRef.current === null) {
+        for (const candidate of chatProjection.items) {
+          if (candidate.kind !== "user") continue
+          const id = candidate.messages[0]?.id ?? candidate.id
+          seenPinKeysRef.current.add(`chat:${id}:${candidate.messages.length}`)
+        }
         lastSeenPinKeyRef.current = latestKey
+        return
+      }
+      if (rewindPlaceholderActive && latestUser !== undefined && pendingRewind !== null) {
+        const selector = `[data-user-message-id="${escapeAttr(stableId)}"]`
+        if (pendingPinRef.current) {
+          setPinTarget((current) =>
+            current !== null && current.selector === selector
+              ? current
+              : {
+                  id: `${latestKey}:rewind:${pendingRewind.targetRunId}`,
+                  memoryKey: `${active}:chat`,
+                  selector,
+                  spacerSelector: "[data-slot='chat-extra-space']",
+                  transcriptSelector: "[data-slot='chat-transcript']",
+                },
+          )
+        }
         return
       }
       if (latestUser !== undefined && latestKey !== lastSeenPinKeyRef.current) {
         lastSeenPinKeyRef.current = latestKey
-        if (pendingPinRef.current || scrollController.isStuckToBottom()) {
+        const alreadySeen = seenPinKeysRef.current.has(latestKey)
+        seenPinKeysRef.current.add(latestKey)
+        if (!alreadySeen && (pendingPinRef.current || scrollController.isStuckToBottom())) {
           pendingPinRef.current = false
           setPinTarget({
             id: latestKey,
+            memoryKey: `${active}:chat`,
             selector: `[data-user-message-id="${escapeAttr(stableId)}"]`,
             spacerSelector: "[data-slot='chat-extra-space']",
             transcriptSelector: "[data-slot='chat-transcript']",
@@ -809,23 +935,30 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       }
       const latestKey = latestRoleAnchor === null ? "" : `session:${latestRoleAnchor}`
       if (lastSeenPinKeyRef.current === null) {
+        for (const candidate of sessionViewEntries) {
+          if (candidate.pinAnchor !== null) seenPinKeysRef.current.add(`session:${candidate.pinAnchor}`)
+        }
         lastSeenPinKeyRef.current = latestKey
         return
       }
       if (latestRoleAnchor !== null && latestKey !== lastSeenPinKeyRef.current) {
         lastSeenPinKeyRef.current = latestKey
-        if (pendingPinRef.current || scrollController.isStuckToBottom() || pinTarget !== null) {
+        const alreadySeen = seenPinKeysRef.current.has(latestKey)
+        seenPinKeysRef.current.add(latestKey)
+        if (!alreadySeen && (pendingPinRef.current || scrollController.isStuckToBottom())) {
           pendingPinRef.current = false
           setPinTarget({
             id: latestKey,
+            memoryKey: `${active}:session`,
             selector: `[data-pin-anchor="${escapeAttr(latestRoleAnchor)}"]`,
             spacerSelector: "[data-slot='session-extra-space']",
             transcriptSelector: "[data-slot='session-transcript']",
+            topGap: 12,
           })
         }
       }
     }
-  }, [active, chatProjection, contentReady, currentView, pinTarget, scrollController, sessionViewEntries])
+  }, [active, chatProjection, contentReady, currentView, pendingRewind, rewindPlaceholderActive, scrollController, sessionViewEntries])
 
   const latestCheckpointWindowSnapshotId =
     semantic?.latestCheckpointWindowSnapshotId ?? observation?.checkpointWindow.latestSnapshotId ?? null
@@ -950,7 +1083,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           setSecondaryWindowOpen(false)
           return
         }
-        if (active !== null) setSessionView(active, "chat")
+        if (active !== null) switchView(active, "chat")
         return
       }
       const target = event.target as HTMLElement | null
@@ -1745,6 +1878,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             mode={currentView}
             tab={effectiveInspectorTab}
             projection={projection}
+            selectedTitle={draft?.selection.title ?? projection?.title}
             semanticEntries={semantic?.entries ?? []}
           />
         ),
@@ -1773,6 +1907,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     active,
     checkpointWindowSnapshotState,
     currentView,
+    draft?.selection.title,
     effectiveInspectorTab,
     handleSelectCheckpointWindow,
     handleSelectSnapshot,
@@ -1798,6 +1933,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 active={active}
                 startingSessionId={pendingFirstMessageSessionId}
                 startingSessionTitleText={pendingFirstMessageText}
+                optimisticWorkingSessionId={optimisticWorkingSessionId ?? pendingRewind?.sessionId ?? null}
                 onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                 onCommand={onCommand}
                 onNew={onNew}
@@ -1836,7 +1972,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   web={web}
                   active={active}
                   startingSessionId={pendingFirstMessageSessionId}
-                startingSessionTitleText={pendingFirstMessageText}
+                  startingSessionTitleText={pendingFirstMessageText}
+                  optimisticWorkingSessionId={optimisticWorkingSessionId ?? pendingRewind?.sessionId ?? null}
                   onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
                   onCommand={onCommand}
                   onNew={onNew}
@@ -1864,6 +2001,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
               active={active}
               startingSessionId={pendingFirstMessageSessionId}
               startingSessionTitleText={pendingFirstMessageText}
+              optimisticWorkingSessionId={optimisticWorkingSessionId ?? pendingRewind?.sessionId ?? null}
               onOpen={(sessionId, attention) => openSession(sessionId, attention, { forceChat: true })}
               onCommand={onCommand}
               onNew={onNew}
@@ -2030,6 +2168,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 onReveal={reveal}
                 notifications={notifications}
                 semanticEntries={semantic?.entries ?? []}
+                sessionProviderUsage={observation?.providerUsage}
                 checkpointWindowSnapshot={checkpointWindowSnapshotState?.snapshot ?? null}
                 checkpointWindows={semantic?.checkpointWindows ?? []}
                 isHistoricalSnapshot={isHistoricalSnapshot}
@@ -2046,6 +2185,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 hasSecondaryContent={hasSecondaryContent}
                 secondaryWindowOpen={showSecondaryWindow}
                 onToggleSecondaryWindow={() => setSecondaryWindowOpen((open) => !open)}
+                sessionInsightsOpen={showSecondaryWindow && effectiveInspectorTab === "insights"}
+                onToggleSessionInsights={() => {
+                  if (showSecondaryWindow && effectiveInspectorTab === "insights") {
+                    setSecondaryWindowOpen(false)
+                  } else {
+                    setInspectorTab("insights")
+                    setSecondaryWindowOpen(true)
+                  }
+                }}
               />
 
             <div
@@ -2113,7 +2261,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           if (item.runId === null) return
                           const operationId = randomId()
                           const selection = draft === null ? {} : draft.selection
+                          const nextPendingRewind = createPendingRewindOverlay(active, baseChatProjection, item)
+                          const stableId = item.messages[0]?.id ?? item.id
+                          const selector = `[data-user-message-id="${escapeAttr(stableId)}"]`
+                          setPendingRewind(nextPendingRewind)
+                          markOptimisticWorking(active)
                           pendingPinRef.current = true
+                          setPinTarget((current) =>
+                            current !== null && current.selector === selector
+                              ? current
+                              : {
+                                  id: `chat:${stableId}:${item.messages.length}:rewind:${item.runId}`,
+                                  memoryKey: `${active}:chat`,
+                                  selector,
+                                  spacerSelector: "[data-slot='chat-extra-space']",
+                                  transcriptSelector: "[data-slot='chat-transcript']",
+                                },
+                          )
                           void client
                             .rewind(
                               item.runId,
@@ -2122,6 +2286,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                               Object.keys(selection).length === 0 ? undefined : selection,
                             )
                             .then(() => {
+                              if (nextPendingRewind !== null) {
+                                window.setTimeout(() => {
+                                  setPendingRewind((current) => (current === nextPendingRewind ? null : current))
+                                }, 1500)
+                              }
                               if (draft !== null) {
                                 const cleared = { ...draft, selection: {}, updatedAt: Date.now() }
                                 setDrafts((current) => ({ ...current, [active]: cleared }))
@@ -2138,6 +2307,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                             .catch(async (failure: unknown) => {
                               const result = await client.historyResult(active, operationId).catch(() => null)
                               if (result?.kind === "observed") return
+                              setPendingRewind((current) => (current === nextPendingRewind ? null : current))
+                              clearOptimisticWorking(active)
                               pendingPinRef.current = false
                               toast.error(failure instanceof Error ? failure.message : "Rewind failed")
                             })
@@ -2146,7 +2317,23 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           if (item.runId === null) return false
                           const operationId = randomId()
                           const selection = draft === null ? {} : draft.selection
+                          const nextPendingRewind = createPendingRewindOverlay(active, baseChatProjection, item, text)
+                          const stableId = item.messages[0]?.id ?? item.id
+                          const selector = `[data-user-message-id="${escapeAttr(stableId)}"]`
+                          setPendingRewind(nextPendingRewind)
+                          markOptimisticWorking(active)
                           pendingPinRef.current = true
+                          setPinTarget((current) =>
+                            current !== null && current.selector === selector
+                              ? current
+                              : {
+                                  id: `chat:${stableId}:${item.messages.length}:rewind:${item.runId}`,
+                                  memoryKey: `${active}:chat`,
+                                  selector,
+                                  spacerSelector: "[data-slot='chat-extra-space']",
+                                  transcriptSelector: "[data-slot='chat-transcript']",
+                                },
+                          )
                           try {
                             await client.rewind(
                               item.runId,
@@ -2154,6 +2341,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                               operationId,
                               Object.keys(selection).length === 0 ? undefined : selection,
                             )
+                            if (nextPendingRewind !== null) {
+                              window.setTimeout(() => {
+                                setPendingRewind((current) => (current === nextPendingRewind ? null : current))
+                              }, 1500)
+                            }
                             if (draft !== null) {
                               const cleared = { ...draft, selection: {}, updatedAt: Date.now() }
                               setDrafts((current) => ({ ...current, [active]: cleared }))
@@ -2170,19 +2362,56 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           } catch (failure: unknown) {
                             const result = await client.historyResult(active, operationId).catch(() => null)
                             if (result?.kind === "observed") return true
+                            setPendingRewind((current) => (current === nextPendingRewind ? null : current))
+                            clearOptimisticWorking(active)
                             pendingPinRef.current = false
                             toast.error(failure instanceof Error ? failure.message : "Edit failed; your changes are kept")
                             return false
                           }
                         }}
                         onFork={(item) => {
+                          if (item.runId === null) return
+                          const anchor = item.runId ?? item.messages[0]?.id ?? item.id
+                          const scrollerEl = scroller.current
+                          let offsetFromScrollerTop: number | null = null
+                          if (scrollerEl !== null) {
+                            const targetEl = scrollerEl.querySelector<HTMLElement>(
+                              `[data-user-anchor="${escapeAttr(anchor)}"]`,
+                            )
+                            if (targetEl !== null) {
+                              offsetFromScrollerTop =
+                                targetEl.getBoundingClientRect().top - scrollerEl.getBoundingClientRect().top
+                            }
+                          }
                           void client
-                            .fork(item.runId!)
-                            .then((fork) => {
+                            .fork(item.runId, undefined, (fork) => {
+                              if (authority !== null && draftsStore !== null) {
+                                const loaded = draftsStore.load(authority, fork.id).active
+                                setDrafts((current) =>
+                                  current[fork.id] === undefined ? { ...current, [fork.id]: loaded } : current,
+                                )
+                              }
+                              if (offsetFromScrollerTop !== null) {
+                                const nextPinId = `fork:${fork.id}:${anchor}:${Date.now()}`
+                                preservedPinIdRef.current = nextPinId
+                                setPinTarget({
+                                  id: nextPinId,
+                                  memoryKey: `${fork.id}:chat`,
+                                  selector: `[data-user-anchor="${escapeAttr(anchor)}"]`,
+                                  spacerSelector: "[data-slot='chat-extra-space']",
+                                  transcriptSelector: "[data-slot='chat-transcript']",
+                                  mode: "anchor",
+                                  topOffsetFromScroller: offsetFromScrollerTop,
+                                })
+                                setEnsureAnchorVisible(anchor)
+                              }
                               setSessionView(fork.id, "chat")
-                              clearAutoReadSuppression()
+                              clearAutoReadSuppression(fork.id)
                             })
-                            .catch((failure: unknown) => toast.error(failure instanceof Error ? failure.message : "Fork failed"))
+                            .catch((failure: unknown) => {
+                              preservedPinIdRef.current = null
+                              toast.error(failure instanceof Error ? failure.message : "Fork failed")
+                            })
                         }}
                         onInspectModelCall={inspectModelCall}
                         onOpenParentSession={openParentSession}
@@ -2225,7 +2454,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     )}
 
                     <InputComposer
-                      key={`${active}:${recoveryTick}`}
+                      key={`docked:${recoveryTick}`}
                       sessionId={active}
                       draftStore={draftsStore}
                       authority={authority}
@@ -2249,6 +2478,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       }
                       onMessageSent={() => {
                         clearAutoReadSuppression(active)
+                        markOptimisticWorking(active)
                         pendingPinRef.current = true
                       }}
                     />

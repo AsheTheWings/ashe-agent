@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import {
+  AlertTriangleIcon,
   BrainIcon,
   CheckCircle2Icon,
   Code2Icon,
@@ -21,7 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import { buildSessionEntries, formatDeveloperMessageText, type SessionViewEntry } from "@/session/live-views.ts"
 import { sessionPath } from "@/shared/routes.ts"
-import { BlockBoundary, RetainedMedia } from "./blocks.tsx"
+import { BlockBoundary, RetainedMediaCollection, type RetainedMediaItem } from "./blocks.tsx"
 import {
   FormattedPayload,
   resolveScrollPaneHeight,
@@ -227,7 +228,15 @@ export const ToolOutcomeBadge = ({ outcome }: { readonly outcome: SemanticToolEn
       </span>
     )
   }
-  if (outcome === "failed" || outcome === "declined" || outcome === "canceled" || outcome === "interrupted") {
+  if (outcome === "canceled" || outcome === "interrupted") {
+    return (
+      <span className="text-warning inline-flex items-center gap-1 text-[11px] font-medium">
+        <AlertTriangleIcon className="size-3 shrink-0" />
+        {outcome}
+      </span>
+    )
+  }
+  if (outcome === "failed" || outcome === "declined") {
     return (
       <span className="text-destructive inline-flex items-center gap-1 text-[11px] font-medium">
         <XCircleIcon className="size-3 shrink-0" />
@@ -486,9 +495,20 @@ export const SemanticToolBody = ({
         </div>
       )}
 
-      {entry.tool.result?.content.map((part) =>
-        part.kind === "media" ? <div key={part.id}><RetainedMedia entry={part} referenceId={entry.id} /></div> : null,
-      )}
+      {(() => {
+        const mediaItems: Array<RetainedMediaItem> = []
+        for (const part of entry.tool.result?.content ?? []) {
+          if (part.kind === "media") {
+            mediaItems.push({
+              key: part.id,
+              content: part.content,
+              name: part.name,
+              referenceId: entry.id,
+            })
+          }
+        }
+        return mediaItems.length > 0 ? <RetainedMediaCollection items={mediaItems} /> : null
+      })()}
 
       {entry.tool.captures.length > 0 && (
         <div className="flex flex-col gap-1.5 text-xs">
@@ -556,33 +576,70 @@ export const SemanticEntryContent = ({
   }
   if (entry.kind === "user-message") {
     const isPeerAgent = entry.sender?.kind === "session"
+    const segments: Array<
+      | { readonly kind: "text"; readonly key: string; readonly text: string }
+      | { readonly kind: "media"; readonly key: string; readonly items: Array<RetainedMediaItem> }
+    > = []
+    for (let index = 0; index < entry.parts.length; index++) {
+      const part = entry.parts[index]!
+      if (part.kind === "text") {
+        segments.push({ kind: "text", key: `text:${index}`, text: part.text })
+      } else {
+        const mediaItem: RetainedMediaItem = {
+          key: `${part.attachmentId}:${index}`,
+          content: part.content,
+          name: part.name,
+          referenceId: part.attachmentId,
+        }
+        const last = segments.at(-1)
+        if (last?.kind === "media") last.items.push(mediaItem)
+        else segments.push({ kind: "media", key: `media:${index}`, items: [mediaItem] })
+      }
+    }
     return (
       <div className="flex flex-col gap-2">
-        {entry.parts.map((part, index) =>
-          part.kind === "text" ? (
+        {segments.map((segment) =>
+          segment.kind === "text" ? (
             isPeerAgent ? (
-              <MarkdownText key={index} text={part.text} />
+              <MarkdownText key={segment.key} text={segment.text} />
             ) : (
-              <PlainText key={index} text={part.text} className="text-sm leading-6 text-foreground" />
+              <PlainText key={segment.key} text={segment.text} className="text-sm leading-6 text-foreground" />
             )
           ) : (
-            <div key={index} className="flex flex-col gap-1">
-              <span className="font-mono text-xs text-muted-foreground">{part.name}</span>
-              <RetainedMedia entry={part} referenceId={part.attachmentId} />
-            </div>
+            <RetainedMediaCollection key={segment.key} items={segment.items} showSingleCaption />
           ),
         )}
       </div>
     )
   }
   if (entry.kind === "agent-message") {
+    const segments: Array<
+      | { readonly kind: "text"; readonly key: string; readonly text: string }
+      | { readonly kind: "media"; readonly key: string; readonly items: Array<RetainedMediaItem> }
+    > = []
+    for (let index = 0; index < entry.parts.length; index++) {
+      const part = entry.parts[index]!
+      if (part.kind === "text") {
+        segments.push({ kind: "text", key: `text:${index}`, text: part.text })
+      } else {
+        const mediaItem: RetainedMediaItem = {
+          key: `${part.content.contentId}:${index}`,
+          content: part.content,
+          name: part.name,
+          referenceId: entry.id,
+        }
+        const last = segments.at(-1)
+        if (last?.kind === "media") last.items.push(mediaItem)
+        else segments.push({ kind: "media", key: `media:${index}`, items: [mediaItem] })
+      }
+    }
     return (
       <div className="flex flex-col gap-2">
-        {entry.parts.map((part, index) =>
-          part.kind === "text" ? (
-            <MarkdownText key={index} text={part.text} />
+        {segments.map((segment) =>
+          segment.kind === "text" ? (
+            <MarkdownText key={segment.key} text={segment.text} />
           ) : (
-            <RetainedMedia key={index} entry={part} referenceId={entry.id} />
+            <RetainedMediaCollection key={segment.key} items={segment.items} />
           ),
         )}
       </div>
@@ -837,7 +894,10 @@ export const SessionView = ({
     ensureVisibleIndex,
   })
 
-  const exactTailStart = Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT)
+  const exactTailStart =
+    ensureVisibleIndex >= 0
+      ? Math.min(Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT), ensureVisibleIndex)
+      : Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT)
 
   return (
     <div className="w-full px-6 sm:px-10 lg:px-12 xl:px-16">

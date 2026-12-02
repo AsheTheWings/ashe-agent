@@ -563,12 +563,14 @@ export const SessionInspectorBody = ({
   mode,
   tab,
   projection,
+  selectedTitle,
   semanticEntries,
 }: {
   readonly sessionId: string
   readonly mode: "chat" | "session"
   readonly tab: InspectorTab
   readonly projection: SessionProjection | undefined
+  readonly selectedTitle?: string | undefined
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
 }) => {
   const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "title" : tab
@@ -581,7 +583,7 @@ export const SessionInspectorBody = ({
     return (
       <TitleTab
         sessionId={sessionId}
-        title={projection?.title}
+        title={selectedTitle ?? projection?.title}
         pendingCount={pendingPermissions}
       />
     )

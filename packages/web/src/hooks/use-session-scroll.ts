@@ -29,6 +29,39 @@ export const isNearBottom = (metrics: ScrollMetrics, thresholdPx = STICK_THRESHO
   distanceFromBottom(metrics) <= thresholdPx
 
 /**
+ * Deterministically picks the focused user anchor from Chat view geometry alone
+ * so identical Chat scroll states always transition to the same Session anchor.
+ */
+export const selectFocusedChatAnchor = (input: {
+  readonly metrics: ScrollMetrics
+  readonly headerBottom: number
+  readonly viewportBottom: number
+  readonly anchors: ReadonlyArray<{ readonly anchor: string; readonly top: number; readonly bottom: number }>
+}): string | null => {
+  let chosen: string | null = null
+  let straddling: string | null = null
+  let lastAbove: string | null = null
+  let lastVisible: string | null = null
+  for (const item of input.anchors) {
+    if (item.bottom <= input.headerBottom) {
+      lastAbove = item.anchor
+      continue
+    }
+    if (item.top >= input.viewportBottom - 24) break
+    lastVisible = item.anchor
+    if (item.top >= input.headerBottom && chosen === null) {
+      chosen = item.anchor
+    } else if (item.top < input.headerBottom) {
+      straddling = item.anchor
+    }
+  }
+  const latestOverall = input.anchors.at(-1)?.anchor ?? null
+  return isNearBottom(input.metrics, STICK_THRESHOLD_PX)
+    ? (lastVisible ?? lastAbove ?? latestOverall)
+    : (chosen ?? straddling ?? lastAbove ?? latestOverall)
+}
+
+/**
  * Captures a session/view scroll state on navigation away.
  * Near-bottom positions record `{ mode: "bottom" }` so returning after new
  * content or live streaming lands at the newest bottom rather than a stale offset.
@@ -84,12 +117,27 @@ export const computePinElasticRoom = (input: {
 export type PinTarget = {
   /** Exact CSS attribute selector for the element to pin near the top. */
   readonly selector: string
-  /** Stable identifier for this pin request so smooth scroll runs once per target. */
+  /** Stable identifier for this pin request so scroll runs once per target. */
   readonly id: string
+  /** Optional scroll memoryKey this pin belongs to (`${sessionId}:${view}`); ignored on other keys. */
+  readonly memoryKey?: string
   /** Selector for the elastic bottom spacer (`[data-slot='chat-extra-space']` or `[data-slot='session-extra-space']`). */
   readonly spacerSelector: string
   /** Selector for the transcript container observed for streaming height growth. */
   readonly transcriptSelector: string
+  /**
+   * - `"pin-follow"` (default): smooth-scrolls target to header + `topGap`, keeps elastic room while
+   *   streaming fills the viewport, and hands off to stick-to-bottom once filled.
+   * - `"anchor"`: places target synchronously before paint at `topOffsetFromScroller` (or header + `topGap`),
+   *   adding elastic room only when `allowElasticSpace` is not `false`, without ever jumping to bottom.
+   */
+  readonly mode?: "pin-follow" | "anchor"
+  /** Whether anchor mode may add bottom elastic spacer to reach the target offset (defaults to true). */
+  readonly allowElasticSpace?: boolean
+  /** Gap below the workspace header when `topOffsetFromScroller` is omitted (defaults to 24px). */
+  readonly topGap?: number
+  /** Exact viewport offset from the top of the scroller (used to hold a message stationary across fork). */
+  readonly topOffsetFromScroller?: number
 }
 
 export type UseSessionScrollOptions = {
@@ -104,10 +152,8 @@ export type UseSessionScrollOptions = {
   readonly contentReady: boolean
   /** Active pin-at-top target, if any. */
   readonly pinTarget: PinTarget | null
-  /** Called when pin-at-top completes its elastic phase or is interrupted by manual user scroll. */
+  /** Called when pin-at-top completes its elastic phase after content fills the viewport. */
   readonly onPinSettled: () => void
-  /** Optional one-shot anchor alignment (e.g. Chat -> Session focused user anchor). Return true if aligned. */
-  readonly alignInitialAnchor?: (() => boolean) | undefined
   /** True when a higher-priority cross-session navigation will control scroll position. */
   readonly externalNavigationPending?: boolean
   /** Dependency token that increments when content list changes (e.g. item count / revision). */
@@ -133,13 +179,54 @@ const readMetrics = (el: HTMLElement): ScrollMetrics => ({
   clientHeight: el.clientHeight,
 })
 
+const measurePinRoom = (
+  scrollerEl: HTMLElement,
+  contentEl: HTMLElement | null,
+  composerDockEl: HTMLElement | null,
+  selector: string,
+  spacerSelector: string,
+  topGap: number,
+  topOffsetFromScroller?: number,
+): { readonly neededScrollTop: number; readonly elasticRoomPx: number; readonly spacerEl: HTMLElement } | null => {
+  const targetEl = scrollerEl.querySelector<HTMLElement>(selector)
+  const spacerEl = scrollerEl.querySelector<HTMLElement>(spacerSelector)
+  if (targetEl === null || spacerEl === null) return null
+
+  const scrollerRect = scrollerEl.getBoundingClientRect()
+  const targetRect = targetEl.getBoundingClientRect()
+  const spacerRect = spacerEl.getBoundingClientRect()
+  const headerHeight =
+    scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+  const targetTopInContent = targetRect.top - scrollerRect.top + scrollerEl.scrollTop
+  const spacerTopInContent = spacerRect.top - scrollerRect.top + scrollerEl.scrollTop
+  const transcriptEl = spacerEl.parentElement
+  const wrapperEl = contentEl ?? transcriptEl?.parentElement ?? null
+  const transcriptBottomPad = transcriptEl !== null ? parseFloat(getComputedStyle(transcriptEl).paddingBottom) || 0 : 0
+  const wrapperBottomPad = wrapperEl !== null ? parseFloat(getComputedStyle(wrapperEl).paddingBottom) || 0 : 0
+  const composerHeight = composerDockEl?.getBoundingClientRect().height ?? 0
+  const bottomChromeHeight = transcriptBottomPad + wrapperBottomPad + composerHeight
+
+  const effectiveHeader = topOffsetFromScroller !== undefined ? 0 : headerHeight
+  const effectiveTopGap = topOffsetFromScroller !== undefined ? topOffsetFromScroller : topGap
+
+  const { neededScrollTop, elasticRoomPx } = computePinElasticRoom({
+    targetTopInContent,
+    headerHeight: effectiveHeader,
+    topGap: effectiveTopGap,
+    spacerTopInContent,
+    bottomChromeHeight,
+    clientHeight: scrollerEl.clientHeight,
+  })
+  return { neededScrollTop, elasticRoomPx, spacerEl }
+}
+
 /**
  * Unified scroll controller combining:
  * - Instant bottom-snap on first visit / URL load
  * - Per-session/view scroll memory (`bottom` vs `offset`) across navigation
  * - Robust stick-to-bottom resistant to manual user scroll-up (`wheel`, `touch`, `pointer`, keyboard)
  * - `ResizeObserver`-driven tracking for streaming text, markdown reflow, images, and hydrated bodies
- * - Pin-at-top elastic room with seamless handoff to stick-to-bottom once replies fill the viewport
+ * - Ephemeral pin-at-top elastic room for newly sent messages, cleared on view/session switches and reloads
  */
 export const useSessionScroll = ({
   scrollerRef,
@@ -150,7 +237,6 @@ export const useSessionScroll = ({
   contentReady,
   pinTarget,
   onPinSettled,
-  alignInitialAnchor,
   externalNavigationPending = false,
   contentVersion,
 }: UseSessionScrollOptions): SessionScrollController => {
@@ -163,8 +249,14 @@ export const useSessionScroll = ({
   const lastTouchYRef = useRef<number | null>(null)
   const restoredKeyRef = useRef<string | null>(null)
   const scrolledPinIdRef = useRef<string | null>(null)
-  const pinTargetRef = useRef<PinTarget | null>(pinTarget)
-  pinTargetRef.current = pinTarget
+  const pinNeededScrollTopRef = useRef<number>(0)
+  const pinRecomputeRef = useRef<(() => void) | null>(null)
+  const activePinTarget =
+    pinTarget !== null && (pinTarget.memoryKey === undefined || pinTarget.memoryKey === memoryKey)
+      ? pinTarget
+      : null
+  const pinTargetRef = useRef<PinTarget | null>(activePinTarget)
+  pinTargetRef.current = activePinTarget
   const onPinSettledRef = useRef(onPinSettled)
   onPinSettledRef.current = onPinSettled
   const memoryKeyRef = useRef(memoryKey)
@@ -217,7 +309,7 @@ export const useSessionScroll = ({
       // Don't overwrite a bottom intent with 0 before the view has finished its initial restoration.
       if (restoredKeyRef.current !== key) return
       const metrics = readMetrics(el)
-      const saved = captureScrollState(metrics, stuckRef.current || pinTargetRef.current !== null)
+      const saved = captureScrollState(metrics, stuckRef.current)
       memoryRef.current.set(key, saved)
     },
     [scrollerRef],
@@ -245,9 +337,6 @@ export const useSessionScroll = ({
       if (stuckRef.current) {
         stuckRef.current = false
       }
-      if (pinTargetRef.current !== null) {
-        onPinSettledRef.current()
-      }
       if (el !== null) {
         lastScrollTopRef.current = el.scrollTop
         const key = memoryKeyRef.current
@@ -264,9 +353,6 @@ export const useSessionScroll = ({
     (behavior: ScrollBehavior = "smooth") => {
       const el = scrollerRef.current
       if (el === null) return
-      if (pinTargetRef.current !== null) {
-        onPinSettledRef.current()
-      }
       stuckRef.current = true
       setShowScrollBottom(false)
       const key = memoryKeyRef.current
@@ -389,7 +475,14 @@ export const useSessionScroll = ({
         return
       }
       if (smoothScrollRef.current === "pin") {
+        if (metrics.scrollTop < lastScrollTopRef.current - 2 && metrics.scrollTop < pinNeededScrollTopRef.current) {
+          disarmStickiness(true)
+          return
+        }
         lastScrollTopRef.current = metrics.scrollTop
+        if (Math.abs(metrics.scrollTop - pinNeededScrollTopRef.current) <= 2) {
+          smoothScrollRef.current = null
+        }
         syncButton(el)
         return
       }
@@ -414,6 +507,7 @@ export const useSessionScroll = ({
     el.addEventListener("pointerdown", onPointerDown, { passive: true })
     window.addEventListener("pointerup", onPointerUp, { passive: true })
     window.addEventListener("pointercancel", onPointerUp, { passive: true })
+    window.addEventListener("blur", onPointerUp)
     el.addEventListener("keydown", onKeyDown)
     el.addEventListener("scroll", onScroll, { passive: true })
     return () => {
@@ -425,6 +519,7 @@ export const useSessionScroll = ({
       el.removeEventListener("pointerdown", onPointerDown)
       window.removeEventListener("pointerup", onPointerUp)
       window.removeEventListener("pointercancel", onPointerUp)
+      window.removeEventListener("blur", onPointerUp)
       el.removeEventListener("keydown", onKeyDown)
       el.removeEventListener("scroll", onScroll)
     }
@@ -437,10 +532,18 @@ export const useSessionScroll = ({
     restoredKeyRef.current = null
     scrolledPinIdRef.current = null
     smoothScrollRef.current = null
+    pinNeededScrollTopRef.current = 0
+    const el = scrollerRef.current
+    if (el !== null && (pinTargetRef.current === null || pinTargetRef.current.mode !== "anchor")) {
+      for (const slot of ["chat-extra-space", "session-extra-space"]) {
+        const spacerEl = el.querySelector<HTMLElement>(`[data-slot='${slot}']`)
+        if (spacerEl !== null) spacerEl.style.minHeight = "0px"
+      }
+    }
     if (memoryKey === null || !enabled) return
     const saved = memoryRef.current.get(memoryKey)
     stuckRef.current = saved === undefined || saved.mode === "bottom"
-  }, [enabled, memoryKey])
+  }, [enabled, memoryKey, scrollerRef])
 
   // Restore scroll position (or snap to bottom on first visit / saved bottom mode) before first paint.
   useLayoutEffect(() => {
@@ -452,28 +555,12 @@ export const useSessionScroll = ({
 
     restoredKeyRef.current = memoryKey
 
-    if (alignInitialAnchor !== undefined) {
-      let aligned = false
-      runProgrammaticScroll(() => {
-        aligned = alignInitialAnchor()
-      })
-      if (aligned) {
-        const metrics = readMetrics(el)
-        stuckRef.current = isNearBottom(metrics, STICK_REENGAGE_PX)
-        memoryRef.current.set(
-          memoryKey,
-          stuckRef.current ? { mode: "bottom" } : { mode: "offset", scrollTop: Math.max(0, Math.round(metrics.scrollTop)) },
-        )
-        syncButton(el)
-        const raf = requestAnimationFrame(() => {
-          if (memoryKeyRef.current !== memoryKey) return
-          runProgrammaticScroll(() => {
-            alignInitialAnchor()
-          })
-          syncButton(el)
-        })
-        return () => cancelAnimationFrame(raf)
-      }
+    if (
+      pinTargetRef.current?.mode === "anchor" &&
+      el.querySelector(pinTargetRef.current.spacerSelector) !== null
+    ) {
+      // Anchor pinTarget positions scroll synchronously in its own layout effect without snapping to bottom.
+      return
     }
 
     const saved = memoryRef.current.get(memoryKey)
@@ -490,7 +577,6 @@ export const useSessionScroll = ({
       syncButton(el)
     }
   }, [
-    alignInitialAnchor,
     contentReady,
     contentVersion,
     enabled,
@@ -547,84 +633,149 @@ export const useSessionScroll = ({
   }, [composerDockRef, contentRef, enabled, memoryKey, scrollerRef, snapToBottomNow, syncButton])
 
   // Pin-at-top elastic room controller for Chat (user/peer bubbles) and Session (developer/user/peer blocks).
-  // Shrinks elastic space as the response streams below, then hands off seamlessly to stick-to-bottom.
-  useEffect(() => {
+  // Runs in useLayoutEffect so spacer adjustments happen before paint when content above the spacer changes.
+  // Shrinks elastic space only as the response grows beneath the pinned block, preserving the spacer
+  // across manual scrolling and handing off to stick-to-bottom when filled if still following.
+  useLayoutEffect(() => {
     const scrollerEl = scrollerRef.current
     if (scrollerEl === null) return
-    if (pinTarget === null || !enabled) {
+    if (activePinTarget === null || !enabled) {
+      pinRecomputeRef.current = null
+      pinNeededScrollTopRef.current = 0
       for (const slot of ["chat-extra-space", "session-extra-space"]) {
         const spacerEl = scrollerEl.querySelector<HTMLElement>(`[data-slot='${slot}']`)
         if (spacerEl !== null) spacerEl.style.minHeight = "0px"
       }
+      const maxTop = maxScrollTopOf(readMetrics(scrollerEl))
+      if (scrollerEl.scrollTop > maxTop) {
+        runProgrammaticScroll((node) => {
+          node.scrollTop = maxTop
+        })
+      }
       return
     }
 
-    const key = memoryKeyRef.current
-    if (key !== null) memoryRef.current.set(key, { mode: "bottom" })
+    const isAnchorMode = activePinTarget.mode === "anchor"
+    if (!isAnchorMode && scrolledPinIdRef.current !== activePinTarget.id) {
+      stuckRef.current = true
+      const key = memoryKeyRef.current
+      if (key !== null) memoryRef.current.set(key, { mode: "bottom" })
+    }
 
-    const topGap = 24
+    const topGap = activePinTarget.topGap ?? 24
     let appliedRoom = -1
+    let settled = false
     let rafId: number | null = null
     let pinTimeoutId: number | null = null
 
-    const recompute = () => {
-      rafId = null
-      if (pinTargetRef.current?.id !== pinTarget.id) return
-      const targetEl = scrollerEl.querySelector<HTMLElement>(pinTarget.selector)
-      const spacerEl = scrollerEl.querySelector<HTMLElement>(pinTarget.spacerSelector)
-      if (targetEl === null || spacerEl === null) return
-
-      const scrollerRect = scrollerEl.getBoundingClientRect()
-      const targetRect = targetEl.getBoundingClientRect()
-      const spacerRect = spacerEl.getBoundingClientRect()
-      const headerHeight =
-        scrollerEl.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
-      const targetTopInContent = targetRect.top - scrollerRect.top + scrollerEl.scrollTop
-      const spacerTopInContent = spacerRect.top - scrollerRect.top + scrollerEl.scrollTop
-      const transcriptEl = spacerEl.parentElement
-      const wrapperEl = transcriptEl?.parentElement ?? null
-      const transcriptBottomPad = transcriptEl !== null ? parseFloat(getComputedStyle(transcriptEl).paddingBottom) || 0 : 0
-      const wrapperBottomPad = wrapperEl !== null ? parseFloat(getComputedStyle(wrapperEl).paddingBottom) || 0 : 0
-      const composerHeight = composerDockRef.current?.getBoundingClientRect().height ?? 0
-
-      const { neededScrollTop, elasticRoomPx } = computePinElasticRoom({
-        targetTopInContent,
-        headerHeight,
-        topGap,
-        spacerTopInContent,
-        bottomChromeHeight: transcriptBottomPad + wrapperBottomPad + composerHeight,
-        clientHeight: scrollerEl.clientHeight,
-      })
-
-      if (appliedRoom < 0 || Math.abs(elasticRoomPx - appliedRoom) > 1) {
-        appliedRoom = elasticRoomPx
-        spacerEl.style.minHeight = `${elasticRoomPx}px`
+    const applyRoom = (spacerEl: HTMLElement, nextRoom: number) => {
+      if (appliedRoom < 0 || Math.abs(nextRoom - appliedRoom) > 1 || (nextRoom === 0 && appliedRoom !== 0)) {
+        appliedRoom = nextRoom
+        spacerEl.style.minHeight = `${nextRoom}px`
       }
+    }
 
-      if (scrolledPinIdRef.current !== pinTarget.id) {
-        scrolledPinIdRef.current = pinTarget.id
-        if (neededScrollTop > 8) {
+    const recompute = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (settled || pinTargetRef.current?.id !== activePinTarget.id) return
+      const measured = measurePinRoom(
+        scrollerEl,
+        contentRef.current,
+        composerDockRef.current,
+        activePinTarget.selector,
+        activePinTarget.spacerSelector,
+        topGap,
+        activePinTarget.topOffsetFromScroller,
+      )
+      if (measured === null) return
+
+      const allowElasticSpace = activePinTarget.allowElasticSpace !== false
+      const { neededScrollTop, elasticRoomPx, spacerEl } = measured
+      const effectiveRoomPx = allowElasticSpace ? elasticRoomPx : 0
+      pinNeededScrollTopRef.current = neededScrollTop
+
+      applyRoom(spacerEl, effectiveRoomPx)
+
+      if (scrolledPinIdRef.current !== activePinTarget.id) {
+        scrolledPinIdRef.current = activePinTarget.id
+        if (isAnchorMode) {
+          smoothScrollRef.current = null
           void scrollerEl.offsetHeight
-          smoothScrollRef.current = "pin"
+          const maxTop = maxScrollTopOf(readMetrics(scrollerEl))
+          const targetScrollTop = allowElasticSpace ? neededScrollTop : Math.min(neededScrollTop, maxTop)
           runProgrammaticScroll((node) => {
-            node.scrollTo({ top: neededScrollTop, behavior: "smooth" })
+            node.scrollTop = targetScrollTop
           })
-          if (pinTimeoutId !== null) window.clearTimeout(pinTimeoutId)
-          pinTimeoutId = window.setTimeout(() => {
-            pinTimeoutId = null
-            if (smoothScrollRef.current === "pin") smoothScrollRef.current = null
-          }, 450)
+          const metrics = readMetrics(scrollerEl)
+          // Stay stuck to bottom only when an anchor with no elastic spacer reaches the natural bottom;
+          // otherwise never auto-arm stick-to-bottom or a near-bottom anchor gets yanked under the header.
+          const clampedToBottom = !allowElasticSpace && neededScrollTop >= maxTop - 2
+          stuckRef.current = clampedToBottom
+          const currentKey = memoryKeyRef.current
+          if (currentKey !== null) {
+            memoryRef.current.set(
+              currentKey,
+              clampedToBottom
+                ? { mode: "bottom" }
+                : { mode: "offset", scrollTop: Math.max(0, Math.round(metrics.scrollTop)) },
+            )
+          }
+          if (effectiveRoomPx === 0) {
+            settled = true
+            onPinSettledRef.current()
+          }
+          syncButton(scrollerEl)
+          return
+        }
+        if (neededScrollTop > 8) {
+          if (Math.abs(scrollerEl.scrollTop - neededScrollTop) <= 2) {
+            smoothScrollRef.current = null
+          } else {
+            void scrollerEl.offsetHeight
+            smoothScrollRef.current = "pin"
+            runProgrammaticScroll((node) => {
+              node.scrollTo({ top: neededScrollTop, behavior: "smooth" })
+            })
+            if (pinTimeoutId !== null) window.clearTimeout(pinTimeoutId)
+            pinTimeoutId = window.setTimeout(() => {
+              pinTimeoutId = null
+              if (smoothScrollRef.current === "pin") {
+                smoothScrollRef.current = null
+                scheduleRecompute()
+              }
+            }, 450)
+          }
         }
       } else if (elasticRoomPx === 0 && !userInteractingRef.current && smoothScrollRef.current !== "pin") {
         // Streaming content has filled the viewport beneath the pinned block:
-        // release the pin and seamlessly hand off to stick-to-bottom tracking.
+        // settle the pin and hand off to stick-to-bottom only if still following (never yank anchor mode).
+        settled = true
         smoothScrollRef.current = null
-        stuckRef.current = true
-        const key = memoryKeyRef.current
-        if (key !== null) memoryRef.current.set(key, { mode: "bottom" })
         onPinSettledRef.current()
-        snapToBottomNow()
+        if (!isAnchorMode && stuckRef.current) {
+          const currentKey = memoryKeyRef.current
+          if (currentKey !== null) memoryRef.current.set(currentKey, { mode: "bottom" })
+          snapToBottomNow()
+        } else {
+          syncButton(scrollerEl)
+        }
         return
+      } else if (
+        !isAnchorMode &&
+        elasticRoomPx > 0 &&
+        stuckRef.current &&
+        !userInteractingRef.current &&
+        smoothScrollRef.current === null &&
+        neededScrollTop > 8 &&
+        Math.abs(scrollerEl.scrollTop - neededScrollTop) > 1
+      ) {
+        // Restore pinned scrollTop before paint if shrinking content briefly clamped it.
+        runProgrammaticScroll((node) => {
+          node.scrollTop = neededScrollTop
+        })
       }
 
       syncButton(scrollerEl)
@@ -635,19 +786,33 @@ export const useSessionScroll = ({
       rafId = requestAnimationFrame(recompute)
     }
 
+    pinRecomputeRef.current = recompute
     recompute()
-    if (typeof ResizeObserver === "undefined") return
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (pinRecomputeRef.current === recompute) pinRecomputeRef.current = null
+        if (rafId !== null) cancelAnimationFrame(rafId)
+        if (pinTimeoutId !== null) window.clearTimeout(pinTimeoutId)
+      }
+    }
     const observer = new ResizeObserver(scheduleRecompute)
-    const transcriptEl = scrollerEl.querySelector<HTMLElement>(pinTarget.transcriptSelector)
+    const transcriptEl = scrollerEl.querySelector<HTMLElement>(activePinTarget.transcriptSelector)
     if (transcriptEl !== null) observer.observe(transcriptEl)
     observer.observe(scrollerEl)
     if (composerDockRef.current !== null) observer.observe(composerDockRef.current)
     return () => {
+      if (pinRecomputeRef.current === recompute) pinRecomputeRef.current = null
       observer.disconnect()
       if (rafId !== null) cancelAnimationFrame(rafId)
       if (pinTimeoutId !== null) window.clearTimeout(pinTimeoutId)
     }
-  }, [composerDockRef, enabled, pinTarget, runProgrammaticScroll, scrollerRef, snapToBottomNow, syncButton])
+  }, [activePinTarget, composerDockRef, contentRef, enabled, memoryKey, runProgrammaticScroll, scrollerRef, snapToBottomNow, syncButton])
+
+  // Recompute pinned elastic space before paint whenever committed content changes (e.g. rewind drops a reply).
+  useLayoutEffect(() => {
+    if (!enabled || activePinTarget === null) return
+    pinRecomputeRef.current?.()
+  }, [activePinTarget, contentVersion, enabled])
 
   const settleExternalNavigation = useCallback(() => {
     const key = memoryKeyRef.current

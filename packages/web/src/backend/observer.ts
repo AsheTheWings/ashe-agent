@@ -243,6 +243,7 @@ export class WebObserver {
         "INPUT_WAITING",
         "INPUT_WAITING_UPDATED",
         "INPUT_WAITING_REMOVED",
+        "INPUT_WAITING_REORDERED",
         "INPUT_RECEIVED",
         "RUN_STARTED",
         "RUN_FINISHED",

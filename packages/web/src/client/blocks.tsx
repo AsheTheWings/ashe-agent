@@ -5,9 +5,13 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   HelpCircleIcon,
+  Loader2Icon,
+  PaperclipIcon,
   ShieldAlertIcon,
+  XIcon,
 } from "lucide-react"
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert.tsx"
@@ -15,7 +19,9 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible.tsx"
 import { Input } from "@/components/ui/input.tsx"
-import type { PendingPermission, QuestionsItem } from "@/session/projection.ts"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
+import { isDisplayableImage } from "@/session/client.ts"
+import type { PendingPermission, QuestionsItem, UserAttachmentRef } from "@/session/projection.ts"
 import { PlainText } from "./markdown.tsx"
 
 let renderFailureReporter: (() => void) | null = null
@@ -90,7 +96,71 @@ export const DisclosureCard = ({
   )
 }
 
-export const RetainedMedia = ({
+export type RetainedMediaItem = {
+  readonly key: string
+  readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
+  readonly name: string
+  readonly referenceId: string
+}
+
+const useRetainedImageUrl = (
+  contentId: string,
+  referenceId: string,
+  enabled: boolean,
+): { readonly url: string | null; readonly error: string | null } => {
+  const client = useClient()
+  const sessionId = useClientState((state) => state.activeSessionId)
+  const cacheKey = sessionId === null ? "" : `${sessionId}\0${contentId}\0${referenceId}`
+  const cached = enabled && sessionId !== null ? client.cachedMediaUrl(sessionId, contentId, referenceId) : null
+  const [loaded, setLoaded] = useState<{
+    readonly key: string
+    readonly url: string | null
+    readonly error: string | null
+  }>(() => ({ key: cacheKey, url: cached, error: null }))
+
+  useEffect(() => {
+    if (!enabled || sessionId === null || cached !== null) return
+    let active = true
+    void client
+      .loadMediaUrl(sessionId, contentId, referenceId)
+      .then((nextUrl) => {
+        if (!active) return
+        setLoaded({ key: cacheKey, url: nextUrl, error: null })
+      })
+      .catch((failure: unknown) => {
+        if (!active) return
+        setLoaded({
+          key: cacheKey,
+          url: null,
+          error: failure instanceof Error ? failure.message : "download failed",
+        })
+      })
+    return () => {
+      active = false
+    }
+  }, [cacheKey, cached, client, contentId, enabled, referenceId, sessionId])
+
+  if (!enabled || sessionId === null) return { url: null, error: null }
+  if (cached !== null) return { url: cached, error: null }
+  if (loaded.key === cacheKey) return { url: loaded.url, error: loaded.error }
+  return { url: null, error: null }
+}
+
+const triggerBlobDownload = (blob: Blob, filename: string) => {
+  if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") return
+  const objectUrl = URL.createObjectURL(blob)
+  const anchor = document.createElement("a")
+  anchor.href = objectUrl
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(objectUrl)
+  }, 1000)
+}
+
+const RetainedFileDownload = ({
   entry,
   referenceId,
 }: {
@@ -102,51 +172,455 @@ export const RetainedMedia = ({
 }) => {
   const client = useClient()
   const sessionId = useClientState((state) => state.activeSessionId)
-  const [url, setUrl] = useState<string | null>(null)
+  const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    setUrl(null)
-    setError(null)
-    if (sessionId === null) return
-    let active = true
-    let created: string | null = null
-    void client
-      .downloadContent(sessionId, entry.content.contentId, referenceId)
-      .then((blob) => {
-        if (!active) return
-        created = URL.createObjectURL(blob)
-        setUrl(created)
-      })
-      .catch((failure: unknown) => {
-        if (!active) return
-        setError(failure instanceof Error ? failure.message : "download failed")
-      })
-    return () => {
-      active = false
-      if (created !== null) URL.revokeObjectURL(created)
-    }
-  }, [client, entry.content.contentId, referenceId, sessionId])
 
-  const safeImage = /^image\/(png|jpeg|webp|gif)$/.test(entry.content.mediaType)
-  if (error !== null) return <span className="text-destructive text-xs">{error}</span>
-  if (url === null) return <span className="text-muted-foreground text-xs">Loading {entry.name}…</span>
-  if (safeImage) return <img src={url} alt={entry.name} className="max-h-96 max-w-full rounded-lg border object-contain" />
+  const handleDownload = async () => {
+    if (sessionId === null || downloading) return
+    setDownloading(true)
+    setError(null)
+    try {
+      const blob = await client.downloadContent(sessionId, entry.content.contentId, referenceId)
+      triggerBlobDownload(blob, entry.name)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "download failed")
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   if (entry.content.mediaType === "application/pdf") {
     return (
       <div className="bg-muted/40 inline-flex flex-col gap-1 rounded-lg border p-2.5 text-xs">
-        <a className="text-primary inline-flex items-center gap-1.5 font-medium underline underline-offset-2" href={url} download={entry.name}>
-          <DownloadIcon className="size-3.5" />
+        <button
+          type="button"
+          disabled={downloading || sessionId === null}
+          onClick={() => void handleDownload()}
+          className="text-primary inline-flex items-center gap-1.5 self-start font-medium underline underline-offset-2 disabled:opacity-60"
+        >
+          {downloading ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
           Download PDF original
-        </a>
+        </button>
         <span className="text-muted-foreground">Retained page images are not available for this representation.</span>
+        {error !== null && <span className="text-destructive">{error}</span>}
       </div>
     )
   }
+
   return (
-    <a className="text-primary inline-flex items-center gap-1.5 text-xs font-medium underline underline-offset-2" href={url} download={entry.name}>
-      <DownloadIcon className="size-3.5" />
-      Download {entry.name} ({entry.content.mediaType})
-    </a>
+    <div className="inline-flex flex-col gap-1 text-xs">
+      <button
+        type="button"
+        disabled={downloading || sessionId === null}
+        onClick={() => void handleDownload()}
+        className="text-primary inline-flex items-center gap-1.5 self-start font-medium underline underline-offset-2 disabled:opacity-60"
+      >
+        {downloading ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+        Download {entry.name} ({entry.content.mediaType})
+      </button>
+      {error !== null && <span className="text-destructive">{error}</span>}
+    </div>
+  )
+}
+
+const ImageLightbox = ({
+  images,
+  index,
+  onIndexChange,
+  onClose,
+}: {
+  readonly images: ReadonlyArray<RetainedMediaItem>
+  readonly index: number
+  readonly onIndexChange: (nextIndex: number) => void
+  readonly onClose: () => void
+}) => {
+  const clampedIndex = Math.max(0, Math.min(index, images.length - 1))
+  const current = images[clampedIndex]
+  const { url, error } = useRetainedImageUrl(
+    current?.content.contentId ?? "",
+    current?.referenceId ?? "",
+    current !== undefined,
+  )
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+      } else if (event.key === "ArrowLeft" && images.length > 1) {
+        event.preventDefault()
+        event.stopPropagation()
+        onIndexChange((clampedIndex - 1 + images.length) % images.length)
+      } else if (event.key === "ArrowRight" && images.length > 1) {
+        event.preventDefault()
+        event.stopPropagation()
+        onIndexChange((clampedIndex + 1) % images.length)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [clampedIndex, images.length, onClose, onIndexChange])
+
+  if (current === undefined) return null
+
+  const overlay = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={current.name}
+      data-slot="image-lightbox"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex flex-col bg-black/85 p-4 backdrop-blur-xs sm:p-6"
+    >
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 pb-3 text-white/90"
+      >
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="truncate font-mono">{current.name}</span>
+          {images.length > 1 && (
+            <span className="shrink-0 text-white/60 tabular-nums">
+              {clampedIndex + 1} / {images.length}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {url !== null && (
+            <a
+              href={url}
+              download={current.name}
+              aria-label={`Download ${current.name}`}
+              className="inline-flex size-8 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <DownloadIcon className="size-4" />
+            </a>
+          )}
+          <button
+            type="button"
+            aria-label="Close image preview"
+            onClick={onClose}
+            className="inline-flex size-8 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <XIcon className="size-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center">
+        {images.length > 1 && (
+          <button
+            type="button"
+            aria-label="Previous image"
+            onClick={(event) => {
+              event.stopPropagation()
+              onIndexChange((clampedIndex - 1 + images.length) % images.length)
+            }}
+            className="absolute left-0 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/75 hover:text-white"
+          >
+            <ChevronLeftIcon className="size-5" />
+          </button>
+        )}
+
+        {error !== null ? (
+          <span className="text-destructive text-sm" onClick={(event) => event.stopPropagation()}>
+            {error}
+          </span>
+        ) : url === null ? (
+          <Loader2Icon className="size-6 animate-spin text-white/75" />
+        ) : (
+          <img
+            src={url}
+            alt={current.name}
+            onClick={(event) => event.stopPropagation()}
+            className="max-h-[84vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
+          />
+        )}
+
+        {images.length > 1 && (
+          <button
+            type="button"
+            aria-label="Next image"
+            onClick={(event) => {
+              event.stopPropagation()
+              onIndexChange((clampedIndex + 1) % images.length)
+            }}
+            className="absolute right-0 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/75 hover:text-white"
+          >
+            <ChevronRightIcon className="size-5" />
+          </button>
+        )}
+      </div>
+    </div>
+  )
+
+  return typeof document === "undefined" ? overlay : createPortal(overlay, document.body)
+}
+
+const RetainedImageView = ({
+  item,
+  variant,
+  onOpen,
+}: {
+  readonly item: RetainedMediaItem
+  readonly variant: "single" | "grid" | "chat-thumb"
+  readonly onOpen: () => void
+}) => {
+  const { url, error } = useRetainedImageUrl(item.content.contentId, item.referenceId, true)
+
+  if (variant === "chat-thumb") {
+    if (error !== null) {
+      return (
+        <span
+          title={`${item.name}: ${error}`}
+          className="border-destructive/40 bg-destructive/10 text-destructive inline-flex size-16 items-center justify-center rounded-lg border px-1 text-center text-[10px]"
+        >
+          Failed
+        </span>
+      )
+    }
+    return (
+      <button
+        type="button"
+        data-slot="chat-image-thumb"
+        title={item.name}
+        aria-label={`Preview ${item.name}`}
+        onClick={onOpen}
+        className="border-border/60 bg-background/40 focus-visible:ring-ring relative size-16 shrink-0 overflow-hidden rounded-lg border transition-opacity outline-none hover:opacity-90 focus-visible:ring-2"
+      >
+        {url === null ? (
+          <span className="bg-muted/50 block h-full w-full animate-pulse" />
+        ) : (
+          <img src={url} alt={item.name} className="h-full w-full object-cover" />
+        )}
+      </button>
+    )
+  }
+
+  if (variant === "grid") {
+    return (
+      <button
+        type="button"
+        data-slot="media-grid-item"
+        title={item.name}
+        aria-label={`Preview ${item.name}`}
+        onClick={onOpen}
+        className="border-border/70 bg-muted/25 hover:border-ring/60 focus-visible:ring-ring group flex flex-col overflow-hidden rounded-lg border text-start transition-colors outline-none focus-visible:ring-2"
+      >
+        <div className="flex h-48 w-full items-center justify-center overflow-hidden p-1.5">
+          {error !== null ? (
+            <span className="text-destructive px-2 text-center text-xs">{error}</span>
+          ) : url === null ? (
+            <span className="bg-muted/50 block h-full w-full animate-pulse rounded" />
+          ) : (
+            <img src={url} alt={item.name} className="max-h-full max-w-full rounded-sm object-contain" />
+          )}
+        </div>
+        <div className="border-border/60 bg-background/70 text-muted-foreground w-full truncate border-t px-2 py-1 font-mono text-[11px]">
+          {item.name}
+        </div>
+      </button>
+    )
+  }
+
+  if (error !== null) return <span className="text-destructive text-xs">{error}</span>
+  if (url === null) {
+    return (
+      <div
+        data-slot="media-image-placeholder"
+        className="bg-muted/40 h-48 w-64 max-w-full animate-pulse rounded-lg border"
+      />
+    )
+  }
+  return (
+    <button
+      type="button"
+      data-slot="media-image-single"
+      title={`Inspect ${item.name}`}
+      aria-label={`Preview ${item.name}`}
+      onClick={onOpen}
+      className="focus-visible:ring-ring inline-flex max-w-full self-start rounded-lg outline-none focus-visible:ring-2"
+    >
+      <img
+        src={url}
+        alt={item.name}
+        className="max-h-96 max-w-full cursor-zoom-in rounded-lg border object-contain"
+      />
+    </button>
+  )
+}
+
+export const RetainedMedia = ({
+  entry,
+  referenceId,
+}: {
+  readonly entry: {
+    readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
+    readonly name: string
+  }
+  readonly referenceId: string
+}) => {
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  if (!isDisplayableImage(entry.content.mediaType)) {
+    return <RetainedFileDownload entry={entry} referenceId={referenceId} />
+  }
+  const item: RetainedMediaItem = {
+    key: `${entry.content.contentId}:${referenceId}`,
+    content: entry.content,
+    name: entry.name,
+    referenceId,
+  }
+  return (
+    <>
+      <RetainedImageView item={item} variant="single" onOpen={() => setLightboxOpen(true)} />
+      {lightboxOpen && (
+        <ImageLightbox
+          images={[item]}
+          index={0}
+          onIndexChange={() => {}}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
+    </>
+  )
+}
+
+export const RetainedMediaCollection = ({
+  items,
+  showSingleCaption = false,
+}: {
+  readonly items: ReadonlyArray<RetainedMediaItem>
+  readonly showSingleCaption?: boolean
+}) => {
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const images = items.filter((item) => isDisplayableImage(item.content.mediaType))
+  const files = items.filter((item) => !isDisplayableImage(item.content.mediaType))
+
+  return (
+    <div className="flex flex-col gap-2">
+      {images.length === 1 && images[0] !== undefined && (
+        <div className="flex flex-col gap-1">
+          {showSingleCaption && (
+            <span className="font-mono text-xs text-muted-foreground">{images[0].name}</span>
+          )}
+          <RetainedImageView item={images[0]} variant="single" onOpen={() => setLightboxIndex(0)} />
+        </div>
+      )}
+
+      {images.length >= 2 && (
+        <div
+          data-slot="media-grid"
+          className={cn(
+            "grid gap-2",
+            images.length === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-2 sm:grid-cols-3",
+          )}
+        >
+          {images.map((item, index) => (
+            <RetainedImageView
+              key={item.key}
+              item={item}
+              variant="grid"
+              onOpen={() => setLightboxIndex(index)}
+            />
+          ))}
+        </div>
+      )}
+
+      {files.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          {files.map((item) => (
+            <div key={item.key} className="flex flex-col gap-0.5">
+              {showSingleCaption && (
+                <span className="font-mono text-xs text-muted-foreground">{item.name}</span>
+              )}
+              <RetainedFileDownload entry={item} referenceId={item.referenceId} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {lightboxIndex !== null && images.length > 0 && (
+        <ImageLightbox
+          images={images}
+          index={lightboxIndex}
+          onIndexChange={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+export const ChatAttachmentPreviews = ({
+  attachments,
+  fallbackNames,
+}: {
+  readonly attachments?: ReadonlyArray<UserAttachmentRef> | undefined
+  readonly fallbackNames?: ReadonlyArray<string> | undefined
+}) => {
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const structured = attachments ?? []
+  const images: ReadonlyArray<RetainedMediaItem> = structured
+    .filter((attachment) => isDisplayableImage(attachment.mediaType))
+    .map((attachment) => ({
+      key: `${attachment.attachmentId}:${attachment.contentId}`,
+      content: {
+        contentId: attachment.contentId,
+        representationId: attachment.representationId,
+        mediaType: attachment.mediaType,
+      },
+      name: attachment.name,
+      referenceId: attachment.attachmentId,
+    }))
+  const nonImageNames =
+    structured.length > 0
+      ? structured.filter((attachment) => !isDisplayableImage(attachment.mediaType)).map((attachment) => attachment.name)
+      : (fallbackNames ?? [])
+
+  if (images.length === 0 && nonImageNames.length === 0) return null
+
+  return (
+    <div data-slot="user-message-attachments" className="flex flex-col gap-1.5">
+      {images.length > 0 && (
+        <div data-slot="chat-image-previews" className="flex flex-wrap items-center gap-1.5">
+          {images.map((item, index) => (
+            <RetainedImageView
+              key={item.key}
+              item={item}
+              variant="chat-thumb"
+              onOpen={() => setLightboxIndex(index)}
+            />
+          ))}
+        </div>
+      )}
+
+      {nonImageNames.length > 0 && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                data-slot="chat-file-attachments"
+                title={nonImageNames.join(", ")}
+                className="text-muted-foreground inline-flex w-fit cursor-default items-center gap-1 text-xs"
+              />
+            }
+          >
+            <PaperclipIcon className="size-3 shrink-0 opacity-75" />
+            <span>{nonImageNames.length === 1 ? "1 attachment" : `${nonImageNames.length} attachments`}</span>
+          </TooltipTrigger>
+          <TooltipContent>{nonImageNames.join(", ")}</TooltipContent>
+        </Tooltip>
+      )}
+
+      {lightboxIndex !== null && images.length > 0 && (
+        <ImageLightbox
+          images={images}
+          index={lightboxIndex}
+          onIndexChange={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
+    </div>
   )
 }
 

@@ -9,12 +9,15 @@ import {
   evaluateUserScroll,
 } from "../src/hooks/use-session-scroll.ts"
 import {
+  applyPendingRewindOverlay,
   buildChatProjection,
   buildSessionEntries,
+  createPendingRewindOverlay,
   findLatestActivity,
   formatDeveloperMessageText,
 } from "../src/session/live-views.ts"
 import { shouldDelayPendingQueueReveal } from "../src/client/InputComposer.tsx"
+import { splitMarkdownBlocks } from "../src/client/markdown.tsx"
 import { applyEvent, applyEvents, emptyProjection, seedProjectionFromSummary } from "../src/session/projection.ts"
 
 const selection = {
@@ -403,5 +406,160 @@ describe("live-views unified tail + streaming builders", () => {
       expect(userItem.messages[0]?.text).toBe("Read the attached file.")
       expect(userItem.messages[0]?.attachmentNames).toEqual(["attach-test.txt"])
     }
+  })
+
+  test("pending rewind overlay keeps the rewound user message visible until the rerun arrives", () => {
+    const user1 = {
+      kind: "user" as const,
+      id: "r1",
+      seq: 1,
+      timestamp: 10,
+      runId: "r1",
+      messages: [{ id: "u1", text: "First message", mode: "steer" as const, sender: humanSender, timestamp: 10 }],
+    }
+    const agent1 = {
+      kind: "agent" as const,
+      id: "r1:1",
+      seq: 2,
+      timestamp: 11,
+      runId: "r1",
+      parts: [{ type: "text" as const, id: "p1", modelCallId: "mc1", text: "Reply 1" }],
+      status: "finished" as const,
+      error: null,
+    }
+    const user2 = {
+      kind: "user" as const,
+      id: "r2",
+      seq: 3,
+      timestamp: 20,
+      runId: "r2",
+      messages: [
+        {
+          id: "u2",
+          text: "Second message",
+          mode: "steer" as const,
+          sender: humanSender,
+          timestamp: 20,
+          attachmentNames: ["notes.txt"],
+        },
+      ],
+    }
+    const agent2 = {
+      kind: "agent" as const,
+      id: "r2:1",
+      seq: 4,
+      timestamp: 21,
+      runId: "r2",
+      parts: [{ type: "text" as const, id: "p2", modelCallId: "mc2", text: "Reply 2" }],
+      status: "finished" as const,
+      error: null,
+    }
+    const beforeRewind = { ...emptyProjection("s1"), lastSeq: 4, items: [user1, agent1, user2, agent2] }
+    const overlay = createPendingRewindOverlay("s1", beforeRewind, user2)
+    expect(overlay).not.toBeNull()
+    expect(overlay!.keptUserCount).toBe(1)
+
+    // Immediately on click (before SESSION_REWOUND arrives), optimistically truncates from targetRunId
+    // onward and mounts the continuity placeholder so Revert feels instant.
+    const pre = applyPendingRewindOverlay(beforeRewind, overlay)
+    expect(pre.placeholderActive).toBe(true)
+    expect(pre.completed).toBe(false)
+    expect(pre.projection.items).toHaveLength(3)
+    const preHeld = pre.projection.items[2]!
+    expect(preHeld.kind).toBe("user")
+    if (preHeld.kind === "user") {
+      expect(preHeld.runId).toBeNull()
+      expect(preHeld.messages[0]?.id).toBe("u2")
+      expect(preHeld.messages[0]?.text).toBe("Second message")
+    }
+
+    // After SESSION_REWOUND drops turn 2, the placeholder keeps User 2 mounted with its stable message id.
+    const afterPrune = { ...beforeRewind, lastSeq: 5, items: [user1, agent1] }
+    const mid = applyPendingRewindOverlay(afterPrune, overlay)
+    expect(mid.placeholderActive).toBe(true)
+    expect(mid.completed).toBe(false)
+    expect(mid.projection.items).toHaveLength(3)
+    const held = mid.projection.items[2]!
+    expect(held.kind).toBe("user")
+    if (held.kind === "user") {
+      expect(held.runId).toBeNull()
+      expect(held.messages[0]?.id).toBe("u2")
+      expect(held.messages[0]?.text).toBe("Second message")
+    }
+
+    // Once rerun INPUT_RECEIVED arrives, the overlay hands off cleanly and marks completed.
+    const user2Rerun = {
+      kind: "user" as const,
+      id: "u3",
+      seq: 6,
+      timestamp: 30,
+      runId: null,
+      messages: [{ id: "u3", text: "Second message", mode: "steer" as const, sender: humanSender, timestamp: 30 }],
+    }
+    const afterRerun = { ...beforeRewind, lastSeq: 6, items: [user1, agent1, user2Rerun] }
+    const done = applyPendingRewindOverlay(afterRerun, overlay)
+    expect(done.placeholderActive).toBe(false)
+    expect(done.completed).toBe(true)
+    expect(done.projection.items).toEqual([user1, agent1, user2Rerun])
+
+    // Editing turn 2 carries the edited text and attachments in the continuity placeholder.
+    const editOverlay = createPendingRewindOverlay("s1", beforeRewind, user2, "Edited second")
+    const editMid = applyPendingRewindOverlay(afterPrune, editOverlay)
+    expect(editMid.placeholderActive).toBe(true)
+    const editedHeld = editMid.projection.items[2]!
+    expect(editedHeld.kind).toBe("user")
+    if (editedHeld.kind === "user") {
+      expect(editedHeld.messages[0]?.id).toBe("u2")
+      expect(editedHeld.messages[0]?.text).toBe("Edited second")
+      expect(editedHeld.messages[0]?.attachmentNames).toEqual(["notes.txt"])
+    }
+
+    // Rewinding turn 1 keeps a placeholder so ChatView never flashes an empty stage.
+    const firstOverlay = createPendingRewindOverlay("s1", beforeRewind, user1)
+    expect(firstOverlay!.keptUserCount).toBe(0)
+    const firstMid = applyPendingRewindOverlay({ ...beforeRewind, lastSeq: 5, items: [] }, firstOverlay)
+    expect(firstMid.placeholderActive).toBe(true)
+    expect(firstMid.projection.items).toHaveLength(1)
+  })
+})
+
+describe("splitMarkdownBlocks", () => {
+  test("splits independent paragraphs while preserving code fences, loose lists, quotes, and reference definitions", () => {
+    const doc = [
+      "First paragraph.",
+      "",
+      "```ts",
+      "const a = 1",
+      "",
+      "const b = 2",
+      "```",
+      "",
+      "1. Item one",
+      "",
+      "2. Item two",
+      "",
+      "> Quote line 1",
+      "",
+      "> Quote line 2",
+      "",
+      "Final trailing paragraph",
+    ].join("\n")
+
+    const blocks = splitMarkdownBlocks(doc)
+    expect(blocks).toEqual([
+      "First paragraph.",
+      "```ts\nconst a = 1\n\nconst b = 2\n```",
+      "1. Item one\n\n2. Item two",
+      "> Quote line 1\n\n> Quote line 2",
+      "Final trailing paragraph",
+    ])
+
+    // Unclosed streaming code fence remains intact in the trailing block.
+    const openFence = "Intro\n\n```python\ndef f():\n\n    return 1"
+    expect(splitMarkdownBlocks(openFence)).toEqual(["Intro", "```python\ndef f():\n\n    return 1"])
+
+    // Reference-style link definitions fall back to a single block so references resolve.
+    const withRefs = "See [docs][ref].\n\n[ref]: https://example.com"
+    expect(splitMarkdownBlocks(withRefs)).toEqual([withRefs])
   })
 })

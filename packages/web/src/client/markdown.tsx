@@ -1,5 +1,5 @@
 import { CheckIcon, CopyIcon, ExternalLinkIcon, ImageIcon } from "lucide-react"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { cn } from "cn"
@@ -187,14 +187,110 @@ const markdownComponents: Components = {
   },
 }
 
-/** Safe GFM Markdown renderer: no raw HTML evaluation, validated links, consent-gated external images. */
-export const MarkdownText = ({ text, className }: { readonly text: string; readonly className?: string }) => (
-  <div className={cn("min-w-0 break-words text-sm", className)}>
-    <Markdown remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>
-      {text}
-    </Markdown>
-  </div>
-)
+const REFERENCE_DEF_PATTERN = /^\s{0,3}\[[^\]]+\]:\s/m
+const FENCE_OPEN_PATTERN = /^\s{0,3}(`{3,}|~{3,})/
+const LIST_ITEM_PATTERN = /^\s*(?:[-*+]|\d+[.)])\s/
+const BLOCKQUOTE_PATTERN = /^\s{0,3}>/
+const TABLE_ROW_PATTERN = /^\s*\|/
+
+/**
+ * Splits markdown into independent top-level blocks in O(n) so streaming updates only re-parse
+ * the trailing active block while finalized blocks stay memoized. Falls back to a single block
+ * when reference-style link definitions are present.
+ */
+export const splitMarkdownBlocks = (text: string): ReadonlyArray<string> => {
+  if (text === "") return []
+  if (REFERENCE_DEF_PATTERN.test(text)) return [text]
+
+  const lines = text.split("\n")
+  const blocks: Array<string> = []
+  let current: Array<string> = []
+  let openFenceChar: string | null = null
+  let openFenceLen = 0
+
+  const flush = () => {
+    if (current.length === 0) return
+    const block = current.join("\n")
+    if (block.trim() !== "") blocks.push(block)
+    current = []
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+
+    if (openFenceChar !== null) {
+      current.push(line)
+      const trimmed = line.trimStart()
+      if (
+        line.length - trimmed.length <= 3 &&
+        trimmed.startsWith(openFenceChar.repeat(openFenceLen)) &&
+        trimmed.replaceAll(openFenceChar, "").trim() === ""
+      ) {
+        openFenceChar = null
+        openFenceLen = 0
+      }
+      continue
+    }
+
+    const fenceMatch = FENCE_OPEN_PATTERN.exec(line)
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!
+      const char = marker[0]!
+      // Backtick info strings cannot contain backticks; tilde fences always open.
+      const rest = line.slice(fenceMatch.index + fenceMatch[0].length)
+      if (char === "~" || !rest.includes("`")) {
+        if (current.length > 0 && current.at(-1)?.trim() === "") flush()
+        openFenceChar = char
+        openFenceLen = marker.length
+        current.push(line)
+        continue
+      }
+    }
+
+    if (line.trim() === "") {
+      // Keep loose list items and multi-paragraph blockquotes together so list numbering and quotes stay intact.
+      let nextIdx = i + 1
+      while (nextIdx < lines.length && lines[nextIdx]!.trim() === "") nextIdx += 1
+      const nextLine = nextIdx < lines.length ? lines[nextIdx]! : ""
+      const prevNonEmpty = [...current].reverse().find((candidate) => candidate.trim() !== "") ?? ""
+      const continuesList =
+        (LIST_ITEM_PATTERN.test(prevNonEmpty) || /^\s{2,}\S/.test(prevNonEmpty)) &&
+        (LIST_ITEM_PATTERN.test(nextLine) || /^\s{2,}\S/.test(nextLine))
+      const continuesQuote = BLOCKQUOTE_PATTERN.test(prevNonEmpty) && BLOCKQUOTE_PATTERN.test(nextLine)
+      const continuesTable = TABLE_ROW_PATTERN.test(prevNonEmpty) && TABLE_ROW_PATTERN.test(nextLine)
+
+      if (continuesList || continuesQuote || continuesTable) {
+        current.push(line)
+      } else {
+        flush()
+      }
+      continue
+    }
+
+    current.push(line)
+  }
+
+  flush()
+  return blocks
+}
+
+const MarkdownBlock = memo(({ text }: { readonly text: string }) => (
+  <Markdown remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>
+    {text}
+  </Markdown>
+))
+
+/** Safe GFM Markdown renderer: block-memoized for O(1) trailing updates at high TPS, no raw HTML evaluation. */
+export const MarkdownText = memo(({ text, className }: { readonly text: string; readonly className?: string }) => {
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text])
+  return (
+    <div className={cn("min-w-0 break-words text-sm [contain:layout_style]", className)}>
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} text={block} />
+      ))}
+    </div>
+  )
+})
 
 const mediaPattern = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g
 

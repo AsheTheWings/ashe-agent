@@ -12,6 +12,7 @@ import type {
   SessionProjection,
   TextPart,
   ToolPart,
+  UserAttachmentRef,
   UserItem,
 } from "./projection.ts"
 
@@ -57,14 +58,28 @@ const parseToolArgs = (argsText: string): unknown => {
 
 const userPartsFromEntry = (
   entry: Extract<SemanticEntry, { kind: "user-message" }>,
-): { readonly text: string; readonly attachmentNames: ReadonlyArray<string> } => {
+): {
+  readonly text: string
+  readonly attachmentNames: ReadonlyArray<string>
+  readonly attachments: ReadonlyArray<UserAttachmentRef>
+} => {
   const textParts: Array<string> = []
   const attachmentNames: Array<string> = []
+  const attachments: Array<UserAttachmentRef> = []
   for (const part of entry.parts) {
     if (part.kind === "text" && part.text !== "") textParts.push(part.text)
-    else if (part.kind === "attachment") attachmentNames.push(part.name)
+    else if (part.kind === "attachment") {
+      attachmentNames.push(part.name)
+      attachments.push({
+        attachmentId: part.attachmentId,
+        contentId: part.content.contentId,
+        representationId: part.content.representationId,
+        name: part.name,
+        mediaType: part.content.mediaType,
+      })
+    }
   }
-  return { text: textParts.join("\n"), attachmentNames }
+  return { text: textParts.join("\n"), attachmentNames, attachments }
 }
 
 const agentTextFromEntry = (entry: Extract<SemanticEntry, { kind: "agent-message" }>): string =>
@@ -129,6 +144,7 @@ export const buildChatProjection = (
         sender: entry.sender ?? DEFAULT_HUMAN_SENDER,
         timestamp: entry.createdAt,
         ...(extracted.attachmentNames.length === 0 ? {} : { attachmentNames: extracted.attachmentNames }),
+        ...(extracted.attachments.length === 0 ? {} : { attachments: extracted.attachments }),
       }
       if (pendingUserGroup !== null && entry.turnId !== null && pendingUserGroup.turnId === entry.turnId) {
         pendingUserGroup.messages.push(msg)
@@ -212,6 +228,108 @@ export const buildChatProjection = (
   }
 
   return { ...projection, items }
+}
+
+export type PendingRewindOverlay = {
+  readonly sessionId: string
+  readonly targetRunId: string
+  readonly baseLastSeq: number
+  /** Count of user items strictly preceding `targetRunId` when rewind began. */
+  readonly keptUserCount: number
+  /** Continuity user item rendered after `SESSION_REWOUND` removes `targetRunId` until rerun input arrives. */
+  readonly placeholder: UserItem
+}
+
+/** Captures the rewound user item so ChatView keeps it mounted without a layout flash until the rerun arrives. */
+export const createPendingRewindOverlay = (
+  sessionId: string,
+  projection: SessionProjection | undefined,
+  item: UserItem,
+  editedText?: string,
+): PendingRewindOverlay | null => {
+  if (item.runId === null) return null
+  let keptUserCount = 0
+  if (projection !== undefined) {
+    for (const candidate of projection.items) {
+      if (candidate.kind !== "user") continue
+      if (candidate.runId === item.runId) break
+      keptUserCount += 1
+    }
+  }
+  const firstMessage = item.messages[0]
+  const attachmentNames = item.messages.flatMap((message) => message.attachmentNames ?? [])
+  const attachments = item.messages.flatMap((message) => message.attachments ?? [])
+  const placeholder: UserItem =
+    editedText === undefined
+      ? { ...item, runId: null }
+      : {
+          ...item,
+          runId: null,
+          messages: [
+            {
+              id: firstMessage?.id ?? item.id,
+              text: editedText,
+              mode: firstMessage?.mode ?? "steer",
+              sender: firstMessage?.sender ?? DEFAULT_HUMAN_SENDER,
+              ...(firstMessage?.timestamp === undefined ? {} : { timestamp: firstMessage.timestamp }),
+              ...(attachmentNames.length === 0 ? {} : { attachmentNames }),
+              ...(attachments.length === 0 ? {} : { attachments }),
+            },
+          ],
+        }
+  return {
+    sessionId,
+    targetRunId: item.runId,
+    baseLastSeq: projection?.lastSeq ?? 0,
+    keptUserCount,
+    placeholder,
+  }
+}
+
+/**
+ * Optimistically truncates from `targetRunId` onward as soon as a rewind/edit begins,
+ * and keeps the rewound user item mounted between `SESSION_REWOUND` and rerun `INPUT_RECEIVED`.
+ */
+export const applyPendingRewindOverlay = (
+  projection: SessionProjection,
+  pendingRewind: PendingRewindOverlay | null,
+): {
+  readonly projection: SessionProjection
+  readonly placeholderActive: boolean
+  readonly completed: boolean
+} => {
+  if (pendingRewind === null || pendingRewind.sessionId !== projection.sessionId) {
+    return { projection, placeholderActive: false, completed: false }
+  }
+  let userCount = 0
+  let targetIndex = -1
+  for (let i = 0; i < projection.items.length; i++) {
+    const item = projection.items[i]
+    if (item === undefined || item.kind !== "user") continue
+    userCount += 1
+    if (item.runId === pendingRewind.targetRunId) {
+      targetIndex = i
+      break
+    }
+  }
+  if (targetIndex >= 0) {
+    return {
+      projection: {
+        ...projection,
+        items: [...projection.items.slice(0, targetIndex), pendingRewind.placeholder],
+      },
+      placeholderActive: true,
+      completed: false,
+    }
+  }
+  if (userCount > pendingRewind.keptUserCount) {
+    return { projection, placeholderActive: false, completed: true }
+  }
+  return {
+    projection: { ...projection, items: [...projection.items, pendingRewind.placeholder] },
+    placeholderActive: true,
+    completed: false,
+  }
 }
 
 /**
@@ -386,7 +504,21 @@ export const buildSessionEntries = (
           createdAt: message.timestamp ?? item.timestamp ?? 0,
           kind: "user-message",
           sender: message.sender,
-          parts: [{ kind: "text", text: message.text }],
+          parts: [
+            ...(message.text === "" ? [] : [{ kind: "text" as const, text: message.text }]),
+            ...(message.attachments ?? []).map((attachment) => ({
+              kind: "attachment" as const,
+              attachmentId: attachment.attachmentId,
+              name: attachment.name,
+              content: {
+                contentId: attachment.contentId,
+                representationId: attachment.representationId,
+                mediaType: attachment.mediaType,
+                digest: attachment.contentId,
+                transformation: null,
+              },
+            })),
+          ],
         }
         result.push({
           item: { entry, body: null },
