@@ -46,6 +46,14 @@ export type ToolPart = {
 
 export type AgentPart = TextPart | ReasoningPart | ToolPart
 
+export type UserAttachmentRef = {
+  readonly attachmentId: string
+  readonly contentId: string
+  readonly representationId: string
+  readonly name: string
+  readonly mediaType: string
+}
+
 export type UserItem = {
   readonly kind: "user"
   /** The turn's stable identifier, or an input id before its turn starts. */
@@ -60,6 +68,7 @@ export type UserItem = {
     readonly sender: MessageSender
     readonly timestamp?: number
     readonly attachmentNames?: ReadonlyArray<string>
+    readonly attachments?: ReadonlyArray<UserAttachmentRef>
   }>
   readonly runId: string | null
 }
@@ -135,6 +144,7 @@ export type PendingInput = {
   readonly inputId: string
   readonly submissionId?: string
   readonly seq: number
+  readonly order?: number
   readonly text: string
   readonly mode: InputMode
   readonly sender: MessageSender
@@ -230,7 +240,8 @@ const answerText: Record<PermissionAnswer, string> = { once: "allowed once", alw
 const sortPendingInputs = (entries: ReadonlyArray<PendingInput>): ReadonlyArray<PendingInput> =>
   [...entries].sort((a, b) => {
     if (a.mode !== b.mode) return a.mode === "steer" ? -1 : 1
-    return a.seq - b.seq
+    const orderDiff = (a.order ?? a.seq) - (b.order ?? b.seq)
+    return orderDiff !== 0 ? orderDiff : a.seq - b.seq
   })
 
 /**
@@ -436,7 +447,12 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
     }
     case "INPUT_WAITING": {
       const { type: _, ...input } = event
-      const next = sortPendingInputs([...projection.pending.filter((candidate) => candidate.inputId !== input.inputId), { ...input, seq }])
+      const maxOrder = projection.pending.reduce(
+        (max, candidate) => (candidate.order !== undefined ? Math.max(max, candidate.order) : max),
+        -1,
+      )
+      const entry: PendingInput = maxOrder >= 0 ? { ...input, seq, order: maxOrder + 1 } : { ...input, seq }
+      const next = sortPendingInputs([...projection.pending.filter((candidate) => candidate.inputId !== input.inputId), entry])
       return { ...projection, pending: next }
     }
     case "INPUT_WAITING_UPDATED": {
@@ -458,9 +474,30 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
     case "INPUT_WAITING_REMOVED": {
       return { ...projection, pending: projection.pending.filter((candidate) => candidate.inputId !== event.inputId) }
     }
+    case "INPUT_WAITING_REORDERED": {
+      const indexById = new Map(event.inputIds.map((id, index) => [id, index]))
+      let overflow = event.inputIds.length
+      const next = sortPendingInputs(
+        projection.pending.map((candidate): PendingInput => {
+          const idx = indexById.get(candidate.inputId)
+          if (idx !== undefined) return { ...candidate, order: idx }
+          const fallback = overflow
+          overflow += 1
+          return { ...candidate, order: fallback }
+        }),
+      )
+      return { ...projection, pending: next }
+    }
     case "INPUT_RECEIVED": {
       const pending = projection.pending.find((input) => input.inputId === event.inputId)
       const attachmentNames = pending?.attachments?.map((attachment) => attachment.name)
+      const attachments: ReadonlyArray<UserAttachmentRef> | undefined = pending?.attachments?.map((attachment) => ({
+        attachmentId: attachment.attachmentId,
+        contentId: attachment.contentId,
+        representationId: attachment.representationId,
+        name: attachment.name,
+        mediaType: attachment.mediaType,
+      }))
       const user: UserItem = {
         kind: "user",
         id: event.inputId,
@@ -474,6 +511,7 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
             sender: event.sender,
             timestamp,
             ...(attachmentNames !== undefined && attachmentNames.length > 0 ? { attachmentNames } : {}),
+            ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
           },
         ],
         runId: null,

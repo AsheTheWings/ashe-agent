@@ -711,7 +711,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
       const invocationId = events.invocationFor(call)
       if (invocationId === undefined) throw new IntegrityFailure("a committed call has no owned invocation")
       if (stopped) {
-        events.result(invocationId, call.name, unfinishedResult("canceled", false), "canceled")
+        events.result(invocationId, call.name, unfinishedResult("canceled", false, "declined"), "canceled")
         continue
       }
       const selected = tools.get(call.name)
@@ -744,7 +744,12 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     }
     if (deferredFork !== null) {
       if (stopped || signal.aborted) {
-        events.result(deferredFork.invocationId, deferredFork.call.name, unfinishedResult("canceled", false), "canceled")
+        events.result(
+          deferredFork.invocationId,
+          deferredFork.call.name,
+          unfinishedResult("canceled", false, stopped ? "declined" : "user"),
+          "canceled",
+        )
       } else {
         const forkTool = tools.get(deferredFork.call.name)
         const result = await runTool(

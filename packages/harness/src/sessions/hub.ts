@@ -1293,6 +1293,7 @@ export class SessionHub {
             "INPUT_WAITING",
             "INPUT_WAITING_UPDATED",
             "INPUT_WAITING_REMOVED",
+            "INPUT_WAITING_REORDERED",
             "INPUT_RECEIVED",
             "SESSION_REWOUND",
             "SELECTION_CHANGED",
@@ -1853,6 +1854,7 @@ export class SessionHub {
         reserve: RESERVE,
         latestSnapshotId: this.conversation.latestContextId(sessionId),
       },
+      providerUsage: this.conversation.sessionProviderUsage(sessionId),
       attention: this.actions.attentionForSession(sessionId),
     }
   }
@@ -2546,14 +2548,61 @@ export class SessionHub {
     if (existing === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
     if (state.live !== null) {
       if (existing.mode === "steer") throw conflict("the waiting input is already scheduled to steer")
-      this.commit(sessionId, (append) => {
-        const current = this.conversation
-          .waiting(sessionId)
-          .find(
-            (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
-              candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
-          )
+      const survivingInputId = this.commit(sessionId, (append) => {
+        const waiting = this.conversation.waiting(sessionId)
+        const current = waiting.find(
+          (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+            candidate.kind === "user" && candidate.inputId === inputId && candidate.sender.kind !== "session",
+        )
         if (current === undefined) throw notFound(`waiting input ${inputId} is no longer pending`)
+        const existingSteer = waiting.find(
+          (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+            candidate.kind === "user" &&
+            candidate.inputId !== inputId &&
+            candidate.mode === "steer" &&
+            candidate.sender.kind !== "session",
+        )
+        if (existingSteer !== undefined) {
+          const mergedText =
+            existingSteer.text.trim() === ""
+              ? current.text
+              : current.text.trim() === ""
+                ? existingSteer.text
+                : `${existingSteer.text}\n\n${current.text}`
+          const seen = new Set((existingSteer.attachments ?? []).map((attachment) => attachment.attachmentId))
+          const mergedAttachments = [
+            ...(existingSteer.attachments ?? []),
+            ...(current.attachments ?? []).filter((attachment) => !seen.has(attachment.attachmentId)),
+          ]
+          const mergedSelection = coalesceSelectionPatch(existingSteer.selection, current.selection)
+          if (mergedAttachments.length > 0) {
+            this.attachments.mergeWaitingReferences(
+              sessionId,
+              current.inputId,
+              existingSteer.inputId,
+              mergedAttachments,
+              this.now(),
+            )
+          }
+          const { attachments: _prevAttachments, selection: _prevSelection, ...steerBase } = existingSteer
+          this.conversation.updateWaiting(sessionId, {
+            ...steerBase,
+            text: mergedText,
+            ...(mergedAttachments.length === 0 ? {} : { attachments: mergedAttachments }),
+            ...(mergedSelection === undefined ? {} : { selection: mergedSelection }),
+          })
+          this.store.repointInputReceipts(sessionId, current.inputId, existingSteer.inputId)
+          this.conversation.removeWaitingByInputId(sessionId, current.inputId)
+          append({
+            type: "INPUT_WAITING_UPDATED",
+            inputId: existingSteer.inputId,
+            text: mergedText,
+            mode: "steer",
+            ...(mergedAttachments.length === 0 ? {} : { attachments: mergedAttachments }),
+          })
+          append({ type: "INPUT_WAITING_REMOVED", inputId: current.inputId })
+          return existingSteer.inputId
+        }
         this.conversation.updateWaiting(sessionId, { ...current, mode: "steer" })
         append({
           type: "INPUT_WAITING_UPDATED",
@@ -2562,11 +2611,41 @@ export class SessionHub {
           mode: "steer",
           ...(current.attachments === undefined || current.attachments.length === 0 ? {} : { attachments: current.attachments }),
         })
+        return inputId
       })
-      return { inputId, disposition: "promoted" }
+      return { inputId: survivingInputId, disposition: "promoted" }
     }
     this.startSpecificWaiting(sessionId, inputId)
     return { inputId, disposition: "started" }
+  }
+
+  /** Reorders still-waiting human inputs into the requested order. */
+  reorderWaitingInputs(
+    sessionId: string,
+    inputIds: ReadonlyArray<string>,
+  ): { readonly inputIds: ReadonlyArray<string> } {
+    this.session(sessionId)
+    if (this.stopping) throw conflict("the server is stopping")
+    if (this.state(sessionId).controlled) throw conflict("the session's history is being changed")
+    const unique = new Set(inputIds)
+    if (unique.size !== inputIds.length) throw invalid("waiting input reorder contains duplicate input ids")
+    const ordered = this.commit(sessionId, (append) => {
+      const existing = this.conversation
+        .waiting(sessionId)
+        .filter(
+          (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+            candidate.kind === "user" && candidate.sender.kind !== "session",
+        )
+      const byId = new Map(existing.map((entry) => [entry.inputId, entry]))
+      for (const id of inputIds) {
+        if (!byId.has(id)) throw notFound(`waiting input ${id} is no longer pending`)
+      }
+      if (inputIds.length < 2) return existing.map((entry) => entry.inputId)
+      const nextOrder = this.conversation.reorderWaiting(sessionId, inputIds)
+      append({ type: "INPUT_WAITING_REORDERED", inputIds: [...nextOrder] })
+      return nextOrder
+    })
+    return { inputIds: [...ordered] }
   }
 
   /** The accepted receipt of one submission, or null when no input accepted it. */

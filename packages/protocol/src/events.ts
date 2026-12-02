@@ -215,6 +215,11 @@ export const InputWaitingRemoved = event("INPUT_WAITING_REMOVED", {
   inputId: Id,
 })
 
+/** Still-waiting human inputs were reordered into a new admission order. */
+export const InputWaitingReordered = event("INPUT_WAITING_REORDERED", {
+  inputIds: Schema.Array(Id),
+})
+
 /** A user message entering an admitted UserTurn. Inputs of each mode enter in arrival order. */
 export const InputReceived = event("INPUT_RECEIVED", {
   inputId: Id,
@@ -443,6 +448,7 @@ export const SessionEventBody = Schema.Union([
   InputWaiting,
   InputWaitingUpdated,
   InputWaitingRemoved,
+  InputWaitingReordered,
   InputReceived,
   SelectionChanged,
   SessionRewound,

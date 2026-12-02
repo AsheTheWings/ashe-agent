@@ -690,8 +690,8 @@ describe("input during turns", () => {
       const results = ofType(h.events(id), "TOOL_CALL_RESULT")
       const canceled = [
         ["success", "echoed a"],
-        ["canceled", "The tool call was canceled after it started; it may have had effects."],
-        ["canceled", "The tool call was canceled before it started."],
+        ["canceled", "The tool call was canceled by the user after it started; it may have had effects."],
+        ["canceled", "The tool call was canceled by the user before it started."],
       ]
       expect(results.map((result) => [result.outcome, result.content])).toEqual(canceled)
       const resultItems = h.hub.store.conversation.turnItems(id, runIds(h, id)[0]!).filter((item) => item.kind === "result")
@@ -708,6 +708,9 @@ describe("input during turns", () => {
       expect(h.model.calls).toHaveLength(before + 1)
       expect(ofType(h.events(id), "RUN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
       expect(ofType(h.events(id), "TOOL_CALL_RESULT").slice(-3).map((result) => result.outcome)).toEqual(["success", "declined", "canceled"])
+      expect(ofType(h.events(id), "TOOL_CALL_RESULT").at(-1)?.content).toBe(
+        "The tool call was canceled before it started because an earlier tool call was declined.",
+      )
       h.model.next(say("after reject"))
       h.input(id, "after reject")
       await h.turnsEnded(id, 4)

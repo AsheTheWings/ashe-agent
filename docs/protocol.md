@@ -129,10 +129,15 @@ the next section explains, and then sends any of these:
 - `session.input.update` edits a waiting human input's `text`, optional
   `attachments`, and optional `selection` patch in place;
   `session.input.delete` removes a waiting human input before admission;
+  `session.input.reorder` reorders still-waiting human inputs into the given
+  `inputIds` admission order (emitting `INPUT_WAITING_REORDERED`);
   and `session.input.sendNow` acts on one waiting human input `inputId`:
   when the session is idle with a frozen pending queue, it starts that
   input immediately (`disposition: "started"`); while a turn runs, it
-  promotes a `queue` input to `steer` (`disposition: "promoted"`).
+  promotes a `queue` input to `steer` (`disposition: "promoted"`),
+  coalescing it into any existing waiting human `steer` input (updating
+  that entry in place, removing the promoted entry, and returning the
+  surviving `inputId`).
 - `session.retry` retries the latest abnormally ended turn (`failed`,
   `cancelled`, or `interrupted`) on an idle session without injecting a
   continuation developer message, optionally applying a `selection` patch at
@@ -188,7 +193,9 @@ the next section explains, and then sends any of these:
   `"context_management"`), retry eligibility (`canRetry` and `retryReason`),
   rewind and fork eligibility, restore state, selection, current
   `checkpointWindow` state (`position`, `checkpointWindowSize`,
-  `maxCheckpointWindowSize`, `reserve`, `latestSnapshotId`), and validated live
+  `maxCheckpointWindowSize`, `reserve`, `latestSnapshotId`), aggregated
+  session `providerUsage` (`inputTokens`, `outputTokens`,
+  `reasoningTokens`, `cachedTokens`, each nullable), and validated live
   attention hints. `OBSERVATION_CHANGED` names its canonical revision; any
   session event is an invalidation, and the snapshot itself creates no model
   input or agent wakeup.

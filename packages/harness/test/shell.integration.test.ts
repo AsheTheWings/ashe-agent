@@ -310,7 +310,7 @@ describe("shell limits", () => {
       const result = ofType(h.events(id), "TOOL_CALL_RESULT")[0]
       expect(result).toMatchObject({ outcome: "canceled" })
       expect(result.content).toBe(
-        `The tool call was canceled after it started; it may have had effects. Its process keeps running as process_id ${process}; poll it or write to it with shell_write_stdin.`,
+        `The tool call was canceled by the user after it started; it may have had effects. Its process keeps running as process_id ${process}; poll it or write to it with shell_write_stdin.`,
       )
       h.model.next(callTools([{ name: "shell_write_stdin", args: { process_id: process, chars: "", yield_time_ms: 5_000 } }]), say("polled"))
       h.input(id, "poll")

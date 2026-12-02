@@ -657,6 +657,13 @@ export class SessionStore {
       .run(sessionId, submissionId, inputId, fingerprint, acceptedAt)
   }
 
+  /** Moves accepted submission receipts from a coalesced waiting input to its surviving target. */
+  repointInputReceipts(sessionId: string, fromInputId: string, toInputId: string) {
+    this.db
+      .query("UPDATE input_receipts SET input_id = ? WHERE session_id = ? AND input_id = ?")
+      .run(toInputId, sessionId, fromInputId)
+  }
+
   /** The accepted operation for one owner control identity, or null when none was admitted. */
   historyOperation(sessionId: string, operationId: string): HistoryOperationRecord | null {
     const row = this.db
@@ -736,21 +743,23 @@ export class SessionStore {
     return this.db.query<{ seq: number | null }, [string]>("SELECT max(seq) AS seq FROM events WHERE session_id = ?").get(sessionId)?.seq ?? 0
   }
 
-  /** Persisted `INPUT_WAITING` / `INPUT_WAITING_UPDATED` events up to `maxSeq` for still-waiting inputs. */
+  /** Persisted `INPUT_WAITING` / `INPUT_WAITING_UPDATED` / `INPUT_WAITING_REORDERED` events up to `maxSeq` for still-waiting inputs. */
   waitingEventsUpTo(sessionId: string, maxSeq: number, inputIds: ReadonlySet<string>): ReadonlyArray<SessionEvent> {
     if (inputIds.size === 0 || maxSeq < 1) return []
     return this.db
       .query<{ seq: number; timestamp: number; body: string }, [string, number]>(
         `SELECT seq, timestamp, body FROM events
           WHERE session_id = ? AND seq <= ?
-            AND json_extract(body, '$.type') IN ('INPUT_WAITING', 'INPUT_WAITING_UPDATED')
+            AND json_extract(body, '$.type') IN ('INPUT_WAITING', 'INPUT_WAITING_UPDATED', 'INPUT_WAITING_REORDERED')
           ORDER BY seq`,
       )
       .all(sessionId, maxSeq)
       .map((row) => ({ sessionId, seq: row.seq, timestamp: row.timestamp, event: JSON.parse(row.body) }))
       .filter((entry) => {
-        const event = entry.event as { readonly inputId?: string }
-        return typeof event.inputId === "string" && inputIds.has(event.inputId)
+        const event = entry.event as { readonly inputId?: string; readonly inputIds?: ReadonlyArray<string> }
+        if (typeof event.inputId === "string") return inputIds.has(event.inputId)
+        if (Array.isArray(event.inputIds)) return event.inputIds.some((id) => inputIds.has(id))
+        return false
       })
   }
 

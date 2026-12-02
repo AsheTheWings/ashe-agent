@@ -548,6 +548,139 @@ describe("turn admission ownership", () => {
     }
   })
 
+  test("sendNow coalesces a promoted queue entry into an existing waiting steer with attachments, selection, and receipts", async () => {
+    const thoughtful = configuredModel("test/thoughtful", {
+      efforts: ["low", "high"],
+      settings: { reasoningEffort: "low" },
+    })
+    const h = new AgentHarness({ models: [thoughtful] })
+    const first = gate()
+    const upload = (prefix: string, name: string, text: string) => {
+      const bytes = new TextEncoder().encode(text)
+      const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+      const made = h.hub.attachments.create("login:component", prefix, name, "text/plain", bytes.byteLength, Date.now())
+      h.hub.attachments.append("login:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
+      h.hub.attachments.finalize("login:component", made.uploadId, bytes.byteLength, digest, Date.now())
+      const attachmentId = h.hub.store.db
+        .query<{ attachment_id: string }, [string]>(
+          "SELECT attachment_id FROM uploads WHERE owner_id = 'login:component' AND upload_id = ?",
+        )
+        .get(made.uploadId)!.attachment_id
+      return { attachmentId, contentId: digest, representationId: digest, name, mediaType: "text/plain", digest }
+    }
+    try {
+      const id = h.create({ model: thoughtful.id })
+      h.model.next(
+        hold(first.promise, callTools([{ name: "noop", args: {} }])),
+        say("merged steer done"),
+        say("remaining queue done"),
+      )
+      h.input(id, "start")
+      await h.calls(1)
+      const att1 = upload("s1", "a.txt", "alpha")
+      const att2 = upload("q1", "b.txt", "beta")
+      const steer = h.hub.input(id, "first steer", "steer", h.sender, {
+        attachments: [att1],
+        selection: { model: { reasoningEffort: "low" } },
+      })
+      const q1 = h.hub.input(id, "promote into steer", "queue", h.sender, {
+        attachments: [att2],
+        selection: { model: { reasoningEffort: "high" } },
+      })
+      const q2 = h.hub.input(id, "stay queued", "queue", h.sender)
+
+      const promoted = h.hub.sendNowWaitingInput(id, q1.inputId)
+      expect(promoted).toEqual({ inputId: steer.inputId, disposition: "promoted" })
+      expect(h.hub.store.conversation.waiting(id)).toMatchObject([
+        {
+          inputId: steer.inputId,
+          mode: "steer",
+          text: "first steer\n\npromote into steer",
+          attachments: [
+            { attachmentId: att1.attachmentId, name: "a.txt" },
+            { attachmentId: att2.attachmentId, name: "b.txt" },
+          ],
+          selection: { model: { reasoningEffort: "high" } },
+        },
+        {
+          inputId: q2.inputId,
+          mode: "queue",
+          text: "stay queued",
+        },
+      ])
+      expect(h.hub.inputReceipt(id, q1.submissionId)).toMatchObject({
+        submissionId: q1.submissionId,
+        inputId: steer.inputId,
+        disposition: "pending",
+      })
+      expect(ofType(h, id, "INPUT_WAITING_UPDATED").at(-1)).toMatchObject({
+        inputId: steer.inputId,
+        mode: "steer",
+        text: "first steer\n\npromote into steer",
+      })
+      expect(ofType(h, id, "INPUT_WAITING_REMOVED").at(-1)).toMatchObject({
+        inputId: q1.inputId,
+      })
+
+      first.open()
+      await h.turnsEnded(id, 3)
+      expect(h.model.calls[1]!.call).toMatchObject({ reasoning: { effort: "high" } })
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+        "start",
+        "first steer\n\npromote into steer",
+        "stay queued",
+      ])
+      expect(h.hub.inputReceipt(id, q1.submissionId)).toMatchObject({
+        submissionId: q1.submissionId,
+        inputId: steer.inputId,
+        disposition: "admitted",
+      })
+    } finally {
+      first.open()
+      await h.cleanup()
+    }
+  })
+
+  test("reorderWaitingInputs updates queued admission order, emits INPUT_WAITING_REORDERED, and rejects invalid ids", async () => {
+    const h = new AgentHarness()
+    const first = gate()
+    try {
+      const id = h.create()
+      h.model.next(
+        hold(first.promise, say("first done")),
+        say("third done"),
+        say("first queued done"),
+        say("second queued done"),
+      )
+      h.input(id, "start")
+      await h.calls(1)
+      const q1 = h.input(id, "queued 1", "queue")
+      const q2 = h.input(id, "queued 2", "queue")
+      const q3 = h.input(id, "queued 3", "queue")
+
+      expect(() => h.hub.reorderWaitingInputs(id, [q1.inputId, q1.inputId])).toThrow("duplicate")
+      expect(() => h.hub.reorderWaitingInputs(id, [q1.inputId, "missing"])).toThrow("no longer pending")
+
+      const reordered = h.hub.reorderWaitingInputs(id, [q3.inputId, q1.inputId, q2.inputId])
+      expect(reordered).toEqual({ inputIds: [q3.inputId, q1.inputId, q2.inputId] })
+      expect(ofType(h, id, "INPUT_WAITING_REORDERED").at(-1)).toMatchObject({
+        inputIds: [q3.inputId, q1.inputId, q2.inputId],
+      })
+
+      first.open()
+      await h.turnsEnded(id, 4)
+      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+        "start",
+        "queued 3",
+        "queued 1",
+        "queued 2",
+      ])
+    } finally {
+      first.open()
+      await h.cleanup()
+    }
+  })
+
   test("fork refuses an unsettled point and an omitted point with no settled pair", async () => {
     const h = new AgentHarness()
     try {
