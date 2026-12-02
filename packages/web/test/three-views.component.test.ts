@@ -106,6 +106,7 @@ const observation: SessionObservation = {
   execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
   userTurnIds: ["r1"],
   checkpointWindow: { position: 1, checkpointWindowSize: 12_000, maxCheckpointWindowSize: 200_000, reserve: 40_000, latestSnapshotId: null },
+  providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
   attention: [],
 }
 

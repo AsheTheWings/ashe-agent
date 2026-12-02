@@ -1262,6 +1262,35 @@ export class Conversation {
       }))
   }
 
+  /** Summed provider-reported token usage across retained model calls owned by this session. */
+  sessionProviderUsage(sessionId: string): {
+    readonly inputTokens: number | null
+    readonly outputTokens: number | null
+    readonly reasoningTokens: number | null
+    readonly cachedTokens: number | null
+  } {
+    const row = this.db
+      .query<{
+        input_tokens: number | null
+        output_tokens: number | null
+        reasoning_tokens: number | null
+        cached_tokens: number | null
+      }, [string]>(
+        `SELECT SUM(provider_input_tokens) AS input_tokens,
+                SUM(provider_output_tokens) AS output_tokens,
+                SUM(provider_reasoning_tokens) AS reasoning_tokens,
+                SUM(provider_cached_tokens) AS cached_tokens
+          FROM model_calls WHERE session_id = ?`,
+      )
+      .get(sessionId)
+    return {
+      inputTokens: row?.input_tokens ?? null,
+      outputTokens: row?.output_tokens ?? null,
+      reasoningTokens: row?.reasoning_tokens ?? null,
+      cachedTokens: row?.cached_tokens ?? null,
+    }
+  }
+
   /** Stored nullable provider usage for the requested model calls owned by this session. */
   providerUsage(sessionId: string, modelCallIds: ReadonlyArray<string>): ReadonlyArray<{
     readonly modelCallId: string
@@ -2003,6 +2032,38 @@ export class Conversation {
       .query("DELETE FROM attachment_references WHERE session_id = ? AND reference_id = ?")
       .run(sessionId, inputId)
     return true
+  }
+
+  /**
+   * Reorders the named still-waiting human entries by reassigning their existing
+   * `position` slots in the requested order without disturbing other waiting rows.
+   */
+  reorderWaiting(sessionId: string, orderedInputIds: ReadonlyArray<string>): ReadonlyArray<string> {
+    const current = this.waiting(sessionId).filter(
+      (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+        candidate.kind === "user" && candidate.sender.kind !== "session",
+    )
+    const byId = new Map(current.map((entry) => [entry.inputId, entry]))
+    const targetEntries = orderedInputIds.map((inputId) => byId.get(inputId)).filter((entry) => entry !== undefined)
+    if (targetEntries.length !== orderedInputIds.length || targetEntries.length < 2) {
+      return current.map((entry) => entry.inputId)
+    }
+    const targetPositions = targetEntries.map((entry) => entry.position).sort((a, b) => a - b)
+    const shiftToTemp = this.db.query(
+      "UPDATE waiting_input SET position = ? WHERE session_id = ? AND input_id = ?",
+    )
+    for (let i = 0; i < targetEntries.length; i++) {
+      shiftToTemp.run(-(i + 1), sessionId, targetEntries[i]!.inputId)
+    }
+    for (let i = 0; i < targetEntries.length; i++) {
+      shiftToTemp.run(targetPositions[i]!, sessionId, targetEntries[i]!.inputId)
+    }
+    return this.waiting(sessionId)
+      .filter(
+        (candidate): candidate is Extract<WaitingEntry, { kind: "user" }> =>
+          candidate.kind === "user" && candidate.sender.kind !== "session",
+      )
+      .map((entry) => entry.inputId)
   }
 
   clearWaiting(sessionId: string): ReadonlyArray<string> {

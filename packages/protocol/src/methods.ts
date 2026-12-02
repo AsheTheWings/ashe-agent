@@ -189,6 +189,16 @@ export const CheckpointWindowState = Schema.Struct({
 
 export type CheckpointWindowState = typeof CheckpointWindowState.Type
 
+/** Summed provider-reported token counts across retained model calls of a session; null when unreported. */
+export const SessionProviderUsage = Schema.Struct({
+  inputTokens: Schema.NullOr(Count),
+  outputTokens: Schema.NullOr(Count),
+  reasoningTokens: Schema.NullOr(Count),
+  cachedTokens: Schema.NullOr(Count),
+})
+
+export type SessionProviderUsage = typeof SessionProviderUsage.Type
+
 /** A coherent cursor-bound owner snapshot of pending work and eligibility. */
 export const SessionObservation = Schema.Struct({
   sessionId: Id,
@@ -204,6 +214,7 @@ export const SessionObservation = Schema.Struct({
   execution: ExecutionEligibility,
   userTurnIds: Schema.Array(Id),
   checkpointWindow: CheckpointWindowState,
+  providerUsage: SessionProviderUsage,
   attention: Schema.Array(ActionAttentionFact),
 })
 
@@ -383,6 +394,11 @@ export const methods = {
       inputId: Id,
       disposition: Schema.Literals(["started", "promoted"]),
     }),
+  ),
+  /** Reorders still-waiting human inputs into the specified admission order. */
+  "session.input.reorder": method(
+    Schema.Struct({ sessionId: Id, inputIds: Schema.Array(Id) }),
+    Schema.Struct({ inputIds: Schema.Array(Id) }),
   ),
   /** A coherent owner snapshot of ordered pending input and coordinated eligibility. */
   "session.observe": method(Schema.Struct({ sessionId: Id }), SessionObservation),

@@ -156,7 +156,8 @@ export const sessionHandlers = (hub: SessionHub) => {
         }),
       ),
     "session.input.delete": async (params) => hub.deleteWaitingInput(params.sessionId, params.inputId),
-    "session.input.sendNow": async (params) => hub.sendNowWaitingInput(params.sessionId, params.inputId),
+    "session.input.sendNow": async (params) => upload(() => hub.sendNowWaitingInput(params.sessionId, params.inputId)),
+    "session.input.reorder": async (params) => hub.reorderWaitingInputs(params.sessionId, params.inputIds),
     "session.retry": async (params) => {
       hub.retry(params.sessionId, params.selection)
       return {}
