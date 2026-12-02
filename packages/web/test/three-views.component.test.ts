@@ -31,14 +31,18 @@ import {
   SessionStatsBar,
   SessionView,
 } from "../src/client/App.tsx"
-import { composerPrimaryAction, isActionableSubmissionState } from "../src/client/InputComposer.tsx"
+import {
+  composerPrimaryAction,
+  computeReorderedPendingIds,
+  isActionableSubmissionState,
+} from "../src/client/InputComposer.tsx"
 import { useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
 import { findLastMeaningfulContent, WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
 import { isDegradedWebState, type WebStateView } from "../src/client/web-state-client.ts"
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
-import type { Draft } from "../src/client/drafts.ts"
+import { DraftStore, type Draft } from "../src/client/drafts.ts"
 import { computeCheckpointWindowStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import { formatTitleLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
 import { SessionSettingsPanel } from "../src/client/SettingsDialog.tsx"
@@ -405,11 +409,60 @@ describe("owned three-view rendering", () => {
     expect(stats.toolCalls).toBe(1)
     expect(stats.mostUsedTool?.name).toBe("file_patch")
 
-    const barHtml = render(createElement(SessionStatsBar, { entries: sampleEntries }))
+    const barHtml = render(
+      createElement(SessionStatsBar, {
+        entries: sampleEntries,
+        providerUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null },
+      }),
+    )
     expect(barHtml).toContain("2 msgs")
     expect(barHtml).toContain("1 user")
     expect(barHtml).toContain("1 agent")
-    expect(barHtml).toContain("file_patch")
+    expect(barHtml).toContain("1 tool")
+    expect(barHtml).not.toContain("file_patch")
+    expect(barHtml).toContain('data-slot="session-provider-usage"')
+    expect(barHtml).toContain("12.4K")
+    expect(barHtml).toContain("3.2K")
+    expect(barHtml).toContain("lucide-arrow-up")
+    expect(barHtml).toContain("lucide-arrow-down")
+    expect(barHtml).not.toContain("token")
+
+    // Canceled tools do not inflate the failed tool counter and ShellRenderer does not duplicate the outcome badge.
+    const canceledShellEntry: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-canceled-shell",
+        contentId: "c-canceled-shell",
+        position: 99,
+        turnId: "r2",
+        kind: "agent-tool",
+        authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" },
+        createdAt: 100,
+        tool: {
+          id: "t-cancel",
+          kind: "agent-tool",
+          modelCallId: "mc2",
+          providerCallId: "call-cancel",
+          parentInvocationId: null,
+          name: "shell_exec_command",
+          outcome: "canceled",
+          startedAt: 100,
+          settledAt: 101,
+          arguments: { id: "a-cancel", kind: "structured", value: { cmd: "sleep 30" } },
+          result: {
+            content: [{ id: "rc-1", kind: "text", text: "The tool call was canceled by the user after it started; it may have had effects." }],
+            structured: null,
+          },
+          captures: [],
+        },
+      },
+    }
+    const canceledStats = computeSessionStats([...sampleEntries, canceledShellEntry])
+    expect(canceledStats.toolCalls).toBe(2)
+    expect(canceledStats.failedTools).toBe(0)
+    const canceledHtml = render(createElement(SessionView, { entries: [canceledShellEntry] }))
+    expect(canceledHtml.match(/>canceled</g)).toHaveLength(1)
 
     // SessionView marks user-role blocks (developer, human user, external peer) with data-pin-anchor and provides elastic bottom space.
     expect(html).toContain('data-slot="session-transcript"')
@@ -880,9 +933,8 @@ describe("owned three-view rendering", () => {
     )
     expect(idleHtml).toContain(">Send<")
     expect(idleHtml).not.toContain('aria-label="Stop"')
-    expect(idleHtml).toContain('data-slot="input-composer-banner"')
-    expect(idleHtml).toContain("Applies next turn")
-    expect(idleHtml).toContain(">Reset<")
+    expect(idleHtml).not.toContain('data-slot="input-composer-banner"')
+    expect(idleHtml).not.toContain("Applies next turn")
     expect(idleHtml).not.toContain("Applies on send")
 
     const centeredHtml = renderWithCatalog(
@@ -1625,7 +1677,7 @@ describe("owned three-view rendering", () => {
     expect(collapsedRunningSteer).not.toContain("first queued")
     expect(collapsedRunningSteer).not.toContain('aria-label="Send now"')
 
-    // While running with a queue input on top, Send now is offered to promote it to steer.
+    // While running with a queue input on top, icon-only Send now is offered to promote it to steer.
     const runningQueueHtml = render(
       createElement(PendingInputQueue, {
         inputs: [projected.pending[1]!],
@@ -1639,6 +1691,78 @@ describe("owned three-view rendering", () => {
       }),
     )
     expect(runningQueueHtml).toContain('aria-label="Send now"')
+    expect(runningQueueHtml).not.toContain(">Send now<")
+
+    // Collapsed panel shows a dedicated editing style without previewing the top entry.
+    const collapsedEditingHtml = render(
+      createElement(PendingInputQueue, {
+        inputs: projected.pending,
+        editingInputId: "st1",
+        busyInputId: null,
+        isRunning: true,
+        paused: false,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onCancelEdit: () => {},
+        onDelete: () => {},
+      }),
+    )
+    expect(collapsedEditingHtml).toContain('data-editing="true"')
+    expect(collapsedEditingHtml).toContain("Editing")
+    expect(collapsedEditingHtml).toContain("Cancel")
+    expect(collapsedEditingHtml).not.toContain("urgent steer more steer")
+
+    // Multiple queue entries show reorder handles and icon-only Send now on every queue row.
+    const multiQueued = applyEvents(emptyProjection("s-q2"), [
+      { sessionId: "s-q2", seq: 1, timestamp: 1, event: { type: "INPUT_WAITING", inputId: "q1", text: "first queued", mode: "queue", sender } },
+      { sessionId: "s-q2", seq: 2, timestamp: 2, event: { type: "INPUT_WAITING", inputId: "q2", text: "second queued", mode: "queue", sender } },
+      { sessionId: "s-q2", seq: 3, timestamp: 3, event: { type: "INPUT_WAITING_REORDERED", inputIds: ["q2", "q1"] } },
+    ])
+    expect(multiQueued.pending.map((entry) => entry.inputId)).toEqual(["q2", "q1"])
+    const expandedMultiQueue = render(
+      createElement(PendingInputQueue, {
+        inputs: multiQueued.pending,
+        editingInputId: null,
+        busyInputId: null,
+        isRunning: true,
+        paused: false,
+        onSendNow: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        onReorder: () => {},
+        defaultExpanded: true,
+      }),
+    )
+    expect(expandedMultiQueue.match(/aria-label="Send now"/g)).toHaveLength(2)
+    expect(expandedMultiQueue.match(/aria-label="Reorder queue input"/g)).toHaveLength(2)
+    expect(expandedMultiQueue).not.toContain(">Send now<")
+    // Reorder button sits in the right action cluster immediately to the left of Send now.
+    const firstRowStart = expandedMultiQueue.indexOf('data-slot="pending-input-queue-row"')
+    const firstQueueTag = expandedMultiQueue.indexOf(">Queue<", firstRowStart)
+    const firstPreview = expandedMultiQueue.indexOf("second queued", firstRowStart)
+    const firstReorder = expandedMultiQueue.indexOf('aria-label="Reorder queue input"', firstRowStart)
+    const firstSendNow = expandedMultiQueue.indexOf('aria-label="Send now"', firstRowStart)
+    const firstEdit = expandedMultiQueue.indexOf('aria-label="Edit queue input"', firstRowStart)
+    expect(firstQueueTag).toBeGreaterThan(firstRowStart)
+    expect(firstPreview).toBeGreaterThan(firstQueueTag)
+    expect(firstReorder).toBeGreaterThan(firstPreview)
+    expect(firstSendNow).toBeGreaterThan(firstReorder)
+    expect(firstEdit).toBeGreaterThan(firstSendNow)
+
+    // Before/after insertion index math preserves other modes and suppresses no-op seams.
+    const mixedOrder = [
+      { inputId: "st1", mode: "steer" as const },
+      { inputId: "q1", mode: "queue" as const },
+      { inputId: "q2", mode: "queue" as const },
+      { inputId: "q3", mode: "queue" as const },
+    ]
+    expect(computeReorderedPendingIds(mixedOrder, "q1", "q2", "before")).toBeNull()
+    expect(computeReorderedPendingIds(mixedOrder, "q2", "q1", "after")).toBeNull()
+    expect(computeReorderedPendingIds(mixedOrder, "q1", "st1", "before")).toBeNull()
+    expect(computeReorderedPendingIds(mixedOrder, "q1", "q2", "after")).toEqual(["st1", "q2", "q1", "q3"])
+    expect(computeReorderedPendingIds(mixedOrder, "q1", "q3", "after")).toEqual(["st1", "q2", "q3", "q1"])
+    expect(computeReorderedPendingIds(mixedOrder, "q3", "q1", "before")).toEqual(["st1", "q3", "q1", "q2"])
+    expect(computeReorderedPendingIds(mixedOrder, "q3", "q2", "before")).toEqual(["st1", "q1", "q3", "q2"])
 
     const expanded = render(
       createElement(PendingInputQueue, {
@@ -1672,12 +1796,10 @@ describe("owned three-view rendering", () => {
         isRunning: false,
         canRetry: true,
         retryReason: "failed",
-        pendingSelectionSummary: "Model B",
         onSendNow: () => {},
         onEdit: () => {},
         onDelete: () => {},
         onRetry: () => {},
-        onResetSelection: () => {},
       }),
     )
     expect(failedBanner).toContain('data-slot="input-composer-banner"')
@@ -1687,9 +1809,9 @@ describe("owned three-view rendering", () => {
     expect(failedBanner).toContain('aria-label="Send now"')
     expect(failedBanner).toContain('data-slot="input-composer-session-notice"')
     expect(failedBanner).toContain("Last turn failed")
-    expect(failedBanner).toContain("Next turn: Model B")
+    expect(failedBanner).not.toContain("Next turn:")
     expect(failedBanner).toContain(">Retry<")
-    expect(failedBanner).toContain(">Reset<")
+    expect(failedBanner).toContain("lucide-rotate-ccw")
 
     const cancelledBanner = render(
       createElement(InputComposerBanner, {
@@ -1699,7 +1821,6 @@ describe("owned three-view rendering", () => {
         isRunning: false,
         canRetry: true,
         retryReason: "cancelled",
-        pendingSelectionSummary: null,
         onSendNow: () => {},
         onEdit: () => {},
         onDelete: () => {},
@@ -1708,6 +1829,8 @@ describe("owned three-view rendering", () => {
     )
     expect(cancelledBanner).toContain("Last turn cancelled")
     expect(cancelledBanner).toContain(">Resume<")
+    expect(cancelledBanner).toContain("lucide-play")
+    expect(cancelledBanner).not.toContain("lucide-rotate-ccw")
 
     // AgentQuestion renders inside InputComposerBanner showing one question at a time with <n>/<n> stepping.
     const questionClient = fakeClient()
@@ -1755,7 +1878,6 @@ describe("owned three-view rendering", () => {
           isRunning: false,
           canRetry: false,
           retryReason: null,
-          pendingSelectionSummary: null,
           onSendNow: () => {},
           onEdit: () => {},
           onDelete: () => {},
@@ -2193,14 +2315,511 @@ describe("owned three-view rendering", () => {
           }),
         )
       })
+      // Displayable image loads on mount by entry id; non-image waits for explicit download click.
+      expect(downloads).toEqual([["s-media-ref", "sha-tool-media", "entry-tool-1"]])
+
+      const downloadButton = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Download attach-test.txt"),
+      )
+      expect(downloadButton).toBeDefined()
+      await act(async () => {
+        downloadButton!.click()
+      })
       expect(downloads).toEqual([
-        ["s-media-ref", "sha-same-as-content", "att-real-id"],
         ["s-media-ref", "sha-tool-media", "entry-tool-1"],
+        ["s-media-ref", "sha-same-as-content", "att-real-id"],
       ])
     } finally {
       await act(async () => {
         root.unmount()
       })
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
+  })
+
+  test("SessionView renders seeded multi-image grids on Frame 0 for user and tool media and opens lightbox", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "Node",
+      "KeyboardEvent",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const dom = new Window({ url: "https://hq-wg.test/sessions/s-grid" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.Element = dom.Element
+    globals.HTMLElement = dom.HTMLElement
+    globals.Node = dom.Node
+    globals.KeyboardEvent = dom.KeyboardEvent
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    let urlSeq = 0
+    URL.createObjectURL = () => `blob:grid-img-${++urlSeq}`
+    URL.revokeObjectURL = () => {}
+
+    let downloadCalls = 0
+    const client = fakeClient()
+    client.store.setState({ activeSessionId: "s-grid" })
+    client.downloadContent = async () => {
+      downloadCalls += 1
+      return new Blob(["unexpected"], { type: "image/png" })
+    }
+    const pngBlob = new Blob(["png"], { type: "image/png" })
+    client.seedMediaBlob("s-grid", "sha-u1", "att-1", pngBlob)
+    client.seedMediaBlob("s-grid", "sha-u2", "att-2", pngBlob)
+    client.seedMediaBlob("s-grid", "sha-u3", "att-3", pngBlob)
+    client.seedMediaBlob("s-grid", "sha-t1", "entry-tool-grid", pngBlob)
+    client.seedMediaBlob("s-grid", "sha-t2", "entry-tool-grid", pngBlob)
+
+    const entries: ReadonlyArray<SemanticPageEntry> = [
+      {
+        body: null,
+        entry: {
+          id: "entry-user-grid",
+          contentId: "c-u",
+          position: 1,
+          turnId: "r1",
+          kind: "user-message",
+          authorship: { sessionId: "s-grid", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 100,
+          inputId: "in-1",
+          sender: { kind: "login", loginId: "owner" },
+          parts: [
+            { kind: "text", text: "Compare these three" },
+            ...([1, 2, 3] as const).map((n) => ({
+              kind: "attachment" as const,
+              attachmentId: `att-${n}`,
+              name: `shot-${n}.png`,
+              content: {
+                representationId: `sha-u${n}`,
+                contentId: `sha-u${n}`,
+                mediaType: "image/png",
+                digest: `sha-u${n}`,
+                transformation: null,
+              },
+            })),
+          ],
+        },
+      },
+      {
+        body: null,
+        entry: {
+          id: "entry-tool-grid",
+          contentId: "c-t",
+          position: 2,
+          turnId: "r1",
+          kind: "agent-tool",
+          authorship: { sessionId: "s-grid", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 101,
+          tool: {
+            id: "tool-grid",
+            kind: "agent-tool",
+            modelCallId: "mc-1",
+            providerCallId: "tc-1",
+            parentInvocationId: null,
+            name: "capture_views",
+            arguments: { id: "a1", kind: "structured", value: {} },
+            startedAt: 101,
+            settledAt: 102,
+            outcome: "success",
+            result: {
+              content: ([1, 2] as const).map((n) => ({
+                id: `tm-${n}`,
+                kind: "media" as const,
+                name: `tool-${n}.png`,
+                content: {
+                  representationId: `sha-t${n}`,
+                  contentId: `sha-t${n}`,
+                  mediaType: "image/png",
+                  digest: `sha-t${n}`,
+                  transformation: null,
+                },
+              })),
+              structured: null,
+            },
+            captures: [],
+          },
+        },
+      },
+    ]
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client,
+            children: createElement(SessionView, {
+              sessionId: "s-grid",
+              entries,
+            }),
+          }),
+        )
+      })
+      const grids = container.querySelectorAll('[data-slot="media-grid"]')
+      expect(grids).toHaveLength(2)
+      expect(grids[0]!.querySelectorAll('[data-slot="media-grid-item"]')).toHaveLength(3)
+      expect(grids[1]!.querySelectorAll('[data-slot="media-grid-item"]')).toHaveLength(2)
+      expect(container.querySelectorAll("img")).toHaveLength(5)
+      expect(container.textContent).not.toContain("Loading ")
+      expect(downloadCalls).toBe(0)
+
+      // Clicking a grid tile opens the lightbox; Escape closes it cleanly.
+      const firstTile = grids[0]!.querySelector('[data-slot="media-grid-item"]') as unknown as HTMLElement
+      await act(async () => {
+        firstTile.click()
+      })
+      expect(dom.document.body.querySelector('[data-slot="image-lightbox"]')).not.toBeNull()
+      await act(async () => {
+        dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+      })
+      expect(dom.document.body.querySelector('[data-slot="image-lightbox"]')).toBeNull()
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
+  })
+
+  test("ChatView renders compact image thumbnails and subtle non-image attachment count", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "Node",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const dom = new Window({ url: "https://hq-wg.test/sessions/s-chat-att" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.Element = dom.Element
+    globals.HTMLElement = dom.HTMLElement
+    globals.Node = dom.Node
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    let seq = 0
+    URL.createObjectURL = () => `blob:chat-thumb-${++seq}`
+    URL.revokeObjectURL = () => {}
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    try {
+      const client = fakeClient()
+      client.store.setState({ activeSessionId: "s-chat-att" })
+      client.seedMediaBlob("s-chat-att", "sha-img-1", "att-img-1", new Blob(["1"], { type: "image/png" }))
+      client.seedMediaBlob("s-chat-att", "sha-img-2", "att-img-2", new Blob(["2"], { type: "image/jpeg" }))
+
+      const chatProjection: SessionProjection = {
+        ...emptyProjection("s-chat-att"),
+        items: [
+          {
+            kind: "user",
+            id: "r1",
+            seq: 1,
+            runId: "r1",
+            messages: [
+              {
+                id: "u1",
+                text: "Look at these",
+                mode: "steer",
+                sender: { kind: "login", loginId: "owner" },
+                attachmentNames: ["one.png", "two.jpg", "spec.pdf"],
+                attachments: [
+                  { attachmentId: "att-img-1", contentId: "sha-img-1", representationId: "sha-img-1", name: "one.png", mediaType: "image/png" },
+                  { attachmentId: "att-img-2", contentId: "sha-img-2", representationId: "sha-img-2", name: "two.jpg", mediaType: "image/jpeg" },
+                  { attachmentId: "att-pdf-1", contentId: "sha-pdf-1", representationId: "sha-pdf-1", name: "spec.pdf", mediaType: "application/pdf" },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+      await act(async () => {
+        root.render(
+          createElement(TooltipProvider, {
+            children: createElement(ClientProvider, {
+              client,
+              children: createElement(ChatView, {
+                projection: chatProjection,
+                observation,
+                onRewind: () => {},
+                onFork: () => {},
+              }),
+            }),
+          }),
+        )
+      })
+      const html = container.innerHTML
+      expect(html).toContain('data-slot="chat-image-previews"')
+      expect(html).toContain('src="blob:chat-thumb-1"')
+      expect(html).toContain('src="blob:chat-thumb-2"')
+      expect(html).toContain('data-slot="chat-file-attachments"')
+      expect(html).toContain("1 attachment")
+      expect(html).toContain('title="spec.pdf"')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
+  })
+
+  test("InputComposer sends immediately while an attachment upload is in flight and serializes follow-up submits", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "HTMLInputElement",
+      "HTMLTextAreaElement",
+      "Node",
+      "Event",
+      "File",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const dom = new Window({ url: "https://hq-wg.test/sessions/s-upload" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.Element = dom.Element
+    globals.HTMLElement = dom.HTMLElement
+    globals.HTMLInputElement = dom.HTMLInputElement
+    globals.HTMLTextAreaElement = dom.HTMLTextAreaElement
+    globals.Node = dom.Node
+    globals.Event = dom.Event
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    let seq = 0
+    URL.createObjectURL = () => `blob:upload-${++seq}`
+    URL.revokeObjectURL = () => {}
+
+    const client = fakeClient()
+    client.store.setState({
+      status: "connected",
+      activeSessionId: "s-upload",
+      models: [
+        {
+          id: "m1",
+          name: "Model 1",
+          contextLimit: 200_000,
+          maxCheckpointWindowSize: 200_000,
+          imageInput: true,
+          pdfInput: true,
+          temperatureCapable: false,
+          temperature: null,
+          reasoningEfforts: [],
+          reasoningEffort: null,
+        },
+      ],
+      defaultModel: "m1",
+    })
+
+    const idleObservation: SessionObservation = {
+      ...observation,
+      sessionId: "s-upload",
+      execution: { ...observation.execution, activeTurnId: null, activity: "idle" },
+    }
+
+    let resolveUpload!: (ref: {
+      readonly attachmentId: string
+      readonly contentId: string
+      readonly representationId: string
+      readonly name: string
+      readonly mediaType: string
+      readonly digest: string
+    }) => void
+    client.uploadFile = async () =>
+      new Promise((resolve) => {
+        resolveUpload = resolve
+      })
+
+    const submitted: Array<{ readonly text: string; readonly attachmentIds: ReadonlyArray<string> }> = []
+    client.submit = async (_sessionId, input) => {
+      submitted.push({
+        text: input.text,
+        attachmentIds: (input.attachments ?? []).map((a) => a.attachmentId),
+      })
+      return {
+        submissionId: input.submissionId,
+        inputId: `in-${submitted.length}`,
+        disposition: "pending",
+        acceptedAt: Date.now(),
+      }
+    }
+
+    const storage = dom.localStorage as unknown as Storage
+    const draftStore = new DraftStore(storage, storage, () => 1)
+    let currentDraft: Draft = draftStore.load("h1:login:owner", "s-upload").active!
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const renderComposer = () =>
+      createElement(TooltipProvider, {
+        children: createElement(ClientProvider, {
+          client,
+          children: createElement(InputComposer, {
+            sessionId: "s-upload",
+            authority: "h1:login:owner",
+            draftStore,
+            draft: currentDraft,
+            onDraft: (next) => {
+              if (next !== null) currentDraft = next
+              root.render(renderComposer())
+            },
+            projection: { ...emptyProjection("s-upload"), model: "m1" },
+            observation: idleObservation,
+            pending: [],
+          }),
+        }),
+      })
+
+    try {
+      await act(async () => {
+        root.render(renderComposer())
+      })
+
+      // Attach a PNG whose upload stays pending.
+      const fileInput = container.querySelector('input[type="file"]') as unknown as HTMLInputElement
+      const file = new File(["png-bytes"], "pending.png", { type: "image/png" })
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [file] })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+      })
+      expect(currentDraft.attachments).toHaveLength(1)
+      expect(currentDraft.attachments[0]?.state).toBe("preparing")
+
+      const findSendButton = () =>
+        Array.from(container.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Send",
+        ) as unknown as HTMLElement | undefined
+
+      // Send button is enabled immediately even while uploading; clicking clears composer without blocking.
+      const sendButton = findSendButton()
+      expect(sendButton).toBeDefined()
+      expect(sendButton!.hasAttribute("disabled")).toBe(false)
+      await act(async () => {
+        sendButton!.click()
+      })
+      expect(currentDraft.attachments).toEqual([])
+      expect(currentDraft.text).toBe("")
+      expect(submitted).toEqual([])
+
+      // Send a follow-up text message while the first upload is still pending; it must wait behind the first.
+      currentDraft = { ...currentDraft, text: "follow up" }
+      await act(async () => {
+        root.render(renderComposer())
+      })
+      const sendButton2 = findSendButton()
+      expect(sendButton2).toBeDefined()
+      await act(async () => {
+        sendButton2!.click()
+      })
+      expect(currentDraft.text).toBe("")
+      expect(submitted).toEqual([])
+
+      // Resolving the upload flushes both submits in exact send order and seeds the media cache.
+      const waitForCondition = async (predicate: () => boolean, timeoutMs = 1_000) => {
+        const deadline = Date.now() + timeoutMs
+        while (!predicate()) {
+          if (Date.now() >= deadline) {
+            throw new Error("Timed out waiting for async submission flush")
+          }
+          await Promise.resolve()
+        }
+      }
+      await act(async () => {
+        resolveUpload({
+          attachmentId: "att-pending-1",
+          contentId: "sha-pending-1",
+          representationId: "sha-pending-1",
+          name: "pending.png",
+          mediaType: "image/png",
+          digest: "sha-pending-1",
+        })
+        await waitForCondition(() => submitted.length === 2)
+      })
+      expect(submitted).toEqual([
+        { text: "", attachmentIds: ["att-pending-1"] },
+        { text: "follow up", attachmentIds: [] },
+      ])
+      expect(client.cachedMediaUrl("s-upload", "sha-pending-1", "att-pending-1")).not.toBeNull()
+
+      // A failing upload after immediate send marks the detached submission rejected without calling submit.
+      let rejectUpload!: (error: Error) => void
+      client.uploadFile = async () =>
+        new Promise((_resolve, reject) => {
+          rejectUpload = reject
+        })
+      const badFile = new File(["bad"], "broken.png", { type: "image/png" })
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [badFile] })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+      })
+      const sendButton3 = findSendButton()
+      expect(sendButton3).toBeDefined()
+      await act(async () => {
+        sendButton3!.click()
+      })
+      await act(async () => {
+        rejectUpload(new Error("upload timed out"))
+        await waitForCondition(() =>
+          draftStore.load("h1:login:owner", "s-upload").submissions.some((s) => s.state === "rejected"),
+        )
+      })
+      expect(submitted).toHaveLength(2)
+      expect(draftStore.load("h1:login:owner", "s-upload").submissions.some((s) => s.state === "rejected")).toBe(true)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
       dom.close()
       for (const [key, entry] of saved) {
         if (entry.present) globals[key] = entry.value

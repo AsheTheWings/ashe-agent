@@ -143,6 +143,18 @@ export const mergeSelectionPatch = (
   }
 }
 
+const MAX_MEDIA_CACHE_ENTRIES = 64
+const MAX_PRELOAD_IMAGES = 24
+
+/** Returns true for image media types safe to render directly in an <img> element. */
+export const isDisplayableImage = (mediaType: string): boolean => /^image\/(png|jpeg|webp|gif)$/.test(mediaType)
+
+export type MediaRef = {
+  readonly contentId: string
+  readonly referenceId: string
+  readonly mediaType: string
+}
+
 /** Tokens that arrived after a sign-in or sign-out began a new generation; they are dropped unstored. */
 class Superseded extends Error {
   constructor() {
@@ -183,6 +195,10 @@ export class SessionClient {
   private readonly titleViewSeq = new Map<string, number>()
   private readonly pendingDeltas: Array<SessionEvent> = []
   private cancelDeltaFrame: (() => void) | null = null
+  /** Session-scoped LRU object URL cache for retained media previews. */
+  private readonly mediaUrlCache = new Map<string, string>()
+  private readonly mediaInFlight = new Map<string, Promise<string>>()
+  private readonly decodedMediaUrls = new Set<string>()
   /** Bumped on sign-in and sign-out, so work of an earlier connection ends quietly. */
   private generation = 0
 
@@ -360,6 +376,7 @@ export class SessionClient {
   /** Signs out on this browser: forgets the tokens and closes the connection. */
   signOut() {
     this.disconnect()
+    this.clearMediaCache()
     this.ports.storage.removeItem(storageKeys.refreshToken(this.state.serverUrl))
     this.set({
       status: "signedOut",
@@ -578,7 +595,11 @@ export class SessionClient {
     }
   }
 
-  private async subscribe(connection: Connection, sessionId: string) {
+  private async subscribe(
+    connection: Connection,
+    sessionId: string,
+    options?: { readonly skipDeferredRefresh?: boolean },
+  ) {
     this.flushPendingDeltas()
     const projection = this.state.projections[sessionId]
     const params =
@@ -603,6 +624,7 @@ export class SessionClient {
     } else {
       this.set({ sessions })
     }
+    if (options?.skipDeferredRefresh === true) return
     setTimeout(() => {
       void this.scheduleObserve(sessionId)
       if (this.state.semantic[sessionId] === undefined) {
@@ -706,10 +728,13 @@ export class SessionClient {
       })
   }
 
-  /** Synchronously drops turns, entries, and window snapshots from a rewound turn onward until full reload lands. */
-  private pruneSemanticForRewind(sessionId: string, rewoundRunId: string) {
+  /** Synchronously computes pruned semantic state from a rewound turn onward until full reload lands. */
+  private computePrunedSemanticForRewind(
+    sessionId: string,
+    rewoundRunId: string,
+  ): Record<string, SemanticSessionState> | null {
     const current = this.state.semantic[sessionId]
-    if (current === undefined) return
+    if (current === undefined) return null
     const targetTurn = current.turns.find((turn) => turn.id === rewoundRunId)
     if (targetTurn !== undefined) {
       const removedTurnIds = new Set(
@@ -735,19 +760,16 @@ export class SessionClient {
         checkpointWindowSnapshots.some((snapshot) => snapshot.id === current.latestCheckpointWindowSnapshotId)
           ? current.latestCheckpointWindowSnapshotId
           : null
-      this.set({
-        semantic: {
-          ...this.state.semantic,
-          [sessionId]: {
-            ...current,
-            turns,
-            entries,
-            checkpointWindowSnapshots,
-            latestCheckpointWindowSnapshotId,
-          },
+      return {
+        ...this.state.semantic,
+        [sessionId]: {
+          ...current,
+          turns,
+          entries,
+          checkpointWindowSnapshots,
+          latestCheckpointWindowSnapshotId,
         },
-      })
-      return
+      }
     }
     let firstRemovedPos = Number.POSITIVE_INFINITY
     for (const pageItem of current.entries) {
@@ -765,35 +787,31 @@ export class SessionClient {
         checkpointWindowSnapshots.some((snapshot) => snapshot.id === current.latestCheckpointWindowSnapshotId)
           ? current.latestCheckpointWindowSnapshotId
           : null
-      this.set({
-        semantic: {
-          ...this.state.semantic,
-          [sessionId]: {
-            ...current,
-            entries,
-            checkpointWindowSnapshots,
-            latestCheckpointWindowSnapshotId,
-          },
+      return {
+        ...this.state.semantic,
+        [sessionId]: {
+          ...current,
+          entries,
+          checkpointWindowSnapshots,
+          latestCheckpointWindowSnapshotId,
         },
-      })
-      return
+      }
     }
     if (current.olderEntriesCursor !== null) {
-      this.set({
-        semantic: {
-          ...this.state.semantic,
-          [sessionId]: {
-            ...current,
-            turns: [],
-            entries: [],
-            checkpointWindowSnapshots: [],
-            latestCheckpointWindowSnapshotId: null,
-            olderEntriesCursor: null,
-            loadingOlderEntries: false,
-          },
+      return {
+        ...this.state.semantic,
+        [sessionId]: {
+          ...current,
+          turns: [],
+          entries: [],
+          checkpointWindowSnapshots: [],
+          latestCheckpointWindowSnapshotId: null,
+          olderEntriesCursor: null,
+          loadingOlderEntries: false,
         },
-      })
+      }
     }
+    return null
   }
 
   private upsert(session: SessionSummary) {
@@ -845,7 +863,16 @@ export class SessionClient {
     const projections = this.state.projections
     const projection = projections[event.sessionId] ?? emptyProjection(event.sessionId)
     const next = applyEvent(projection, event)
-    if (next !== projection) this.set({ projections: { ...projections, [event.sessionId]: next } })
+    const prunedSemantic =
+      event.event.type === "SESSION_REWOUND"
+        ? this.computePrunedSemanticForRewind(event.sessionId, event.event.runId)
+        : null
+    if (next !== projection || prunedSemantic !== null) {
+      this.set({
+        ...(next !== projection ? { projections: { ...projections, [event.sessionId]: next } } : {}),
+        ...(prunedSemantic !== null ? { semantic: prunedSemantic } : {}),
+      })
+    }
     if (event.event.type === "SESSION_TITLE_UPDATED") {
       const { title, source } = event.event
       const existing = this.state.sessions.find((candidate) => candidate.id === event.sessionId)
@@ -859,10 +886,12 @@ export class SessionClient {
         "INPUT_WAITING",
         "INPUT_WAITING_UPDATED",
         "INPUT_WAITING_REMOVED",
+        "INPUT_WAITING_REORDERED",
         "INPUT_RECEIVED",
         "SELECTION_CHANGED",
         "SESSION_REWOUND",
         "RUN_STARTED",
+        "MODEL_CALL_COMMITTED",
         "RUN_FINISHED",
         "RUN_ERROR",
         "RUN_INTERRUPTED",
@@ -876,7 +905,6 @@ export class SessionClient {
       this.semanticRewindEpoch.set(event.sessionId, (this.semanticRewindEpoch.get(event.sessionId) ?? 0) + 1)
       this.semanticNeedsFullReload.add(event.sessionId)
       this.semanticReloadSeq.set(event.sessionId, (this.semanticReloadSeq.get(event.sessionId) ?? 0) + 1)
-      this.pruneSemanticForRewind(event.sessionId, event.event.runId)
       this.scheduleSemanticRefresh(event.sessionId)
       this.scheduleTimelinesRefresh(event.sessionId)
       this.scheduleTitleViewRefresh(event.sessionId)
@@ -1118,6 +1146,14 @@ export class SessionClient {
     inputId: string,
   ): Promise<{ readonly inputId: string; readonly disposition: "started" | "promoted" }> {
     return this.call("session.input.sendNow", { sessionId, inputId })
+  }
+
+  /** Reorders still-waiting human inputs into the given admission order. */
+  async reorderPendingInputs(
+    sessionId: string,
+    inputIds: ReadonlyArray<string>,
+  ): Promise<{ readonly inputIds: ReadonlyArray<string> }> {
+    return this.call("session.input.reorder", { sessionId, inputIds: [...inputIds] })
   }
 
   async cancel(expected?: string) {
@@ -1741,6 +1777,116 @@ export class SessionClient {
     return (await response.blob()) as Blob
   }
 
+  private mediaKey(sessionId: string, contentId: string, referenceId: string): string {
+    return `${sessionId}\0${contentId}\0${referenceId}`
+  }
+
+  private putMediaUrl(key: string, url: string): string {
+    const existing = this.mediaUrlCache.get(key)
+    if (existing !== undefined) {
+      if (existing !== url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url)
+      this.mediaUrlCache.delete(key)
+      this.mediaUrlCache.set(key, existing)
+      return existing
+    }
+    this.mediaUrlCache.set(key, url)
+    while (this.mediaUrlCache.size > MAX_MEDIA_CACHE_ENTRIES) {
+      const oldestKey = this.mediaUrlCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldestUrl = this.mediaUrlCache.get(oldestKey)
+      this.mediaUrlCache.delete(oldestKey)
+      if (oldestUrl !== undefined) {
+        this.decodedMediaUrls.delete(oldestUrl)
+        if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(oldestUrl)
+      }
+    }
+    return url
+  }
+
+  private clearMediaCache() {
+    if (typeof URL.revokeObjectURL === "function") {
+      for (const url of this.mediaUrlCache.values()) URL.revokeObjectURL(url)
+    }
+    this.mediaUrlCache.clear()
+    this.mediaInFlight.clear()
+    this.decodedMediaUrls.clear()
+  }
+
+  private warmDecodedImage(url: string) {
+    if (typeof Image === "undefined" || this.decodedMediaUrls.has(url)) return
+    this.decodedMediaUrls.add(url)
+    const image = new Image()
+    image.decoding = "async"
+    image.src = url
+    if (typeof image.decode === "function") void image.decode().catch(() => {})
+  }
+
+  /** Returns the cached object URL for retained media if already loaded, refreshing its LRU position. */
+  cachedMediaUrl(sessionId: string, contentId: string, referenceId: string): string | null {
+    const key = this.mediaKey(sessionId, contentId, referenceId)
+    const url = this.mediaUrlCache.get(key)
+    if (url === undefined) return null
+    this.mediaUrlCache.delete(key)
+    this.mediaUrlCache.set(key, url)
+    return url
+  }
+
+  /** Seeds the retained media cache directly from a local Blob so previews render without a refetch. */
+  seedMediaBlob(sessionId: string, contentId: string, referenceId: string, blob: Blob): string | null {
+    const cached = this.cachedMediaUrl(sessionId, contentId, referenceId)
+    if (cached !== null) return cached
+    if (typeof URL.createObjectURL !== "function") return null
+    const url = this.putMediaUrl(this.mediaKey(sessionId, contentId, referenceId), URL.createObjectURL(blob))
+    if (isDisplayableImage(blob.type)) this.warmDecodedImage(url)
+    return url
+  }
+
+  /** Loads and caches an object URL for retained media, deduplicating concurrent requests. */
+  loadMediaUrl(sessionId: string, contentId: string, referenceId: string): Promise<string> {
+    const cached = this.cachedMediaUrl(sessionId, contentId, referenceId)
+    if (cached !== null) return Promise.resolve(cached)
+    const key = this.mediaKey(sessionId, contentId, referenceId)
+    const existing = this.mediaInFlight.get(key)
+    if (existing !== undefined) return existing
+    const generation = this.generation
+    const pending = this.downloadContent(sessionId, contentId, referenceId)
+      .then((blob) => {
+        if (this.generation !== generation) throw new Superseded()
+        const already = this.cachedMediaUrl(sessionId, contentId, referenceId)
+        if (already !== null) return already
+        return this.putMediaUrl(key, URL.createObjectURL(blob))
+      })
+      .finally(() => {
+        if (this.mediaInFlight.get(key) === pending) this.mediaInFlight.delete(key)
+      })
+    this.mediaInFlight.set(key, pending)
+    return pending
+  }
+
+  /** Preloads and decodes recent displayable images for a session so view toggles paint immediately. */
+  preloadImageMedia(sessionId: string, refs: ReadonlyArray<MediaRef>) {
+    const unique: Array<MediaRef> = []
+    const seen = new Set<string>()
+    for (let i = refs.length - 1; i >= 0 && unique.length < MAX_PRELOAD_IMAGES; i--) {
+      const ref = refs[i]!
+      if (!isDisplayableImage(ref.mediaType)) continue
+      const key = this.mediaKey(sessionId, ref.contentId, ref.referenceId)
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(ref)
+    }
+    for (const ref of unique) {
+      const cached = this.cachedMediaUrl(sessionId, ref.contentId, ref.referenceId)
+      if (cached !== null) {
+        this.warmDecodedImage(cached)
+        continue
+      }
+      void this.loadMediaUrl(sessionId, ref.contentId, ref.referenceId)
+        .then((url) => this.warmDecodedImage(url))
+        .catch(() => {})
+    }
+  }
+
   /** Removes the turn `runId` and every later one, then reruns its input, or `text` instead. */
   async rewind(runId: string, text?: string, operationId = crypto.randomUUID(), selection?: SelectionPatch) {
     const sessionId = this.activeId()
@@ -1764,8 +1910,12 @@ export class SessionClient {
     }
   }
 
-  /** Copies the open session through the turn `runId` into a new session and opens it. */
-  async fork(runId: string, operationId = crypto.randomUUID()) {
+  /** Copies the open session through the turn `runId` into a new session and opens it seamlessly. */
+  async fork(
+    runId: string,
+    operationId = crypto.randomUUID(),
+    onBeforeSwitch?: (session: SessionSummary) => void,
+  ) {
     const sessionId = this.activeId()
     const inspected = await this.call("session.history.inspect", { sessionId, runId })
     if (inspected.target === null || !inspected.target.forkEligible) {
@@ -1778,6 +1928,25 @@ export class SessionClient {
       operationId,
     })
     this.upsert(session)
+    const connection = this.connection
+    if (connection !== null && this.state.status === "connected") {
+      // Pre-populate projection, semantic history, and observation before switching activeSessionId
+      // so the UI transitions in a single render without an empty frame, composer unmount, or reload.
+      await Promise.all([
+        this.subscribe(connection, session.id, { skipDeferredRefresh: true }),
+        this.reloadSemantic(session.id).catch(() => {}),
+        this.observe(session.id).catch(() => {}),
+      ])
+      if (this.state.activeSessionId === sessionId) {
+        onBeforeSwitch?.(session)
+        this.set({ activeSessionId: session.id, error: null })
+        void connection.request("session.unsubscribe", { sessionId }).catch(() => {})
+        this.scheduleTimelinesRefresh(session.id)
+        this.scheduleTitleViewRefresh(session.id)
+      }
+      return session
+    }
+    onBeforeSwitch?.(session)
     await this.open(session.id)
     return session
   }

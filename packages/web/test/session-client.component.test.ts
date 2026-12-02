@@ -1093,6 +1093,27 @@ describe("session client", () => {
     ])
   })
 
+  test("coalesced sendNow events append queued text into the existing steer and remove the promoted row", async () => {
+    const { server, client } = await signedIn()
+    await client.open(SESSION)
+    const socket = server.last()
+    socket.push(1, created)
+    socket.push(2, { type: "INPUT_WAITING", inputId: "s1", text: "steer first", mode: "steer", sender })
+    socket.push(3, { type: "INPUT_WAITING", inputId: "q1", text: "queued one", mode: "queue", sender })
+    socket.push(4, { type: "INPUT_WAITING", inputId: "q2", text: "queued two", mode: "queue", sender })
+    socket.push(5, {
+      type: "INPUT_WAITING_UPDATED",
+      inputId: "s1",
+      text: "steer first\n\nqueued one",
+      mode: "steer",
+    })
+    socket.push(6, { type: "INPUT_WAITING_REMOVED", inputId: "q1" })
+    expect(projection(client).pending.map((entry) => [entry.inputId, entry.mode, entry.text])).toEqual([
+      ["s1", "steer", "steer first\n\nqueued one"],
+      ["q2", "queue", "queued two"],
+    ])
+  })
+
   test("reloadSemantic restarts from the current revision on stale-revision conflict without setting client error", async () => {
     const { server, client } = await signedIn()
     await client.open(SESSION)
@@ -1612,5 +1633,59 @@ describe("GitHub browser sign-in", () => {
     expect(reloaded.turns.map((item) => item.id)).toEqual(["r1", "r2-new"])
     expect(reloaded.checkpointWindowSnapshots.map((item) => item.id)).toEqual(["snap-r1", "snap-r2-new"])
     client.signOut()
+  })
+
+  test("media cache seeds, deduplicates concurrent loads, and revokes object URLs on signOut", async () => {
+    const { client } = await signedIn()
+    const created: Array<string> = []
+    const revoked: Array<string> = []
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    let seq = 0
+    URL.createObjectURL = () => {
+      const next = `blob:test-media-${++seq}`
+      created.push(next)
+      return next
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url)
+    }
+
+    try {
+      let downloads = 0
+      let resolveDownload: ((blob: Blob) => void) | null = null
+      client.downloadContent = async () => {
+        downloads += 1
+        return new Promise<Blob>((resolve) => {
+          resolveDownload = resolve
+        })
+      }
+
+      // Seeding returns a synchronous cached URL without triggering downloadContent.
+      const seededUrl = client.seedMediaBlob(SESSION, "sha-1", "att-1", new Blob(["img"], { type: "image/png" }))
+      expect(seededUrl).toBe("blob:test-media-1")
+      expect(client.cachedMediaUrl(SESSION, "sha-1", "att-1")).toBe("blob:test-media-1")
+      expect(await client.loadMediaUrl(SESSION, "sha-1", "att-1")).toBe("blob:test-media-1")
+      expect(downloads).toBe(0)
+
+      // Concurrent loads for the same key deduplicate into one downloadContent call.
+      const p1 = client.loadMediaUrl(SESSION, "sha-2", "att-2")
+      const p2 = client.loadMediaUrl(SESSION, "sha-2", "att-2")
+      expect(downloads).toBe(1)
+      resolveDownload!(new Blob(["img-2"], { type: "image/png" }))
+      const [u1, u2] = await Promise.all([p1, p2])
+      expect(u1).toBe("blob:test-media-2")
+      expect(u2).toBe("blob:test-media-2")
+      expect(client.cachedMediaUrl(SESSION, "sha-2", "att-2")).toBe("blob:test-media-2")
+
+      // Signing out clears the cache and revokes all created object URLs.
+      client.signOut()
+      expect(client.cachedMediaUrl(SESSION, "sha-1", "att-1")).toBeNull()
+      expect(client.cachedMediaUrl(SESSION, "sha-2", "att-2")).toBeNull()
+      expect(revoked).toEqual(["blob:test-media-1", "blob:test-media-2"])
+    } finally {
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+    }
   })
 })

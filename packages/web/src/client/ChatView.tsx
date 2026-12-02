@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session/projection.ts"
+import { ChatAttachmentPreviews } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
 import {
@@ -406,19 +407,10 @@ const UserBubble = memo(({
           {item.messages.map((message) => (
             <div key={message.id} className="flex flex-col gap-1.5">
               {message.text !== "" && <PlainText text={message.text} className="leading-[21px]" />}
-              {message.attachmentNames !== undefined && message.attachmentNames.length > 0 && (
-                <div data-slot="user-message-attachments" className="flex flex-wrap items-center gap-1.5">
-                  {message.attachmentNames.map((name, index) => (
-                    <span
-                      key={`${name}:${index}`}
-                      className="bg-background/70 border-border/60 text-muted-foreground inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
-                    >
-                      <PaperclipIcon className="size-3 shrink-0" />
-                      <span>{name}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
+              <ChatAttachmentPreviews
+                attachments={message.attachments}
+                fallbackNames={message.attachmentNames}
+              />
             </div>
           ))}
         </div>
@@ -612,7 +604,10 @@ export const ChatView = ({
   }, [])
 
   const chatItems = useMemo(() => projection.items.filter(isVisibleChatItem), [projection.items])
-  const getItemKey = useCallback((item: Item) => item.id, [])
+  const getItemKey = useCallback(
+    (item: Item) => (item.kind === "user" ? (item.messages[0]?.id ?? item.id) : item.id),
+    [],
+  )
   const ensureVisibleIndex = useMemo(() => {
     if (ensureAnchorVisible === null) return -1
     return chatItems.findIndex((item) => {
@@ -664,9 +659,10 @@ export const ChatView = ({
         )}
         {visibleItems.map((item) => {
           if (item.kind === "user") {
+            const stableMessageId = item.messages[0]?.id ?? item.id
             return (
               <UserBubble
-                key={item.id}
+                key={stableMessageId}
                 sessionId={projection.sessionId}
                 item={item}
                 now={now}

@@ -5,10 +5,12 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   CornerDownLeftIcon,
+  GripVerticalIcon,
   ImageIcon,
   Loader2Icon,
   PaperclipIcon,
   PencilIcon,
+  PlayIcon,
   RotateCcwIcon,
   XCircleIcon,
   XIcon,
@@ -17,6 +19,7 @@ import {
   ErrorCode,
   type InputMode,
   type Model,
+  type RetainedAttachmentRef,
   type RetryReason,
   type SessionObservation,
   type Title,
@@ -468,6 +471,44 @@ const previewQueueText = (entry: PendingInput): string => {
   return count > 0 ? `${count} attachment${count === 1 ? "" : "s"}` : "(empty)"
 }
 
+export type PendingDropPosition = "before" | "after"
+
+/**
+ * Computes the reordered pending-input id list when moving `sourceId` before or after `targetId`
+ * within the same mode, or `null` when the move is invalid or leaves the order unchanged.
+ */
+export const computeReorderedPendingIds = (
+  inputs: ReadonlyArray<Pick<PendingInput, "inputId" | "mode">>,
+  sourceId: string,
+  targetId: string,
+  position: PendingDropPosition,
+): ReadonlyArray<string> | null => {
+  if (sourceId === targetId) return null
+  const source = inputs.find((entry) => entry.inputId === sourceId)
+  const target = inputs.find((entry) => entry.inputId === targetId)
+  if (source === undefined || target === undefined || source.mode !== target.mode) return null
+  const sameMode = inputs.filter((entry) => entry.mode === source.mode).map((entry) => entry.inputId)
+  const fromIdx = sameMode.indexOf(sourceId)
+  const targetIdx = sameMode.indexOf(targetId)
+  if (fromIdx < 0 || targetIdx < 0) return null
+  const rawInsertIdx = position === "before" ? targetIdx : targetIdx + 1
+  if (rawInsertIdx === fromIdx || rawInsertIdx === fromIdx + 1) return null
+  const reorderedMode = [...sameMode]
+  const [moved] = reorderedMode.splice(fromIdx, 1)
+  const insertIdx = rawInsertIdx > fromIdx ? rawInsertIdx - 1 : rawInsertIdx
+  reorderedMode.splice(insertIdx, 0, moved!)
+  const nextOrder: Array<string> = []
+  let modeCursor = 0
+  for (const entry of inputs) {
+    if (entry.mode === source.mode) {
+      nextOrder.push(reorderedMode[modeCursor++]!)
+    } else {
+      nextOrder.push(entry.inputId)
+    }
+  }
+  return nextOrder
+}
+
 /** Harness-backed pending steer/queue strip rendered inside InputComposerBanner (or standalone). */
 export const PendingInputQueue = ({
   inputs,
@@ -478,7 +519,9 @@ export const PendingInputQueue = ({
   embedded = false,
   onSendNow,
   onEdit,
+  onCancelEdit,
   onDelete,
+  onReorder,
   defaultExpanded = false,
 }: {
   readonly inputs: ReadonlyArray<PendingInput>
@@ -489,10 +532,17 @@ export const PendingInputQueue = ({
   readonly embedded?: boolean
   readonly onSendNow?: ((entry: PendingInput) => void) | undefined
   readonly onEdit: (entry: PendingInput) => void
+  readonly onCancelEdit?: (() => void) | undefined
   readonly onDelete: (entry: PendingInput) => void
+  readonly onReorder?: ((inputIds: ReadonlyArray<string>) => void) | undefined
   readonly defaultExpanded?: boolean
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded)
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{
+    readonly inputId: string
+    readonly position: PendingDropPosition
+  } | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -523,31 +573,90 @@ export const PendingInputQueue = ({
   if (inputs.length === 0) return null
   const top = inputs[0]!
   const topAttachments = top.attachments?.length ?? 0
-  const canSendNowTop = onSendNow !== undefined && (paused || (isRunning && top.mode === "queue"))
+  const editingEntry = editingInputId === null ? null : (inputs.find((entry) => entry.inputId === editingInputId) ?? null)
+  const canSendNowEntry = (entry: PendingInput): boolean =>
+    onSendNow !== undefined && (paused || (isRunning && entry.mode === "queue"))
+  const modeCounts = {
+    steer: inputs.filter((entry) => entry.mode === "steer").length,
+    queue: inputs.filter((entry) => entry.mode === "queue").length,
+  }
 
-  const renderRowActions = (entry: PendingInput, isTop: boolean) => {
+  const moveByStep = (entry: PendingInput, delta: -1 | 1) => {
+    if (onReorder === undefined) return
+    const sameMode = inputs.filter((candidate) => candidate.mode === entry.mode)
+    const idx = sameMode.findIndex((candidate) => candidate.inputId === entry.inputId)
+    const target = sameMode[idx + delta]
+    if (target === undefined) return
+    const nextOrder = computeReorderedPendingIds(
+      inputs,
+      entry.inputId,
+      target.inputId,
+      delta < 0 ? "before" : "after",
+    )
+    if (nextOrder !== null) onReorder(nextOrder)
+  }
+
+  const renderSendNowButton = (entry: PendingInput) => {
     const busy = busyInputId === entry.inputId
-    const showSendNow = isTop && canSendNowTop
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Send now"
+              onClick={(event) => {
+                event.stopPropagation()
+                setExpanded(false)
+                onSendNow?.(entry)
+              }}
+              className="text-muted-foreground hover:bg-accent/70 hover:text-foreground inline-flex size-6 items-center justify-center rounded-md transition-colors disabled:opacity-40"
+            />
+          }
+        >
+          {busy ? <Loader2Icon className="size-3 animate-spin" /> : <CornerDownLeftIcon className="size-3.5" />}
+        </TooltipTrigger>
+        <TooltipContent>Send now</TooltipContent>
+      </Tooltip>
+    )
+  }
+
+  const renderRowActions = (entry: PendingInput, showReorder = false) => {
+    const busy = busyInputId === entry.inputId
+    const showSendNow = canSendNowEntry(entry)
     return (
       <div className="flex shrink-0 items-center gap-0.5">
-        {showSendNow && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={busy}
-            aria-label="Send now"
-            className="me-1 h-6 gap-1 px-2 text-[11px]"
-            onClick={(event) => {
-              event.stopPropagation()
-              setExpanded(false)
-              onSendNow?.(entry)
-            }}
-          >
-            {busy ? <Loader2Icon className="size-3 animate-spin" /> : <CornerDownLeftIcon className="size-3" />}
-            <span>Send now</span>
-          </Button>
+        {showReorder && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={`Reorder ${entry.mode} input`}
+                  disabled={busy}
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      moveByStep(entry, -1)
+                    } else if (event.key === "ArrowDown") {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      moveByStep(entry, 1)
+                    }
+                  }}
+                  className="text-muted-foreground hover:bg-accent/70 hover:text-foreground inline-flex size-6 cursor-grab items-center justify-center rounded-md transition-colors active:cursor-grabbing disabled:opacity-40"
+                />
+              }
+            >
+              <GripVerticalIcon className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipContent>Drag to reorder (or ↑ / ↓)</TooltipContent>
+          </Tooltip>
         )}
+        {showSendNow && renderSendNowButton(entry)}
         <Tooltip>
           <TooltipTrigger
             render={
@@ -596,6 +705,7 @@ export const PendingInputQueue = ({
       ref={containerRef}
       data-slot="pending-input-queue"
       data-expanded={expanded ? "true" : "false"}
+      data-editing={editingEntry !== null ? "true" : "false"}
       data-paused={paused ? "true" : "false"}
       className={cn(
         "relative text-xs",
@@ -603,80 +713,106 @@ export const PendingInputQueue = ({
       )}
     >
       {!expanded ? (
-        <div
-          role="button"
-          tabIndex={0}
-          aria-expanded={false}
-          aria-label={`Pending input queue (${inputs.length})`}
-          onClick={(event) => {
-            const target = event.target as HTMLElement | null
-            if (target?.closest("button")) return
-            setExpanded(true)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault()
-              setExpanded(true)
-            }
-          }}
-          className={cn(
-            "hover:bg-accent/40 flex h-9 cursor-pointer items-center gap-2 px-3 transition-colors select-none",
-            !embedded && "rounded-[12px]",
-          )}
-        >
-          <QueueModeTag mode={top.mode} />
-          {paused && (
-            <span className="bg-warning/15 text-warning inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium">
-              Paused
-            </span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-foreground/90" title={top.text}>
-            {previewQueueText(top)}
-          </span>
-          {topAttachments > 0 && (
-            <span className="text-muted-foreground inline-flex shrink-0 items-center gap-0.5 tabular-nums text-[11px]">
-              <PaperclipIcon className="size-3" />
-              {topAttachments}
-            </span>
-          )}
-          {editingInputId === top.inputId && (
-            <span className="text-primary shrink-0 text-[10px] font-medium">Editing</span>
-          )}
-          {inputs.length === 1 ? (
-            <div className="flex shrink-0 items-center gap-1">
-              {renderRowActions(top, true)}
-              <span className="text-muted-foreground px-1 text-[11px] font-medium tabular-nums">1</span>
-            </div>
-          ) : (
-            <div className="flex shrink-0 items-center gap-1">
-              {canSendNowTop && (
-                <Button
+        editingEntry !== null ? (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-expanded={false}
+            aria-label={`Editing ${editingEntry.mode} input (${inputs.length} pending)`}
+            onClick={(event) => {
+              const target = event.target as HTMLElement | null
+              if (target?.closest("button")) return
+              if (inputs.length > 1) setExpanded(true)
+            }}
+            onKeyDown={(event) => {
+              if (inputs.length > 1 && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault()
+                setExpanded(true)
+              }
+            }}
+            className={cn(
+              "bg-primary/[0.06] flex h-9 items-center gap-2 px-3 transition-colors select-none",
+              inputs.length > 1 && "hover:bg-primary/[0.1] cursor-pointer",
+              !embedded && "rounded-[12px]",
+            )}
+          >
+            <PencilIcon className="text-primary size-3 shrink-0" />
+            <span className="text-primary font-medium">Editing</span>
+            <QueueModeTag mode={editingEntry.mode} />
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {onCancelEdit !== undefined && (
+                <button
                   type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={busyInputId === top.inputId}
-                  aria-label="Send now"
-                  className="h-6 gap-1 px-2 text-[11px]"
                   onClick={(event) => {
                     event.stopPropagation()
-                    onSendNow?.(top)
+                    onCancelEdit()
                   }}
+                  className="text-muted-foreground hover:text-foreground cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors"
                 >
-                  {busyInputId === top.inputId ? (
-                    <Loader2Icon className="size-3 animate-spin" />
-                  ) : (
-                    <CornerDownLeftIcon className="size-3" />
-                  )}
-                  <span>Send now</span>
-                </Button>
+                  Cancel
+                </button>
               )}
-              <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums">
-                <span>{inputs.length}</span>
-                <ChevronUpIcon className="size-3.5" />
-              </span>
+              {inputs.length > 1 && (
+                <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums">
+                  <span>{inputs.length}</span>
+                  <ChevronUpIcon className="size-3.5" />
+                </span>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-expanded={false}
+            aria-label={`Pending input queue (${inputs.length})`}
+            onClick={(event) => {
+              const target = event.target as HTMLElement | null
+              if (target?.closest("button")) return
+              setExpanded(true)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault()
+                setExpanded(true)
+              }
+            }}
+            className={cn(
+              "hover:bg-accent/40 flex h-9 cursor-pointer items-center gap-2 px-3 transition-colors select-none",
+              !embedded && "rounded-[12px]",
+            )}
+          >
+            <QueueModeTag mode={top.mode} />
+            {paused && (
+              <span className="bg-warning/15 text-warning inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium">
+                Paused
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate text-foreground/90" title={top.text}>
+              {previewQueueText(top)}
+            </span>
+            {topAttachments > 0 && (
+              <span className="text-muted-foreground inline-flex shrink-0 items-center gap-0.5 tabular-nums text-[11px]">
+                <PaperclipIcon className="size-3" />
+                {topAttachments}
+              </span>
+            )}
+            {inputs.length === 1 ? (
+              <div className="flex shrink-0 items-center gap-1">
+                {renderRowActions(top)}
+                <span className="text-muted-foreground px-1 text-[11px] font-medium tabular-nums">1</span>
+              </div>
+            ) : (
+              <div className="flex shrink-0 items-center gap-1">
+                {canSendNowEntry(top) && renderSendNowButton(top)}
+                <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums">
+                  <span>{inputs.length}</span>
+                  <ChevronUpIcon className="size-3.5" />
+                </span>
+              </div>
+            )}
+          </div>
+        )
       ) : (
         <div className="flex flex-col">
           <button
@@ -705,17 +841,99 @@ export const PendingInputQueue = ({
             {inputs.map((entry, index) => {
               const attachmentCount = entry.attachments?.length ?? 0
               const isEditing = editingInputId === entry.inputId
+              const canReorder = onReorder !== undefined && modeCounts[entry.mode] > 1
+              const isDragging = draggingId === entry.inputId
+              const dropPosition =
+                dropTarget?.inputId === entry.inputId &&
+                draggingId !== null &&
+                computeReorderedPendingIds(inputs, draggingId, entry.inputId, dropTarget.position) !== null
+                  ? dropTarget.position
+                  : null
               return (
                 <div
                   key={entry.inputId}
                   role="listitem"
                   data-slot="pending-input-queue-row"
                   data-mode={entry.mode}
+                  draggable={canReorder}
+                  onDragStart={(event) => {
+                    if (!canReorder) return
+                    setDraggingId(entry.inputId)
+                    setDropTarget(null)
+                    event.dataTransfer.effectAllowed = "move"
+                    event.dataTransfer.setData("text/plain", entry.inputId)
+                  }}
+                  onDragOver={(event) => {
+                    if (!canReorder || draggingId === null) return
+                    const dragged = inputs.find((candidate) => candidate.inputId === draggingId)
+                    if (dragged?.mode !== entry.mode) {
+                      if (dropTarget !== null) setDropTarget(null)
+                      return
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const position: PendingDropPosition =
+                      event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+                    if (computeReorderedPendingIds(inputs, draggingId, entry.inputId, position) === null) {
+                      if (dropTarget !== null) setDropTarget(null)
+                      return
+                    }
+                    event.preventDefault()
+                    event.dataTransfer.dropEffect = "move"
+                    setDropTarget((current) =>
+                      current?.inputId === entry.inputId && current.position === position
+                        ? current
+                        : { inputId: entry.inputId, position },
+                    )
+                  }}
+                  onDragLeave={(event) => {
+                    const related = event.relatedTarget as Node | null
+                    if (related !== null && event.currentTarget.contains(related)) return
+                    setDropTarget((current) => (current?.inputId === entry.inputId ? null : current))
+                  }}
+                  onDrop={(event) => {
+                    if (!canReorder) return
+                    event.preventDefault()
+                    const sourceId = draggingId ?? event.dataTransfer.getData("text/plain")
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const position: PendingDropPosition =
+                      dropTarget?.inputId === entry.inputId
+                        ? dropTarget.position
+                        : event.clientY < rect.top + rect.height / 2
+                          ? "before"
+                          : "after"
+                    setDraggingId(null)
+                    setDropTarget(null)
+                    if (!sourceId) return
+                    const nextOrder = computeReorderedPendingIds(inputs, sourceId, entry.inputId, position)
+                    if (nextOrder !== null) onReorder(nextOrder)
+                  }}
+                  onDragEnd={() => {
+                    setDraggingId(null)
+                    setDropTarget(null)
+                  }}
                   className={cn(
-                    "hover:bg-accent/35 flex min-h-9 items-center gap-2 px-3 py-1.5 transition-colors",
+                    "hover:bg-accent/35 relative flex min-h-9 items-center gap-2 px-3 py-1.5 transition-colors",
                     isEditing && "bg-accent/45",
+                    isDragging && "opacity-50",
                   )}
                 >
+                  {dropPosition !== null && (
+                    <span
+                      aria-hidden="true"
+                      data-slot="pending-input-drop-indicator"
+                      data-position={dropPosition}
+                      className={cn(
+                        "pointer-events-none absolute inset-x-3 z-10 h-[2px] rounded-full bg-ring",
+                        dropPosition === "before"
+                          ? index === 0
+                            ? "top-0"
+                            : "-top-px"
+                          : index === inputs.length - 1
+                            ? "bottom-0"
+                            : "-bottom-px",
+                      )}
+                    />
+                  )}
                   <QueueModeTag mode={entry.mode} />
                   <span className="min-w-0 flex-1 truncate text-foreground/90" title={entry.text}>
                     {previewQueueText(entry)}
@@ -727,7 +945,7 @@ export const PendingInputQueue = ({
                     </span>
                   )}
                   {isEditing && <span className="text-primary shrink-0 text-[10px] font-medium">Editing</span>}
-                  {renderRowActions(entry, index === 0)}
+                  {renderRowActions(entry, canReorder)}
                 </div>
               )
             })}
@@ -750,12 +968,12 @@ export const InputComposerBanner = ({
   retryReason,
   retrying = false,
   retryDisabled = false,
-  pendingSelectionSummary,
   onSendNow,
   onEdit,
+  onCancelEdit,
   onDelete,
+  onReorder,
   onRetry,
-  onResetSelection,
   className,
 }: {
   readonly openQuestions?: ReadonlyArray<QuestionsItem>
@@ -768,20 +986,19 @@ export const InputComposerBanner = ({
   readonly retryReason: RetryReason | null
   readonly retrying?: boolean
   readonly retryDisabled?: boolean
-  readonly pendingSelectionSummary: string | null
   readonly onSendNow: (entry: PendingInput) => void
   readonly onEdit: (entry: PendingInput) => void
+  readonly onCancelEdit?: (() => void) | undefined
   readonly onDelete: (entry: PendingInput) => void
+  readonly onReorder?: ((inputIds: ReadonlyArray<string>) => void) | undefined
   readonly onRetry?: (() => void) | undefined
-  readonly onResetSelection?: (() => void) | undefined
   readonly className?: string | undefined
 }) => {
   const visibleQuestions = openQuestions.filter((item) => item.open && item.questions.length > 0)
   const showQuestions = visibleQuestions.length > 0
   const showQueue = inputs.length > 0
   const showRetry = canRetry && retryReason !== null && onRetry !== undefined
-  const showSelectionOnly = !showRetry && pendingSelectionSummary !== null
-  if (!showQuestions && !hasPermissions && !showQueue && !showRetry && !showSelectionOnly) return null
+  if (!showQuestions && !hasPermissions && !showQueue && !showRetry) return null
 
   const retryLabel = retryReason === "failed" ? "Retry" : "Resume"
   const retryText =
@@ -815,7 +1032,9 @@ export const InputComposerBanner = ({
           isRunning={isRunning}
           onSendNow={onSendNow}
           onEdit={onEdit}
+          onCancelEdit={onCancelEdit}
           onDelete={onDelete}
+          onReorder={onReorder}
         />
       )}
 
@@ -837,22 +1056,8 @@ export const InputComposerBanner = ({
             <span className={cn("font-medium", retryReason === "failed" ? "text-destructive" : "text-foreground")}>
               {retryText}
             </span>
-            {pendingSelectionSummary !== null && (
-              <span className="text-muted-foreground font-normal"> · Next turn: {pendingSelectionSummary}</span>
-            )}
           </span>
           <div className="flex shrink-0 items-center gap-1">
-            {pendingSelectionSummary !== null && onResetSelection !== undefined && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="h-6 px-2 text-[11px]"
-                onClick={onResetSelection}
-              >
-                Reset
-              </Button>
-            )}
             <Button
               type="button"
               size="xs"
@@ -861,32 +1066,16 @@ export const InputComposerBanner = ({
               className="h-6 gap-1 px-2.5 text-[11px]"
               onClick={onRetry}
             >
-              {retrying ? <Loader2Icon className="size-3 animate-spin" /> : <RotateCcwIcon className="size-3" />}
+              {retrying ? (
+                <Loader2Icon className="size-3 animate-spin" />
+              ) : retryReason === "failed" ? (
+                <RotateCcwIcon className="size-3" />
+              ) : (
+                <PlayIcon className="size-3" />
+              )}
               <span>{retryLabel}</span>
             </Button>
           </div>
-        </div>
-      )}
-
-      {showSelectionOnly && (
-        <div
-          data-slot="input-composer-selection-notice"
-          className="flex min-h-8 items-center justify-between gap-2 px-3 py-1 text-[11px]"
-        >
-          <span className="text-muted-foreground min-w-0 flex-1 truncate">
-            Applies next turn · <span className="text-foreground/90">{pendingSelectionSummary}</span>
-          </span>
-          {onResetSelection !== undefined && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="h-5 px-2 text-[11px]"
-              onClick={onResetSelection}
-            >
-              Reset
-            </Button>
-          )}
         </div>
       )}
     </div>
@@ -968,6 +1157,11 @@ export const InputComposer = ({
   const [wrappedMultiline, setWrappedMultiline] = useState(false)
   const [previews, setPreviews] = useState<ReadonlyMap<string, AttachmentPreviewMeta>>(() => new Map())
   const previewUrlsRef = useRef<Set<string>>(new Set())
+  const inFlightUploadsRef = useRef<Map<string, Promise<RetainedAttachmentRef>>>(new Map())
+  const localFilesRef = useRef<Map<string, File>>(new Map())
+  const submitQueuesRef = useRef<Map<string, Promise<void>>>(new Map())
+  const sessionIdRef = useRef<string | null>(sessionId)
+  sessionIdRef.current = sessionId
   const draftRef = useRef<Draft | null>(draft)
   useEffect(() => {
     draftRef.current = draft
@@ -1009,7 +1203,8 @@ export const InputComposer = ({
     const items = pending.filter((entry) => entry.sender.kind !== "session")
     return [...items].sort((a, b) => {
       if (a.mode !== b.mode) return a.mode === "steer" ? -1 : 1
-      return a.seq - b.seq
+      const orderDiff = (a.order ?? a.seq) - (b.order ?? b.seq)
+      return orderDiff !== 0 ? orderDiff : a.seq - b.seq
     })
   }, [pending])
   const [queueVisible, setQueueVisible] = useState(() => userPending.length > 0)
@@ -1032,8 +1227,11 @@ export const InputComposer = ({
     return () => window.clearTimeout(timer)
   }, [isRunning, queueVisible, sessionId, userPending])
   const visibleUserPending = queueVisible ? userPending : EMPTY_PENDING_INPUTS
-  const ready = draft?.attachments.filter((attachment) => attachment.state === "ready") ?? []
-  const blocked = draft?.attachments.some((attachment) => attachment.state !== "ready") ?? false
+  const isSendableAttachment = (attachment: DraftAttachment): boolean =>
+    attachment.state === "ready" ||
+    (attachment.state === "preparing" && inFlightUploadsRef.current.has(attachment.uploadId))
+  const sendableAttachments = draft?.attachments.filter(isSendableAttachment) ?? []
+  const blocked = draft?.attachments.some((attachment) => !isSendableAttachment(attachment)) ?? false
   const sessionTitleSettings = observation?.titleSettings ?? session?.titleSettings ?? EMPTY_TITLE_SETTINGS
   const appliedTitle = sessionId === null ? (defaultTitle ?? "untitled") : (projection?.title ?? "untitled")
   const requested = draft?.selection ?? {}
@@ -1069,7 +1267,6 @@ export const InputComposer = ({
       ? appliedMaxCheckpointWindowSize
       : requested.maxCheckpointWindowSize
   const selectedModelObj = models.find((candidate) => candidate.id === model)
-  const appliedModelObj = models.find((candidate) => candidate.id === appliedModel)
   const hasConfiguredModel = selectedModelObj !== undefined
   const canSend =
     connected &&
@@ -1077,49 +1274,8 @@ export const InputComposer = ({
     !savingEdit &&
     draft !== null &&
     (editingEntry !== null || hasConfiguredModel) &&
-    (draft.text.trim() !== "" || ready.length > 0) &&
+    (draft.text.trim() !== "" || sendableAttachments.length > 0) &&
     !blocked
-  const effectiveEffort = effort ?? (selectedModelObj !== undefined ? defaultEffort(selectedModelObj) : null)
-  const effectiveAppliedEffort =
-    appliedEffort ?? (appliedModelObj !== undefined ? defaultEffort(appliedModelObj) : null)
-  const hasPendingSelectionChange =
-    sessionId !== null &&
-    (title !== appliedTitle ||
-      model !== appliedModel ||
-      temperature !== appliedTemperature ||
-      effectiveEffort !== effectiveAppliedEffort ||
-      maxCheckpointWindowSize !== appliedMaxCheckpointWindowSize)
-  const pendingSelectionSummary = useMemo(() => {
-    if (!hasPendingSelectionChange) return null
-    const parts: Array<string> = []
-    if (title !== appliedTitle) parts.push(formatTitleLabel(title, titles))
-    if (model !== appliedModel) parts.push(selectedModelObj?.name ?? model ?? "No model")
-    if (effectiveEffort !== effectiveAppliedEffort) {
-      const label = formatEffortLabel(effectiveEffort)
-      if (label !== null) parts.push(`${label} effort`)
-    }
-    if (temperature !== appliedTemperature && temperature !== null) {
-      parts.push(`temp ${temperature}`)
-    }
-    if (maxCheckpointWindowSize !== appliedMaxCheckpointWindowSize && maxCheckpointWindowSize !== null) {
-      parts.push(`window ${maxCheckpointWindowSize.toLocaleString()}`)
-    }
-    return parts.length > 0 ? parts.join(" · ") : null
-  }, [
-    appliedMaxCheckpointWindowSize,
-    appliedModel,
-    appliedTemperature,
-    appliedTitle,
-    effectiveAppliedEffort,
-    effectiveEffort,
-    hasPendingSelectionChange,
-    maxCheckpointWindowSize,
-    model,
-    selectedModelObj?.name,
-    temperature,
-    title,
-    titles,
-  ])
   const canRetry = observation?.execution.canRetry === true
   const retryReason = observation?.execution.retryReason ?? null
 
@@ -1345,6 +1501,8 @@ export const InputComposer = ({
   const attach = async (file: File) => {
     const currentDraft = draftRef.current
     if (currentDraft === null) return
+    const draftId = currentDraft.id
+    const draftSessionId = sessionIdRef.current
     const localId = randomId()
     const local: DraftAttachment = {
       uploadId: localId,
@@ -1378,11 +1536,22 @@ export const InputComposer = ({
         .catch(() => {})
     }
 
+    localFilesRef.current.set(localId, file)
+    const uploadPromise = client.uploadFile(file, draftId)
+    inFlightUploadsRef.current.set(localId, uploadPromise)
     save({ attachments: [...currentDraft.attachments, local] })
     try {
-      const ref = await client.uploadFile(file, currentDraft.id)
+      const ref = await uploadPromise
+      inFlightUploadsRef.current.delete(localId)
+      if (draftSessionId !== null) {
+        client.seedMediaBlob(draftSessionId, ref.contentId, ref.attachmentId, file)
+      }
+      if (localFilesRef.current.get(localId) === file) {
+        localFilesRef.current.delete(localId)
+        localFilesRef.current.set(ref.attachmentId, file)
+      }
       const latest = draftRef.current
-      if (latest === null) return
+      if (latest === null || latest.id !== draftId || !latest.attachments.some((a) => a.uploadId === localId)) return
       setPreviews((current) => {
         const existing = current.get(localId)
         if (existing === undefined) return current
@@ -1398,8 +1567,10 @@ export const InputComposer = ({
         ),
       })
     } catch (failure) {
+      inFlightUploadsRef.current.delete(localId)
+      localFilesRef.current.delete(localId)
       const latest = draftRef.current
-      if (latest === null) return
+      if (latest === null || latest.id !== draftId || !latest.attachments.some((a) => a.uploadId === localId)) return
       save({
         attachments: latest.attachments.map((attachment) =>
           attachment.uploadId === localId
@@ -1412,6 +1583,12 @@ export const InputComposer = ({
 
   const removeAttachment = (attachment: DraftAttachment) => {
     if (draft === null) return
+    inFlightUploadsRef.current.delete(attachment.uploadId)
+    localFilesRef.current.delete(attachment.uploadId)
+    if (attachment.stagingUploadId !== undefined) {
+      inFlightUploadsRef.current.delete(attachment.stagingUploadId)
+      localFilesRef.current.delete(attachment.stagingUploadId)
+    }
     const meta = previews.get(attachment.uploadId) ?? (attachment.stagingUploadId ? previews.get(attachment.stagingUploadId) : undefined)
     if (meta?.objectUrl !== undefined) {
       URL.revokeObjectURL(meta.objectUrl)
@@ -1428,12 +1605,60 @@ export const InputComposer = ({
     })
   }
 
+  const captureAttachments = (attachments: ReadonlyArray<DraftAttachment>) =>
+    attachments.map((attachment) => {
+      const uploadPromise =
+        attachment.state === "preparing" ? inFlightUploadsRef.current.get(attachment.uploadId) : undefined
+      const file =
+        localFilesRef.current.get(attachment.uploadId) ??
+        (attachment.stagingUploadId !== undefined ? localFilesRef.current.get(attachment.stagingUploadId) : undefined)
+      return { attachment, uploadPromise, file }
+    })
+
+  const resolveCapturedAttachments = async (
+    captured: ReadonlyArray<{
+      readonly attachment: DraftAttachment
+      readonly uploadPromise: Promise<RetainedAttachmentRef> | undefined
+      readonly file: File | undefined
+    }>,
+    targetSessionId: string,
+  ): Promise<ReadonlyArray<RetainedAttachmentRef>> => {
+    const resolved: Array<RetainedAttachmentRef> = []
+    for (const item of captured) {
+      let ref: RetainedAttachmentRef
+      if (item.attachment.state === "ready" && item.attachment.attachment !== undefined) {
+        ref = item.attachment.attachment
+      } else if (item.uploadPromise !== undefined) {
+        ref = await item.uploadPromise
+      } else {
+        throw new Error(`Attachment "${item.attachment.name}" is no longer uploading; reselect it.`)
+      }
+      if (item.file !== undefined) {
+        client.seedMediaBlob(targetSessionId, ref.contentId, ref.attachmentId, item.file)
+      }
+      resolved.push(ref)
+    }
+    return resolved
+  }
+
+  const enqueueSessionSubmit = (targetSessionId: string, task: () => Promise<void>) => {
+    const previous = submitQueuesRef.current.get(targetSessionId) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(task)
+    submitQueuesRef.current.set(targetSessionId, next)
+    void next.finally(() => {
+      if (submitQueuesRef.current.get(targetSessionId) === next) {
+        submitQueuesRef.current.delete(targetSessionId)
+      }
+    })
+  }
+
   const send = async (overrideMode?: InputMode) => {
     if (draft === null || !canSend || !hasConfiguredModel) return
     const isNewSession = sessionId === null
     if (!isNewSession && (draftStore === null || authority === null)) return
     const effectiveMode: InputMode = overrideMode ?? (isRunning ? primaryRunningMode : "steer")
     const outgoingSelection: Draft["selection"] = isNewSession ? {} : draft.selection
+    const captured = captureAttachments(draft.attachments)
     let targetSessionId = sessionId
     if (targetSessionId === null) {
       if (onCreateSession === undefined) return
@@ -1472,59 +1697,94 @@ export const InputComposer = ({
         }
       }
     }
+    for (const item of captured) {
+      localFilesRef.current.delete(item.attachment.uploadId)
+      if (item.attachment.stagingUploadId !== undefined) {
+        localFilesRef.current.delete(item.attachment.stagingUploadId)
+      }
+    }
     for (const url of previewUrlsRef.current) URL.revokeObjectURL(url)
     previewUrlsRef.current.clear()
     setPreviews(new Map())
     setWrappedMultiline(false)
     setDraftTitleSettings({})
-    onDraft({ ...draft, text: "", attachments: [], selection: {}, updatedAt: Date.now() })
+    const clearedDraft = { ...draft, text: "", attachments: [], selection: {}, updatedAt: Date.now() }
+    draftRef.current = clearedDraft
+    onDraft(clearedDraft)
     onMessageSent?.()
     setStatusText(null)
-    try {
-      const receipt = await client.submit(targetSessionId, {
-        text: snapshot.text,
-        mode: snapshot.mode,
-        submissionId,
-        ...(isNewSession ? {} : { selection: snapshot.selection }),
-        ...(ready.length === 0 ? {} : { attachments: ready.map((attachment) => attachment.attachment!) }),
-      })
-      if (draftStore !== null && authority !== null) {
-        draftStore.updateSubmission(authority, targetSessionId, submissionId, {
-          state: receipt.disposition === "removed" ? "rejected" : "accepted",
-        })
-        if (!isNewSession) setRecord(draftStore.load(authority, targetSessionId))
+    const resolvedTargetSessionId = targetSessionId
+    enqueueSessionSubmit(resolvedTargetSessionId, async () => {
+      let resolvedAttachments: ReadonlyArray<RetainedAttachmentRef>
+      try {
+        resolvedAttachments = await resolveCapturedAttachments(captured, resolvedTargetSessionId)
+      } catch (failure) {
+        if (draftStore !== null && authority !== null) {
+          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+            state: "rejected",
+            message: failure instanceof Error ? failure.message : "upload failed",
+          })
+          if (sessionIdRef.current === resolvedTargetSessionId) {
+            setRecord(draftStore.load(authority, resolvedTargetSessionId))
+          }
+        }
+        if (sessionIdRef.current === resolvedTargetSessionId) {
+          setStatusText("Attachment upload failed; restore or revise the draft.")
+        }
+        return
       }
-      setStatusText(null)
-    } catch (failure) {
-      const rejected = failure instanceof ProtocolError
-      if (draftStore !== null && authority !== null) {
-        draftStore.updateSubmission(authority, targetSessionId, submissionId, {
-          state: rejected ? "rejected" : "unknown",
-          message: failure instanceof Error ? failure.message : "unknown",
+      try {
+        const receipt = await client.submit(resolvedTargetSessionId, {
+          text: snapshot.text,
+          mode: snapshot.mode,
+          submissionId,
+          ...(isNewSession ? {} : { selection: snapshot.selection }),
+          ...(resolvedAttachments.length === 0 ? {} : { attachments: resolvedAttachments }),
         })
-        if (!isNewSession) setRecord(draftStore.load(authority, targetSessionId))
-      }
-      setStatusText(
-        rejected
-          ? "Submission was rejected; restore or revise the draft."
-          : "Acceptance unknown; checking the receipt before retrying.",
-      )
-      if (rejected) return
-      void client
-        .inputReceipt(targetSessionId, submissionId)
-        .then((receipt) => {
-          if (receipt !== null) {
-            if (draftStore !== null && authority !== null) {
-              draftStore.updateSubmission(authority, targetSessionId, submissionId, { state: "accepted" })
+        if (draftStore !== null && authority !== null) {
+          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+            state: receipt.disposition === "removed" ? "rejected" : "accepted",
+          })
+          if (sessionIdRef.current === resolvedTargetSessionId) {
+            setRecord(draftStore.load(authority, resolvedTargetSessionId))
+          }
+        }
+        if (sessionIdRef.current === resolvedTargetSessionId) setStatusText(null)
+      } catch (failure) {
+        const rejected = failure instanceof ProtocolError
+        if (draftStore !== null && authority !== null) {
+          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+            state: rejected ? "rejected" : "unknown",
+            message: failure instanceof Error ? failure.message : "unknown",
+          })
+          if (sessionIdRef.current === resolvedTargetSessionId) {
+            setRecord(draftStore.load(authority, resolvedTargetSessionId))
+          }
+        }
+        if (sessionIdRef.current === resolvedTargetSessionId) {
+          setStatusText(
+            rejected
+              ? "Submission was rejected; restore or revise the draft."
+              : "Acceptance unknown; checking the receipt before retrying.",
+          )
+        }
+        if (rejected) return
+        void client
+          .inputReceipt(resolvedTargetSessionId, submissionId)
+          .then((receipt) => {
+            if (receipt !== null) {
+              if (draftStore !== null && authority !== null) {
+                draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, { state: "accepted" })
+              }
+              void client.reconcileSubmission(resolvedTargetSessionId, submissionId)
             }
-            void client.reconcileSubmission(targetSessionId, submissionId)
-          }
-          if (!isNewSession && draftStore !== null && authority !== null) {
-            setRecord(draftStore.load(authority, targetSessionId))
-          }
-        })
-        .catch(() => {})
-    }
+            if (sessionIdRef.current === resolvedTargetSessionId && draftStore !== null && authority !== null) {
+              setRecord(draftStore.load(authority, resolvedTargetSessionId))
+            }
+          })
+          .catch(() => {})
+      }
+    })
   }
 
   const stop = async () => {
@@ -1545,7 +1805,13 @@ export const InputComposer = ({
     stashedDraftRef.current = null
     setSavingEdit(false)
     setBusyQueueInputId(null)
-  }, [sessionId])
+    setStopping(null)
+    setStatusText(null)
+    setWrappedMultiline(false)
+    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url)
+    previewUrlsRef.current.clear()
+    setPreviews(new Map())
+  }, [sessionId, setStatusText])
 
   useEffect(() => {
     if (editingEntry === null) return
@@ -1601,12 +1867,14 @@ export const InputComposer = ({
 
   const saveEditQueueEntry = async () => {
     if (editingEntry === null || sessionId === null || draft === null || !canSend) return
+    const captured = captureAttachments(draft.attachments)
     setSavingEdit(true)
     setStatusText(null)
     try {
+      const resolvedAttachments = await resolveCapturedAttachments(captured, sessionId)
       await client.updatePendingInput(sessionId, editingEntry.inputId, {
         text: draft.text,
-        attachments: ready.map((attachment) => attachment.attachment!),
+        attachments: resolvedAttachments,
         ...(Object.keys(draft.selection).length === 0 ? {} : { selection: draft.selection }),
       })
       const stashed = stashedDraftRef.current
@@ -1673,6 +1941,17 @@ export const InputComposer = ({
       }
     } finally {
       setBusyQueueInputId((current) => (current === entry.inputId ? null : current))
+    }
+  }
+
+  const reorderQueueEntries = async (inputIds: ReadonlyArray<string>) => {
+    if (sessionId === null || inputIds.length < 2) return
+    try {
+      await client.reorderPendingInputs(sessionId, inputIds)
+    } catch (failure) {
+      if (!(failure instanceof ProtocolError && failure.code === ErrorCode.notFound)) {
+        setStatusText(failure instanceof Error ? failure.message : "Could not reorder pending inputs.")
+      }
     }
   }
 
@@ -1936,15 +2215,12 @@ export const InputComposer = ({
       retryReason={retryReason}
       retrying={retrying}
       retryDisabled={!hasConfiguredModel}
-      pendingSelectionSummary={pendingSelectionSummary}
       onSendNow={(entry) => void sendNowQueueEntry(entry)}
       onEdit={beginEditQueueEntry}
+      onCancelEdit={cancelEditQueueEntry}
       onDelete={(entry) => void deleteQueueEntry(entry)}
+      onReorder={(inputIds) => void reorderQueueEntries(inputIds)}
       onRetry={onRetry}
-      onResetSelection={() => {
-        setDraftTitleSettings({})
-        save({ selection: {} })
-      }}
       className={centered ? "mx-3.5" : undefined}
     />
   )
@@ -2014,21 +2290,6 @@ export const InputComposer = ({
             )}
           >
             {fileInputEl}
-            {editingEntry !== null && (
-              <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px]">
-                <span className="text-muted-foreground flex items-center gap-1.5">
-                  <PencilIcon className="size-3 shrink-0" />
-                  <span>Editing {editingEntry.mode === "steer" ? "steer" : "queued"} input</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={cancelEditQueueEntry}
-                  className="text-muted-foreground hover:text-foreground cursor-pointer font-medium transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
             {attachmentsEl}
 
             {isMultiline ? (

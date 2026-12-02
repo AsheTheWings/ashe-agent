@@ -172,6 +172,7 @@ beforeAll(async () => {
           execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, activeWorkflow: "none", restorePending: false },
           userTurnIds: [],
           checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
+          providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
           attention: [],
         })
         else if (request.method === "session.semantics.page") {

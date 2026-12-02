@@ -142,9 +142,9 @@ compact `36px` strip below the primary bar.
     thought takes the full bar, persistent when idle, with no `"Working…"`
     placeholder).
   - **Session:** Compact session insights (total/user/agent messages, tool call
-    count and most-used tool, compact estimated token count); clicking toggles
-    the shared **Session inspector** Secondary Window (**Title**,
-    **Timelines**, and **Insights** tabs).
+    count with true `failed` count, provider-reported input/output token counts
+    with up/down arrows); clicking toggles the shared **Session inspector**
+    Secondary Window (**Title**, **Timelines**, and **Insights** tabs).
   - **Window snapshots:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
@@ -282,8 +282,8 @@ incoming updates when the user has scrolled up.
   history exists (or on Session and Window snapshots views), a sticky bottom
   overlay card (`14px` radius, hairline ring and soft shadow with hover/focus
   elevation) rests over a 40px eased page fade. When open agent questions,
-  pending permission requests, waiting human inputs, or session notices
-  (`Retry`/`Resume` or idle `Applies next turn` + `Reset`) exist,
+  pending permission requests, waiting human inputs, or abnormal-stop session
+  notices (`Retry`/`Resume`) exist,
   `InputComposerBanner` (hosting `AgentQuestion`—shown one question at a time
   with `<n>/<n>` stepping—embedded permission rows, `PendingInputQueue`, and the
   notice row) emerges flush from the top edge of `InputComposer` inside its

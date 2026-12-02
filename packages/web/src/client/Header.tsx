@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   AlertTriangleIcon,
-  BarChart3Icon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   BrainIcon,
   CheckCircle2Icon,
   CheckIcon,
@@ -20,6 +21,7 @@ import type {
   CheckpointWindowState,
   CheckpointWindowSummary,
   SemanticPageEntry,
+  SessionProviderUsage,
 } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { Badge } from "@/components/ui/badge.tsx"
@@ -153,7 +155,9 @@ const ActivityPreviewContent = ({
           >
             {toolRunning ? (
               <Loader2Icon className="text-primary size-3.5 shrink-0 animate-spin" />
-            ) : toolOutcome === "failed" || toolOutcome === "declined" || toolOutcome === "canceled" || toolOutcome === "interrupted" ? (
+            ) : toolOutcome === "canceled" || toolOutcome === "interrupted" ? (
+              <AlertTriangleIcon className="text-warning size-3.5 shrink-0" />
+            ) : toolOutcome === "failed" || toolOutcome === "declined" ? (
               <XCircleIcon className="text-destructive size-3.5 shrink-0" />
             ) : toolOutcome === "success" ? (
               <CheckCircle2Icon className="text-positive size-3.5 shrink-0" />
@@ -254,14 +258,18 @@ export const SessionInsightsPanel = ({
 /** Compact Session stats trigger rendered inside ViewPanel (or standalone SessionStatsBar). */
 const SessionStatsContent = ({
   entries,
+  providerUsage,
   secondaryWindowOpen = false,
   onToggleSecondaryWindow,
 }: {
   readonly entries: ReadonlyArray<SemanticPageEntry>
+  readonly providerUsage?: SessionProviderUsage | undefined
   readonly secondaryWindowOpen?: boolean
   readonly onToggleSecondaryWindow?: (() => void) | undefined
 }) => {
   const stats = useMemo(() => computeSessionStats(entries), [entries])
+  const hasProviderIn = providerUsage?.inputTokens !== null && providerUsage?.inputTokens !== undefined
+  const hasProviderOut = providerUsage?.outputTokens !== null && providerUsage?.outputTokens !== undefined
 
   return (
     <button
@@ -289,11 +297,6 @@ const SessionStatsContent = ({
           {stats.toolCalls} {stats.toolCalls === 1 ? "tool" : "tools"}
         </span>
       </span>
-      {stats.mostUsedTool !== null && (
-        <span className="text-muted-foreground hidden min-w-0 truncate @[480px]/view-panel:inline">
-          · top <code className="font-mono text-[11px] text-foreground">{stats.mostUsedTool.name}</code> ({stats.mostUsedTool.count})
-        </span>
-      )}
       {stats.failedTools > 0 && (
         <span className="text-destructive shrink-0 font-medium">· {stats.failedTools} failed</span>
       )}
@@ -303,13 +306,30 @@ const SessionStatsContent = ({
       <Tooltip>
         <TooltipTrigger
           render={
-            <span className="text-muted-foreground flex shrink-0 items-center gap-1 tabular-nums" />
+            <span
+              data-slot="session-provider-usage"
+              className="text-muted-foreground flex shrink-0 items-center gap-2 tabular-nums"
+            />
           }
         >
-          <BarChart3Icon className="size-3.5 shrink-0" />
-          <span>{formatTokens(stats.estimatedTokens, true)}</span>
+          <span className="inline-flex items-center gap-0.5">
+            <ArrowUpIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span className={cn(hasProviderIn && "font-medium text-foreground")}>
+              {hasProviderIn ? formatTokens(providerUsage.inputTokens!) : "—"}
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-0.5">
+            <ArrowDownIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span className={cn(hasProviderOut && "font-medium text-foreground")}>
+              {hasProviderOut ? formatTokens(providerUsage.outputTokens!) : "—"}
+            </span>
+          </span>
         </TooltipTrigger>
-        <TooltipContent>{formatTokensTooltip(stats.estimatedTokens, true)}</TooltipContent>
+        <TooltipContent className="tabular-nums">
+          {hasProviderIn || hasProviderOut
+            ? `Provider-reported: ↑ ${hasProviderIn ? providerUsage.inputTokens!.toLocaleString() : "—"} in · ↓ ${hasProviderOut ? providerUsage.outputTokens!.toLocaleString() : "—"} out`
+            : "Provider-reported usage unavailable"}
+        </TooltipContent>
       </Tooltip>
     </button>
   )
@@ -318,14 +338,16 @@ const SessionStatsContent = ({
 /** Standalone Session stats strip. */
 export const SessionStatsBar = ({
   entries,
+  providerUsage,
 }: {
   readonly entries: ReadonlyArray<SemanticPageEntry>
+  readonly providerUsage?: SessionProviderUsage | undefined
 }) => (
   <div
     data-slot="session-stats-bar"
     className="@container/view-panel bg-muted/30 relative flex h-9 shrink-0 items-stretch border-b text-xs"
   >
-    <SessionStatsContent entries={entries} />
+    <SessionStatsContent entries={entries} providerUsage={providerUsage} />
   </div>
 )
 
@@ -921,6 +943,7 @@ export const WorkspaceHeader = ({
   onReveal,
   notifications,
   semanticEntries,
+  sessionProviderUsage,
   checkpointWindowSnapshot,
   checkpointWindows = [],
   isHistoricalSnapshot = false,
@@ -937,6 +960,8 @@ export const WorkspaceHeader = ({
   hasSecondaryContent = false,
   secondaryWindowOpen = false,
   onToggleSecondaryWindow,
+  sessionInsightsOpen = false,
+  onToggleSessionInsights,
 }: {
   readonly title: string
   readonly onRenameTitle?: ((nextTitle: string | null) => Promise<void>) | undefined
@@ -946,6 +971,7 @@ export const WorkspaceHeader = ({
   readonly onReveal?: (target: string) => void
   readonly notifications: ReadonlyArray<NotificationEntry>
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
+  readonly sessionProviderUsage?: SessionProviderUsage | undefined
   readonly checkpointWindowSnapshot: CheckpointWindowSnapshot | null
   readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
   readonly isHistoricalSnapshot?: boolean
@@ -962,6 +988,8 @@ export const WorkspaceHeader = ({
   readonly hasSecondaryContent?: boolean
   readonly secondaryWindowOpen?: boolean
   readonly onToggleSecondaryWindow?: () => void
+  readonly sessionInsightsOpen?: boolean
+  readonly onToggleSessionInsights?: () => void
 }) => {
   const activeViewLabel = VIEWS.find((entry) => entry.value === currentView)?.label ?? "Chat"
   const shortcutHint = formatAltShortcut("I")
@@ -995,8 +1023,9 @@ export const WorkspaceHeader = ({
     ) : currentView === "session" ? (
       <SessionStatsContent
         entries={semanticEntries}
-        secondaryWindowOpen={secondaryWindowOpen}
-        onToggleSecondaryWindow={onToggleSecondaryWindow}
+        providerUsage={sessionProviderUsage}
+        secondaryWindowOpen={onToggleSessionInsights !== undefined ? sessionInsightsOpen : secondaryWindowOpen}
+        onToggleSecondaryWindow={onToggleSessionInsights ?? onToggleSecondaryWindow}
       />
     ) : (
       <CheckpointWindowStatsContent

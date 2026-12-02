@@ -236,6 +236,7 @@ export const Sidebar = ({
   active,
   startingSessionId = null,
   startingSessionTitleText = null,
+  optimisticWorkingSessionId = null,
   onOpen,
   onCommand,
   onNew,
@@ -251,6 +252,7 @@ export const Sidebar = ({
   readonly active: string | null
   readonly startingSessionId?: string | null
   readonly startingSessionTitleText?: string | null
+  readonly optimisticWorkingSessionId?: string | null
   readonly onOpen: (sessionId: string, attention: boolean) => void
   readonly onCommand: (command: Parameters<WebStateClient["command"]>[0]) => void
   readonly onNew: () => void
@@ -286,6 +288,7 @@ export const Sidebar = ({
       const observation = observations[session.id]
       const working =
         session.id === startingSessionId ||
+        session.id === optimisticWorkingSessionId ||
         state?.working === true ||
         observation?.execution.activity === "working" ||
         ((observation?.pending.length ?? 0) > 0 && observation?.execution.canRetry !== true)

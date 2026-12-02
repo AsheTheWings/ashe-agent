@@ -303,13 +303,6 @@ const ShellRenderer = ({ entry }: { readonly entry: SemanticToolEntry }) => {
             ? `process #${pid ?? "?"}${chars ? ` (${JSON.stringify(chars.slice(0, 60))})` : ""}`
             : (cmd ?? "(command)")
         }
-        extra={
-          entry.tool.outcome !== null && entry.tool.outcome !== "success" ? (
-            <Badge variant="destructive" className="text-[10px]">
-              {entry.tool.outcome}
-            </Badge>
-          ) : null
-        }
       />
       <CodexTreeOutput text={resultText} />
     </div>

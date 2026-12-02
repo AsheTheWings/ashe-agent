@@ -133,9 +133,10 @@ appear in `NotificationBar` and never overlay the page.
   thought (a new thought takes the full bar, and no `"Working…"` placeholder is
   shown); clicking a preview switches to Session and scrolls its matching block.
 - **Session:** summarizes high-value session insights—total, user, and agent
-  message counts, tool call count and most-used tool, and compact estimated
-  token total (`754`, `4.7K`, `1.2M` with exact tooltips); clicking toggles the
-  Secondary Window.
+  message counts, tool call count with true `failed` count, and
+  provider-reported input/output token counts with up/down arrows (`754`,
+  `4.7K`, `1.2M`, or `—` when unavailable, with exact tooltips); clicking
+  toggles the Secondary Window's **Insights** tab.
 - **Window snapshots:** summarizes the selected snapshot's input token total,
   coverage, a stacked horizontal distribution bar grouped into **Harness**
   (System message, Tool definitions, Developer messages, Tool results),
@@ -238,14 +239,14 @@ free of badges:
 - Pending permission requests render inline with **Allow once**, **Always
   allow**, and **Reject** actions when owned by the connected browser.
 - `PendingInputQueue` lists harness-backed waiting human inputs (with `Steer`
-  pinned above `Queue`, inline edit/delete controls, a `Paused` indicator when
-  the queue is frozen after an abnormal stop, and a `Send now` action on the
-  top entry when paused or when a `Queue` input waits while a turn runs).
+  pinned above `Queue`, drag/keyboard reordering, inline edit/delete controls,
+  a collapsed editing bar while editing in the composer, a `Paused` indicator
+  when the queue is frozen after an abnormal stop, and an icon-only `Send now`
+  action on every eligible entry).
 - When owner observation reports `canRetry`, the banner shows the abnormal
   stop (`Last turn failed` with `Retry`, or `Last turn cancelled` /
   `Last turn interrupted` with `Resume`), which calls `session.retry` with any
-  pending draft selection. When idle with pending draft selection changes, the
-  banner shows `Applies next turn` with a `Reset` button.
+  pending draft selection.
 
 Requests for title, model, or reasoning effort stay local until Send, Retry,
 or a rewind. An omitted field inherits the applied selection, and a null
