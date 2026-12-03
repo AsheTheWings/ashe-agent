@@ -1,30 +1,34 @@
 import { Effect, Schema } from "effect"
-import type { Extension } from "./extension.js"
-import { executeProgram } from "./interpreter/execute.js"
-import { extensionGlobals } from "./interpreter/extensions.js"
-import { globalNames } from "./interpreter/globals.js"
+import { diagnostic } from "./diagnostic.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
+import { formatLocation, Runtime as Language } from "psychoscript/effect"
+
+export { formatLocation }
+
+/** A program parsed and compiled by `compile`, which `execute` runs as it would its source. */
+export type Script = Language.Script
+
+const compiler = Language.make()
+
+/** Compiles a program without running it, or gives the `Diagnostic` a run of it would fail with first. */
+export const compile = (
+  code: string,
+): { readonly ok: true; readonly value: Script } | { readonly ok: false; readonly error: Diagnostic } => {
+  const compiled = compiler.compile(code)
+  return compiled.ok ? compiled : { ok: false, error: diagnostic(compiled.error) }
+}
 
 /** A tool call admitted during an execution. */
-export type {
-  CallResult,
-  ExtensionInvocation,
-  Hooks,
-  ToolCall,
-  ToolDescription,
-  ToolInvocation,
-} from "./tool-runtime.js"
+export type { CallResult, Hooks, ToolCall, ToolDescription, ToolInvocation } from "./tool-runtime.js"
 /** Signature-construction helpers for host-owned catalog instructions. */
 export { searchSignature, toolExpression } from "./tool-runtime.js"
-/** The execution's active-time clock, which host calls pause while they wait outside the program. */
-export { ActiveTime, uncounted } from "./interpreter/active-time.js"
 
 /** Resource budgets enforced independently during each CodeMode program execution. */
 export type ExecutionLimits = {
   /**
-   * Milliseconds of active time before interruption: wall-clock time outside the waits host calls
-   * mark with `uncounted`. Result delivery waits for tool cleanup. No default: absent means no timeout.
+   * Wall-clock milliseconds before interruption. Result delivery waits for tool cleanup.
+   * No default: absent means no timeout.
    */
   readonly timeoutMs?: number
   /** Maximum number of tool calls admitted by the runtime. No default: absent means unlimited. */
@@ -43,29 +47,21 @@ export type ResolvedExecutionLimits = {
 }
 
 /** Configuration shared by `CodeMode.make` and `CodeMode.execute`. */
-export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
+export type Options<Provided extends Record<string, unknown> = {}> = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
-  /** Hooks around every tool and extension call the program makes; see `Hooks`. */
-  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions>>
-  /** Host functions exposed as globals; see `Extension.make`. */
-  extensions?: Extensions
+  /** Hooks around every tool call the program makes; see `Hooks`. */
+  hooks?: ToolRuntime.Hooks<Services<Provided>>
   /** Resource limits enforced on each execution. */
   limits?: ExecutionLimits
 }
 
-/** The Effect environment an execution needs: what the tools and the extensions' Effect globals require. */
-export type Environment<Provided extends Record<string, unknown>, Extensions extends ReadonlyArray<Extension>> =
-  | Services<Provided>
-  | Extension.Services<Extensions[number]>
-
 /** Options for one CodeMode execution. */
-export type ExecuteOptions<
-  Provided extends Record<string, unknown> = {},
-  Extensions extends ReadonlyArray<Extension> = [],
-> = Options<Provided, Extensions> & {
+export type ExecuteOptions<Provided extends Record<string, unknown> = {}> = Options<Provided> & {
   /** Source for one program in the supported JavaScript subset. */
   code: string
+  /** Read-only JSON values bound in the program's outer global scope (shadowable by top-level declarations). */
+  bindings?: Readonly<Record<string, DataValue>>
 }
 
 /** A JSON value that can cross the confined interpreter boundary. */
@@ -130,14 +126,7 @@ export type Result = typeof Result.Type
 /** Reusable confined runtime over explicit tools. */
 export type Runtime<R = never> = {
   readonly catalog: ReadonlyArray<ToolDescription>
-  readonly execute: (code: string) => Effect.Effect<Result, never, R>
-}
-
-const validateLimit = (name: keyof ExecutionLimits, value: number | undefined, minimum: number): number | undefined => {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum)) {
-    throw new RangeError(`${name} must be a safe integer greater than or equal to ${minimum}.`)
-  }
-  return value
+  readonly execute: (code: string | Script, bindings?: Readonly<Record<string, DataValue>>) => Effect.Effect<Result, never, R>
 }
 
 const resolveExecutionLimits = (limits?: ExecutionLimits): ResolvedExecutionLimits => ({
@@ -146,38 +135,59 @@ const resolveExecutionLimits = (limits?: ExecutionLimits): ResolvedExecutionLimi
   maxOutputBytes: validateLimit("maxOutputBytes", limits?.maxOutputBytes, 0),
 })
 
-/** Executes one Effect-native CodeMode program without constructing a reusable runtime. */
-export const execute = <
-  const Provided extends Record<string, unknown>,
-  const Extensions extends ReadonlyArray<Extension> = [],
->(
-  options: ExecuteOptions<Provided, Extensions>,
-): Effect.Effect<Result, never, Environment<Provided, Extensions>> => make(options).execute(options.code)
-
-/** Creates an Effect-native runtime over explicit, schema-described tools and extensions. */
-export const make = <
-  const Provided extends Record<string, unknown> = {},
-  const Extensions extends ReadonlyArray<Extension> = [],
->(
-  options: Options<Provided, Extensions> = {},
-): Runtime<Environment<Provided, Extensions>> => {
-  const prepared = ToolRuntime.prepare<Environment<Provided, Extensions>>(
-    (options.tools ?? {}) as Tools<Services<Provided>>,
-  )
-  const limits = resolveExecutionLimits(options.limits)
-  const extensions = options.extensions ?? []
-  const bound = new Set(globalNames)
-  for (const extension of extensions) {
-    for (const name of Object.keys(extension.globals)) {
-      if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
-      bound.add(name)
-    }
+const validateLimit = (name: string, value: number | undefined, minimum: number) => {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum)) {
+    throw new RangeError(`${name} must be a safe integer greater than or equal to ${minimum}.`)
   }
+  return value
+}
+
+/** Executes one Effect-native CodeMode program without constructing a reusable runtime. */
+export const execute = <const Provided extends Record<string, unknown>>(
+  options: ExecuteOptions<Provided>,
+): Effect.Effect<Result, never, Services<Provided>> => make(options).execute(options.code, options.bindings)
+
+/** Creates an Effect-native runtime over explicit, schema-described tools. */
+export function make<const Provided extends Record<string, unknown> = {}>(
+  options: Options<Provided> = {},
+): Runtime<Services<Provided>> {
+  type R = Services<Provided>
+  const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<R>)
+  const limits = resolveExecutionLimits(options.limits)
+  const hooks = options.hooks ?? {}
+  let language: Language.Runtime<R> | undefined
+  const runtime = () =>
+    (language ??= Language.make({
+      globals: (run) => ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
+      limits: {
+        ...(limits.timeoutMs === undefined ? {} : { timeoutMs: limits.timeoutMs }),
+        ...(limits.maxOutputBytes === undefined ? {} : { maxOutputBytes: limits.maxOutputBytes }),
+      },
+      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
+      translate: { functions: "drop", promises: "await" },
+    }) as unknown as Language.Runtime<R>)
   return {
     get catalog() {
       return prepared.catalog
     },
-    execute: (code) =>
-      executeProgram(code, prepared, limits, options.hooks ?? {}, (ctx) => extensionGlobals(ctx, extensions)),
+    execute: (code, bindings) =>
+      Effect.suspend(() =>
+        Effect.map(runtime().program(code, { bindings }).run(), result).pipe(Effect.scoped),
+      ),
   }
+}
+
+const result = (ended: Language.Outcome): Result => {
+  if (ended.ok === "suspended") {
+    return {
+      ok: false,
+      error: { kind: "ExecutionFailure", message: "The program suspended, which is not supported." },
+      toolCalls: ToolRuntime.toolCalls(ended.state.header.metadata),
+    }
+  }
+  const { metadata, ...rest } = ended
+  const toolCalls = ToolRuntime.toolCalls(metadata)
+  if (!rest.ok) return { ...rest, error: diagnostic(rest.error), toolCalls }
+  const { warnings, ...value } = rest
+  return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }
 }

@@ -22,9 +22,7 @@ const effectNumberSentinel = (schema: JsonSchema) =>
   schema.enum.length > 0 &&
   schema.enum.every((value) => value === "NaN" || value === "Infinity" || value === "-Infinity")
 
-// Effect emits `{ not: { type: "null" } }` only for a struct with no properties or index signatures. With nothing but
-// annotations beside it, it is TypeScript's `{}`. Mirrors `emptyInputJsonSchema` in `@opencode/ai`, which this
-// standalone package cannot import.
+// Effect emits `{ not: { type: "null" } }` for a struct with no properties or index signatures.
 const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"])
 const isEffectEmptyStruct = (schema: JsonSchema) =>
   schema.not?.type === "null" &&
@@ -40,36 +38,39 @@ const intersection = (members: ReadonlyArray<string>): string => {
 
 const MAX_RENDER_DEPTH = 8
 
-/** `schema` without the given keywords. */
-const without = (schema: JsonSchema, ...keys: ReadonlyArray<keyof JsonSchema>): JsonSchema =>
-  Object.fromEntries(Object.entries(schema).filter(([key]) => !keys.includes(key as keyof JsonSchema))) as JsonSchema
-
 type RenderContext = {
   readonly definitions: Readonly<Record<string, JsonSchema>>
   readonly pretty: boolean
 }
 
-const hasUnresolvedRef = (
-  schema: JsonSchema,
-  definitions: Readonly<Record<string, JsonSchema>>,
-  seen: ReadonlySet<string> = new Set(),
-  visited: ReadonlySet<JsonSchema> = new Set(),
-): boolean => {
-  if (visited.has(schema)) return false
-  const nextVisited = new Set([...visited, schema])
-  if (schema.$ref !== undefined) {
-    const name = definitionName(schema.$ref)
-    if (name === undefined || definitions[name] === undefined || seen.has(name)) return true
-    if (hasUnresolvedRef(definitions[name], definitions, new Set([...seen, name]), nextVisited)) return true
+const hasUnresolvedRef = (schema: JsonSchema, definitions: Readonly<Record<string, JsonSchema>>): boolean => {
+  const clean = new Set<JsonSchema>()
+  let cycles = 0
+  const visit = (schema: JsonSchema, seen: ReadonlySet<string>, visited: ReadonlySet<JsonSchema>): boolean => {
+    if (visited.has(schema)) {
+      cycles++
+      return false
+    }
+    if (clean.has(schema)) return false
+    const before = cycles
+    const nextVisited = new Set([...visited, schema])
+    if (schema.$ref !== undefined) {
+      const name = definitionName(schema.$ref)
+      if (name === undefined || definitions[name] === undefined || seen.has(name)) return true
+      if (visit(definitions[name], new Set([...seen, name]), nextVisited)) return true
+    }
+    const unresolved = [
+      ...(schema.anyOf ?? []),
+      ...(schema.oneOf ?? []),
+      ...(schema.allOf ?? []),
+      ...Object.values(schema.properties ?? {}),
+      ...(schema.items === undefined ? [] : [schema.items]),
+      ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : []),
+    ].some((item) => visit(item, seen, nextVisited))
+    if (!unresolved && cycles === before) clean.add(schema)
+    return unresolved
   }
-  return [
-    ...(schema.anyOf ?? []),
-    ...(schema.oneOf ?? []),
-    ...(schema.allOf ?? []),
-    ...Object.values(schema.properties ?? {}),
-    ...(schema.items === undefined ? [] : [schema.items]),
-    ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : []),
-  ].some((item) => hasUnresolvedRef(item, definitions, seen, nextVisited))
+  return visit(schema, new Set(), new Set())
 }
 
 const docTags = (schema: JsonSchema): Array<string> => {
@@ -83,14 +84,11 @@ const docTags = (schema: JsonSchema): Array<string> => {
   }
   if (typeof schema.format === "string") tags.push(`@format ${schema.format}`)
   if (schema.type === "integer") tags.push("@integer")
-  // Effect 4.1 bounds every integer by the safe integer limits, which say nothing an integer does not.
   const integer = schema.type === "integer"
-  if (typeof schema.minimum === "number" && !(integer && schema.minimum === Number.MIN_SAFE_INTEGER)) {
+  if (typeof schema.minimum === "number" && !(integer && schema.minimum === Number.MIN_SAFE_INTEGER))
     tags.push(`@minimum ${schema.minimum}`)
-  }
-  if (typeof schema.maximum === "number" && !(integer && schema.maximum === Number.MAX_SAFE_INTEGER)) {
+  if (typeof schema.maximum === "number" && !(integer && schema.maximum === Number.MAX_SAFE_INTEGER))
     tags.push(`@maximum ${schema.maximum}`)
-  }
   if (typeof schema.exclusiveMinimum === "number") tags.push(`@exclusiveMinimum ${schema.exclusiveMinimum}`)
   if (typeof schema.exclusiveMaximum === "number") tags.push(`@exclusiveMaximum ${schema.exclusiveMaximum}`)
   if (typeof schema.multipleOf === "number") tags.push(`@multipleOf ${schema.multipleOf}`)
@@ -114,7 +112,7 @@ const docLines = (schema: JsonSchema, width: number): Array<string> => {
     : [...lines, ...(summary ? summary.split("\n") : [])]
 }
 
-// Neutralize `*\/` so model-provided schema text cannot terminate generated documentation.
+// Neutralize `*\/` so schema text cannot terminate generated documentation.
 const jsdoc = (schema: JsonSchema, pad: string): string => {
   const content = docLines(schema, pad.length)
   const types = typeof schema.type === "string" ? [schema.type] : (schema.type ?? [])
@@ -129,7 +127,6 @@ const jsdoc = (schema: JsonSchema, pad: string): string => {
     })
   }
 
-  // Document only the immediate contents; recursive labels obscure which level a constraint belongs to.
   if (types.includes("array") && schema.items) append("Each item", schema.items)
   if ((types.includes("object") || schema.properties) && typeof schema.additionalProperties === "object") {
     const label = Object.keys(schema.properties ?? {}).length > 0 ? "Each additional value" : "Each value"
@@ -157,26 +154,24 @@ const renderSchema = (
   if (schema.$ref) {
     const name = definitionName(schema.$ref)
     if (!name || !nested.definitions[name] || seen.has(name)) return "unknown"
+    const { $ref: _, ...rest } = schema
     return intersection([
-      renderSchema(nested.definitions[name]!, nested, depth, new Set([...seen, name])),
-      renderSchema(without(schema, "$ref"), nested, depth + 1, seen),
+      renderSchema(nested.definitions[name], nested, depth, new Set([...seen, name])),
+      renderSchema(rest, nested, depth + 1, seen),
     ])
   }
   if (schema.const !== undefined) return renderLiteral(schema.const)
   if (schema.enum) return schema.enum.map(renderLiteral).join(" | ")
   const listed = schema.anyOf ?? schema.oneOf
-  // Effect 4.1 flattens a nullable number into one union, so sentinels sit beside other alternatives too.
-  const alternatives =
-    listed !== undefined && listed.some((item) => item.type === "number")
-      ? listed.filter((item) => !effectNumberSentinel(item))
-      : listed
+  const alternatives = listed?.some((item) => item.type === "number")
+    ? listed.filter((item) => !effectNumberSentinel(item))
+    : listed
   if (alternatives) {
     if (
       alternatives.some((item) => item.type === "number") &&
       alternatives.every((item) => item.type === "number" || effectNumberSentinel(item))
     )
       return "number"
-    // Older Effect releases emitted this pair for an empty struct, and raw schemas from their generators still can.
     if (
       alternatives.length === 2 &&
       alternatives[0]?.type === "object" &&
@@ -188,15 +183,14 @@ const renderSchema = (
     }
     const members = alternatives.map((item) => renderSchema(item, nested, depth + 1, seen))
     if (members.some((member) => member === "unknown")) return "unknown"
-    return intersection([
-      members.join(" | "),
-      renderSchema(without(schema, "anyOf", "oneOf"), nested, depth + 1, seen),
-    ])
+    const { anyOf: _a, oneOf: _o, ...rest } = schema
+    return intersection([members.join(" | "), renderSchema(rest, nested, depth + 1, seen)])
   }
   if (schema.allOf) {
     if (schema.allOf.some((item) => hasUnresolvedRef(item, nested.definitions))) return "unknown"
     const members = schema.allOf.map((item) => renderSchema(item, nested, depth + 1, seen))
-    return intersection([renderSchema(without(schema, "allOf"), nested, depth + 1, seen), ...members])
+    const { allOf: _, ...rest } = schema
+    return intersection([renderSchema(rest, nested, depth + 1, seen), ...members])
   }
   if (Array.isArray(schema.type)) {
     return schema.type.map((item) => renderSchema({ ...schema, type: item }, nested, depth + 1, seen)).join(" | ")
@@ -261,24 +255,9 @@ export type InputProperty = {
 
 export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   try {
-    const document = isEffectSchema(tool.input)
-      ? (Schema.toJsonSchemaDocument(tool.input, { onExcessProperty: "error" }) as {
-          readonly schema: JsonSchema
-          readonly definitions: Readonly<Record<string, JsonSchema>>
-        })
-      : {
-          schema: tool.input,
-          definitions: { ...(tool.input.definitions ?? {}), ...(tool.input.$defs ?? {}) },
-        }
-    let schema = document.schema
-    if (schema.$ref !== undefined) {
-      const name = definitionName(schema.$ref)
-      const resolved = name === undefined ? undefined : document.definitions[name]
-      if (resolved === undefined) return []
-      schema = resolved
-    }
-    const required = new Set(schema.required ?? [])
-    return Object.entries(schema.properties ?? {}).map(([name, value]) => ({
+    const schema = inputDocument(tool)?.schema
+    const required = new Set(schema?.required ?? [])
+    return Object.entries(schema?.properties ?? {}).map(([name, value]) => ({
       name,
       description: typeof value.description === "string" ? value.description : undefined,
       required: required.has(name),
@@ -288,11 +267,27 @@ export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   }
 }
 
+const inputDocument = <R>(tool: Tool<R>) => {
+  const document = isEffectSchema(tool.input)
+    ? (Schema.toJsonSchemaDocument(tool.input, { onExcessProperty: "error" }) as {
+        readonly schema: JsonSchema
+        readonly definitions: Readonly<Record<string, JsonSchema>>
+      })
+    : {
+        schema: tool.input,
+        definitions: { ...(tool.input.definitions ?? {}), ...(tool.input.$defs ?? {}) },
+      }
+  if (document.schema.$ref === undefined) return document
+  const name = definitionName(document.schema.$ref)
+  const schema = name === undefined ? undefined : document.definitions[name]
+  return schema && { schema, definitions: document.definitions }
+}
+
 export const inputTypeScript = <R>(tool: Tool<R>, pretty = false): string =>
   isEffectSchema(tool.input) ? toTypeScript(tool.input, false, pretty) : jsonSchemaToTypeScript(tool.input, pretty)
 
-// Effect inputs are empty only when their encoded root is Effect's empty-struct marker, which records and checked
-// structs never are. Raw JSON Schema inputs keep the `{}` rendering check, which treats `{ type: "object" }` as empty.
+// Effect inputs are empty only when their encoded root is Effect's empty-struct marker.
+// Raw JSON Schema inputs keep the `{}` rendering check, which treats `{ type: "object" }` as empty.
 export const isEmptyInput = <R>(tool: Tool<R>): boolean =>
   isEffectSchema(tool.input)
     ? isEffectEmptyStruct(

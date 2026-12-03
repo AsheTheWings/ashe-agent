@@ -41,13 +41,23 @@ export type JsonSchema = {
 /** Either a validating Effect Schema or a render-only JSON Schema document. */
 export type SchemaType = Schema.Decoder<unknown> | JsonSchema
 
+/** Context passed to a tool call: its stable idempotency key (`<runId>:<callId>`). */
+export type ToolContext = {
+  readonly key: string
+}
+
+export type ExecuteFn<Input = unknown, Output = unknown, R = never> = (
+  input: Input,
+  context: ToolContext,
+) => Effect.Effect<Output, unknown, R>
+
 /** Executable tool exposed through CodeMode's `tools` object. */
 export type Tool<R = never> = {
   readonly _tag: "CodeModeTool"
   readonly description: string
   readonly input: SchemaType
   readonly output: SchemaType | undefined
-  readonly execute: (input: unknown) => Effect.Effect<unknown, unknown, R>
+  readonly execute: ExecuteFn<unknown, unknown, R>
 }
 
 type InputType<S> = S extends Schema.Decoder<unknown> ? S["Type"] : unknown
@@ -59,7 +69,7 @@ export type Options<I extends SchemaType, O extends SchemaType | undefined, R = 
   readonly description: string
   readonly input: I
   readonly output?: O
-  readonly execute: (input: InputType<I>) => Effect.Effect<ResultType<O>, unknown, R>
+  readonly execute: ExecuteFn<InputType<I>, ResultType<O>, R>
 }
 
 export const isTool = <R = never>(value: Tool<R> | Namespace<R> | Tools<R> | undefined): value is Tool<R> =>
@@ -79,5 +89,5 @@ export const make = <I extends SchemaType, const O extends SchemaType | undefine
   description: options.description,
   input: options.input,
   output: options.output,
-  execute: (input) => options.execute(input as InputType<I>),
+  execute: options.execute as Tool<R>["execute"],
 })

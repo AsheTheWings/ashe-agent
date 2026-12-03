@@ -1,5 +1,5 @@
 /*
- * The catalog summary and its instructions are ported from opencode v2.2.1,
+ * The catalog summary and its instructions are ported from opencode v2.4.4,
  * packages/core/src/codemode/catalog.ts and instructions.ts, under the
  * notice below.
  *
