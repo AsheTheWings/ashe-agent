@@ -79,7 +79,10 @@ Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
 Session displays full-width, horizontally padded, always-expanded canonical
 semantic blocks (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`—combining all components
 of one `<developer>` block into one unified developer message—`USER-MESSAGE`, `AGENT-MESSAGE` with the `AA`
-monogram, `AGENT-THOUGHT`, `AGENT-TOOL`) separated by horizontal dividers—omitting
+monogram, `AGENT-THOUGHT`, `AGENT-TOOL`, plus a compact `FORK-POINT` boundary
+block on forked sessions separating inherited history from local turns with a
+clickable immediate-parent session link that opens the parent session at the
+forked turn) separated by horizontal dividers—omitting
 empty text-less agent carrier entries, grouping each block's header metadata (including human-readable full date/time and
 compact estimated token count with exact tooltips) inline on the left, showing
 agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
@@ -93,7 +96,8 @@ tail-first from bounded backward semantic pages plus tail event subscription
 so large sessions open immediately at the bottom and prepend older history on
 scroll-up without jumping. Window snapshots displays the selected
 `CheckpointWindowSnapshot` request-input snapshot with the same padded layout,
-grouped inline headers (without per-block timestamps), a single collapsible
+grouped inline headers (without per-block timestamps or fork/parent indicators),
+a single collapsible
 `TOOL-DEFINITIONS` block first (collapsed by default), formatted payloads, and
 automatic hydration.
 
@@ -105,8 +109,10 @@ in Chat or an agent message, thought, or tool block in Session opens the Window
 snapshots view at the snapshot that generated it.
 
 Every open session uses a `44px` primary header bar on desktop (`>= 48rem`)
-hosting the sidebar toggle (when floating or on mobile), the session title, a
-centered inset `ViewPanel` owned by the active view, the view selector dropdown
+hosting the sidebar toggle (when floating or on mobile), the session title (and
+a compact background-less `fork` link immediately after the title on forked
+sessions in Chat and Session views that jumps to the `FORK-POINT` block in
+Session), a centered inset `ViewPanel` owned by the active view, the view selector dropdown
 (`Chat` and `Session`, displaying `Window snapshots` as the active trigger label
 when inspecting a snapshot), and a reserved right-hand slot for
 the Secondary Window toggle button so adjacent controls never shift. In the docked composer footer immediately to the right of the title

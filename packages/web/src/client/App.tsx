@@ -53,7 +53,7 @@ import {
   SessionInspectorHeaderTabs,
   type InspectorTab,
 } from "./SessionInspectorPanel.tsx"
-import { SessionView } from "./SessionView.tsx"
+import { FORK_POINT_ANCHOR, SessionView, type ForkProvenance } from "./SessionView.tsx"
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 import {
@@ -436,6 +436,17 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const [ensureAnchorVisible, setEnsureAnchorVisible] = useState<string | null>(null)
   const pendingParentNavigationRef = useRef<ParentSessionNavigation | null>(null)
   const [pendingParentNavigation, setPendingParentNavigation] = useState<ParentSessionNavigation | null>(null)
+  const [pendingForkPointNavigation, setPendingForkPointNavigation] = useState<{
+    readonly sessionId: string
+    readonly requestId: number
+  } | null>(null)
+  const lastForkPointCursorRef = useRef<string | null>(null)
+  const [pendingForkParentNavigation, setPendingForkParentNavigation] = useState<{
+    readonly sessionId: string
+    readonly runId: string
+    readonly requestId: number
+  } | null>(null)
+  const lastForkParentCursorRef = useRef<string | null>(null)
   const pendingPinRef = useRef(false)
   const [pinTarget, setPinTarget] = useState<PinTarget | null>(null)
   const lastSeenPinKeyRef = useRef<string | null>(null)
@@ -558,6 +569,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [])
 
   const session = active === null ? undefined : sessions.find((candidate) => candidate.id === active)
+  const activeForkedFrom: ForkProvenance | null = session?.forkedFrom ?? projection?.forkedFrom ?? null
   const baseChatProjection = useMemo(
     () => (active === null ? undefined : buildChatProjection(semantic?.entries, projection ?? emptyProjection(active))),
     [active, projection, semantic?.entries],
@@ -611,7 +623,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     pinTarget,
     onPinSettled: clearPinTarget,
     externalNavigationPending:
-      pendingParentNavigation !== null && pendingParentNavigation.sessionId === active,
+      (pendingParentNavigation !== null && pendingParentNavigation.sessionId === active) ||
+      (pendingForkPointNavigation !== null && pendingForkPointNavigation.sessionId === active) ||
+      (pendingForkParentNavigation !== null && pendingForkParentNavigation.sessionId === active),
     contentVersion,
   })
 
@@ -1126,14 +1140,65 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     openSession(target.sessionId, false)
   }
 
+  const forkAlignRafRef = useRef<number | null>(null)
+  const scheduleForkAlign = useCallback((align: () => void) => {
+    if (forkAlignRafRef.current !== null) {
+      cancelAnimationFrame(forkAlignRafRef.current)
+    }
+    forkAlignRafRef.current = requestAnimationFrame(() => {
+      forkAlignRafRef.current = null
+      align()
+    })
+  }, [])
+  useEffect(
+    () => () => {
+      if (forkAlignRafRef.current !== null) {
+        cancelAnimationFrame(forkAlignRafRef.current)
+        forkAlignRafRef.current = null
+      }
+    },
+    [],
+  )
+
+  const navigateToForkPoint = () => {
+    if (active === null || activeForkedFrom === null) return
+    scrollController.saveCurrentPosition(`${active}:${currentView}`)
+    preservedPinIdRef.current = null
+    setPinTarget(null)
+    setEnsureAnchorVisible(FORK_POINT_ANCHOR)
+    lastForkPointCursorRef.current = null
+    setPendingForkPointNavigation({ sessionId: active, requestId: Date.now() })
+    setSessionView(active, "session")
+  }
+
+  const openForkParent = (target: ForkProvenance) => {
+    lastForkParentCursorRef.current = null
+    preservedPinIdRef.current = null
+    setPinTarget(null)
+    if (target.runId !== null) {
+      setPendingForkParentNavigation({
+        sessionId: target.sessionId,
+        runId: target.runId,
+        requestId: Date.now(),
+      })
+    } else {
+      setPendingForkParentNavigation(null)
+    }
+    openSession(target.sessionId, false)
+    setSessionView(target.sessionId, "session")
+  }
+
   const openSession = (sessionId: string, attention: boolean, options?: { readonly forceChat?: boolean }) => {
     setMobileSidebarOpen(false)
     if (!sidebarPinned) setSidebarHoverOpen(false)
+    setPendingForkParentNavigation((current) => (current !== null && current.sessionId !== sessionId ? null : current))
     if (active !== null && active !== sessionId) {
       scrollController.saveCurrentPosition(`${active}:${currentView}`)
     }
     clearAutoReadSuppression(sessionId)
-    void client.open(sessionId).catch(() => {})
+    void client.open(sessionId).catch(() => {
+      setPendingForkParentNavigation((current) => (current?.sessionId === sessionId ? null : current))
+    })
     if (attention || options?.forceChat === true) {
       setSessionView(sessionId, "chat")
       if (attention) {
@@ -1149,12 +1214,14 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     async (sessionId: string) => {
       setMobileSidebarOpen(false)
       if (!sidebarPinned) setSidebarHoverOpen(false)
+      setPendingForkParentNavigation((current) => (current !== null && current.sessionId !== sessionId ? null : current))
       clearAutoReadSuppression(sessionId)
       try {
         await client.open(sessionId)
         const next = savedViews()[sessionId] ?? "chat"
         setViews((current) => (current[sessionId] === undefined ? { ...current, [sessionId]: next } : current))
       } catch (failure) {
+        setPendingForkParentNavigation((current) => (current?.sessionId === sessionId ? null : current))
         suppressPushRef.current = true
         client.close()
         if (window.location.pathname !== "/") {
@@ -1279,6 +1346,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const onNew = () => {
     setMobileSidebarOpen(false)
     if (!sidebarPinned) setSidebarHoverOpen(false)
+    setPendingForkParentNavigation(null)
     setStarterDraft(createStarterDraft())
     if (active !== null) {
       client.close()
@@ -1471,6 +1539,114 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       return cleanup ?? undefined
     }
   }, [active, checkpointWindowSnapshotState, currentView, pendingParentNavigation, projection, semantic, viewCaughtUp])
+
+  useEffect(() => {
+    if (pendingForkPointNavigation === null) return
+    if (active !== pendingForkPointNavigation.sessionId) {
+      setPendingForkPointNavigation(null)
+      return
+    }
+    if (currentView !== "session" || semantic === undefined) return
+    const el = scroller.current
+    if (el === null) return
+
+    const alignForkPoint = () => {
+      const node = el.querySelector<HTMLElement>("[data-slot='fork-point-block']")
+      if (node === null) return false
+      const scrollerRect = el.getBoundingClientRect()
+      const nodeRect = node.getBoundingClientRect()
+      const headerHeight =
+        el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+      const topInContent = nodeRect.top - scrollerRect.top + el.scrollTop
+      scrollController.runProgrammaticScroll((target) => {
+        target.scrollTop = Math.max(0, topInContent - headerHeight - 16)
+      })
+      scrollController.settleExternalNavigation()
+      return true
+    }
+
+    if (alignForkPoint()) {
+      scheduleForkAlign(() => {
+        alignForkPoint()
+      })
+      setPendingForkPointNavigation(null)
+      return
+    }
+
+    if (semantic.olderEntriesCursor !== null) {
+      if (!semantic.loadingOlderEntries && lastForkPointCursorRef.current !== semantic.olderEntriesCursor) {
+        lastForkPointCursorRef.current = semantic.olderEntriesCursor
+        void client.loadOlderSemanticEntries(active).catch(() => {
+          setPendingForkPointNavigation(null)
+          scrollController.settleExternalNavigation()
+        })
+      }
+      return
+    }
+
+    setPendingForkPointNavigation(null)
+    scrollController.settleExternalNavigation()
+  }, [active, client, currentView, ensureAnchorVisible, pendingForkPointNavigation, scheduleForkAlign, scrollController, semantic])
+
+  useEffect(() => {
+    if (pendingForkParentNavigation === null) return
+    if (active !== pendingForkParentNavigation.sessionId) return
+    if (currentView !== "session" || semantic === undefined) return
+    const el = scroller.current
+    if (el === null) return
+
+    const matched =
+      semantic.entries.find(
+        (item) => item.entry.kind === "user-message" && item.entry.turnId === pendingForkParentNavigation.runId,
+      ) ?? semantic.entries.find((item) => item.entry.turnId === pendingForkParentNavigation.runId)
+
+    if (matched !== undefined) {
+      const alreadyEnsured = ensureAnchorVisible === matched.entry.id
+      if (!alreadyEnsured) {
+        setEnsureAnchorVisible(matched.entry.id)
+      }
+      const alignMatched = () => {
+        const node = el.querySelector<HTMLElement>(`[data-entry-id="${escapeAttr(matched.entry.id)}"]`)
+        if (node === null) return false
+        const scrollerRect = el.getBoundingClientRect()
+        const nodeRect = node.getBoundingClientRect()
+        const headerHeight =
+          el.parentElement?.querySelector<HTMLElement>("[data-slot='workspace-header']")?.getBoundingClientRect().height ?? 44
+        const topInContent = nodeRect.top - scrollerRect.top + el.scrollTop
+        scrollController.runProgrammaticScroll((target) => {
+          target.scrollTop = Math.max(0, topInContent - headerHeight - 16)
+        })
+        scrollController.settleExternalNavigation()
+        return true
+      }
+      if (alignMatched()) {
+        scheduleForkAlign(() => {
+          alignMatched()
+        })
+        setPendingForkParentNavigation(null)
+        return
+      }
+      if (alreadyEnsured) {
+        setPendingForkParentNavigation(null)
+        scrollController.settleExternalNavigation()
+      }
+      return
+    }
+
+    if (semantic.olderEntriesCursor !== null) {
+      if (!semantic.loadingOlderEntries && lastForkParentCursorRef.current !== semantic.olderEntriesCursor) {
+        lastForkParentCursorRef.current = semantic.olderEntriesCursor
+        void client.loadOlderSemanticEntries(active).catch(() => {
+          setPendingForkParentNavigation(null)
+          scrollController.settleExternalNavigation()
+        })
+      }
+      return
+    }
+
+    setPendingForkParentNavigation(null)
+    scrollController.settleExternalNavigation()
+  }, [active, client, currentView, ensureAnchorVisible, pendingForkParentNavigation, scheduleForkAlign, scrollController, semantic])
 
   useEffect(() => {
     if (pendingFirstMessageSessionId === null) return
@@ -2162,6 +2338,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     toast.error("Could not update session title")
                   }
                 }}
+                forkedFrom={activeForkedFrom}
+                onNavigateForkPoint={navigateToForkPoint}
                 currentView={currentView}
                 onViewChange={(next) => switchView(active, next)}
                 projection={projection}
@@ -2422,6 +2600,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         sessionId={active}
                         entries={semantic?.entries ?? []}
                         liveEntries={sessionViewEntries}
+                        forkedFrom={activeForkedFrom}
+                        forkCreatedAt={session?.createdAt}
                         scrollerRef={scroller}
                         runProgrammaticScroll={scrollController.runProgrammaticScroll}
                         hasOlderHistory={semantic?.olderEntriesCursor !== null && semantic?.olderEntriesCursor !== undefined}
@@ -2429,6 +2609,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         onLoadOlder={() => void client.loadOlderSemanticEntries(active)}
                         ensureAnchorVisible={ensureAnchorVisible}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
+                        onOpenForkParent={openForkParent}
                         onInspectModelCall={inspectModelCall}
                       />
                     )}
@@ -2597,6 +2778,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           activeSessionId={active}
           session={session}
           projection={projection}
+          onOpenForkParent={openForkParent}
         />
 
         <Toaster theme={theme.resolvedTheme} position="bottom-right" />

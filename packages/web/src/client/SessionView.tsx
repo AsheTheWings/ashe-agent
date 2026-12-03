@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import {
   AlertTriangleIcon,
   BrainIcon,
@@ -7,6 +7,7 @@ import {
   EyeIcon,
   FileDiffIcon,
   FileIcon,
+  GitForkIcon,
   Loader2Icon,
   TerminalIcon,
   UserIcon,
@@ -16,7 +17,6 @@ import {
 import type { EntryBodyReference, SemanticEntry, SemanticPageEntry } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
-import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
@@ -392,11 +392,6 @@ export const SemanticBlockHeader = ({
             </>
           )}
         </>
-      )}
-      {entry.ownership.kind === "inherited" && (
-        <Badge variant="secondary" className="text-[10px]">
-          inherited from {entry.ownership.sourceSessionId}
-        </Badge>
       )}
       {peerSender !== null && (
         <>
@@ -801,6 +796,79 @@ const SessionBlock = memo(({
   )
 })
 
+export const FORK_POINT_ANCHOR = "__fork-point__"
+
+export type ForkProvenance = {
+  readonly sessionId: string
+  readonly runId: string | null
+}
+
+/**
+ * Computes the insertion index for the fork-point boundary inside `entries`:
+ * immediately after the last inherited entry, or `0` when no inherited entries exist
+ * and no older history remains unloaded. Returns `null` while older history may still
+ * contain the inherited prefix.
+ */
+export const findForkPointIndex = (
+  entries: ReadonlyArray<SessionViewEntry>,
+  hasOlderHistory: boolean,
+): number | null => {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]!.item.entry.ownership.kind === "inherited") return i + 1
+  }
+  return hasOlderHistory ? null : 0
+}
+
+const ForkPointBlock = memo(({
+  forkedFrom,
+  createdAt,
+  onOpenForkParent,
+  onOpenSession,
+}: {
+  readonly forkedFrom: ForkProvenance
+  readonly createdAt?: number | undefined
+  readonly onOpenForkParent?: ((target: ForkProvenance) => void) | undefined
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined
+}) => (
+  <article
+    data-slot="fork-point-block"
+    data-fork-parent-id={forkedFrom.sessionId}
+    className="flex flex-wrap items-center gap-x-2 gap-y-1 py-3.5 text-[11px]"
+  >
+    <GitForkIcon className="text-brand size-3.5 shrink-0" aria-hidden="true" />
+    <span className="font-mono font-semibold tracking-wide text-foreground">FORK-POINT</span>
+    <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+    <span className="text-muted-foreground/80">forked from</span>
+    <a
+      href={sessionPath(forkedFrom.sessionId)}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        if (onOpenForkParent !== undefined) {
+          event.preventDefault()
+          onOpenForkParent(forkedFrom)
+        } else if (onOpenSession !== undefined) {
+          event.preventDefault()
+          onOpenSession(forkedFrom.sessionId)
+        }
+      }}
+      className="text-brand focus-visible:ring-ring/50 rounded-xs font-mono font-medium outline-none hover:underline focus-visible:ring-2"
+    >
+      {forkedFrom.sessionId}
+    </a>
+    {createdAt !== undefined && createdAt > 0 && (
+      <>
+        <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+        <time
+          dateTime={new Date(createdAt).toISOString()}
+          className="text-muted-foreground/75 font-mono text-[11px] tabular-nums"
+        >
+          {formatHumanDateTime(createdAt)}
+        </time>
+      </>
+    )}
+  </article>
+))
+
 const INITIAL_SESSION_WINDOW = 80
 const SESSION_WINDOW_STEP = 80
 const EXACT_LAYOUT_TAIL_COUNT = 40
@@ -809,7 +877,10 @@ export const SessionView = ({
   entries,
   liveEntries,
   sessionId = "session",
+  forkedFrom = null,
+  forkCreatedAt,
   onOpenSession,
+  onOpenForkParent,
   onInspectModelCall,
   scrollerRef,
   runProgrammaticScroll,
@@ -821,7 +892,10 @@ export const SessionView = ({
   readonly entries: ReadonlyArray<SemanticPageEntry>
   readonly liveEntries?: ReadonlyArray<SessionViewEntry>
   readonly sessionId?: string
+  readonly forkedFrom?: ForkProvenance | null
+  readonly forkCreatedAt?: number | undefined
   readonly onOpenSession?: (sessionId: string) => void
+  readonly onOpenForkParent?: (target: ForkProvenance) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
   readonly scrollerRef?: RefObject<HTMLDivElement | null>
   readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
@@ -859,9 +933,18 @@ export const SessionView = ({
     )
   }, [entries, liveEntries])
 
+  const forkPointIndex = useMemo(
+    () => (forkedFrom === null ? null : findForkPointIndex(visibleEntries, hasOlderHistory)),
+    [forkedFrom, hasOlderHistory, visibleEntries],
+  )
+
   const getEntryKey = useCallback((entry: SessionViewEntry) => entry.item.entry.id, [])
   const ensureVisibleIndex = useMemo(() => {
     if (ensureAnchorVisible === null) return -1
+    if (ensureAnchorVisible === FORK_POINT_ANCHOR) {
+      if (forkPointIndex === null || visibleEntries.length === 0) return -1
+      return Math.min(Math.max(0, forkPointIndex - 1), visibleEntries.length - 1)
+    }
     return visibleEntries.findIndex(({ item, mergedItems, pinAnchor }) => {
       const entry = item.entry
       const userAnchor = entry.kind === "user-message" ? (entry.turnId ?? entry.id) : null
@@ -878,7 +961,7 @@ export const SessionView = ({
         thoughtId === ensureAnchorVisible
       )
     })
-  }, [ensureAnchorVisible, visibleEntries])
+  }, [ensureAnchorVisible, forkPointIndex, visibleEntries])
 
   const { visibleItems, hasMoreAbove, topSentinelRef, loadMore } = useTailWindow({
     sessionKey: sessionId,
@@ -894,10 +977,27 @@ export const SessionView = ({
     ensureVisibleIndex,
   })
 
+  const hiddenCount = visibleEntries.length - visibleItems.length
+  const visibleForkIndex =
+    forkedFrom !== null && forkPointIndex !== null && forkPointIndex >= hiddenCount
+      ? forkPointIndex - hiddenCount
+      : null
+
   const exactTailStart =
     ensureVisibleIndex >= 0
       ? Math.min(Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT), ensureVisibleIndex)
       : Math.max(0, visibleItems.length - EXACT_LAYOUT_TAIL_COUNT)
+
+  const forkPointElement =
+    forkedFrom !== null && visibleForkIndex !== null ? (
+      <ForkPointBlock
+        key="fork-point"
+        forkedFrom={forkedFrom}
+        createdAt={forkCreatedAt}
+        onOpenForkParent={onOpenForkParent}
+        onOpenSession={onOpenSession}
+      />
+    ) : null
 
   return (
     <div className="w-full px-6 sm:px-10 lg:px-12 xl:px-16">
@@ -925,31 +1025,34 @@ export const SessionView = ({
       )}
       <div data-slot="session-transcript" className="divide-y divide-border">
         {visibleItems.map((entry, index) => (
-          <BlockBoundary
-            key={entry.item.entry.id}
-            fallback={
-              <pre className="max-h-72 overflow-auto py-5 whitespace-pre-wrap font-mono text-xs">
-                {JSON.stringify(entry.item.entry).slice(0, 4_096)}
-                {typeof entry.item.body === "string"
-                  ? entry.item.body
-                  : entry.item.body === null
-                    ? ""
-                    : `\n${JSON.stringify(entry.item.body)}`}
-              </pre>
-            }
-          >
-            <SessionBlock
-              item={entry.item}
-              mergedItems={entry.mergedItems}
-              live={entry.live}
-              pinAnchor={entry.pinAnchor}
-              deferOffscreen={index < exactTailStart}
-              modHeld={modHeld}
-              onOpenSession={onOpenSession}
-              onInspectModelCall={onInspectModelCall}
-            />
-          </BlockBoundary>
+          <Fragment key={entry.item.entry.id}>
+            {visibleForkIndex === index && forkPointElement}
+            <BlockBoundary
+              fallback={
+                <pre className="max-h-72 overflow-auto py-5 whitespace-pre-wrap font-mono text-xs">
+                  {JSON.stringify(entry.item.entry).slice(0, 4_096)}
+                  {typeof entry.item.body === "string"
+                    ? entry.item.body
+                    : entry.item.body === null
+                      ? ""
+                      : `\n${JSON.stringify(entry.item.body)}`}
+                </pre>
+              }
+            >
+              <SessionBlock
+                item={entry.item}
+                mergedItems={entry.mergedItems}
+                live={entry.live}
+                pinAnchor={entry.pinAnchor}
+                deferOffscreen={index < exactTailStart}
+                modHeld={modHeld}
+                onOpenSession={onOpenSession}
+                onInspectModelCall={onInspectModelCall}
+              />
+            </BlockBoundary>
+          </Fragment>
         ))}
+        {visibleForkIndex === visibleItems.length && forkPointElement}
         <div aria-hidden="true" data-slot="session-extra-space" className="shrink-0 !border-t-0" />
       </div>
       {visibleEntries.length === 0 && (
