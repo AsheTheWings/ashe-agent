@@ -192,12 +192,12 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.modelCalls.usage": async (params) => hub.modelCallUsage(params.sessionId, params.modelCallIds),
     "session.observe": async (params) => hub.observe(params.sessionId),
     "session.title.get": async (params) => hub.titleView(params.sessionId, params.title),
-    "session.grants.list": async (params) => ({ grants: [...hub.store.grantsForSession(params.sessionId)] }),
+    "session.grants.list": async (params) => ({ grants: hub.listGrants(params.sessionId) }),
     "session.grants.revoke": async (params) => ({
-      revoked: hub.store.revokeGrant(params.sessionId, params.title, params.position),
+      revoked: hub.revokeGrant(params.sessionId, params.title, params.position),
     }),
     "session.grants.clear": async (params) => ({
-      cleared: hub.store.clearGrants(params.sessionId, params.title),
+      cleared: hub.clearGrants(params.sessionId, params.title),
     }),
     "content.get": async (params) => {
       const content = hub.store.conversation.retainedContent(params.sessionId, params.contentId, params.referenceId)

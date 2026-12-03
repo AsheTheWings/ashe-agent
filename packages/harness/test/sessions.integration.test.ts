@@ -666,6 +666,15 @@ describe("sessions", () => {
       expect((await client.request("session.grants.list", { sessionId: id })).result.grants).toMatchObject([
         { title: "writer", permission: "edit", pattern: "/two" },
       ])
+      expect((await client.request("session.grants.list", { sessionId: "missing-session" })).error).toMatchObject({
+        code: -32004,
+      })
+      expect((await client.request("session.grants.revoke", { sessionId: "missing-session", title: "writer", position: 1 })).error).toMatchObject({
+        code: -32004,
+      })
+      expect((await client.request("session.grants.clear", { sessionId: "missing-session", title: "writer" })).error).toMatchObject({
+        code: -32004,
+      })
     })
   })
 

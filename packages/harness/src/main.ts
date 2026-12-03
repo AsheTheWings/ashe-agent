@@ -282,6 +282,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
     interrupt = () => Effect.runFork(Fiber.interrupt(fiber))
     if (stopping) interrupt()
     const exit = await Effect.runPromise(Fiber.await(fiber))
+    conversion.stop()
     endProcesses()
     await mcp.stop()
     await shutdownTelemetry()

@@ -30,12 +30,32 @@ export const compileRules = (permission: Permission, home: string): ReadonlyArra
   )
 }
 
-const escapeRegExp = (text: string) => text.replace(/[.+^${}()|[\]\\/]/g, "\\$&")
-
 /** Whether `value` matches `pattern`, where `*` matches any characters, `?` one character, and the rest is literal. */
 export const wildcard = (pattern: string, value: string): boolean => {
-  const source = [...pattern].map((char) => (char === "*" ? "[\\s\\S]*" : char === "?" ? "[\\s\\S]" : escapeRegExp(char))).join("")
-  return new RegExp(`^${source}$`).test(value)
+  const p = [...pattern]
+  const v = [...value]
+  let pi = 0
+  let vi = 0
+  let starPi = -1
+  let starVi = 0
+  while (vi < v.length) {
+    if (pi < p.length && (p[pi] === "?" || p[pi] === v[vi])) {
+      pi += 1
+      vi += 1
+    } else if (pi < p.length && p[pi] === "*") {
+      starPi = pi
+      starVi = vi
+      pi += 1
+    } else if (starPi !== -1) {
+      pi = starPi + 1
+      starVi += 1
+      vi = starVi
+    } else {
+      return false
+    }
+  }
+  while (pi < p.length && p[pi] === "*") pi += 1
+  return pi === p.length
 }
 
 /** Whether two `*`/`?` wildcard patterns can match at least one common string. */

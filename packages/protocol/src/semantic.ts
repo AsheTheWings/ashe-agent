@@ -12,6 +12,7 @@ import {
   SessionSelection,
   Timestamp,
   TitleKey,
+  ToolOutcome,
 } from "./shared.ts"
 
 /** Who originally authored content, independent of the session that now owns it. */
@@ -119,7 +120,7 @@ export const SemanticDeveloperComponent = Schema.Struct({
 
 export type SemanticDeveloperComponent = typeof SemanticDeveloperComponent.Type
 
-export const AgentToolOutcome = Schema.Literals(["success", "failed", "canceled", "declined", "interrupted"])
+export const AgentToolOutcome = ToolOutcome
 
 export type AgentToolOutcome = typeof AgentToolOutcome.Type
 
@@ -507,7 +508,7 @@ export const PermissionAction = Schema.Literals(["allow", "ask", "deny"])
 
 export type PermissionAction = typeof PermissionAction.Type
 
-/** One effective permission rule after base rules, agent rules, and persisted grants are resolved. */
+/** One effective permission rule after base rules, title rules, and persisted grants are resolved. */
 export const ResolvedPermissionRule = Schema.Struct({
   permission: Schema.String,
   pattern: Schema.String,

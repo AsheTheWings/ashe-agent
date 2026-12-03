@@ -136,7 +136,7 @@ export const applyMigrations = (
     status = migrationStatus(readLedger(db), migrations)
     db.run("COMMIT")
   } catch (error) {
-    db.run("ROLLBACK")
+    if (db.inTransaction) db.run("ROLLBACK")
     throw error
   }
   for (const migration of status.pending) {
@@ -163,7 +163,7 @@ export const applyMigrations = (
       )
       db.run("COMMIT")
     } catch (error) {
-      db.run("ROLLBACK")
+      if (db.inTransaction) db.run("ROLLBACK")
       if (error instanceof MigrationError) throw error
       throw new MigrationError({
         kind: "failed",

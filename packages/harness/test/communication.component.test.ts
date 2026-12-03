@@ -999,7 +999,12 @@ describe("session communication tools", () => {
       h.input(first, "fail first")
       await h.turnsEnded(first, 2)
       await h.turnsEnded(second, 2)
-      await Bun.sleep(50)
+      // Allow any microtask-scheduled reaction to queue before asserting both sessions remain idle.
+      await waitFor("both sessions settle idle", () => {
+        const a = h.hub.observe(first)
+        const b = h.hub.observe(second)
+        return a.execution.activity === "idle" && b.execution.activity === "idle" ? true : undefined
+      }, 2_000)
       expect(h.hub.store.turns(first)).toHaveLength(2)
       expect(h.model.calls).toHaveLength(4)
       const firstDeliveries = h.hub.communication.db

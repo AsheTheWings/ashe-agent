@@ -30,12 +30,14 @@ export interface InputReceiptRecord {
 }
 
 /** One accepted owner history operation and its persisted result. */
+export type HistoryOperationOutcome = { readonly runId: string } | { readonly sessionId: string }
+
 export interface HistoryOperationRecord {
   readonly operationId: string
   readonly action: "rewind" | "fork"
   readonly fingerprint: string
   readonly status: "started" | "succeeded"
-  readonly result: unknown
+  readonly result: HistoryOperationOutcome | null
 }
 
 /** The catalogs a developer message lists. */
@@ -684,7 +686,7 @@ export class SessionStore {
           action: row.action,
           fingerprint: row.fingerprint,
           status: row.status,
-          result: row.result === null ? null : JSON.parse(row.result),
+          result: row.result === null ? null : (JSON.parse(row.result) as HistoryOperationOutcome),
         }
   }
 
@@ -705,7 +707,7 @@ export class SessionStore {
   }
 
   /** Records the durable result of an admitted history operation. */
-  completeHistoryOperation(sessionId: string, operationId: string, result: unknown, at: number) {
+  completeHistoryOperation(sessionId: string, operationId: string, result: HistoryOperationOutcome, at: number) {
     this.db
       .query(
         `UPDATE history_operations SET status = 'succeeded', result = ?, finished_at = ?

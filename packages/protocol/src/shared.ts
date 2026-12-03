@@ -206,6 +206,11 @@ export const PermissionAnswer = Schema.Literals(["once", "always", "reject"])
 
 export type PermissionAnswer = typeof PermissionAnswer.Type
 
+/** How a tool call ended; every outcome but success is a failed result. */
+export const ToolOutcome = Schema.Literals(["success", "failed", "canceled", "declined", "interrupted"])
+
+export type ToolOutcome = typeof ToolOutcome.Type
+
 /** A title file's state: present, absent, or refused with the reason. */
 export const TitleFileState = Schema.Union([
   Schema.Struct({ state: Schema.Literal("present") }),

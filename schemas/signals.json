@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -50,7 +50,8 @@
         "conversion_output",
         "retention_failed",
         "upload_invalid",
-        "upload_quota"
+        "upload_quota",
+        "title_generation_failed"
       ],
       "description": "The error class of a failed operation."
     },
@@ -262,10 +263,43 @@
     },
     "web.operation": {
       "type": "string",
-      "description": "A built-in web operation: sync, renew, command, snapshot, read, or filing."
+      "values": [
+        "sync",
+        "renew",
+        "command",
+        "snapshot",
+        "reconcile",
+        "validate",
+        "read",
+        "filing",
+        "save",
+        "restore",
+        "organization.set",
+        "read.set",
+        "file.manual",
+        "undo"
+      ],
+      "description": "A built-in web operation: sync, renew, command, snapshot, reconcile, validate, read, filing, save, restore, or organization command."
     },
     "web.outcome": {
       "type": "string",
+      "values": [
+        "ok",
+        "confirmed",
+        "rejected",
+        "uncertain",
+        "unavailable",
+        "unauthenticated",
+        "unauthorized",
+        "expired",
+        "binding",
+        "unsupported_version",
+        "stale",
+        "conflict",
+        "not_found",
+        "invalid",
+        "internal"
+      ],
       "description": "The bounded outcome class of a built-in web operation."
     },
     "web.view": {
@@ -279,6 +313,11 @@
     },
     "web.error_type": {
       "type": "string",
+      "values": [
+        "component_error",
+        "render_error",
+        "content_error"
+      ],
       "description": "A bounded renderer or content failure class."
     },
     "web.revision_gap": {
@@ -336,7 +375,8 @@
     "conversion_output",
     "retention_failed",
     "upload_invalid",
-    "upload_quota"
+    "upload_quota",
+    "title_generation_failed"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -524,6 +564,13 @@
       "description": "One direct session communication operation.",
       "attributes": [
         "ashe_agent.communication.action",
+        "error.type"
+      ]
+    },
+    "ashe_agent.title_generation": {
+      "description": "One background auxiliary call generating or updating a session display title.",
+      "attributes": [
+        "ashe_agent.model",
         "error.type"
       ]
     }

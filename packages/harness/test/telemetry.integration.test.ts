@@ -604,4 +604,27 @@ describe("telemetry", () => {
       await h.cleanup()
     }
   }, 20_000)
+
+  test("automatic title generation emits a catalogued span and records failure classes", async () => {
+    const before = new Set(telemetry.spans())
+    const h = new AgentHarness({ autoTitle: true })
+    try {
+      const id = h.create()
+      h.model.next(say("reply"), failWith(new Error("TITLE-SECRET-MARKER")))
+      h.input(id, "hello")
+      await h.turnsEnded(id, 1)
+      const span = await waitFor("the failed title generation span", () =>
+        telemetry.spans().find((candidate) => !before.has(candidate) && candidate.name === "ashe_agent.title_generation"),
+      )
+      expect(span.attributes).toEqual({
+        "ashe_agent.model": "test/alpha",
+        "error.type": "title_generation_failed",
+      })
+      expect(span.status.code).toBe(2)
+      expect(await exportedText(telemetry)).not.toContain("TITLE-SECRET-MARKER")
+      expect(await offCatalog(telemetry)).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  }, 15_000)
 })

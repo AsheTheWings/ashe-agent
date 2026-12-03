@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SessionStore } from "../src/sessions/store.ts"
@@ -466,6 +466,7 @@ describe("database dump", () => {
 
     const destination = freshPath("copy.db")
     dumpDatabase(source, destination)
+    expect(statSync(destination).mode & 0o777).toBe(0o600)
     writer.kill()
     await writer.exited
 

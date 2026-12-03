@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import {
   ActiveWorkflow,
+  Activity,
   Count,
   Id,
   InputMode,
@@ -110,7 +111,7 @@ export const HistoryOperationResult = Schema.Union([
     operationId: Id,
     action: Schema.Literals(["rewind", "fork"]),
     status: Schema.Literal("succeeded"),
-    result: Schema.Unknown,
+    result: Schema.Union([Schema.Struct({ runId: Id }), Schema.Struct({ sessionId: Id })]),
   }),
   Schema.Struct({
     kind: Schema.Literal("unresolved"),
@@ -154,7 +155,7 @@ export type RetryReason = typeof RetryReason.Type
 /** Coordinated execution and history eligibility, independent of presentation. */
 export const ExecutionEligibility = Schema.Struct({
   activeTurnId: Schema.NullOr(Id),
-  activity: Schema.Literals(["working", "idle"]),
+  activity: Activity,
   canRetry: Schema.Boolean,
   retryReason: Schema.NullOr(RetryReason),
   canRewind: Schema.Boolean,
@@ -180,7 +181,7 @@ export const CheckpointWindowState = Schema.Struct({
   position: Seq,
   /** Current token size of the active checkpoint window. */
   checkpointWindowSize: Count,
-  /** Configured maximum token size for the active model and agent, or null without a model. */
+  /** Configured maximum token size for the active model and title, or null without a model. */
   maxCheckpointWindowSize: Schema.NullOr(Count),
   /** Reserve below `maxCheckpointWindowSize` that triggers ContextManagement. */
   reserve: Count,
@@ -317,8 +318,6 @@ export const methods = {
   "session.list": method(Empty, Schema.Struct({ sessions: Schema.Array(SessionSummary) })),
   "session.create": method(
     Schema.Struct({
-      /** Refused when present: each session starts in its own session directory. */
-      cwd: Schema.optionalKey(Schema.Never),
       /** Optional initial selection. Omission applies the configured title defaults. */
       selection: Schema.optionalKey(SelectionPatch),
     }),

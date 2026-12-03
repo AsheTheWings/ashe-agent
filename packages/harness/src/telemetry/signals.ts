@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 11
+export const SIGNAL_CATALOG_VERSION = 12
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -55,6 +55,7 @@ export const ERROR_CLASSES = [
   "retention_failed",
   "upload_invalid",
   "upload_quota",
+  "title_generation_failed",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -71,6 +72,40 @@ export const QUESTION_OUTCOMES = ["answered", "message", "canceled"] as const
 export const ACTION_OUTCOMES = ["completed", "canceled", "timedOut", "disconnected", "failed"] as const
 export const CHECKPOINT_WINDOW_CAUSES = ["creation", "context_management"] as const
 export const SIGN_IN_OUTCOMES = ["signed_in", "denied", "not_owner", "github_failed", "unknown_state", "wrong_password", "sign_in_throttled"] as const
+export const WEB_OPERATIONS = [
+  "sync",
+  "renew",
+  "command",
+  "snapshot",
+  "reconcile",
+  "validate",
+  "read",
+  "filing",
+  "save",
+  "restore",
+  "organization.set",
+  "read.set",
+  "file.manual",
+  "undo",
+] as const
+export const WEB_OUTCOMES = [
+  "ok",
+  "confirmed",
+  "rejected",
+  "uncertain",
+  "unavailable",
+  "unauthenticated",
+  "unauthorized",
+  "expired",
+  "binding",
+  "unsupported_version",
+  "stale",
+  "conflict",
+  "not_found",
+  "invalid",
+  "internal",
+] as const
+export const WEB_ERROR_TYPES = ["component_error", "render_error", "content_error"] as const
 export const SUBSCRIPTION_SUPPRESSION_REASONS = ["reentry"] as const
 
 /** Every attribute a signal may carry, with its type and, when bounded by a list, its values. */
@@ -160,10 +195,22 @@ export const ATTRIBUTES = {
     values: ["message", "subscribe", "unsubscribe", "fork", "list", "set_title"] as const,
     description: "The session communication operation.",
   },
-  "web.operation": { type: "string", description: "A built-in web operation: sync, renew, command, snapshot, read, or filing." },
-  "web.outcome": { type: "string", description: "The bounded outcome class of a built-in web operation." },
+  "web.operation": {
+    type: "string",
+    values: WEB_OPERATIONS,
+    description: "A built-in web operation: sync, renew, command, snapshot, reconcile, validate, read, filing, save, restore, or organization command.",
+  },
+  "web.outcome": {
+    type: "string",
+    values: WEB_OUTCOMES,
+    description: "The bounded outcome class of a built-in web operation.",
+  },
   "web.view": { type: "string", values: ["chat", "session", "checkpoint-window"] as const, description: "The selected built-in web view." },
-  "web.error_type": { type: "string", description: "A bounded renderer or content failure class." },
+  "web.error_type": {
+    type: "string",
+    values: WEB_ERROR_TYPES,
+    description: "A bounded renderer or content failure class.",
+  },
   "web.revision_gap": { type: "boolean", description: "Whether a web-state update required snapshot reconciliation." },
   "web.queue_depth": { type: "int", description: "The bounded number of queued browser diagnostics." },
   "web.protocol_version": { type: "int", description: "The built-in web-state protocol version." },
@@ -253,6 +300,10 @@ export const SPANS = {
   "ashe_agent.communication": {
     description: "One direct session communication operation.",
     attributes: ["ashe_agent.communication.action", "error.type"],
+  },
+  "ashe_agent.title_generation": {
+    description: "One background auxiliary call generating or updating a session display title.",
+    attributes: ["ashe_agent.model", "error.type"],
   },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
