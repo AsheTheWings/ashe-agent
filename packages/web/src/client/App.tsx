@@ -25,8 +25,10 @@ import {
   type PinTarget,
 } from "../hooks/use-session-scroll.ts"
 import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
-import { ChatView, type ParentSessionNavigation } from "./ChatView.tsx"
+import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import { ChatView, type ParentSessionNavigation, type PendingUploadMessage } from "./ChatView.tsx"
 import { CheckpointWindowView } from "./CheckpointWindowView.tsx"
+import { isPdfAttachment, retainedPdfThumbnailCacheKey } from "./pdf-preview.ts"
 import { DraftStore, type Draft } from "./drafts.ts"
 import {
   ActivityPreview,
@@ -429,6 +431,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     | null
   >(null)
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("title")
+  const [activeArtifactBySession, setActiveArtifactBySession] = useState<Readonly<Record<string, ArtifactItem | null>>>({})
+  const [expandedArtifact, setExpandedArtifact] = useState<ArtifactItem | null>(null)
+  const [pendingUploads, setPendingUploads] = useState<ReadonlyArray<PendingUploadMessage>>([])
+  const pendingUploadUrlsRef = useRef<Map<string, ReadonlyArray<string>>>(new Map())
   const scroller = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
@@ -473,6 +479,63 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
     setOptimisticWorkingSessionId((current) => (sessionId === undefined || current === sessionId ? null : current))
   }, [optimisticWorkingSessionId])
+
+  useEffect(
+    () => () => {
+      for (const urls of pendingUploadUrlsRef.current.values()) {
+        for (const url of urls) URL.revokeObjectURL(url)
+      }
+      pendingUploadUrlsRef.current.clear()
+    },
+    [],
+  )
+
+  const handlePendingUploadStart = useCallback(
+    (message: PendingUploadMessage, ownedObjectUrls: ReadonlyArray<string>) => {
+      if (ownedObjectUrls.length > 0) pendingUploadUrlsRef.current.set(message.id, ownedObjectUrls)
+      setPendingUploads((current) => [...current, message])
+    },
+    [],
+  )
+
+  const handlePendingUploadAttachmentSettled = useCallback((submissionId: string, attachmentId: string) => {
+    setPendingUploads((current) =>
+      current.map((entry) =>
+        entry.id !== submissionId
+          ? entry
+          : {
+              ...entry,
+              attachments: entry.attachments.map((att) =>
+                att.id === attachmentId ? { ...att, pending: false } : att,
+              ),
+            },
+      ),
+    )
+  }, [])
+
+  const handlePendingUploadEnd = useCallback((submissionId: string) => {
+    setPendingUploads((current) => current.filter((entry) => entry.id !== submissionId))
+    const urls = pendingUploadUrlsRef.current.get(submissionId)
+    if (urls !== undefined) {
+      pendingUploadUrlsRef.current.delete(submissionId)
+      window.setTimeout(() => {
+        for (const url of urls) URL.revokeObjectURL(url)
+      }, 1500)
+    }
+  }, [])
+
+  const openArtifact = useCallback(
+    (artifact: ArtifactItem) => {
+      if (active === null) {
+        setExpandedArtifact(artifact)
+        return
+      }
+      setActiveArtifactBySession((current) => ({ ...current, [active]: artifact }))
+      setInspectorTab("artifacts")
+      setSecondaryWindowOpen(true)
+    },
+    [active],
+  )
 
   useEffect(() => {
     if (optimisticWorkingSessionId === null) return
@@ -1403,14 +1466,29 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           active,
           active === pendingFirstMessageSessionId ? pendingFirstMessageText : null,
         )
-  const isEmptyChat = isEmptyChatStage({
-    activeSessionId: active,
-    currentView,
-    viewCaughtUp,
-    projection: chatProjection ?? projection,
-    observation,
-    pendingFirstMessageSessionId,
-  })
+  const activePendingUploads = useMemo(
+    () => (active === null ? [] : pendingUploads.filter((entry) => entry.sessionId === active)),
+    [active, pendingUploads],
+  )
+  const activeUploadingSince = useMemo(
+    () =>
+      activePendingUploads.reduce<number | null>(
+        (earliest, entry) => (earliest === null || entry.createdAt < earliest ? entry.createdAt : earliest),
+        null,
+      ),
+    [activePendingUploads],
+  )
+
+  const isEmptyChat =
+    activePendingUploads.length === 0 &&
+    isEmptyChatStage({
+      activeSessionId: active,
+      currentView,
+      viewCaughtUp,
+      projection: chatProjection ?? projection,
+      observation,
+      pendingFirstMessageSessionId,
+    })
 
   const sessionHasConfiguredModel = useCallback(
     (targetSessionId: string) => {
@@ -2028,6 +2106,95 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     [active, client, handleSelectSnapshot, semantic?.checkpointWindows],
   )
 
+  const sessionArtifacts = useMemo<ReadonlyArray<ArtifactItem>>(() => {
+    if (active === null) return []
+    const byId = new Map<string, ArtifactItem>()
+    for (const pageItem of semantic?.entries ?? []) {
+      const entry = pageItem.entry
+      if (entry.kind === "user-message") {
+        for (const part of entry.parts) {
+          if (part.kind !== "attachment") continue
+          if (!isPdfAttachment(part.content.mediaType, part.name)) continue
+          const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, part.attachmentId)
+          byId.set(id, {
+            id,
+            kind: "pdf",
+            title: part.name,
+            mediaType: part.content.mediaType,
+            source: {
+              kind: "retained",
+              sessionId: active,
+              contentId: part.content.contentId,
+              referenceId: part.attachmentId,
+            },
+          })
+        }
+      } else if (entry.kind === "agent-message") {
+        for (const part of entry.parts) {
+          if (part.kind === "text") continue
+          if (!isPdfAttachment(part.content.mediaType, part.name)) continue
+          const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, entry.id)
+          byId.set(id, {
+            id,
+            kind: "pdf",
+            title: part.name,
+            mediaType: part.content.mediaType,
+            source: {
+              kind: "retained",
+              sessionId: active,
+              contentId: part.content.contentId,
+              referenceId: entry.id,
+            },
+          })
+        }
+      } else if (entry.kind === "agent-tool") {
+        for (const part of entry.tool.result?.content ?? []) {
+          if (part.kind !== "media") continue
+          if (!isPdfAttachment(part.content.mediaType, part.name)) continue
+          const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, entry.id)
+          byId.set(id, {
+            id,
+            kind: "pdf",
+            title: part.name,
+            mediaType: part.content.mediaType,
+            source: {
+              kind: "retained",
+              sessionId: active,
+              contentId: part.content.contentId,
+              referenceId: entry.id,
+            },
+          })
+        }
+      }
+    }
+    for (const item of chatProjection?.items ?? []) {
+      if (item.kind !== "user") continue
+      for (const message of item.messages) {
+        for (const attachment of message.attachments ?? []) {
+          if (!isPdfAttachment(attachment.mediaType, attachment.name)) continue
+          const id = retainedPdfThumbnailCacheKey(active, attachment.contentId, attachment.attachmentId)
+          if (!byId.has(id)) {
+            byId.set(id, {
+              id,
+              kind: "pdf",
+              title: attachment.name,
+              mediaType: attachment.mediaType,
+              source: {
+                kind: "retained",
+                sessionId: active,
+                contentId: attachment.contentId,
+                referenceId: attachment.attachmentId,
+              },
+            })
+          }
+        }
+      }
+    }
+    return Array.from(byId.values()).reverse()
+  }, [active, chatProjection?.items, semantic?.entries])
+
+  const activeArtifact = active === null ? null : (activeArtifactBySession[active] ?? null)
+
   const effectiveInspectorTab: InspectorTab =
     currentView === "chat" && inspectorTab === "insights" ? "title" : inspectorTab
 
@@ -2035,17 +2202,20 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     readonly title: string
     readonly header?: React.ReactNode
     readonly content: React.ReactNode
+    readonly fullBleed?: boolean
   } | null>(() => {
     if (active === null) return null
     if (currentView === "chat" || currentView === "session") {
       return {
         title: "Session inspector",
+        fullBleed: effectiveInspectorTab === "artifacts",
         header: (
           <SessionInspectorHeaderTabs
             mode={currentView}
             tab={effectiveInspectorTab}
             onTabChange={setInspectorTab}
             pendingPermissions={projection?.permissions.length ?? 0}
+            artifactCount={sessionArtifacts.length}
           />
         ),
         content: (
@@ -2056,6 +2226,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             projection={projection}
             selectedTitle={draft?.selection.title ?? projection?.title}
             semanticEntries={semantic?.entries ?? []}
+            activeArtifact={activeArtifact}
+            sessionArtifacts={sessionArtifacts}
+            onSelectArtifact={(artifact) =>
+              setActiveArtifactBySession((current) => ({ ...current, [active]: artifact }))
+            }
+            onCloseArtifact={() =>
+              setActiveArtifactBySession((current) => ({ ...current, [active]: null }))
+            }
+            onExpandArtifact={(artifact) => setExpandedArtifact(artifact)}
           />
         ),
       }
@@ -2081,6 +2260,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     return null
   }, [
     active,
+    activeArtifact,
     checkpointWindowSnapshotState,
     currentView,
     draft?.selection.title,
@@ -2093,6 +2273,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     semantic?.checkpointWindowSnapshots,
     semantic?.checkpointWindows,
     semantic?.entries,
+    sessionArtifacts,
   ])
 
   const hasSecondaryContent = secondaryWindow !== null
@@ -2303,6 +2484,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 observation={undefined}
                 pending={EMPTY_PENDING}
                 shortcuts={shortcuts}
+                onPendingUploadStart={handlePendingUploadStart}
+                onPendingUploadAttachmentSettled={handlePendingUploadAttachmentSettled}
+                onPendingUploadEnd={handlePendingUploadEnd}
                 onCreateSession={async ({ initialText, ...selection }) => {
                   const created = await client.createSession(selection)
                   setPendingFirstMessage({ sessionId: created.id, text: initialText ?? "" })
@@ -2420,6 +2604,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     onMessageSent={() => {
                       pendingPinRef.current = true
                     }}
+                    onPendingUploadStart={handlePendingUploadStart}
+                    onPendingUploadAttachmentSettled={handlePendingUploadAttachmentSettled}
+                    onPendingUploadEnd={handlePendingUploadEnd}
+                    uploadingSince={activeUploadingSince}
                   />
                 </div>
               ) : (
@@ -2429,6 +2617,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       <ChatView
                         projection={chatProjection ?? emptyProjection(active)}
                         observation={observation}
+                        pendingUploads={activePendingUploads}
                         scrollerRef={scroller}
                         runProgrammaticScroll={scrollController.runProgrammaticScroll}
                         hasOlderHistory={semantic?.olderEntriesCursor !== null && semantic?.olderEntriesCursor !== undefined}
@@ -2593,6 +2782,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         }}
                         onInspectModelCall={inspectModelCall}
                         onOpenParentSession={openParentSession}
+                        onOpenArtifact={openArtifact}
                       />
                     )}
                     {currentView === "session" && (
@@ -2610,6 +2800,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         ensureAnchorVisible={ensureAnchorVisible}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
                         onOpenForkParent={openForkParent}
+                        onOpenArtifact={openArtifact}
                         onInspectModelCall={inspectModelCall}
                       />
                     )}
@@ -2662,6 +2853,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         markOptimisticWorking(active)
                         pendingPinRef.current = true
                       }}
+                      onPendingUploadStart={handlePendingUploadStart}
+                      onPendingUploadAttachmentSettled={handlePendingUploadAttachmentSettled}
+                      onPendingUploadEnd={handlePendingUploadEnd}
+                      uploadingSince={activeUploadingSince}
                     />
                   </div>
                 </>
@@ -2722,7 +2917,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       </Tooltip>
                     </div>
                   </div>
-                  <div className="scrollbar-compact flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+                  <div
+                    className={cn(
+                      "flex min-h-0 flex-1 flex-col",
+                      secondaryWindow.fullBleed ? "overflow-hidden p-0" : "scrollbar-compact overflow-y-auto p-4",
+                    )}
+                  >
                     {secondaryWindow.content}
                   </div>
                 </aside>
@@ -2758,7 +2958,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           </Button>
                         </div>
                       </div>
-                      <div className="scrollbar-compact flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+                      <div
+                        className={cn(
+                          "flex min-h-0 flex-1 flex-col",
+                          secondaryWindow.fullBleed ? "overflow-hidden p-0" : "scrollbar-compact overflow-y-auto p-4",
+                        )}
+                      >
                         {secondaryWindow.content}
                       </div>
                     </>
@@ -2780,6 +2985,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           projection={projection}
           onOpenForkParent={openForkParent}
         />
+
+        {expandedArtifact !== null && (
+          <ArtifactPreviewModal artifact={expandedArtifact} onClose={() => setExpandedArtifact(null)} />
+        )}
 
         <Toaster theme={theme.resolvedTheme} position="bottom-right" />
       </div>

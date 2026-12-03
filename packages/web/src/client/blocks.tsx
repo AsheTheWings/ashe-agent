@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react"
 import { createPortal } from "react-dom"
+import { toast } from "sonner"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert.tsx"
@@ -22,7 +23,15 @@ import { Input } from "@/components/ui/input.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { isDisplayableImage } from "@/session/client.ts"
 import type { PendingPermission, QuestionsItem, UserAttachmentRef } from "@/session/projection.ts"
+import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
 import { PlainText } from "./markdown.tsx"
+import {
+  getCachedPdfThumbnail,
+  isPdfAttachment,
+  renderPdfThumbnail,
+  retainedPdfThumbnailCacheKey,
+  type PdfThumbnailInfo,
+} from "./pdf-preview.ts"
 
 let renderFailureReporter: (() => void) | null = null
 let draftFailureReporter: (() => void) | null = null
@@ -103,6 +112,48 @@ export type RetainedMediaItem = {
   readonly referenceId: string
 }
 
+export type PendingChatAttachment = {
+  readonly id: string
+  readonly name: string
+  readonly mediaType: string
+  readonly isImage: boolean
+  readonly previewUrl?: string | undefined
+  readonly naturalWidth?: number | undefined
+  readonly naturalHeight?: number | undefined
+  readonly pending: boolean
+  readonly file?: File | undefined
+}
+
+export type LightboxImageItem = {
+  readonly key: string
+  readonly name: string
+  readonly url?: string | undefined
+  readonly content?: { readonly contentId: string; readonly representationId: string; readonly mediaType: string } | undefined
+  readonly referenceId?: string | undefined
+  readonly downloadable?: boolean | undefined
+}
+
+const WHITE_SVG_BACKING_DATA_URL = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" rx="8" fill="white"/></svg>')}")`
+
+export const transparentImageBackingStyle = (radius = 8): React.CSSProperties => ({
+  backgroundImage:
+    radius === 8
+      ? WHITE_SVG_BACKING_DATA_URL
+      : `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" rx="${radius}" fill="white"/></svg>`)}")`,
+  backgroundPosition: "center center",
+  backgroundRepeat: "no-repeat",
+  backgroundSize: "calc(100% - 2px) calc(100% - 2px)",
+  colorScheme: "light",
+})
+
+const fileExtensionBadge = (name: string, mediaType: string): string => {
+  const match = /\.([a-zA-Z0-9]{1,6})$/.exec(name.trim())
+  if (match !== null) return match[1]!.toUpperCase()
+  const subtype = mediaType.split("/")[1]
+  if (subtype !== undefined && subtype !== "") return subtype.replace(/^x-/, "").slice(0, 6).toUpperCase()
+  return "FILE"
+}
+
 const useRetainedImageUrl = (
   contentId: string,
   referenceId: string,
@@ -160,87 +211,216 @@ const triggerBlobDownload = (blob: Blob, filename: string) => {
   }, 1000)
 }
 
-const RetainedFileDownload = ({
+const useRetainedPdfThumbnail = (
+  contentId: string,
+  referenceId: string,
+  enabled: boolean,
+): PdfThumbnailInfo | null => {
+  const client = useClient()
+  const sessionId = useClientState((state) => state.activeSessionId)
+  const cacheKey = sessionId === null ? "" : retainedPdfThumbnailCacheKey(sessionId, contentId, referenceId)
+  const cached = enabled && cacheKey !== "" ? getCachedPdfThumbnail(cacheKey) : null
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly info: PdfThumbnailInfo | null }>(() => ({
+    key: cacheKey,
+    info: cached,
+  }))
+
+  useEffect(() => {
+    if (!enabled || sessionId === null || cached !== null) return
+    let active = true
+    void client
+      .downloadContent(sessionId, contentId, referenceId)
+      .then((blob) => renderPdfThumbnail(blob, cacheKey))
+      .then((info) => {
+        if (active && info !== null) setLoaded({ key: cacheKey, info })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [cacheKey, cached, client, contentId, enabled, referenceId, sessionId])
+
+  if (!enabled || sessionId === null) return null
+  if (cached !== null) return cached
+  return loaded.key === cacheKey ? loaded.info : null
+}
+
+/** Claude-style 120×120 PDF thumbnail tile (rendered page 1 + floating bottom-left PDF pill). */
+export const PdfTileCard = ({
+  name,
+  thumbnailUrl,
+  retained,
+  pending = false,
+  needsAttention = false,
+  onClick,
+  ariaLabel,
+  className,
+}: {
+  readonly name: string
+  readonly thumbnailUrl?: string | undefined
+  readonly retained?: { readonly contentId: string; readonly referenceId: string } | undefined
+  readonly pending?: boolean
+  readonly needsAttention?: boolean
+  readonly onClick?: (() => void) | undefined
+  readonly ariaLabel?: string | undefined
+  readonly className?: string | undefined
+}) => {
+  const retainedThumb = useRetainedPdfThumbnail(
+    retained?.contentId ?? "",
+    retained?.referenceId ?? "",
+    retained !== undefined && thumbnailUrl === undefined && !pending,
+  )
+  const resolvedThumbUrl = thumbnailUrl ?? retainedThumb?.dataUrl
+
+  return (
+    <button
+      type="button"
+      data-slot="pdf-attachment-tile"
+      data-state={pending ? "pending" : "ready"}
+      aria-busy={pending ? "true" : undefined}
+      title={name}
+      aria-label={ariaLabel ?? `Preview ${name}`}
+      disabled={pending || onClick === undefined}
+      onClick={onClick}
+      className={cn(
+        "bg-card border-border/80 hover:border-ring/60 focus-visible:ring-ring relative flex size-[120px] shrink-0 flex-col overflow-hidden rounded-[10px] border p-0 text-start shadow-xs transition-colors outline-none focus-visible:ring-2 disabled:cursor-default",
+        needsAttention && "border-destructive/60",
+        className,
+      )}
+    >
+      {pending ? (
+        <span aria-hidden="true" className="attachment-shimmer absolute inset-0 rounded-[inherit]" />
+      ) : resolvedThumbUrl !== undefined ? (
+        <img
+          src={resolvedThumbUrl}
+          alt={name}
+          className="size-full object-contain transition-opacity duration-300"
+        />
+      ) : (
+        <div className="flex size-full flex-col justify-between p-3">
+          <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
+            {name}
+          </span>
+        </div>
+      )}
+
+      {!pending && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center px-2.5 pb-2.5">
+          <span className="bg-card inline-flex rounded-full shadow-xs">
+            <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
+              PDF
+            </span>
+          </span>
+        </div>
+      )}
+    </button>
+  )
+}
+
+const RetainedDocumentTile = ({
   entry,
   referenceId,
+  onOpenArtifact,
 }: {
   readonly entry: {
     readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
     readonly name: string
   }
   readonly referenceId: string
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const client = useClient()
   const sessionId = useClientState((state) => state.activeSessionId)
   const [downloading, setDownloading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [localModalArtifact, setLocalModalArtifact] = useState<ArtifactItem | null>(null)
+  const isPdf = isPdfAttachment(entry.content.mediaType, entry.name)
+
+  if (isPdf && sessionId !== null) {
+    const artifact: ArtifactItem = {
+      id: retainedPdfThumbnailCacheKey(sessionId, entry.content.contentId, referenceId),
+      kind: "pdf",
+      title: entry.name,
+      mediaType: entry.content.mediaType,
+      source: {
+        kind: "retained",
+        sessionId,
+        contentId: entry.content.contentId,
+        referenceId,
+      },
+    }
+    return (
+      <>
+        <PdfTileCard
+          name={entry.name}
+          retained={{ contentId: entry.content.contentId, referenceId }}
+          onClick={() => {
+            if (onOpenArtifact !== undefined) onOpenArtifact(artifact)
+            else setLocalModalArtifact(artifact)
+          }}
+        />
+        {localModalArtifact !== null && (
+          <ArtifactPreviewModal artifact={localModalArtifact} onClose={() => setLocalModalArtifact(null)} />
+        )}
+      </>
+    )
+  }
 
   const handleDownload = async () => {
     if (sessionId === null || downloading) return
     setDownloading(true)
-    setError(null)
     try {
       const blob = await client.downloadContent(sessionId, entry.content.contentId, referenceId)
       triggerBlobDownload(blob, entry.name)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "download failed")
+      toast.error(failure instanceof Error ? failure.message : `Could not download ${entry.name}`)
     } finally {
       setDownloading(false)
     }
   }
 
-  if (entry.content.mediaType === "application/pdf") {
-    return (
-      <div className="bg-muted/40 inline-flex flex-col gap-1 rounded-lg border p-2.5 text-xs">
-        <button
-          type="button"
-          disabled={downloading || sessionId === null}
-          onClick={() => void handleDownload()}
-          className="text-primary inline-flex items-center gap-1.5 self-start font-medium underline underline-offset-2 disabled:opacity-60"
-        >
-          {downloading ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-          Download PDF original
-        </button>
-        <span className="text-muted-foreground">Retained page images are not available for this representation.</span>
-        {error !== null && <span className="text-destructive">{error}</span>}
-      </div>
-    )
-  }
-
   return (
-    <div className="inline-flex flex-col gap-1 text-xs">
-      <button
-        type="button"
-        disabled={downloading || sessionId === null}
-        onClick={() => void handleDownload()}
-        className="text-primary inline-flex items-center gap-1.5 self-start font-medium underline underline-offset-2 disabled:opacity-60"
-      >
-        {downloading ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-        Download {entry.name} ({entry.content.mediaType})
-      </button>
-      {error !== null && <span className="text-destructive">{error}</span>}
-    </div>
+    <button
+      type="button"
+      data-slot="file-attachment-tile"
+      title={entry.name}
+      aria-label={`Download ${entry.name}`}
+      disabled={downloading || sessionId === null}
+      onClick={() => void handleDownload()}
+      className="bg-card border-border/80 hover:border-ring/60 focus-visible:ring-ring relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs transition-colors outline-none focus-visible:ring-2 disabled:opacity-60"
+    >
+      <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
+        {entry.name}
+      </span>
+      <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center gap-1 self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
+        {downloading && <Loader2Icon className="size-2.5 animate-spin" />}
+        <span className="truncate">{fileExtensionBadge(entry.name, entry.content.mediaType)}</span>
+      </span>
+    </button>
   )
 }
 
-const ImageLightbox = ({
+/** Claude-style image lightbox: centered image, floating Close + Download pinned at top-right edge, filename below. */
+export const ImageLightbox = ({
   images,
   index,
   onIndexChange,
   onClose,
 }: {
-  readonly images: ReadonlyArray<RetainedMediaItem>
+  readonly images: ReadonlyArray<LightboxImageItem>
   readonly index: number
   readonly onIndexChange: (nextIndex: number) => void
   readonly onClose: () => void
 }) => {
   const clampedIndex = Math.max(0, Math.min(index, images.length - 1))
   const current = images[clampedIndex]
-  const { url, error } = useRetainedImageUrl(
-    current?.content.contentId ?? "",
+  const needsRetainedFetch = current !== undefined && current.url === undefined && current.content !== undefined
+  const retained = useRetainedImageUrl(
+    current?.content?.contentId ?? "",
     current?.referenceId ?? "",
-    current !== undefined,
+    needsRetainedFetch,
   )
+  const url = current?.url ?? retained.url
+  const error = current?.url !== undefined ? null : retained.error
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -271,90 +451,194 @@ const ImageLightbox = ({
       aria-label={current.name}
       data-slot="image-lightbox"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex flex-col bg-black/85 p-4 backdrop-blur-xs sm:p-6"
+      className="fixed inset-0 z-50 grid place-items-center bg-black/62.5 p-4 outline-none sm:p-10"
     >
-      <div
-        onClick={(event) => event.stopPropagation()}
-        className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 pb-3 text-white/90"
-      >
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="truncate font-mono">{current.name}</span>
+      {images.length > 1 && (
+        <button
+          type="button"
+          aria-label="Previous image"
+          onClick={(event) => {
+            event.stopPropagation()
+            onIndexChange((clampedIndex - 1 + images.length) % images.length)
+          }}
+          className="fixed left-3 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/85 transition-colors hover:bg-black/70 hover:text-white sm:left-5"
+        >
+          <ChevronLeftIcon className="size-5" />
+        </button>
+      )}
+
+      <div className="w-full min-w-0 sm:max-w-[min(90vw,calc(100vw-9rem))]">
+        <div
+          onClick={(event) => event.stopPropagation()}
+          className="relative mx-auto w-fit max-w-full"
+        >
+          <div
+            role="group"
+            aria-label="Image preview actions"
+            className="mb-1.5 flex items-center justify-end gap-1 sm:absolute sm:start-full sm:top-0 sm:mb-0 sm:ms-1.5 sm:flex-col sm:items-stretch"
+          >
+            {current.downloadable !== false && url !== null && (
+              <a
+                href={url}
+                download={current.name}
+                aria-label={`Download ${current.name}`}
+                data-slot="image-lightbox-download"
+                className="focus-visible:ring-ring order-1 inline-flex size-7 items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 sm:order-2"
+              >
+                <DownloadIcon className="size-4" />
+              </a>
+            )}
+            <button
+              type="button"
+              aria-label="Close image preview"
+              data-slot="image-lightbox-close"
+              onClick={onClose}
+              className="focus-visible:ring-ring order-2 inline-flex size-7 items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 sm:order-1"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </div>
+
+          <div
+            className="w-fit max-w-full overflow-hidden rounded-md"
+            style={{
+              boxShadow: "0 4px 32px rgb(0 0 0 / 30%), 0 0 0 0.5px rgb(0 0 0 / 25%)",
+            }}
+          >
+            {error !== null ? (
+              <div className="bg-popover text-destructive px-5 py-4 text-sm">{error}</div>
+            ) : url === null ? (
+              <div className="flex size-48 items-center justify-center bg-black/30">
+                <Loader2Icon className="size-6 animate-spin text-white/75" />
+              </div>
+            ) : (
+              <img
+                src={url}
+                alt={current.name}
+                style={{
+                  maxHeight: "calc(100dvh - 8.5rem)",
+                  ...transparentImageBackingStyle(6),
+                }}
+                className="block h-auto w-auto max-w-full"
+              />
+            )}
+          </div>
+        </div>
+
+        <div
+          onClick={(event) => event.stopPropagation()}
+          className="pt-1.5 text-center text-sm break-words text-white"
+          style={{ textShadow: "0 0 8px rgb(0 0 0 / 35%)" }}
+        >
+          <span>{current.name}</span>
           {images.length > 1 && (
-            <span className="shrink-0 text-white/60 tabular-nums">
+            <span className="ms-2 text-xs text-white/70 tabular-nums">
               {clampedIndex + 1} / {images.length}
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {url !== null && (
-            <a
-              href={url}
-              download={current.name}
-              aria-label={`Download ${current.name}`}
-              className="inline-flex size-8 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/10 hover:text-white"
-            >
-              <DownloadIcon className="size-4" />
-            </a>
-          )}
-          <button
-            type="button"
-            aria-label="Close image preview"
-            onClick={onClose}
-            className="inline-flex size-8 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <XIcon className="size-4" />
-          </button>
-        </div>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center">
-        {images.length > 1 && (
-          <button
-            type="button"
-            aria-label="Previous image"
-            onClick={(event) => {
-              event.stopPropagation()
-              onIndexChange((clampedIndex - 1 + images.length) % images.length)
-            }}
-            className="absolute left-0 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/75 hover:text-white"
-          >
-            <ChevronLeftIcon className="size-5" />
-          </button>
-        )}
-
-        {error !== null ? (
-          <span className="text-destructive text-sm" onClick={(event) => event.stopPropagation()}>
-            {error}
-          </span>
-        ) : url === null ? (
-          <Loader2Icon className="size-6 animate-spin text-white/75" />
-        ) : (
-          <img
-            src={url}
-            alt={current.name}
-            onClick={(event) => event.stopPropagation()}
-            className="max-h-[84vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
-          />
-        )}
-
-        {images.length > 1 && (
-          <button
-            type="button"
-            aria-label="Next image"
-            onClick={(event) => {
-              event.stopPropagation()
-              onIndexChange((clampedIndex + 1) % images.length)
-            }}
-            className="absolute right-0 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/75 hover:text-white"
-          >
-            <ChevronRightIcon className="size-5" />
-          </button>
-        )}
-      </div>
+      {images.length > 1 && (
+        <button
+          type="button"
+          aria-label="Next image"
+          onClick={(event) => {
+            event.stopPropagation()
+            onIndexChange((clampedIndex + 1) % images.length)
+          }}
+          className="fixed right-3 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white/85 transition-colors hover:bg-black/70 hover:text-white sm:right-5"
+        >
+          <ChevronRightIcon className="size-5" />
+        </button>
+      )}
     </div>
   )
 
   return typeof document === "undefined" ? overlay : createPortal(overlay, document.body)
+}
+
+const ChatImageTile = ({
+  item,
+  localUrl,
+  initialSize,
+  pending = false,
+  onOpen,
+}: {
+  readonly item: { readonly key: string; readonly name: string; readonly content?: RetainedMediaItem["content"]; readonly referenceId?: string }
+  readonly localUrl?: string | undefined
+  readonly initialSize?: { readonly width: number; readonly height: number } | undefined
+  readonly pending?: boolean
+  readonly onOpen: () => void
+}) => {
+  const retained = useRetainedImageUrl(
+    item.content?.contentId ?? "",
+    item.referenceId ?? "",
+    localUrl === undefined && item.content !== undefined,
+  )
+  const url = localUrl ?? retained.url
+  const error = localUrl !== undefined ? null : retained.error
+  const [measured, setMeasured] = useState<{ readonly width: number; readonly height: number } | null>(
+    initialSize ?? null,
+  )
+
+  const dims = measured ?? initialSize ?? null
+  const ratio = dims !== null && dims.height > 0 ? dims.width / dims.height : null
+
+  if (error !== null) {
+    return (
+      <span
+        title={`${item.name}: ${error}`}
+        className="border-destructive/40 bg-destructive/10 text-destructive inline-flex size-[120px] items-center justify-center rounded-[10px] border px-2 text-center text-xs"
+      >
+        Failed
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      data-slot="chat-image-thumb"
+      data-square={dims === null ? "true" : undefined}
+      data-pending={pending ? "true" : undefined}
+      title={item.name}
+      aria-label={`Preview ${item.name}`}
+      onClick={onOpen}
+      className={cn(
+        "chat-attachment-image focus-visible:ring-ring outline-none focus-visible:ring-2",
+        pending && "attachment-pending-pulse",
+      )}
+    >
+      {url === null ? (
+        <span aria-hidden="true" className="attachment-shimmer absolute inset-0 rounded-[inherit]" />
+      ) : (
+        <img
+          src={url}
+          alt={item.name}
+          onLoad={(event) => {
+            const img = event.currentTarget
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setMeasured((prev) =>
+                prev !== null && prev.width === img.naturalWidth && prev.height === img.naturalHeight
+                  ? prev
+                  : { width: img.naturalWidth, height: img.naturalHeight },
+              )
+            }
+          }}
+          style={
+            dims !== null && ratio !== null
+              ? {
+                  width: `min(${dims.width}px, calc(var(--chat-img-tall) * ${ratio}))`,
+                  aspectRatio: `${dims.width} / ${dims.height}`,
+                  ...transparentImageBackingStyle(10),
+                }
+              : transparentImageBackingStyle(10)
+          }
+        />
+      )}
+    </button>
+  )
 }
 
 const RetainedImageView = ({
@@ -363,39 +647,10 @@ const RetainedImageView = ({
   onOpen,
 }: {
   readonly item: RetainedMediaItem
-  readonly variant: "single" | "grid" | "chat-thumb"
+  readonly variant: "single" | "grid"
   readonly onOpen: () => void
 }) => {
   const { url, error } = useRetainedImageUrl(item.content.contentId, item.referenceId, true)
-
-  if (variant === "chat-thumb") {
-    if (error !== null) {
-      return (
-        <span
-          title={`${item.name}: ${error}`}
-          className="border-destructive/40 bg-destructive/10 text-destructive inline-flex size-16 items-center justify-center rounded-lg border px-1 text-center text-[10px]"
-        >
-          Failed
-        </span>
-      )
-    }
-    return (
-      <button
-        type="button"
-        data-slot="chat-image-thumb"
-        title={item.name}
-        aria-label={`Preview ${item.name}`}
-        onClick={onOpen}
-        className="border-border/60 bg-background/40 focus-visible:ring-ring relative size-16 shrink-0 overflow-hidden rounded-lg border transition-opacity outline-none hover:opacity-90 focus-visible:ring-2"
-      >
-        {url === null ? (
-          <span className="bg-muted/50 block h-full w-full animate-pulse" />
-        ) : (
-          <img src={url} alt={item.name} className="h-full w-full object-cover" />
-        )}
-      </button>
-    )
-  }
 
   if (variant === "grid") {
     return (
@@ -411,9 +666,14 @@ const RetainedImageView = ({
           {error !== null ? (
             <span className="text-destructive px-2 text-center text-xs">{error}</span>
           ) : url === null ? (
-            <span className="bg-muted/50 block h-full w-full animate-pulse rounded" />
+            <span className="attachment-shimmer block h-full w-full rounded" />
           ) : (
-            <img src={url} alt={item.name} className="max-h-full max-w-full rounded-sm object-contain" />
+            <img
+              src={url}
+              alt={item.name}
+              style={transparentImageBackingStyle(4)}
+              className="max-h-full max-w-full rounded-sm object-contain"
+            />
           )}
         </div>
         <div className="border-border/60 bg-background/70 text-muted-foreground w-full truncate border-t px-2 py-1 font-mono text-[11px]">
@@ -428,7 +688,7 @@ const RetainedImageView = ({
     return (
       <div
         data-slot="media-image-placeholder"
-        className="bg-muted/40 h-48 w-64 max-w-full animate-pulse rounded-lg border"
+        className="attachment-shimmer h-48 w-64 max-w-full rounded-lg border"
       />
     )
   }
@@ -444,6 +704,7 @@ const RetainedImageView = ({
       <img
         src={url}
         alt={item.name}
+        style={transparentImageBackingStyle(8)}
         className="max-h-96 max-w-full cursor-zoom-in rounded-lg border object-contain"
       />
     </button>
@@ -453,16 +714,18 @@ const RetainedImageView = ({
 export const RetainedMedia = ({
   entry,
   referenceId,
+  onOpenArtifact,
 }: {
   readonly entry: {
     readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
     readonly name: string
   }
   readonly referenceId: string
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const [lightboxOpen, setLightboxOpen] = useState(false)
   if (!isDisplayableImage(entry.content.mediaType)) {
-    return <RetainedFileDownload entry={entry} referenceId={referenceId} />
+    return <RetainedDocumentTile entry={entry} referenceId={referenceId} onOpenArtifact={onOpenArtifact} />
   }
   const item: RetainedMediaItem = {
     key: `${entry.content.contentId}:${referenceId}`,
@@ -488,9 +751,11 @@ export const RetainedMedia = ({
 export const RetainedMediaCollection = ({
   items,
   showSingleCaption = false,
+  onOpenArtifact,
 }: {
   readonly items: ReadonlyArray<RetainedMediaItem>
   readonly showSingleCaption?: boolean
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const images = items.filter((item) => isDisplayableImage(item.content.mediaType))
@@ -527,14 +792,14 @@ export const RetainedMediaCollection = ({
       )}
 
       {files.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-end gap-2">
           {files.map((item) => (
-            <div key={item.key} className="flex flex-col gap-0.5">
-              {showSingleCaption && (
-                <span className="font-mono text-xs text-muted-foreground">{item.name}</span>
-              )}
-              <RetainedFileDownload entry={item} referenceId={item.referenceId} />
-            </div>
+            <RetainedDocumentTile
+              key={item.key}
+              entry={item}
+              referenceId={item.referenceId}
+              onOpenArtifact={onOpenArtifact}
+            />
           ))}
         </div>
       )}
@@ -554,13 +819,20 @@ export const RetainedMediaCollection = ({
 export const ChatAttachmentPreviews = ({
   attachments,
   fallbackNames,
+  pendingAttachments,
+  onOpenArtifact,
 }: {
   readonly attachments?: ReadonlyArray<UserAttachmentRef> | undefined
   readonly fallbackNames?: ReadonlyArray<string> | undefined
+  readonly pendingAttachments?: ReadonlyArray<PendingChatAttachment> | undefined
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [localPdfModal, setLocalPdfModal] = useState<ArtifactItem | null>(null)
   const structured = attachments ?? []
-  const images: ReadonlyArray<RetainedMediaItem> = structured
+  const pending = pendingAttachments ?? []
+
+  const committedImages: ReadonlyArray<RetainedMediaItem> = structured
     .filter((attachment) => isDisplayableImage(attachment.mediaType))
     .map((attachment) => ({
       key: `${attachment.attachmentId}:${attachment.contentId}`,
@@ -572,53 +844,153 @@ export const ChatAttachmentPreviews = ({
       name: attachment.name,
       referenceId: attachment.attachmentId,
     }))
-  const nonImageNames =
-    structured.length > 0
-      ? structured.filter((attachment) => !isDisplayableImage(attachment.mediaType)).map((attachment) => attachment.name)
-      : (fallbackNames ?? [])
 
-  if (images.length === 0 && nonImageNames.length === 0) return null
+  const committedFiles: ReadonlyArray<RetainedMediaItem> = structured
+    .filter((attachment) => !isDisplayableImage(attachment.mediaType))
+    .map((attachment) => ({
+      key: `${attachment.attachmentId}:${attachment.contentId}`,
+      content: {
+        contentId: attachment.contentId,
+        representationId: attachment.representationId,
+        mediaType: attachment.mediaType,
+      },
+      name: attachment.name,
+      referenceId: attachment.attachmentId,
+    }))
+
+  const pendingImages = pending.filter((item) => item.isImage)
+  const pendingFiles = pending.filter((item) => !item.isImage)
+  const unbackedFallbackNames = structured.length === 0 && pending.length === 0 ? (fallbackNames ?? []) : []
+
+  const lightboxImages: ReadonlyArray<LightboxImageItem> = [
+    ...committedImages,
+    ...pendingImages.map((item) => ({
+      key: item.id,
+      name: item.name,
+      url: item.previewUrl,
+      downloadable: false,
+    })),
+  ]
+
+  const hasImages = committedImages.length > 0 || pendingImages.length > 0
+  const hasFiles = committedFiles.length > 0 || pendingFiles.length > 0 || unbackedFallbackNames.length > 0
+  if (!hasImages && !hasFiles) return null
 
   return (
-    <div data-slot="user-message-attachments" className="flex flex-col gap-1.5">
-      {images.length > 0 && (
-        <div data-slot="chat-image-previews" className="flex flex-wrap items-center gap-1.5">
-          {images.map((item, index) => (
-            <RetainedImageView
+    <div data-slot="user-message-attachments" className="flex w-full flex-col items-end gap-2">
+      {hasImages && (
+        <div data-slot="chat-image-previews" className="chat-attachment-row">
+          {committedImages.map((item, index) => (
+            <ChatImageTile
               key={item.key}
               item={item}
-              variant="chat-thumb"
               onOpen={() => setLightboxIndex(index)}
+            />
+          ))}
+          {pendingImages.map((item, index) => (
+            <ChatImageTile
+              key={item.id}
+              item={{ key: item.id, name: item.name }}
+              localUrl={item.previewUrl}
+              initialSize={
+                item.naturalWidth !== undefined && item.naturalHeight !== undefined
+                  ? { width: item.naturalWidth, height: item.naturalHeight }
+                  : undefined
+              }
+              pending={item.pending}
+              onOpen={() => setLightboxIndex(committedImages.length + index)}
             />
           ))}
         </div>
       )}
 
-      {nonImageNames.length > 0 && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                data-slot="chat-file-attachments"
-                title={nonImageNames.join(", ")}
-                className="text-muted-foreground inline-flex w-fit cursor-default items-center gap-1 text-xs"
+      {hasFiles && (
+        <div data-slot="chat-file-attachments" className="chat-attachment-row">
+          {committedFiles.map((item) => (
+            <RetainedDocumentTile
+              key={item.key}
+              entry={item}
+              referenceId={item.referenceId}
+              onOpenArtifact={onOpenArtifact}
+            />
+          ))}
+          {pendingFiles.map((item) =>
+            isPdfAttachment(item.mediaType, item.name) ? (
+              <PdfTileCard
+                key={item.id}
+                name={item.name}
+                thumbnailUrl={item.previewUrl}
+                pending={item.pending}
+                onClick={
+                  item.file !== undefined && !item.pending
+                    ? () => {
+                        const artifact: ArtifactItem = {
+                          id: `local-pdf:${item.id}`,
+                          kind: "pdf",
+                          title: item.name,
+                          mediaType: item.mediaType,
+                          byteLength: item.file!.size,
+                          source: { kind: "blob", blob: item.file! },
+                        }
+                        if (onOpenArtifact !== undefined) onOpenArtifact(artifact)
+                        else setLocalPdfModal(artifact)
+                      }
+                    : undefined
+                }
               />
-            }
-          >
-            <PaperclipIcon className="size-3 shrink-0 opacity-75" />
-            <span>{nonImageNames.length === 1 ? "1 attachment" : `${nonImageNames.length} attachments`}</span>
-          </TooltipTrigger>
-          <TooltipContent>{nonImageNames.join(", ")}</TooltipContent>
-        </Tooltip>
+            ) : (
+              <div
+                key={item.id}
+                data-slot="file-attachment-tile"
+                data-state={item.pending ? "pending" : "ready"}
+                aria-busy={item.pending ? "true" : undefined}
+                title={item.name}
+                className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs"
+              >
+                {item.pending ? (
+                  <span aria-hidden="true" className="attachment-shimmer absolute inset-0 rounded-[inherit]" />
+                ) : (
+                  <>
+                    <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
+                      {item.name}
+                    </span>
+                    <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
+                      <span className="truncate">{fileExtensionBadge(item.name, item.mediaType)}</span>
+                    </span>
+                  </>
+                )}
+              </div>
+            ),
+          )}
+          {unbackedFallbackNames.map((name, index) => (
+            <div
+              key={`fallback:${name}:${index}`}
+              data-slot="file-attachment-tile"
+              title={name}
+              className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs"
+            >
+              <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
+                {name}
+              </span>
+              <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
+                <span className="truncate">{fileExtensionBadge(name, "")}</span>
+              </span>
+            </div>
+          ))}
+        </div>
       )}
 
-      {lightboxIndex !== null && images.length > 0 && (
+      {lightboxIndex !== null && lightboxImages.length > 0 && (
         <ImageLightbox
-          images={images}
+          images={lightboxImages}
           index={lightboxIndex}
           onIndexChange={setLightboxIndex}
           onClose={() => setLightboxIndex(null)}
         />
+      )}
+
+      {localPdfModal !== null && (
+        <ArtifactPreviewModal artifact={localPdfModal} onClose={() => setLocalPdfModal(null)} />
       )}
     </div>
   )

@@ -29,11 +29,12 @@ import {
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import type { SessionProjection } from "@/session/projection.ts"
+import { ArtifactsTab, type ArtifactItem } from "./ArtifactsPanel.tsx"
 import { Permissions } from "./blocks.tsx"
 import { SessionInsightsPanel } from "./Header.tsx"
 import { formatTitleLabel } from "./types.ts"
 
-export type InspectorTab = "title" | "timelines" | "insights"
+export type InspectorTab = "title" | "timelines" | "artifacts" | "insights"
 
 const INSPECTOR_LOADING_DELAY_MS = 250
 
@@ -57,22 +58,26 @@ export const SessionInspectorHeaderTabs = ({
   tab,
   onTabChange,
   pendingPermissions,
+  artifactCount = 0,
 }: {
   readonly mode: "chat" | "session"
   readonly tab: InspectorTab
   readonly onTabChange: (next: InspectorTab) => void
   readonly pendingPermissions: number
+  readonly artifactCount?: number
 }) => {
   const tabs: ReadonlyArray<{ readonly value: InspectorTab; readonly label: string }> =
     mode === "session"
       ? [
           { value: "title", label: "Title" },
           { value: "timelines", label: "Timelines" },
+          { value: "artifacts", label: "Artifacts" },
           { value: "insights", label: "Insights" },
         ]
       : [
           { value: "title", label: "Title" },
           { value: "timelines", label: "Timelines" },
+          { value: "artifacts", label: "Artifacts" },
         ]
 
   return (
@@ -103,6 +108,11 @@ export const SessionInspectorHeaderTabs = ({
               <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
                 {pendingPermissions}
               </Badge>
+            )}
+            {item.value === "artifacts" && artifactCount > 0 && (
+              <span className="text-muted-foreground font-mono text-[10px] tabular-nums">
+                {artifactCount}
+              </span>
             )}
           </button>
         )
@@ -565,6 +575,11 @@ export const SessionInspectorBody = ({
   projection,
   selectedTitle,
   semanticEntries,
+  activeArtifact = null,
+  sessionArtifacts = [],
+  onSelectArtifact,
+  onCloseArtifact,
+  onExpandArtifact,
 }: {
   readonly sessionId: string
   readonly mode: "chat" | "session"
@@ -572,10 +587,26 @@ export const SessionInspectorBody = ({
   readonly projection: SessionProjection | undefined
   readonly selectedTitle?: string | undefined
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
+  readonly activeArtifact?: ArtifactItem | null
+  readonly sessionArtifacts?: ReadonlyArray<ArtifactItem>
+  readonly onSelectArtifact?: ((artifact: ArtifactItem) => void) | undefined
+  readonly onCloseArtifact?: (() => void) | undefined
+  readonly onExpandArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "title" : tab
   const pendingPermissions = projection?.permissions.length ?? 0
 
+  if (effectiveTab === "artifacts") {
+    return (
+      <ArtifactsTab
+        activeArtifact={activeArtifact}
+        sessionArtifacts={sessionArtifacts}
+        onSelectArtifact={onSelectArtifact ?? (() => {})}
+        onCloseArtifact={onCloseArtifact ?? (() => {})}
+        onExpandArtifact={onExpandArtifact ?? (() => {})}
+      />
+    )
+  }
   if (effectiveTab === "insights" && mode === "session") {
     return <SessionInsightsPanel entries={semanticEntries} />
   }

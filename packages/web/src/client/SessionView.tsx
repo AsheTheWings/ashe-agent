@@ -22,6 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import { buildSessionEntries, formatDeveloperMessageText, type SessionViewEntry } from "@/session/live-views.ts"
 import { sessionPath } from "@/shared/routes.ts"
+import type { ArtifactItem } from "./ArtifactsPanel.tsx"
 import { BlockBoundary, RetainedMediaCollection, type RetainedMediaItem } from "./blocks.tsx"
 import {
   FormattedPayload,
@@ -426,11 +427,13 @@ export const SemanticBlockHeader = ({
 export const SemanticToolBody = ({
   entry,
   onOpenSession,
+  onOpenArtifact,
   plain = false,
   viewMode: controlledViewMode,
 }: {
   readonly entry: SemanticToolEntry
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
   readonly plain?: boolean
   readonly viewMode?: "rendered" | "raw" | undefined
 }) => {
@@ -502,7 +505,9 @@ export const SemanticToolBody = ({
             })
           }
         }
-        return mediaItems.length > 0 ? <RetainedMediaCollection items={mediaItems} /> : null
+        return mediaItems.length > 0 ? (
+          <RetainedMediaCollection items={mediaItems} onOpenArtifact={onOpenArtifact} />
+        ) : null
       })()}
 
       {entry.tool.captures.length > 0 && (
@@ -550,11 +555,13 @@ export const SemanticToolBody = ({
 export const SemanticEntryContent = ({
   entry,
   onOpenSession,
+  onOpenArtifact,
   plain = false,
   toolViewMode,
 }: {
   readonly entry: SemanticEntry
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
   readonly plain?: boolean
   readonly toolViewMode?: "rendered" | "raw" | undefined
 }) => {
@@ -601,7 +608,7 @@ export const SemanticEntryContent = ({
               <PlainText key={segment.key} text={segment.text} className="text-sm leading-6 text-foreground" />
             )
           ) : (
-            <RetainedMediaCollection key={segment.key} items={segment.items} showSingleCaption />
+            <RetainedMediaCollection key={segment.key} items={segment.items} showSingleCaption onOpenArtifact={onOpenArtifact} />
           ),
         )}
       </div>
@@ -634,7 +641,7 @@ export const SemanticEntryContent = ({
           segment.kind === "text" ? (
             <MarkdownText key={segment.key} text={segment.text} />
           ) : (
-            <RetainedMediaCollection key={segment.key} items={segment.items} />
+            <RetainedMediaCollection key={segment.key} items={segment.items} onOpenArtifact={onOpenArtifact} />
           ),
         )}
       </div>
@@ -643,7 +650,15 @@ export const SemanticEntryContent = ({
   if (entry.kind === "agent-thought") {
     return <PlainText text={entry.text} className="text-xs leading-relaxed text-muted-foreground" />
   }
-  return <SemanticToolBody entry={entry} onOpenSession={onOpenSession} plain={plain} viewMode={toolViewMode} />
+  return (
+    <SemanticToolBody
+      entry={entry}
+      onOpenSession={onOpenSession}
+      onOpenArtifact={onOpenArtifact}
+      plain={plain}
+      viewMode={toolViewMode}
+    />
+  )
 }
 
 const SessionBlock = memo(({
@@ -654,6 +669,7 @@ const SessionBlock = memo(({
   deferOffscreen = false,
   modHeld,
   onOpenSession,
+  onOpenArtifact,
   onInspectModelCall,
 }: {
   readonly item: SemanticPageEntry
@@ -663,6 +679,7 @@ const SessionBlock = memo(({
   readonly deferOffscreen?: boolean
   readonly modHeld: boolean
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
 }) => {
   const sessionId = useClientState((state) => state.activeSessionId)
@@ -789,6 +806,7 @@ const SessionBlock = memo(({
         <SemanticEntryContent
           entry={entry}
           onOpenSession={onOpenSession}
+          onOpenArtifact={onOpenArtifact}
           toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
         />
       )}
@@ -881,6 +899,7 @@ export const SessionView = ({
   forkCreatedAt,
   onOpenSession,
   onOpenForkParent,
+  onOpenArtifact,
   onInspectModelCall,
   scrollerRef,
   runProgrammaticScroll,
@@ -896,6 +915,7 @@ export const SessionView = ({
   readonly forkCreatedAt?: number | undefined
   readonly onOpenSession?: (sessionId: string) => void
   readonly onOpenForkParent?: (target: ForkProvenance) => void
+  readonly onOpenArtifact?: (artifact: ArtifactItem) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
   readonly scrollerRef?: RefObject<HTMLDivElement | null>
   readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
@@ -1047,6 +1067,7 @@ export const SessionView = ({
                 deferOffscreen={index < exactTailStart}
                 modHeld={modHeld}
                 onOpenSession={onOpenSession}
+                onOpenArtifact={onOpenArtifact}
                 onInspectModelCall={onInspectModelCall}
               />
             </BlockBoundary>

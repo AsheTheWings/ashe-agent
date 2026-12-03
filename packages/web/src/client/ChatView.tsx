@@ -15,7 +15,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session/projection.ts"
-import { ChatAttachmentPreviews } from "./blocks.tsx"
+import type { ArtifactItem } from "./ArtifactsPanel.tsx"
+import { ChatAttachmentPreviews, type PendingChatAttachment } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
 import { MarkdownText, PlainText } from "./markdown.tsx"
 import {
@@ -30,6 +31,14 @@ export type ParentSessionNavigation = {
   readonly sessionId: string
   readonly targetSessionId: string
   readonly inputId: string
+}
+
+export type PendingUploadMessage = {
+  readonly id: string
+  readonly sessionId: string
+  readonly text: string
+  readonly createdAt: number
+  readonly attachments: ReadonlyArray<PendingChatAttachment>
 }
 
 const USER_MESSAGE_FOLD_PX = 300
@@ -136,6 +145,7 @@ const UserBubble = memo(({
   onEdit,
   onFork,
   onOpenParentSession,
+  onOpenArtifact,
 }: {
   readonly sessionId: string
   readonly item: UserItem
@@ -147,6 +157,7 @@ const UserBubble = memo(({
   readonly onEdit?: ((item: UserItem, text: string) => Promise<boolean>) | undefined
   readonly onFork: (item: UserItem) => void
   readonly onOpenParentSession?: ((target: ParentSessionNavigation) => void) | undefined
+  readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
   const fullText = item.messages
@@ -331,111 +342,124 @@ const UserBubble = memo(({
   }
 
   const folded = overflows && !expanded
+  const structuredAttachments = item.messages.flatMap((message) => message.attachments ?? [])
+  const fallbackAttachmentNames =
+    structuredAttachments.length === 0 ? item.messages.flatMap((message) => message.attachmentNames ?? []) : []
+  const hasAttachments = structuredAttachments.length > 0 || fallbackAttachmentNames.length > 0
+  const showTextBubble = fullText !== "" || peerSender !== null || !hasAttachments
 
   return (
     <div
       data-user-item-id={item.id}
       data-user-message-id={stableMessageId}
       data-user-anchor={userAnchor}
-      className="group flex flex-col items-end gap-1.5"
+      className="group flex w-full flex-col items-end gap-2"
       data-run-id={item.runId ?? undefined}
     >
-      <div
-        data-slot="user-message-bubble"
-        data-sender-kind={peerSender !== null ? "session" : "human"}
-        data-sender-session-id={peerSender?.sessionId}
-        onClick={
-          canNavigateParent
-            ? (event) => {
-                if (!isPrimaryModifierClick(event)) return
-                if ((event.target as HTMLElement | null)?.closest("button, a")) return
-                const selection = typeof window !== "undefined" ? window.getSelection() : null
-                if (selection !== null && !selection.isCollapsed) return
-                event.preventDefault()
-                onOpenParentSession({
-                  sessionId: peerSender.sessionId,
-                  targetSessionId: sessionId,
-                  inputId: peerMessage.id,
-                })
-              }
-            : undefined
-        }
-        className={cn(
-          "flex max-w-[85%] flex-col rounded-[12px] border px-4 py-3 font-sans text-[15px] leading-[21px] transition-colors",
-          peerSender !== null
-            ? "bg-secondary-accent-surface text-secondary-accent-surface-foreground border-secondary-accent/30"
-            : "bg-tint text-foreground border-border/70",
-          canNavigateParent && modHeld && "cursor-pointer hover:border-ring/60",
-        )}
-      >
-        {peerSender !== null && (
-          <div
-            data-slot="user-message-sender-header"
-            className="text-secondary-accent-surface-foreground/80 mb-1.5 flex items-center gap-1.5 text-[11px] font-medium"
-          >
-            <span
-              className="text-secondary-accent inline-flex h-3.5 shrink-0 items-center text-[11px] font-normal leading-none tracking-tight select-none"
-              style={{ fontFamily: "var(--font-brand)" }}
-              aria-hidden="true"
-            >
-              AA
-            </span>
-            <span className="text-secondary-accent-surface-foreground/75 shrink-0 font-mono text-[10.5px]">
-              {peerSender.sessionId}
-            </span>
-            <span className="opacity-45" aria-hidden="true">·</span>
-            <span className="truncate text-secondary-accent-surface-foreground/95">
-              {formatTitleLabel(peerSender.title)}
-            </span>
-          </div>
-        )}
+      {hasAttachments && (
+        <ChatAttachmentPreviews
+          attachments={structuredAttachments}
+          fallbackNames={fallbackAttachmentNames}
+          onOpenArtifact={onOpenArtifact}
+        />
+      )}
+
+      {showTextBubble && (
         <div
-          ref={bodyRef}
-          data-slot="user-message-body"
-          data-folded={folded ? "true" : "false"}
-          style={
-            folded
-              ? {
-                  maxHeight: `${USER_MESSAGE_FOLD_PX}px`,
-                  maskImage: "linear-gradient(to bottom, black calc(100% - 3rem), transparent 100%)",
-                  WebkitMaskImage: "linear-gradient(to bottom, black calc(100% - 3rem), transparent 100%)",
+          data-slot="user-message-bubble"
+          data-sender-kind={peerSender !== null ? "session" : "human"}
+          data-sender-session-id={peerSender?.sessionId}
+          onClick={
+            canNavigateParent
+              ? (event) => {
+                  if (!isPrimaryModifierClick(event)) return
+                  if ((event.target as HTMLElement | null)?.closest("button, a")) return
+                  const selection = typeof window !== "undefined" ? window.getSelection() : null
+                  if (selection !== null && !selection.isCollapsed) return
+                  event.preventDefault()
+                  onOpenParentSession({
+                    sessionId: peerSender.sessionId,
+                    targetSessionId: sessionId,
+                    inputId: peerMessage.id,
+                  })
                 }
               : undefined
           }
-          className={cn("min-w-0 break-words", folded && "overflow-hidden")}
+          className={cn(
+            "flex max-w-[85%] flex-col rounded-[12px] border px-4 py-3 font-sans text-[15px] leading-[21px] transition-colors",
+            peerSender !== null
+              ? "bg-secondary-accent-surface text-secondary-accent-surface-foreground border-secondary-accent/30"
+              : "bg-tint text-foreground border-border/70",
+            canNavigateParent && modHeld && "cursor-pointer hover:border-ring/60",
+          )}
         >
-          {item.messages.map((message) => (
-            <div key={message.id} className="flex flex-col gap-1.5">
-              {message.text !== "" && <PlainText text={message.text} className="leading-[21px]" />}
-              <ChatAttachmentPreviews
-                attachments={message.attachments}
-                fallbackNames={message.attachmentNames}
-              />
+          {peerSender !== null && (
+            <div
+              data-slot="user-message-sender-header"
+              className="text-secondary-accent-surface-foreground/80 mb-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+            >
+              <span
+                className="text-secondary-accent inline-flex h-3.5 shrink-0 items-center text-[11px] font-normal leading-none tracking-tight select-none"
+                style={{ fontFamily: "var(--font-brand)" }}
+                aria-hidden="true"
+              >
+                AA
+              </span>
+              <span className="text-secondary-accent-surface-foreground/75 shrink-0 font-mono text-[10.5px]">
+                {peerSender.sessionId}
+              </span>
+              <span className="opacity-45" aria-hidden="true">·</span>
+              <span className="truncate text-secondary-accent-surface-foreground/95">
+                {formatTitleLabel(peerSender.title)}
+              </span>
             </div>
-          ))}
-        </div>
-
-        {overflows && (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((current) => !current)}
-            className="text-muted-foreground hover:text-foreground mt-1.5 inline-flex items-center gap-1 self-start text-xs font-medium transition-colors"
+          )}
+          <div
+            ref={bodyRef}
+            data-slot="user-message-body"
+            data-folded={folded ? "true" : "false"}
+            style={
+              folded
+                ? {
+                    maxHeight: `${USER_MESSAGE_FOLD_PX}px`,
+                    maskImage: "linear-gradient(to bottom, black calc(100% - 3rem), transparent 100%)",
+                    WebkitMaskImage: "linear-gradient(to bottom, black calc(100% - 3rem), transparent 100%)",
+                  }
+                : undefined
+            }
+            className={cn("min-w-0 break-words", folded && "overflow-hidden")}
           >
-            {expanded ? (
-              <>
-                <ChevronUpIcon className="size-3.5" />
-                <span>Show less</span>
-              </>
-            ) : (
-              <>
-                <ChevronDownIcon className="size-3.5" />
-                <span>Show more</span>
-              </>
+            {item.messages.map((message) =>
+              message.text !== "" ? (
+                <div key={message.id} className="flex flex-col gap-1.5">
+                  <PlainText text={message.text} className="leading-[21px]" />
+                </div>
+              ) : null,
             )}
-          </button>
-        )}
-      </div>
+          </div>
+
+          {overflows && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((current) => !current)}
+              className="text-muted-foreground hover:text-foreground mt-1.5 inline-flex items-center gap-1 self-start text-xs font-medium transition-colors"
+            >
+              {expanded ? (
+                <>
+                  <ChevronUpIcon className="size-3.5" />
+                  <span>Show less</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDownIcon className="size-3.5" />
+                  <span>Show more</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-end gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
         {userTimestamp !== undefined && userTimestamp > 0 && (
@@ -549,11 +573,13 @@ const isVisibleChatItem = (item: Item): boolean =>
 export const ChatView = ({
   projection,
   observation,
+  pendingUploads = [],
   onRewind,
   onEdit,
   onFork,
   onInspectModelCall,
   onOpenParentSession,
+  onOpenArtifact,
   elasticRoomPx = 0,
   scrollerRef,
   runProgrammaticScroll,
@@ -564,11 +590,13 @@ export const ChatView = ({
 }: {
   readonly projection: SessionProjection
   readonly observation: SessionObservation | undefined
+  readonly pendingUploads?: ReadonlyArray<PendingUploadMessage>
   readonly onRewind: (item: UserItem) => void
   readonly onEdit?: (item: UserItem, text: string) => Promise<boolean>
   readonly onFork: (item: UserItem) => void
   readonly onInspectModelCall?: (modelCallId: string) => void
   readonly onOpenParentSession?: (target: ParentSessionNavigation) => void
+  readonly onOpenArtifact?: (artifact: ArtifactItem) => void
   readonly elasticRoomPx?: number
   readonly scrollerRef?: RefObject<HTMLDivElement | null>
   readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
@@ -673,6 +701,7 @@ export const ChatView = ({
                 onEdit={onEdit}
                 onFork={onFork}
                 onOpenParentSession={onOpenParentSession}
+                onOpenArtifact={onOpenArtifact}
               />
             )
           }
@@ -681,6 +710,30 @@ export const ChatView = ({
           }
           return null
         })}
+        {pendingUploads.map((entry) => (
+          <div
+            key={entry.id}
+            data-slot="pending-upload-message"
+            data-user-message-id={entry.id}
+            className="flex w-full flex-col items-end gap-2"
+          >
+            {entry.attachments.length > 0 && (
+              <ChatAttachmentPreviews
+                pendingAttachments={entry.attachments}
+                onOpenArtifact={onOpenArtifact}
+              />
+            )}
+            {entry.text.trim() !== "" && (
+              <div
+                data-slot="user-message-bubble"
+                data-sender-kind="human"
+                className="bg-tint text-foreground border-border/70 flex max-w-[85%] flex-col rounded-[12px] border px-4 py-3 font-sans text-[15px] leading-[21px]"
+              >
+                <PlainText text={entry.text} className="leading-[21px]" />
+              </div>
+            )}
+          </div>
+        ))}
       </div>
       <div
         aria-hidden="true"

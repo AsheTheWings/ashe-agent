@@ -26,6 +26,7 @@ import {
   type TitleSettings,
 } from "@ashe-agent/protocol"
 import { cn } from "cn"
+import { toast } from "sonner"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -42,9 +43,21 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ProtocolError } from "@/session/connection.ts"
 import { defaultEffort, titleNamed } from "@/session/efforts.ts"
 import type { PendingInput, QuestionsItem, SessionProjection } from "@/session/projection.ts"
-import { AgentQuestion, Permissions, reportDraftFailure } from "./blocks.tsx"
+import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import {
+  AgentQuestion,
+  ImageLightbox,
+  PdfTileCard,
+  Permissions,
+  reportDraftFailure,
+  transparentImageBackingStyle,
+  type LightboxImageItem,
+  type PendingChatAttachment,
+} from "./blocks.tsx"
+import type { PendingUploadMessage } from "./ChatView.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
+import { isPdfAttachment, renderPdfThumbnail } from "./pdf-preview.ts"
 import {
   formatBytes,
   formatPrimaryClickModifier,
@@ -70,8 +83,14 @@ export type InputComposerNotificationReport = {
   readonly onCopyDraft: () => void
 }
 
+export const MAX_MESSAGE_ATTACHMENTS = 20
+
 type AttachmentPreviewMeta = {
   readonly objectUrl?: string
+  readonly pdfThumbnailUrl?: string
+  readonly pdfPageCount?: number
+  readonly naturalWidth?: number
+  readonly naturalHeight?: number
   readonly lineCount?: number
 }
 
@@ -100,23 +119,28 @@ const extensionBadge = (attachment: DraftAttachment): string => {
 const AttachmentTile = ({
   attachment,
   preview,
+  onPreview,
   onRemove,
   onReupload,
 }: {
   readonly attachment: DraftAttachment
   readonly preview: AttachmentPreviewMeta | undefined
+  readonly onPreview?: (() => void) | undefined
   readonly onRemove: () => void
   readonly onReupload: () => void
 }) => {
   const isImg = isImageAttachment(attachment)
+  const isPdf = !isImg && isPdfAttachment(attachment.mediaType, attachment.name)
+  const isPending = attachment.state === "preparing"
   const needsAttention = attachment.state === "failed" || attachment.state === "expired"
-  const subtitle =
-    attachment.state === "preparing"
-      ? "Uploading…"
-      : attachment.state === "failed"
-        ? attachment.failure ?? "Upload failed"
-        : attachment.state === "expired"
-          ? "Expired"
+  const subtitle = isPending
+    ? "Uploading…"
+    : attachment.state === "failed"
+      ? attachment.failure ?? "Upload failed"
+      : attachment.state === "expired"
+        ? "Expired"
+        : preview?.pdfPageCount !== undefined
+          ? `${preview.pdfPageCount} ${preview.pdfPageCount === 1 ? "page" : "pages"}`
           : preview?.lineCount !== undefined
             ? `${preview.lineCount.toLocaleString()} ${preview.lineCount === 1 ? "line" : "lines"}`
             : formatBytes(attachment.size)
@@ -124,23 +148,40 @@ const AttachmentTile = ({
   return (
     <div
       data-slot="attachment-tile"
-      data-kind={isImg ? "image" : "document"}
+      data-kind={isImg ? "image" : isPdf ? "pdf" : "document"}
+      data-state={isPending ? "pending" : needsAttention ? "error" : "ready"}
+      aria-busy={isPending ? "true" : undefined}
       className="group/tile relative isolate size-[120px] shrink-0 rounded-[10px]"
     >
       {isImg ? (
         <div
           className={cn(
-            "bg-background/75 relative flex size-full items-center justify-center overflow-hidden rounded-[10px] border border-border/80 transition-colors",
+            "bg-card relative flex size-full items-center justify-center overflow-hidden rounded-[10px] border border-border/80 shadow-xs transition-colors hover:border-ring/60",
             needsAttention && "border-destructive/60",
           )}
           title={attachment.name}
         >
           {preview?.objectUrl !== undefined ? (
-            <img
-              src={preview.objectUrl}
-              alt={attachment.name}
-              className="size-full rounded-[inherit] object-contain"
-            />
+            <button
+              type="button"
+              aria-label={`Preview ${attachment.name}`}
+              disabled={isPending || onPreview === undefined}
+              onClick={onPreview}
+              className={cn(
+                "focus-visible:ring-ring relative flex size-full items-center justify-center overflow-hidden rounded-[inherit] p-0 outline-none focus-visible:ring-2",
+                !isPending && onPreview !== undefined && "cursor-zoom-in",
+              )}
+            >
+              <img
+                src={preview.objectUrl}
+                alt={attachment.name}
+                style={transparentImageBackingStyle(6)}
+                className={cn(
+                  "max-h-full max-w-full h-auto w-auto rounded-[6px] object-contain transition-opacity duration-200",
+                  isPending ? "opacity-50" : "opacity-100",
+                )}
+              />
+            </button>
           ) : (
             <div className="text-muted-foreground flex flex-col items-center gap-1.5 px-2 text-center">
               <ImageIcon className="size-6 opacity-70" />
@@ -150,12 +191,36 @@ const AttachmentTile = ({
             </div>
           )}
 
-          {attachment.state === "preparing" && (
-            <div className="bg-background/75 absolute inset-0 flex items-center justify-center backdrop-blur-[1px]">
-              <Loader2Icon className="text-foreground size-5 animate-spin" />
-            </div>
+          {isPending && (
+            <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
           )}
 
+          {needsAttention && (
+            <div className="bg-background/85 absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1 rounded-md px-1.5 py-1 text-[10px] backdrop-blur-xs">
+              <span className="text-destructive inline-flex items-center gap-1 truncate font-medium" title={attachment.failure}>
+                <AlertTriangleIcon className="size-3 shrink-0" />
+                {attachment.state === "expired" ? "Expired" : "Failed"}
+              </span>
+              <button
+                type="button"
+                className="text-primary shrink-0 font-medium underline underline-offset-2"
+                onClick={onReupload}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
+      ) : isPdf ? (
+        <div className="relative size-full">
+          <PdfTileCard
+            name={attachment.name}
+            thumbnailUrl={preview?.pdfThumbnailUrl}
+            pending={isPending}
+            needsAttention={needsAttention}
+            onClick={onPreview}
+            ariaLabel={`Preview ${attachment.name}`}
+          />
           {needsAttention && (
             <div className="bg-background/85 absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1 rounded-md px-1.5 py-1 text-[10px] backdrop-blur-xs">
               <span className="text-destructive inline-flex items-center gap-1 truncate font-medium" title={attachment.failure}>
@@ -175,12 +240,12 @@ const AttachmentTile = ({
       ) : (
         <div
           className={cn(
-            "bg-background/70 hover:bg-background/90 relative flex size-full flex-col justify-between overflow-hidden rounded-[10px] border border-border/80 p-3 text-start transition-colors",
+            "bg-card hover:border-ring/60 relative flex size-full flex-col justify-between overflow-hidden rounded-[10px] border border-border/80 p-3 text-start shadow-xs transition-colors",
             needsAttention && "border-destructive/60",
           )}
           title={attachment.failure ? `${attachment.name} — ${attachment.failure}` : attachment.name}
         >
-          <div className="flex min-w-0 flex-col gap-0.5">
+          <div className={cn("flex min-w-0 flex-col gap-0.5", isPending && "invisible")}>
             <span className="line-clamp-3 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
               {attachment.name}
             </span>
@@ -194,9 +259,8 @@ const AttachmentTile = ({
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-1">
+          <div className={cn("flex items-center justify-between gap-1", isPending && "invisible")}>
             <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center gap-1 rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-              {attachment.state === "preparing" && <Loader2Icon className="size-2.5 animate-spin" />}
               <span className="truncate">{extensionBadge(attachment)}</span>
             </span>
             {needsAttention && (
@@ -209,6 +273,10 @@ const AttachmentTile = ({
               </button>
             )}
           </div>
+
+          {isPending && (
+            <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
+          )}
         </div>
       )}
 
@@ -230,16 +298,43 @@ const AttachmentTile = ({
 const AttachmentsStrip = ({
   attachments,
   previews,
+  localFiles,
   onRemove,
   onReupload,
 }: {
   readonly attachments: ReadonlyArray<DraftAttachment>
   readonly previews: ReadonlyMap<string, AttachmentPreviewMeta>
+  readonly localFiles: ReadonlyMap<string, File>
   readonly onRemove: (attachment: DraftAttachment) => void
   readonly onReupload: (attachment: DraftAttachment) => void
 }) => {
   const rowRef = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [pdfModalArtifact, setPdfModalArtifact] = useState<ArtifactItem | null>(null)
+
+  const previewableImages = useMemo<ReadonlyArray<{ readonly uploadId: string; readonly item: LightboxImageItem }>>(
+    () =>
+      attachments.flatMap((attachment) => {
+        if (!isImageAttachment(attachment)) return []
+        const meta =
+          previews.get(attachment.uploadId) ??
+          (attachment.stagingUploadId !== undefined ? previews.get(attachment.stagingUploadId) : undefined)
+        if (meta?.objectUrl === undefined) return []
+        return [
+          {
+            uploadId: attachment.uploadId,
+            item: {
+              key: attachment.uploadId,
+              name: attachment.name,
+              url: meta.objectUrl,
+              downloadable: false,
+            },
+          },
+        ]
+      }),
+    [attachments, previews],
+  )
 
   const updateFade = useCallback(() => {
     const el = rowRef.current
@@ -276,16 +371,56 @@ const AttachmentsStrip = ({
         style={maskImage === undefined ? undefined : { maskImage, WebkitMaskImage: maskImage }}
         className="scrollbar-compact -m-2 -mt-2.5 -me-2.5 flex items-end gap-2 overflow-x-auto overscroll-x-contain p-2 pt-2.5 pe-2.5 pb-1.5"
       >
-        {attachments.map((attachment) => (
-          <AttachmentTile
-            key={attachment.uploadId}
-            attachment={attachment}
-            preview={previews.get(attachment.uploadId) ?? (attachment.stagingUploadId ? previews.get(attachment.stagingUploadId) : undefined)}
-            onRemove={() => onRemove(attachment)}
-            onReupload={() => onReupload(attachment)}
-          />
-        ))}
+        {attachments.map((attachment) => {
+          const meta =
+            previews.get(attachment.uploadId) ??
+            (attachment.stagingUploadId !== undefined ? previews.get(attachment.stagingUploadId) : undefined)
+          const imageIdx = previewableImages.findIndex((entry) => entry.uploadId === attachment.uploadId)
+          const localFile =
+            localFiles.get(attachment.uploadId) ??
+            (attachment.stagingUploadId !== undefined ? localFiles.get(attachment.stagingUploadId) : undefined)
+          const isPdf = !isImageAttachment(attachment) && isPdfAttachment(attachment.mediaType, attachment.name)
+
+          const onPreview =
+            imageIdx >= 0
+              ? () => setLightboxIndex(imageIdx)
+              : isPdf && localFile !== undefined
+                ? () =>
+                    setPdfModalArtifact({
+                      id: `composer-pdf:${attachment.uploadId}`,
+                      kind: "pdf",
+                      title: attachment.name,
+                      mediaType: attachment.mediaType || "application/pdf",
+                      byteLength: localFile.size,
+                      source: { kind: "blob", blob: localFile },
+                    })
+                : undefined
+
+          return (
+            <AttachmentTile
+              key={attachment.uploadId}
+              attachment={attachment}
+              preview={meta}
+              onPreview={onPreview}
+              onRemove={() => onRemove(attachment)}
+              onReupload={() => onReupload(attachment)}
+            />
+          )
+        })}
       </div>
+
+      {lightboxIndex !== null && previewableImages.length > 0 && (
+        <ImageLightbox
+          images={previewableImages.map((entry) => entry.item)}
+          index={lightboxIndex}
+          onIndexChange={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
+
+      {pdfModalArtifact !== null && (
+        <ArtifactPreviewModal artifact={pdfModalArtifact} onClose={() => setPdfModalArtifact(null)} />
+      )}
     </div>
   )
 }
@@ -1094,6 +1229,10 @@ export const InputComposer = ({
   shortcuts,
   onNotificationsChange,
   onMessageSent,
+  onPendingUploadStart,
+  onPendingUploadAttachmentSettled,
+  onPendingUploadEnd,
+  uploadingSince = null,
   onRetry,
   retrying = false,
   onCreateSession,
@@ -1112,6 +1251,10 @@ export const InputComposer = ({
   readonly shortcuts?: ShortcutPreferences
   readonly onNotificationsChange?: (report: InputComposerNotificationReport) => void
   readonly onMessageSent?: () => void
+  readonly onPendingUploadStart?: (message: PendingUploadMessage, ownedObjectUrls: ReadonlyArray<string>) => void
+  readonly onPendingUploadAttachmentSettled?: (submissionId: string, attachmentId: string) => void
+  readonly onPendingUploadEnd?: (submissionId: string) => void
+  readonly uploadingSince?: number | null
   readonly onRetry?: (() => void) | undefined
   readonly retrying?: boolean
   readonly onCreateSession?: (options: {
@@ -1160,6 +1303,19 @@ export const InputComposer = ({
   const inFlightUploadsRef = useRef<Map<string, Promise<RetainedAttachmentRef>>>(new Map())
   const localFilesRef = useRef<Map<string, File>>(new Map())
   const submitQueuesRef = useRef<Map<string, Promise<void>>>(new Map())
+  const mountedRef = useRef(true)
+  const [uploadElapsedSeconds, setUploadElapsedSeconds] = useState(0)
+
+  useEffect(() => {
+    if (uploadingSince === null) {
+      setUploadElapsedSeconds(0)
+      return
+    }
+    const update = () => setUploadElapsedSeconds(Math.max(0, Math.floor((Date.now() - uploadingSince) / 1000)))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [uploadingSince])
   const sessionIdRef = useRef<string | null>(sessionId)
   sessionIdRef.current = sessionId
   const draftRef = useRef<Draft | null>(draft)
@@ -1186,13 +1342,14 @@ export const InputComposer = ({
   }, [])
 
   // Clean up any blob preview URLs on unmount.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
       for (const url of previewUrlsRef.current) URL.revokeObjectURL(url)
       previewUrlsRef.current.clear()
-    },
-    [],
-  )
+    }
+  }, [])
 
   const connected = status === "connected"
   const isRunning = observation?.execution.activeTurnId != null
@@ -1498,6 +1655,17 @@ export const InputComposer = ({
     })
   }
 
+  const attachMany = (files: Iterable<File>) => {
+    const list = Array.from(files)
+    if (list.length === 0) return
+    const currentCount = draftRef.current?.attachments.length ?? 0
+    if (currentCount + list.length > MAX_MESSAGE_ATTACHMENTS) {
+      toast.error(`You can add at most ${MAX_MESSAGE_ATTACHMENTS} attachments to a message. Please select fewer attachments.`)
+      return
+    }
+    for (const file of list) void attach(file)
+  }
+
   const attach = async (file: File) => {
     const currentDraft = draftRef.current
     if (currentDraft === null) return
@@ -1513,7 +1681,9 @@ export const InputComposer = ({
       state: "preparing",
     }
 
-    // Build client-side thumbnail preview or text line count for Claude-style attachment cards.
+    let resolvedAttachmentId: string | null = null
+
+    // Build client-side thumbnail preview, PDF page-1 thumbnail, or text line count for Claude-style attachment cards.
     if (isImageAttachment(local) && typeof URL.createObjectURL === "function") {
       const objectUrl = URL.createObjectURL(file)
       previewUrlsRef.current.add(objectUrl)
@@ -1522,6 +1692,57 @@ export const InputComposer = ({
         next.set(localId, { objectUrl })
         return next
       })
+      if (typeof Image !== "undefined") {
+        const probe = new Image()
+        probe.onload = () => {
+          if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+            setPreviews((current) => {
+              const existingLocal = current.get(localId)
+              const existingResolved = resolvedAttachmentId !== null ? current.get(resolvedAttachmentId) : undefined
+              if (existingLocal === undefined && existingResolved === undefined) return current
+              const next = new Map(current)
+              if (existingLocal !== undefined) {
+                next.set(localId, {
+                  ...existingLocal,
+                  naturalWidth: probe.naturalWidth,
+                  naturalHeight: probe.naturalHeight,
+                })
+              }
+              if (resolvedAttachmentId !== null && existingResolved !== undefined) {
+                next.set(resolvedAttachmentId, {
+                  ...existingResolved,
+                  naturalWidth: probe.naturalWidth,
+                  naturalHeight: probe.naturalHeight,
+                })
+              }
+              return next
+            })
+          }
+        }
+        probe.src = objectUrl
+      }
+    } else if (isPdfAttachment(local.mediaType, local.name)) {
+      void renderPdfThumbnail(file, `draft-pdf:${localId}`)
+        .then((info) => {
+          if (info === null) return
+          setPreviews((current) => {
+            const next = new Map(current)
+            next.set(localId, {
+              ...(next.get(localId) ?? {}),
+              pdfThumbnailUrl: info.dataUrl,
+              pdfPageCount: info.pageCount,
+            })
+            if (resolvedAttachmentId !== null) {
+              next.set(resolvedAttachmentId, {
+                ...(next.get(resolvedAttachmentId) ?? {}),
+                pdfThumbnailUrl: info.dataUrl,
+                pdfPageCount: info.pageCount,
+              })
+            }
+            return next
+          })
+        })
+        .catch(() => {})
     } else if (isTextLikeFile(file) && file.size <= 512 * 1024) {
       void file
         .text()
@@ -1530,6 +1751,9 @@ export const InputComposer = ({
           setPreviews((current) => {
             const next = new Map(current)
             next.set(localId, { ...(next.get(localId) ?? {}), lineCount })
+            if (resolvedAttachmentId !== null) {
+              next.set(resolvedAttachmentId, { ...(next.get(resolvedAttachmentId) ?? {}), lineCount })
+            }
             return next
           })
         })
@@ -1542,6 +1766,7 @@ export const InputComposer = ({
     save({ attachments: [...currentDraft.attachments, local] })
     try {
       const ref = await uploadPromise
+      resolvedAttachmentId = ref.attachmentId
       inFlightUploadsRef.current.delete(localId)
       if (draftSessionId !== null) {
         client.seedMediaBlob(draftSessionId, ref.contentId, ref.attachmentId, file)
@@ -1659,9 +1884,38 @@ export const InputComposer = ({
     const effectiveMode: InputMode = overrideMode ?? (isRunning ? primaryRunningMode : "steer")
     const outgoingSelection: Draft["selection"] = isNewSession ? {} : draft.selection
     const captured = captureAttachments(draft.attachments)
+    const hasInFlightUploads = captured.some((item) => item.attachment.state === "preparing")
+    const handedOffUrls = new Set<string>()
+    const pendingItems: Array<PendingChatAttachment> =
+      hasInFlightUploads && onPendingUploadStart !== undefined
+        ? captured.map((item) => {
+            const meta =
+              previews.get(item.attachment.uploadId) ??
+              (item.attachment.stagingUploadId !== undefined ? previews.get(item.attachment.stagingUploadId) : undefined)
+            const isImg = isImageAttachment(item.attachment)
+            if (meta?.objectUrl !== undefined) {
+              handedOffUrls.add(meta.objectUrl)
+              previewUrlsRef.current.delete(meta.objectUrl)
+            }
+            return {
+              id: item.attachment.uploadId,
+              name: item.attachment.name,
+              mediaType: item.attachment.mediaType,
+              isImage: isImg,
+              previewUrl: isImg ? meta?.objectUrl : meta?.pdfThumbnailUrl,
+              naturalWidth: meta?.naturalWidth,
+              naturalHeight: meta?.naturalHeight,
+              pending: item.attachment.state === "preparing",
+              file: item.file,
+            }
+          })
+        : []
     let targetSessionId = sessionId
     if (targetSessionId === null) {
-      if (onCreateSession === undefined) return
+      if (onCreateSession === undefined) {
+        for (const url of handedOffUrls) previewUrlsRef.current.add(url)
+        return
+      }
       setCreatingSession(true)
       try {
         targetSessionId = await onCreateSession({
@@ -1673,11 +1927,16 @@ export const InputComposer = ({
           initialText: draft.text,
         })
       } catch (failure) {
-        setCreatingSession(false)
+        if (mountedRef.current) {
+          for (const url of handedOffUrls) previewUrlsRef.current.add(url)
+          setCreatingSession(false)
+        } else {
+          for (const url of handedOffUrls) URL.revokeObjectURL(url)
+        }
         onCreateSessionError?.(failure)
         return
       }
-      setCreatingSession(false)
+      if (mountedRef.current) setCreatingSession(false)
     }
     const submissionId = randomId()
     const snapshot = {
@@ -1697,13 +1956,36 @@ export const InputComposer = ({
         }
       }
     }
+    if (hasInFlightUploads && onPendingUploadStart !== undefined) {
+      onPendingUploadStart(
+        {
+          id: submissionId,
+          sessionId: targetSessionId,
+          text: draft.text,
+          createdAt: Date.now(),
+          attachments: pendingItems,
+        },
+        Array.from(handedOffUrls),
+      )
+      for (const item of captured) {
+        if (item.uploadPromise !== undefined) {
+          void item.uploadPromise
+            .then(() => {
+              onPendingUploadAttachmentSettled?.(submissionId, item.attachment.uploadId)
+            })
+            .catch(() => {})
+        }
+      }
+    }
     for (const item of captured) {
       localFilesRef.current.delete(item.attachment.uploadId)
       if (item.attachment.stagingUploadId !== undefined) {
         localFilesRef.current.delete(item.attachment.stagingUploadId)
       }
     }
-    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url)
+    for (const url of previewUrlsRef.current) {
+      if (!handedOffUrls.has(url)) URL.revokeObjectURL(url)
+    }
     previewUrlsRef.current.clear()
     setPreviews(new Map())
     setWrappedMultiline(false)
@@ -1715,74 +1997,80 @@ export const InputComposer = ({
     setStatusText(null)
     const resolvedTargetSessionId = targetSessionId
     enqueueSessionSubmit(resolvedTargetSessionId, async () => {
-      let resolvedAttachments: ReadonlyArray<RetainedAttachmentRef>
       try {
-        resolvedAttachments = await resolveCapturedAttachments(captured, resolvedTargetSessionId)
-      } catch (failure) {
-        if (draftStore !== null && authority !== null) {
-          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
-            state: "rejected",
-            message: failure instanceof Error ? failure.message : "upload failed",
-          })
-          if (sessionIdRef.current === resolvedTargetSessionId) {
-            setRecord(draftStore.load(authority, resolvedTargetSessionId))
-          }
-        }
-        if (sessionIdRef.current === resolvedTargetSessionId) {
-          setStatusText("Attachment upload failed; restore or revise the draft.")
-        }
-        return
-      }
-      try {
-        const receipt = await client.submit(resolvedTargetSessionId, {
-          text: snapshot.text,
-          mode: snapshot.mode,
-          submissionId,
-          ...(isNewSession ? {} : { selection: snapshot.selection }),
-          ...(resolvedAttachments.length === 0 ? {} : { attachments: resolvedAttachments }),
-        })
-        if (draftStore !== null && authority !== null) {
-          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
-            state: receipt.disposition === "removed" ? "rejected" : "accepted",
-          })
-          if (sessionIdRef.current === resolvedTargetSessionId) {
-            setRecord(draftStore.load(authority, resolvedTargetSessionId))
-          }
-        }
-        if (sessionIdRef.current === resolvedTargetSessionId) setStatusText(null)
-      } catch (failure) {
-        const rejected = failure instanceof ProtocolError
-        if (draftStore !== null && authority !== null) {
-          draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
-            state: rejected ? "rejected" : "unknown",
-            message: failure instanceof Error ? failure.message : "unknown",
-          })
-          if (sessionIdRef.current === resolvedTargetSessionId) {
-            setRecord(draftStore.load(authority, resolvedTargetSessionId))
-          }
-        }
-        if (sessionIdRef.current === resolvedTargetSessionId) {
-          setStatusText(
-            rejected
-              ? "Submission was rejected; restore or revise the draft."
-              : "Acceptance unknown; checking the receipt before retrying.",
-          )
-        }
-        if (rejected) return
-        void client
-          .inputReceipt(resolvedTargetSessionId, submissionId)
-          .then((receipt) => {
-            if (receipt !== null) {
-              if (draftStore !== null && authority !== null) {
-                draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, { state: "accepted" })
-              }
-              void client.reconcileSubmission(resolvedTargetSessionId, submissionId)
-            }
-            if (sessionIdRef.current === resolvedTargetSessionId && draftStore !== null && authority !== null) {
+        let resolvedAttachments: ReadonlyArray<RetainedAttachmentRef>
+        try {
+          resolvedAttachments = await resolveCapturedAttachments(captured, resolvedTargetSessionId)
+        } catch (failure) {
+          if (draftStore !== null && authority !== null) {
+            draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+              state: "rejected",
+              message: failure instanceof Error ? failure.message : "upload failed",
+            })
+            if (sessionIdRef.current === resolvedTargetSessionId) {
               setRecord(draftStore.load(authority, resolvedTargetSessionId))
             }
+          }
+          if (sessionIdRef.current === resolvedTargetSessionId) {
+            setStatusText("Attachment upload failed; restore or revise the draft.")
+          }
+          return
+        }
+        try {
+          const receipt = await client.submit(resolvedTargetSessionId, {
+            text: snapshot.text,
+            mode: snapshot.mode,
+            submissionId,
+            ...(isNewSession ? {} : { selection: snapshot.selection }),
+            ...(resolvedAttachments.length === 0 ? {} : { attachments: resolvedAttachments }),
           })
-          .catch(() => {})
+          if (draftStore !== null && authority !== null) {
+            draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+              state: receipt.disposition === "removed" ? "rejected" : "accepted",
+            })
+            if (sessionIdRef.current === resolvedTargetSessionId) {
+              setRecord(draftStore.load(authority, resolvedTargetSessionId))
+            }
+          }
+          if (sessionIdRef.current === resolvedTargetSessionId) setStatusText(null)
+        } catch (failure) {
+          const rejected = failure instanceof ProtocolError
+          if (draftStore !== null && authority !== null) {
+            draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, {
+              state: rejected ? "rejected" : "unknown",
+              message: failure instanceof Error ? failure.message : "unknown",
+            })
+            if (sessionIdRef.current === resolvedTargetSessionId) {
+              setRecord(draftStore.load(authority, resolvedTargetSessionId))
+            }
+          }
+          if (sessionIdRef.current === resolvedTargetSessionId) {
+            setStatusText(
+              rejected
+                ? "Submission was rejected; restore or revise the draft."
+                : "Acceptance unknown; checking the receipt before retrying.",
+            )
+          }
+          if (rejected) return
+          void client
+            .inputReceipt(resolvedTargetSessionId, submissionId)
+            .then((receipt) => {
+              if (receipt !== null) {
+                if (draftStore !== null && authority !== null) {
+                  draftStore.updateSubmission(authority, resolvedTargetSessionId, submissionId, { state: "accepted" })
+                }
+                void client.reconcileSubmission(resolvedTargetSessionId, submissionId)
+              }
+              if (sessionIdRef.current === resolvedTargetSessionId && draftStore !== null && authority !== null) {
+                setRecord(draftStore.load(authority, resolvedTargetSessionId))
+              }
+            })
+            .catch(() => {})
+        }
+      } finally {
+        if (hasInFlightUploads) {
+          onPendingUploadEnd?.(submissionId)
+        }
       }
     })
   }
@@ -2163,7 +2451,7 @@ export const InputComposer = ({
       className="hidden"
       multiple
       onChange={(event) => {
-        for (const file of event.target.files ?? []) void attach(file)
+        if (event.target.files !== null) attachMany(event.target.files)
         event.target.value = ""
       }}
     />
@@ -2173,6 +2461,7 @@ export const InputComposer = ({
     <AttachmentsStrip
       attachments={draft.attachments}
       previews={previews}
+      localFiles={localFilesRef.current}
       onRemove={removeAttachment}
       onReupload={(attachment) => {
         removeAttachment(attachment)
@@ -2198,10 +2487,22 @@ export const InputComposer = ({
       if (event.dataTransfer.files.length > 0) {
         event.preventDefault()
         setDraggingFiles(false)
-        for (const file of event.dataTransfer.files) void attach(file)
+        attachMany(event.dataTransfer.files)
       }
     },
   }
+
+  const uploadingIndicatorEl =
+    uploadingSince !== null ? (
+      <div
+        data-slot="composer-uploading-status"
+        role="status"
+        className="text-muted-foreground mb-1 flex items-center gap-1.5 px-2 text-xs tabular-nums"
+      >
+        <Loader2Icon className="text-brand size-3 animate-spin" />
+        <span>Uploading {uploadElapsedSeconds > 0 ? `${uploadElapsedSeconds}s` : "…"}</span>
+      </div>
+    ) : null
 
   const bannerEl = (
     <InputComposerBanner
@@ -2276,6 +2577,7 @@ export const InputComposer = ({
     <div className="composer-dock-host pointer-events-auto px-4 pb-2.5">
       <div className="mx-auto flex w-full max-w-3xl flex-col">
         <div className="flex flex-col">
+          {uploadingIndicatorEl}
           {bannerEl}
 
           <div
