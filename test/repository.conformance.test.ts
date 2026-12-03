@@ -40,6 +40,35 @@ describe("migrations", () => {
       expect(file.sql).toBe(await read(`packages/harness/migrations/${file.file}`))
     }
   })
+
+  test("the web migration directory holds strictly ordered NNNN_name.sql files from 0001", async () => {
+    const files: Array<string> = []
+    for await (const path of new Glob("*").scan(join(root, "packages/web/migrations"))) files.push(path)
+    files.sort()
+    expect(files.length).toBeGreaterThan(0)
+    files.forEach((name, index) => {
+      expect(name).toMatch(/^(\d{4})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$/)
+      expect(Number(name.slice(0, 4))).toBe(index + 1)
+    })
+  })
+})
+
+describe("package boundaries", () => {
+  test("package source and scripts do not import across packages by relative path", async () => {
+    const violations: Array<string> = []
+    for (const pattern of ["packages/*/src/**/*.{ts,tsx}", "packages/*/scripts/**/*.ts"]) {
+      for await (const path of new Glob(pattern).scan(root)) {
+        const text = await read(path)
+        for (const match of text.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
+          const target = match[1]!
+          const resolved = join(path, "..", target)
+          const pkg = path.split("/").slice(0, 2).join("/")
+          if (!resolved.startsWith(`${pkg}/`)) violations.push(`${path} -> ${target}`)
+        }
+      }
+    }
+    expect(violations).toEqual([])
+  })
 })
 
 describe("Bun pin", () => {

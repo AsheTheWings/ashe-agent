@@ -66,10 +66,10 @@ stdin is read.
   attachment response headers. [Authentication](authentication.md) and
   [protocol](protocol.md#methods) own the contracts.
 - Minimal-client scenarios use the protocol client directly for session
-  creation, selection submission, fork, rewind, subscription, wait, and
+  creation, selection submission, fork, rewind, subscription, and
   retained-content retrieval, independently of the web client's presentation.
 - Exact-artifact qualification runs the built bundle and web image, including
-  peer-session submission, subscription and wait delivery, SQL discovery,
+  peer-session submission, subscription delivery, SQL discovery,
   conversion isolation, reaping, and main-server survival. The test class
   uses only the extracted artifact and a fake model service on a run-owned
   loopback port. The web backend qualification serves the built shell,
@@ -81,16 +81,8 @@ stdin is read.
   `google-chrome` on `PATH`. The web image qualification runs the exact
   container against a run-owned fake harness.
 
-`bun run test:test262` fetches tc39/test262 at the revision
-`packages/codemode/test/test262/manifest.json` pins, into a directory of
-its own run, verifies that commit, and runs code mode's test262
-integration suite over the files the manifest selects, skipping those
-`packages/codemode/test/test262/skipped.txt` lists; the other
-integration commands leave that suite out. It needs network access, so it
-stays out of the fast gate; CI runs it after the integration tests.
-
 `bun run typecheck` runs the TypeScript checker alone, over the workspace
-and then separately over the web client's browser and backend configs.
+and then separately over the web client's browser, backend, and test configs.
 
 Each test command prints the seed of its randomized tests, which also
 appears in their names. Supplying the reported seed through the explicit
@@ -121,7 +113,7 @@ fail closed, and continues the server after a malformed attachment. It also
 proves the exact artifact reports wall-deadline, output-cap, and full-queue
 failures, reaps its conversion children, and keeps serving. A separate
 qualification turn uses the built-in session tools through a fake model to
-submit and subscribe to peer work and wake a wait. The bundled notice is
+submit and subscribe to peer work and receive its publication. The bundled notice is
 checked for the PDFium WebAssembly digest, and every PDFium inventory entry
 must map to a bundled license section or its stated exclusion. It also runs
 the documented
@@ -129,13 +121,13 @@ the documented
 which needs the official `sqlite3` executable on `PATH`. The worker
 qualification needs util-linux `prlimit`.
 
-`bun run release-gate` is the release gate: the fast gate, then the
-bundle built and qualified, then the web image built with
+`bun run release-gate` is the release gate: the fast gate, integration
+tests, then the bundle built and qualified, then the web image built with
 `bun run web-image` and qualified. It needs Podman and `ORAS`; see
-[web client](web-client.md#container-image).
+[web client](web-client.md#run-build-and-package).
 
 `bun run test:web-image <layout> <revision>` qualifies the
-[web image](web-client.md#container-image) in an OCI layout as the build
+[web image](web-client.md#run-build-and-package) in an OCI layout as the build
 of a commit: it checks the manifest's annotations, then runs the image
 read-only in a Podman store of its own run and checks that it serves
 that commit's client with its cache headers and writes no console
@@ -145,7 +137,7 @@ output. It needs Podman.
 
 CI runs on GitHub-hosted runners. Every non-draft pull request, every
 default-branch push, and every manual dispatch runs the fast gate, the
-integration tests, test262, the bundle build, and qualification of that bundle.
+integration tests, the bundle build, and qualification of that bundle.
 Pull request runs receive no secrets and no OIDC token, and no workflow
 uses `pull_request_target`; the repository requires approval before the
 workflows of any outside contributor's pull request run.

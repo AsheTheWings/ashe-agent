@@ -21,7 +21,7 @@ immutable bytes by SHA-256 and content references retain them while any
 entry, model call, manifest, attachment, snapshot, or baseline needs them.
 `window_items`, `developer_components`, and `tool_result_clearings` are
 read-only views of that history for the context and timeline paths. They
-translate content to the former text shape and clearing positions to their
+translate content to the projected text shape and clearing positions to their
 numeric entry positions, and omit a tool invocation until it has a result.
 
 The session's applied selection (`title_key`, `model_id`,
@@ -53,8 +53,8 @@ research, and handoff requests record wire manifests internally without
 appearing in client-facing checkpoint window snapshots. `agent_tools`
 holds one lifecycle row per owned tool invocation, with its provider call id,
 structured arguments, start and settlement times, result, and outcome. Its
-model call and parent invocation have session-scoped foreign keys; migrated
-legacy rows without a recorded call carry an explicit unavailable marker.
+model call and parent invocation have session-scoped foreign keys; rows
+without a recorded call carry an explicit unavailable marker.
 `request_manifest_rendered` retains the immutable rendered provider input and
 retained system-instruction or media content referenced by
 `CheckpointWindowSnapshot` items.

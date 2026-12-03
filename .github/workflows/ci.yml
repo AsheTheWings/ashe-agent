@@ -10,11 +10,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ORAS_URL: https://github.com/oras-project/oras/releases/download/v1.3.5/oras_1.3.5_linux_amd64.tar.gz
-  ORAS_ARCHIVE_SHA256: f48a73ea6d026a862c3919fc773da9a8c86fc259c2c737d5baed3b8b9614ad22
-  ORAS_SHA256: 7c43d74f5f64c94932b31c76103bb7f48af837fe8aa5316fba7968b6c523350e
-
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -45,21 +40,15 @@ jobs:
           persist-credentials: false
       - id: qualify
         uses: ./.github/actions/qualify
-      - name: Install the pinned oras
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/oras"
-          curl -fsSL -o "$RUNNER_TEMP/oras/oras.tar.gz" "$ORAS_URL"
-          echo "$ORAS_ARCHIVE_SHA256  $RUNNER_TEMP/oras/oras.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/oras/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
-          echo "$ORAS_SHA256  $RUNNER_TEMP/oras/oras" | sha256sum -c -
+      - id: oras
+        uses: ./.github/actions/setup-oras
       - name: Publish the qualified bundle
         env:
           ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BUNDLE: ${{ steps.qualify.outputs.bundle }}
           DIGEST: ${{ steps.qualify.outputs.digest }}
-          ORAS: ${{ runner.temp }}/oras/oras
+          ORAS: ${{ steps.oras.outputs.oras }}
         run: |
           set -euo pipefail
           if [ -z "$ARTIFACT_REGISTRY" ]; then
