@@ -36,7 +36,8 @@ import {
   computeReorderedPendingIds,
   isActionableSubmissionState,
 } from "../src/client/InputComposer.tsx"
-import { useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
+import { findForkPointIndex, useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
+import { buildSessionEntries } from "../src/session/live-views.ts"
 import { findLastMeaningfulContent, WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
 import { isDegradedWebState, type WebStateView } from "../src/client/web-state-client.ts"
@@ -335,7 +336,7 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("AGENT-MESSAGE")
     expect(html).toContain("AGENT-THOUGHT")
     expect(html).toContain("peer details stay in Session")
-    expect(html).toContain("inherited from source")
+    expect(html).not.toContain("inherited from")
     expect(html).toContain("hello there")
     expect(html).toContain('data-slot="codex-file-patch"')
     expect(html).toContain("Edited")
@@ -567,6 +568,8 @@ describe("owned three-view rendering", () => {
     expect(html).toContain("Result cleared to free context")
     expect(html).toContain("AA")
     expect(html).toContain("~100")
+    expect(html).not.toContain("inherited from")
+    expect(html).not.toContain("FORK-POINT")
 
     // Provider inputTokens is the checkpoint window size; opaque thoughts are bounded by prior reasoningTokens and input gap.
     const usage = [
@@ -812,6 +815,193 @@ describe("owned three-view rendering", () => {
     )
     expect(attentionHeader).toContain("Needs you")
     expect(attentionHeader).not.toContain("Working")
+    expect(attentionHeader).not.toContain('data-slot="header-fork-link"')
+
+    const forkedChatHeader = render(
+      createElement(WorkspaceHeader, {
+        title: "Branch run",
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        onNavigateForkPoint: () => {},
+        currentView: "chat",
+        onViewChange: () => {},
+        notifications: [],
+        semanticEntries: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
+        sidebarPinned: true,
+        onToggleSidebar: () => {},
+        attentionCount: 0,
+        needsHuman: false,
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
+      }),
+    )
+    expect(forkedChatHeader).toContain('data-slot="header-fork-link"')
+    expect(forkedChatHeader).toContain(">fork<")
+    expect(forkedChatHeader).toContain("Forked from parent-1")
+
+    const forkedSessionHeader = render(
+      createElement(WorkspaceHeader, {
+        title: "Branch run",
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        onNavigateForkPoint: () => {},
+        currentView: "session",
+        onViewChange: () => {},
+        notifications: [],
+        semanticEntries: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
+        sidebarPinned: true,
+        onToggleSidebar: () => {},
+        attentionCount: 0,
+        needsHuman: false,
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
+      }),
+    )
+    expect(forkedSessionHeader).toContain('data-slot="header-fork-link"')
+
+    const forkedWindowSnapshotHeader = render(
+      createElement(WorkspaceHeader, {
+        title: "Branch run",
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        onNavigateForkPoint: () => {},
+        currentView: "checkpoint-window",
+        onViewChange: () => {},
+        notifications: [],
+        semanticEntries: [],
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
+        sidebarPinned: true,
+        onToggleSidebar: () => {},
+        attentionCount: 0,
+        needsHuman: false,
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
+      }),
+    )
+    expect(forkedWindowSnapshotHeader).not.toContain('data-slot="header-fork-link"')
+  })
+
+  test("SessionView places one FORK-POINT block at the inherited-to-local boundary with a clickable parent link and keeps inherited developer blocks separate", () => {
+    const inheritedDev: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-inh-dev",
+        contentId: "c-inh-dev",
+        position: 1,
+        turnId: null,
+        kind: "developer-message",
+        authorship: { sessionId: "grandparent-1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "inherited", sourceSessionId: "grandparent-1", sourceEntryId: "gp-1" },
+        createdAt: 1,
+        components: [{ id: "comp-inh", type: "state", heading: "Inherited context", text: "from grandparent" }],
+      },
+    }
+    const inheritedUser: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-inh-user",
+        contentId: "c-inh-user",
+        position: 2,
+        turnId: "r1",
+        kind: "user-message",
+        authorship: { sessionId: "parent-1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "inherited", sourceSessionId: "parent-1", sourceEntryId: "p-1" },
+        createdAt: 2,
+        inputId: "in-1",
+        sender: { kind: "login", loginId: "owner" },
+        parts: [{ kind: "text", text: "inherited question" }],
+      },
+    }
+    const localDev: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-loc-dev",
+        contentId: "c-loc-dev",
+        position: 3,
+        turnId: null,
+        kind: "developer-message",
+        authorship: { sessionId: "child-1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" },
+        createdAt: 3,
+        components: [{ id: "comp-loc", type: "notification", heading: "Fork notice", text: "forked here" }],
+      },
+    }
+    const localUser: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "e-loc-user",
+        contentId: "c-loc-user",
+        position: 4,
+        turnId: "r2",
+        kind: "user-message",
+        authorship: { sessionId: "child-1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" },
+        createdAt: 4,
+        inputId: "in-2",
+        sender: { kind: "login", loginId: "owner" },
+        parts: [{ kind: "text", text: "local follow-up" }],
+      },
+    }
+
+    // Adjoining inherited and local developer messages never merge across the fork boundary.
+    const separated = buildSessionEntries([inheritedDev, localDev], undefined)
+    expect(separated).toHaveLength(2)
+    expect(findForkPointIndex(separated, false)).toBe(1)
+
+    // Fork-of-a-fork renders one FORK-POINT block for the immediate parent between inherited and local history.
+    const mixedHtml = render(
+      createElement(SessionView, {
+        entries: [inheritedDev, inheritedUser, localDev, localUser],
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        forkCreatedAt: 1_700_000_000_000,
+      }),
+    )
+    expect(mixedHtml.match(/data-slot="fork-point-block"/g)).toHaveLength(1)
+    expect(mixedHtml).toContain("FORK-POINT")
+    expect(mixedHtml).toContain('href="/sessions/parent-1"')
+    expect(mixedHtml).not.toContain("inherited from")
+    expect(mixedHtml).not.toContain("grandparent-1")
+    expect(mixedHtml.indexOf("inherited question")).toBeLessThan(mixedHtml.indexOf('data-slot="fork-point-block"'))
+    expect(mixedHtml.indexOf('data-slot="fork-point-block"')).toBeLessThan(mixedHtml.indexOf("local follow-up"))
+
+    // Fresh fork (all entries inherited) places FORK-POINT at the bottom.
+    const freshForkHtml = render(
+      createElement(SessionView, {
+        entries: [inheritedDev, inheritedUser],
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+      }),
+    )
+    expect(freshForkHtml.indexOf("inherited question")).toBeLessThan(freshForkHtml.indexOf('data-slot="fork-point-block"'))
+
+    // When all loaded entries are local and older history remains unloaded, wait before placing FORK-POINT.
+    const unloadedHtml = render(
+      createElement(SessionView, {
+        entries: [localUser],
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        hasOlderHistory: true,
+      }),
+    )
+    expect(unloadedHtml).not.toContain('data-slot="fork-point-block"')
+
+    // When no inherited entries remain and no older history exists, place FORK-POINT at the top.
+    const rewoundForkHtml = render(
+      createElement(SessionView, {
+        entries: [localUser],
+        forkedFrom: { sessionId: "parent-1", runId: "r1" },
+        hasOlderHistory: false,
+      }),
+    )
+    expect(rewoundForkHtml.indexOf('data-slot="fork-point-block"')).toBeLessThan(rewoundForkHtml.indexOf("local follow-up"))
+
+    // Settings → Session renders the parent session ID as a clickable link when navigation is provided.
+    const settingsHtml = render(
+      createElement(SessionSettingsPanel, {
+        activeSessionId: "child-1",
+        projection: { ...projection, forkedFrom: { sessionId: "parent-1", runId: "r1" } },
+        onOpenForkParent: () => {},
+      }),
+    )
+    expect(settingsHtml).toContain("Forked from")
+    expect(settingsHtml).toContain('href="/sessions/parent-1"')
   })
 
   test("InputComposer swaps Stop and Send, shows concrete effort and Untitled without an agent icon, and moves status notices to InputComposerBanner", () => {

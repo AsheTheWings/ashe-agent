@@ -352,6 +352,7 @@ const pushSessionEntry = (list: Array<SessionViewEntry>, next: SessionViewEntry)
     prev !== undefined &&
     prev.item.entry.kind === "developer-message" &&
     next.item.entry.kind === "developer-message" &&
+    prev.item.entry.ownership.kind === next.item.entry.ownership.kind &&
     (prev.item.entry.turnId === next.item.entry.turnId || prev.item.entry.turnId === null)
   ) {
     const prevItems = prev.mergedItems ?? [prev.item]

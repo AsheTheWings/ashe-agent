@@ -8,6 +8,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CircleDotIcon,
+  GitForkIcon,
   LayersIcon,
   Loader2Icon,
   MessageSquareIcon,
@@ -937,6 +938,8 @@ export const CheckpointWindowSizeRing = ({
 export const WorkspaceHeader = ({
   title,
   onRenameTitle,
+  forkedFrom = null,
+  onNavigateForkPoint,
   currentView,
   onViewChange,
   projection,
@@ -965,6 +968,8 @@ export const WorkspaceHeader = ({
 }: {
   readonly title: string
   readonly onRenameTitle?: ((nextTitle: string | null) => Promise<void>) | undefined
+  readonly forkedFrom?: { readonly sessionId: string; readonly runId: string | null } | null | undefined
+  readonly onNavigateForkPoint?: (() => void) | undefined
   readonly currentView: ViewName
   readonly onViewChange: (next: ViewName) => void
   readonly projection?: SessionProjection | undefined
@@ -1112,6 +1117,27 @@ export const WorkspaceHeader = ({
             <h2 className="truncate text-sm font-medium text-foreground" title={title}>
               {title}
             </h2>
+          )}
+          {!editingTitle && forkedFrom !== null && currentView !== "checkpoint-window" && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-slot="header-fork-link"
+                    onClick={onNavigateForkPoint}
+                    aria-label={`Forked from ${forkedFrom.sessionId}. Jump to fork point in Session view.`}
+                    className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-xs font-normal underline-offset-2 outline-none transition-colors hover:underline focus-visible:ring-2"
+                  />
+                }
+              >
+                <GitForkIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>fork</span>
+              </TooltipTrigger>
+              <TooltipContent>
+                Forked from <span className="font-mono">{forkedFrom.sessionId}</span> · View fork point
+              </TooltipContent>
+            </Tooltip>
           )}
           {needsHuman && (
             <Badge role="status" variant="destructive" className="shrink-0 gap-1 text-[11px]">

@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import type { SessionProjection } from "@/session/projection.ts"
+import { sessionPath } from "@/shared/routes.ts"
 import {
   formatAltShortcut,
   formatPrimaryClickModifier,
@@ -56,12 +57,15 @@ export const SessionSettingsPanel = ({
   activeSessionId,
   projection,
   session,
+  onOpenForkParent,
 }: {
   readonly activeSessionId: string | null
   readonly projection?: SessionProjection | undefined
   readonly session?: SessionSummary | undefined
+  readonly onOpenForkParent?: ((target: { readonly sessionId: string; readonly runId: string | null }) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
+  const forkedFrom = session?.forkedFrom ?? projection?.forkedFrom ?? null
   return (
     <div className="flex flex-col">
       <h3 className="mb-1 text-[15px] font-semibold text-foreground">Session</h3>
@@ -106,12 +110,26 @@ export const SessionSettingsPanel = ({
               </span>
             </div>
           )}
-          {projection?.forkedFrom && (
+          {forkedFrom !== null && (
             <div className="flex items-center justify-between gap-4 py-3">
               <span className="text-foreground/90 shrink-0">Forked from</span>
-              <span className="text-muted-foreground truncate font-mono text-xs">
-                {projection.forkedFrom.sessionId}
-              </span>
+              {onOpenForkParent !== undefined ? (
+                <a
+                  href={sessionPath(forkedFrom.sessionId)}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+                    event.preventDefault()
+                    onOpenForkParent(forkedFrom)
+                  }}
+                  className="text-brand focus-visible:ring-ring/50 truncate rounded-xs font-mono text-xs outline-none hover:underline focus-visible:ring-2"
+                >
+                  {forkedFrom.sessionId}
+                </a>
+              ) : (
+                <span className="text-muted-foreground truncate font-mono text-xs">
+                  {forkedFrom.sessionId}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -129,6 +147,7 @@ export const SettingsDialog = ({
   activeSessionId,
   session,
   projection,
+  onOpenForkParent,
 }: {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -138,6 +157,7 @@ export const SettingsDialog = ({
   readonly activeSessionId: string | null
   readonly session: SessionSummary | undefined
   readonly projection: SessionProjection | undefined
+  readonly onOpenForkParent?: ((target: { readonly sessionId: string; readonly runId: string | null }) => void) | undefined
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [search, setSearch] = useState("")
@@ -358,6 +378,14 @@ export const SettingsDialog = ({
                   activeSessionId={activeSessionId}
                   projection={projection}
                   session={session}
+                  onOpenForkParent={
+                    onOpenForkParent === undefined
+                      ? undefined
+                      : (target) => {
+                          onOpenChange(false)
+                          onOpenForkParent(target)
+                        }
+                  }
                 />
               )}
             </div>

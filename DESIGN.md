@@ -113,8 +113,10 @@ snapshots `ViewPanel` toggles the Secondary Window. When open on desktop, the to
 ### Primary Workspace Header, `ViewPanel` & `NotificationBar`
 
 Every active session keeps a `44px` primary header bar on desktop (`>= 48rem`)
-hosting the sidebar toggle (when floating or on mobile), the session title, a
-centered inset **`ViewPanel`** slot owned by the active view, the **View**
+hosting the sidebar toggle (when floating or on mobile), the session title (plus
+a compact background-less `fork` link immediately after the title on forked
+sessions in Chat and Session views that jumps to the Session fork-point block),
+a centered inset **`ViewPanel`** slot owned by the active view, the **View**
 selector dropdown (`Chat` and `Session`, displaying `Window snapshots` as the
 active label when inspecting a snapshot), and the reserved Secondary Window
 toggle slot. On narrow mobile viewports (`< 48rem`), `ViewPanel` drops to a
@@ -159,8 +161,12 @@ compact `36px` strip below the primary bar.
 
 Session and Window snapshots render full-width, horizontally padded blocks
 (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`, `USER-MESSAGE`, `AGENT-MESSAGE` with
-the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`) separated by
-horizontal hairline dividers (`divide-y`) without card backgrounds. Every block
+the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`, plus a compact
+`FORK-POINT` boundary block in Session on forked sessions separating inherited
+history from local turns with a clickable parent session link that navigates to
+the parent session's forked turn) separated by horizontal hairline dividers
+(`divide-y`) without card backgrounds. Window snapshots omits fork/parent
+indicators so every block reflects the model-facing request payload. Every block
 groups its header details together inline on the left (icon, kind label,
 tool/component metadata, author/model identity where applicable, and compact
 token estimate with exact tooltips) for single-glance lookup. Session blocks include a human-readable full
