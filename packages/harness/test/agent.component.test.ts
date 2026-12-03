@@ -943,6 +943,42 @@ describe("fork and rewind", () => {
       expect(() => h.hub.fork(id, started.runId)).toThrow("no rewind or fork point")
     })
   })
+
+  test("in-flight background title generation is fenced across rewind and manual title resets", async () => {
+    await withHarness(
+      async (h) => {
+        const id = h.create()
+        const holdTitle = gate()
+        h.model.next(say("first answer"), hold(holdTitle.promise, say('{"title":"Stale Generated Title"}')), say("rewound answer"))
+        h.input(id, "initial question")
+        await h.turnsEnded(id, 1)
+        await h.calls(2)
+        const firstRun = runIds(h, id)[0]!
+        await h.hub.rewind(id, firstRun, "rewound question", h.sender)
+        await h.turnsEnded(id, 1)
+        holdTitle.open()
+        await h.hub.stop()
+        expect(h.hub.store.getSession(id)?.title).not.toBe("Stale Generated Title")
+      },
+      { autoTitle: true },
+    )
+    await withHarness(
+      async (h) => {
+        const id = h.create()
+        const holdTitle = gate()
+        h.model.next(say("answer"), hold(holdTitle.promise, say('{"title":"Stale Manual Reset Title"}')))
+        h.input(id, "topic one")
+        await h.turnsEnded(id, 1)
+        await h.calls(2)
+        h.hub.setTitle(id, "Manual Title", "user")
+        h.hub.setTitle(id, null, "user")
+        holdTitle.open()
+        await h.hub.stop()
+        expect(h.hub.store.getSession(id)?.title).not.toBe("Stale Manual Reset Title")
+      },
+      { autoTitle: true },
+    )
+  })
 })
 
 describe("model switching", () => {

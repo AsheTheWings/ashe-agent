@@ -617,6 +617,31 @@ describe("content measurement and retention", () => {
     }
   })
 
+  test("rewinding a turn with attachments preserves attachments on INPUT_WAITING", async () => {
+    const h = new AgentHarness({ models: [configuredModel("test/vision", { imageInput: true })] })
+    try {
+      const session = h.create()
+      const ref = upload(h, "image", "diagram.png", "image/png", readFileSync("packages/harness/test/fixtures/documents/red.png"))
+      h.model.next(say("first"), say("second"))
+      h.hub.input(session, "inspect diagram", "steer", h.sender, { attachments: [ref] })
+      await h.turnsEnded(session, 1)
+      const firstRun = h.events(session).flatMap((event) => (event.event.type === "RUN_STARTED" ? [event.event.runId] : []))[0]!
+      await h.hub.rewind(session, firstRun, undefined, h.sender)
+      await h.turnsEnded(session, 1)
+      const waitingAfterRewind = h
+        .events(session)
+        .filter((event) => event.event.type === "INPUT_WAITING")
+        .at(-1)
+      expect(waitingAfterRewind?.event).toMatchObject({
+        type: "INPUT_WAITING",
+        text: "inspect diagram",
+        attachments: [{ contentId: ref.contentId, mediaType: "image/png", name: "diagram.png" }],
+      })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   test("a PDF attachment is lowered to page images only for an image model with a developer attachment brief", async () => {
     const converter = new FakeConverter()
     const h = new AgentHarness({

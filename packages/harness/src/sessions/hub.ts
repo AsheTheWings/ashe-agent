@@ -18,7 +18,6 @@ import {
   type RetainedAttachmentRef,
   type SelectionPatch,
   type SemanticHistory,
-  type SemanticEntry,
   type SemanticPage,
   type Sender,
   type SessionEvent,
@@ -28,7 +27,6 @@ import {
   type SessionTitleSource,
   type SessionTitleView,
   type Title,
-  type TitleInstructions,
   type TitleSettings,
   type TurnInput,
   UNTITLED_TITLE,
@@ -40,8 +38,7 @@ import type { ConversionPort } from "../content/conversion.ts"
 import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type ProjectedPart } from "../content/media.ts"
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
-import { messageText, toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
-import { auxiliaryCall as runAuxiliaryCall } from "../context/auxiliary.ts"
+import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
 import type { SessionTitle } from "../agents/agents.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
 import { InstructionsUnreadable, type KnownInstructions } from "../agents/setup.ts"
@@ -63,13 +60,12 @@ import {
   type Component,
   type SourceStates,
 } from "../context/components.ts"
-import { RESERVE, SCRATCH_FORK_MAX_BYTES, SESSION_ID_LENGTH, WORKING_MARGIN } from "../context/constants.ts"
+import { RESERVE, SCRATCH_FORK_MAX_BYTES, WORKING_MARGIN } from "../context/constants.ts"
 import { allowanceMessage, catalogChanges, instructionsChange, renderSeed, seedTokens } from "../context/seed.ts"
 import { itemTokens, projectedItemMedia } from "../context/sizes.ts"
 import { CONTEXT_MANAGEMENT_TOOLS, UNCHECKED_CONTEXT_TOOLS } from "../context/tools.ts"
 import type { AuxiliaryModels, Permission } from "../inputs/shapes.ts"
 import {
-  callSettings,
   defaultReasoningEffort,
   effectiveReasoningEffort,
   effectiveTemperature,
@@ -82,7 +78,6 @@ import {
   decide,
   PermissionDenied,
   PermissionRejected,
-  resolveEffectiveRules,
   whollyDenied,
   type PermissionCheck,
   type Rule,
@@ -98,20 +93,32 @@ import { IntegrityFailure } from "../agent/failure.ts"
 import type { Item, NewWaitingEntry, WaitingEntry } from "./conversation.ts"
 import type { FileRef } from "./file-state.ts"
 import { SessionFiles, type StoredFile } from "./files.ts"
+import {
+  coalesceSelectionPatch,
+  conflict,
+  effectiveSelection,
+  errorText,
+  historyFingerprint,
+  invalid,
+  isContextInput,
+  isContinuation,
+  isForkAttach,
+  isIndependent,
+  notFound,
+  randomSessionId,
+  sameSelection,
+  senderOwner,
+  submissionFingerprint,
+  takeCause,
+  wire,
+} from "./hub-helpers.ts"
+import { SessionQueries } from "./queries.ts"
 import { compactReplayEvents } from "./replay.ts"
 import { SessionStore, type Catalogs, type SessionRecord, type TurnRecord } from "./store.ts"
-import {
-  buildTitleInput,
-  deriveBaseSessionTitle,
-  normalizeManualTitle,
-  parseGeneratedTitle,
-  SESSION_TITLE_MAX_OUTPUT_TOKENS,
-  shouldGenerateSessionTitle,
-  TITLE_INITIAL_PROMPT,
-  TITLE_UPDATE_PROMPT,
-  type TitleExchange,
-} from "./titles.ts"
+import { SessionTitleUpdater } from "./title-updater.ts"
+import { deriveBaseSessionTitle, normalizeManualTitle } from "./titles.ts"
 
+export { randomSessionId } from "./hub-helpers.ts"
 export type { Catalogs } from "./store.ts"
 
 /** What a turn's runner gets from the hub. */
@@ -383,194 +390,6 @@ interface SessionState {
 
 type Append = (body: SessionEventBody) => SessionEvent
 
-const notFound = (what: string) => new ProtocolError({ code: ErrorCode.notFound, message: `no ${what}` })
-const conflict = (message: string) => new ProtocolError({ code: ErrorCode.conflict, message })
-const invalid = (message: string) => new ProtocolError({ code: ErrorCode.invalidInput, message })
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const senderOwner = (sender: Sender) => (sender.kind === "token" ? `token:${sender.tokenId}` : `login:${sender.loginId}`)
-
-const present = <A>(value: A | undefined) => (value === undefined ? { present: false } : { present: true, value })
-
-/**
- * The durable identity of one submitted payload. Omitted selection fields
- * stay distinct from explicit nulls, and attachment order is significant.
- */
-const submissionFingerprint = (input: {
-  readonly text: string
-  readonly mode: InputMode | undefined
-  readonly selection: SelectionPatch | undefined
-  readonly attachments: ReadonlyArray<RetainedAttachmentRef> | undefined
-}) =>
-  new Bun.CryptoHasher("sha256")
-    .update(
-      JSON.stringify({
-        text: input.text,
-        mode: present(input.mode),
-        attachments:
-          input.attachments === undefined
-            ? { present: false }
-            : {
-                present: true,
-                items: input.attachments.map((attachment) => ({
-                  attachmentId: attachment.attachmentId,
-                  contentId: attachment.contentId,
-                  representationId: attachment.representationId,
-                  name: attachment.name,
-                  mediaType: attachment.mediaType,
-                  digest: attachment.digest,
-                })),
-              },
-        selection:
-          input.selection === undefined
-            ? { present: false }
-            : {
-                present: true,
-                title: present(input.selection.title),
-                model:
-                  input.selection.model === undefined
-                    ? { present: false }
-                    : {
-                        present: true,
-                        id: present(input.selection.model.id),
-                        temperature: present(input.selection.model.temperature),
-                        reasoningEffort: present(input.selection.model.reasoningEffort),
-                      },
-                maxCheckpointWindowSize: present(input.selection.maxCheckpointWindowSize),
-              },
-      }),
-    )
-    .digest("hex")
-
-/** The identity of one owner history operation: its target, confirmation and requested changes. */
-const historyFingerprint = (
-  action: "rewind" | "fork",
-  runId: string | undefined,
-  historyScope: string,
-  changes: { readonly text?: string; readonly selection?: SelectionPatch },
-) =>
-  new Bun.CryptoHasher("sha256")
-    .update(
-      JSON.stringify({
-        action,
-        runId: runId ?? null,
-        historyScope,
-        text: present(changes.text),
-        selection: present(changes.selection),
-      }),
-    )
-    .digest("hex")
-
-/** Bodies larger than this are returned by reference instead of inline in a page. */
-const SEMANTIC_INLINE_BODY_BYTES = 64 * 1024
-
-const omitEntryBody = (entry: SemanticEntry): SemanticEntry => {
-  switch (entry.kind) {
-    case "system-message":
-      return { ...entry, content: { ...entry.content, text: "" } }
-    case "developer-message":
-      return { ...entry, components: entry.components.map((component) => ({ ...component, text: "" })) }
-    case "user-message":
-      return { ...entry, parts: [] }
-    case "agent-message":
-      return { ...entry, parts: [] }
-    case "agent-thought":
-      return { ...entry, text: "" }
-    case "agent-tool":
-      return {
-        ...entry,
-        tool: {
-          ...entry.tool,
-          arguments: { ...entry.tool.arguments, value: null },
-          result:
-            entry.tool.result === null
-              ? null
-              : { ...entry.tool.result, content: [], structured: null },
-        },
-      }
-  }
-}
-
-const turnOutcome = (status: string): "completed" | "failed" | "cancelled" | "interrupted" | null =>
-  status === "running" ? null : status === "finished" ? "completed" : (status as "failed" | "cancelled" | "interrupted")
-
-const SESSION_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
-/** The largest multiple of the alphabet's size below 256: bytes from it on are discarded, so each character is uniform. */
-const SESSION_ID_BYTE_LIMIT = 256 - (256 % SESSION_ID_ALPHABET.length)
-
-/** A random session id of `a-z` and `0-9` from a cryptographically secure source. */
-export const randomSessionId = (): string => {
-  let id = ""
-  while (id.length < SESSION_ID_LENGTH) {
-    for (const byte of crypto.getRandomValues(new Uint8Array(SESSION_ID_LENGTH * 2))) {
-      if (byte < SESSION_ID_BYTE_LIMIT && id.length < SESSION_ID_LENGTH) id += SESSION_ID_ALPHABET[byte % SESSION_ID_ALPHABET.length]
-    }
-  }
-  return id
-}
-
-const wire = (component: Component) => ({ type: component.type, heading: component.heading, text: component.text })
-
-const effectiveSelection = (
-  title: string,
-  model: string | null,
-  temperature: number | null,
-  reasoningEffort: string | null,
-  maxCheckpointWindowSize: number | null,
-): SessionSelection => ({
-  title,
-  model: { id: model, temperature, reasoningEffort },
-  maxCheckpointWindowSize,
-})
-
-const coalesceSelectionPatch = (
-  previous: SelectionPatch | undefined,
-  incoming: SelectionPatch | undefined,
-): SelectionPatch | undefined => {
-  if (previous === undefined && incoming === undefined) return undefined
-  if (incoming === undefined) return previous
-  if (previous === undefined) return incoming
-  const titleChanged = incoming.title !== undefined && incoming.title !== previous.title
-  const baseModel = titleChanged ? undefined : previous.model
-  const baseWindow = titleChanged ? undefined : previous.maxCheckpointWindowSize
-  const modelChanged = incoming.model?.id !== undefined && incoming.model.id !== baseModel?.id
-  const mergedModel =
-    baseModel === undefined && incoming.model === undefined
-      ? undefined
-      : modelChanged
-        ? { ...incoming.model }
-        : {
-            ...(baseModel ?? {}),
-            ...(incoming.model ?? {}),
-          }
-  const mergedWindow =
-    incoming.maxCheckpointWindowSize !== undefined
-      ? incoming.maxCheckpointWindowSize
-      : modelChanged
-        ? undefined
-        : baseWindow
-  const mergedTitle = incoming.title !== undefined ? incoming.title : previous.title
-  return {
-    ...(mergedTitle === undefined ? {} : { title: mergedTitle }),
-    ...(mergedModel === undefined ? {} : { model: mergedModel }),
-    ...(mergedWindow === undefined ? {} : { maxCheckpointWindowSize: mergedWindow }),
-  }
-}
-
-const sameSelection = (a: SessionSelection, b: SessionSelection): boolean =>
-  a.title === b.title &&
-  a.model.id === b.model.id &&
-  a.model.temperature === b.model.temperature &&
-  a.model.reasoningEffort === b.model.reasoningEffort &&
-  a.maxCheckpointWindowSize === b.maxCheckpointWindowSize
-
-const isContinuation = (entry: WaitingEntry) => entry.kind === "notification" && entry.trigger === "continuation"
-const isForkAttach = (entry: WaitingEntry) => entry.kind === "notification" && entry.trigger === "fork"
-const takeCause = (taken: ReadonlyArray<WaitingEntry>) =>
-  isContinuation(taken[0]!) ? "continuation" : taken.some((entry) => entry.kind === "user") ? "user" : "notification"
-const isContextInput = (entry: WaitingEntry) => entry.kind === "notification" && entry.trigger === "context"
-const isIndependent = (entry: WaitingEntry) =>
-  (entry.kind === "user" && entry.mode === "steer") || (entry.kind === "notification" && entry.trigger === "notification")
-
 /**
  * Keeps every session's live state: its subscribers, its running turn, and
  * its permission requests. Events are persisted before they are sent, so
@@ -591,8 +410,8 @@ export class SessionHub {
   private starting = true
   private readonly context: ContextManagement
   private readonly subscriptionTimers = new Map<string, unknown>()
-  private readonly titleAbort = new AbortController()
-  private readonly titleGenerations = new Map<string, Promise<void>>()
+  private readonly queries: SessionQueries
+  private readonly titleUpdater: SessionTitleUpdater
 
   constructor(
     readonly store: SessionStore,
@@ -644,6 +463,26 @@ export class SessionHub {
         },
       },
     )
+    this.queries = new SessionQueries({
+      store,
+      conversation: store.conversation,
+      contentReferences: this.contentReferences,
+      session: (sessionId) => this.session(sessionId),
+      titles: () => this.titles(),
+      configuredTitle: (key) => this.configuredTitle(key),
+      readUserInstructions: (title) => options.setup.userInstructions(title),
+      basePermission: options.permission,
+      home: options.home ?? "/",
+    })
+    this.titleUpdater = new SessionTitleUpdater({
+      store,
+      conversation: store.conversation,
+      port: options.port,
+      models: options.models,
+      auxiliaryModels: options.auxiliaryModels,
+      enabled: options.autoTitle !== false,
+      commit: (sessionId, write) => this.commit(sessionId, write),
+    })
   }
 
   private get conversation() {
@@ -1389,29 +1228,7 @@ export class SessionHub {
 
   /** Canonical semantic history and successful request boundaries for an owner client. */
   semantics(sessionId: string): SemanticHistory {
-    this.session(sessionId)
-    return {
-      sessionId,
-      turns: this.store.turns(sessionId).map((turn) => ({
-        id: turn.runId,
-        position: turn.position,
-        admittedAt: turn.startedAt,
-        inputEntryIds: turn.membership.map((input) => input.inputId),
-        userMessageIds: [...turn.userMessageIds],
-        selection: effectiveSelection(
-          turn.title,
-          turn.model,
-          turn.temperature,
-          turn.reasoningEffort,
-          turn.maxCheckpointWindowSize,
-        ),
-        settingsRevision: turn.settingsRevision,
-        outcome: turnOutcome(turn.status),
-        contextMaintenance: turn.contextWorkflowId !== null,
-      })),
-      entries: this.store.conversation.semanticEntries(sessionId),
-      snapshots: this.store.conversation.checkpointWindowSnapshots(sessionId),
-    }
+    return this.queries.semantics(sessionId)
   }
 
   /** One bounded, revision-bound page of a semantic collection. */
@@ -1423,88 +1240,17 @@ export class SessionHub {
     limit = 50,
     direction: "forward" | "backward" = "forward",
   ): SemanticPage {
-    this.session(sessionId)
-    const revision = this.conversation.historyRevision(sessionId)
-    if (cursor !== undefined && requestedRevision === undefined) {
-      throw invalid("a semantic page cursor requires its revision")
-    }
-    if (requestedRevision !== undefined && requestedRevision !== revision) {
-      throw conflict("the semantic page revision is stale; restart from the current revision")
-    }
-    const cursorNumber = (() => {
-      if (cursor === undefined) return null
-      const match = /^(turns|entries):(\d+)$/.exec(cursor)
-      if (match === null || match[1] !== object) throw invalid("the semantic page cursor does not name this collection")
-      return Number(match[2])
-    })()
-    const latestCheckpointWindowSnapshotId = this.conversation.latestContextId(sessionId)
-    if (object === "turns") {
-      const { items: page, hasMore } = this.store.turnsPage(sessionId, {
-        direction,
-        cursorPosition: cursorNumber,
-        limit,
-      })
-      const boundary = direction === "backward" ? page[0]?.position : page.at(-1)?.position
-      return {
-        object,
-        revision,
-        items: page.map((turn) => ({
-          id: turn.runId,
-          position: turn.position,
-          admittedAt: turn.startedAt,
-          inputEntryIds: turn.membership.map((input) => input.inputId),
-          userMessageIds: [...turn.userMessageIds],
-          selection: effectiveSelection(
-            turn.title,
-            turn.model,
-            turn.temperature,
-            turn.reasoningEffort,
-            turn.maxCheckpointWindowSize,
-          ),
-          settingsRevision: turn.settingsRevision,
-          outcome: turnOutcome(turn.status),
-          contextMaintenance: turn.contextWorkflowId !== null,
-        })),
-        nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
-        latestCheckpointWindowSnapshotId,
-      }
-    }
-    const { items: page, hasMore } = this.store.conversation.semanticEntriesPage(sessionId, {
-      direction,
-      cursorPosition: cursorNumber,
-      limit,
-    })
-    const boundary = direction === "backward" ? page[0]?.entry.position : page.at(-1)?.entry.position
-    return {
-      object,
-      revision,
-      items: page.map(({ entry, contentBytes }) =>
-        contentBytes <= SEMANTIC_INLINE_BODY_BYTES
-          ? { entry, body: null }
-          : {
-              entry: omitEntryBody(entry),
-              body: { contentId: entry.contentId, referenceId: entry.id, byteLength: contentBytes },
-            },
-      ),
-      nextCursor: hasMore && boundary !== undefined ? `entries:${boundary}` : null,
-      latestCheckpointWindowSnapshotId,
-    }
+    return this.queries.semanticPage(sessionId, object, requestedRevision, cursor, limit, direction)
   }
 
   /** One full typed entry whose body a page omitted. */
   semanticBody(sessionId: string, entryId: string, contentId: string) {
-    const entry = this.store.conversation.semanticEntry(sessionId, entryId)
-    if (entry === null || entry.contentId !== contentId) throw notFound(`retained entry ${entryId}`)
-    return { entry }
+    return this.queries.semanticBody(sessionId, entryId, contentId)
   }
 
   /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
   checkpointWindowsList(sessionId: string) {
-    this.session(sessionId)
-    return {
-      checkpointWindows: [...this.store.conversation.checkpointWindowsList(sessionId)],
-      latestSnapshotId: this.conversation.latestContextId(sessionId),
-    }
+    return this.queries.checkpointWindowsList(sessionId)
   }
 
   /** One bounded page of checkpoint window snapshot summaries, optionally filtered to one checkpoint window. */
@@ -1517,40 +1263,12 @@ export class SessionHub {
       readonly limit?: number | undefined
     },
   ) {
-    this.session(sessionId)
-    const cursorNumber = (() => {
-      if (options.cursor === undefined) return null
-      const match = /^snapshots:(\d+)$/.exec(options.cursor)
-      if (match === null) throw invalid("the checkpoint window snapshot cursor is malformed")
-      return Number(match[1])
-    })()
-    const { items, nextOffset } = this.store.conversation.checkpointWindowSnapshotsPage(sessionId, {
-      checkpointWindowPosition: options.checkpointWindowPosition,
-      direction: options.direction ?? "backward",
-      cursorOffset: cursorNumber,
-      limit: options.limit ?? 50,
-    })
-    return {
-      items: [...items],
-      nextCursor: nextOffset !== null ? `snapshots:${nextOffset}` : null,
-      latestSnapshotId: this.conversation.latestContextId(sessionId),
-    }
+    return this.queries.checkpointWindowSnapshots(sessionId, options)
   }
 
   /** One full successful checkpoint window snapshot by snapshot identity or generating model call identity. */
   checkpointWindowSnapshot(sessionId: string, selector: { readonly snapshotId: string } | { readonly modelCallId: string }) {
-    const snapshot =
-      "snapshotId" in selector
-        ? this.store.conversation.checkpointWindowSnapshot(sessionId, selector.snapshotId)
-        : this.store.conversation.checkpointWindowSnapshotForCall(sessionId, selector.modelCallId)
-    if (snapshot === null) {
-      throw notFound(
-        "snapshotId" in selector
-          ? `retained checkpoint window snapshot ${selector.snapshotId}`
-          : `retained checkpoint window snapshot for call ${selector.modelCallId}`,
-      )
-    }
-    return { snapshot }
+    return this.queries.checkpointWindowSnapshot(sessionId, selector)
   }
 
   /** Exact secondary timelines and untrimmed primary timeline currently visible to the agent. */
@@ -1561,74 +1279,17 @@ export class SessionHub {
 
   /** Configured instructions, effective permission rules, and grants for one title on a session. */
   titleView(sessionId: string, requestedTitle?: string): SessionTitleView {
-    const session = this.session(sessionId)
-    const titleKey = requestedTitle ?? session.titleKey
-    const listing = this.titles().titles.find((candidate) => candidate.key === titleKey)
-    const configured = this.configuredTitle(titleKey)
-    const titlePermission = titleKey === session.titleKey ? session.permission : (configured?.permission ?? null)
-    const titleRecord: SessionTitle =
-      configured ?? {
-        key: titleKey === UNTITLED_TITLE ? null : titleKey,
-        preferredSettings: null,
-        permission: titlePermission,
-      }
-    let instructions: TitleInstructions
-    try {
-      const read = this.options.setup.userInstructions(titleRecord)
-      if (read === null || read === "unchanged") {
-        instructions = { source: "none", text: null }
-      } else {
-        instructions = { source: read.source, text: read.text }
-      }
-    } catch (error) {
-      if (error instanceof InstructionsUnreadable) {
-        instructions = { source: "refused", text: null, reason: error.reason }
-      } else {
-        throw error
-      }
-    }
-    const home = this.options.home ?? "/"
-    const baseRules = [
-      ...compileRules(this.options.permission ?? {}, home),
-      ...(titlePermission === null ? [] : compileRules(titlePermission, home)),
-    ]
-    const grants = this.store.grantsForTitle(sessionId, titleKey)
-    return {
-      title: titleKey,
-      displayTitle: listing?.title ?? displayTitle(titleKey),
-      description: listing?.description ?? null,
-      preferredSettings: listing?.preferredSettings ?? null,
-      instructions,
-      rules: [...resolveEffectiveRules(baseRules, grants)],
-      grants: [...grants],
-      hasGrants: grants.length > 0,
-    }
+    return this.queries.titleView(sessionId, requestedTitle)
   }
 
   /** Stored provider counts for the requested calls, never reconstructed estimates. */
   modelCallUsage(sessionId: string, modelCallIds: ReadonlyArray<string>) {
-    this.session(sessionId)
-    return { usage: this.conversation.providerUsage(sessionId, modelCallIds) }
+    return this.queries.modelCallUsage(sessionId, modelCallIds)
   }
 
   /** A bounded chunk of an entry-owned retained capture. */
   retainedCapture(sessionId: string, entryId: string, contentId: string, offset: number, length: number) {
-    this.session(sessionId)
-    const capture = this.contentReferences.read(sessionId, entryId, contentId, offset, length)
-    if (capture === null) throw notFound(`retained capture ${contentId}`)
-    return {
-      capture: {
-        sessionId: capture.sessionId,
-        entryId: capture.entryId,
-        contentId: capture.contentId,
-        name: capture.name,
-        mediaType: capture.mediaType,
-        byteLength: capture.byteLength,
-        captureLossBytes: capture.captureLossBytes,
-        offset: capture.offset,
-        data: Buffer.from(capture.bytes).toString("base64"),
-      },
-    }
+    return this.queries.retainedCapture(sessionId, entryId, contentId, offset, length)
   }
 
   /** The canonical facts a history confirmation covers, and its harness-issued token. */
@@ -1701,18 +1362,7 @@ export class SessionHub {
 
   /** The durable result of one accepted history operation. */
   historyResult(sessionId: string, operationId: string) {
-    this.session(sessionId)
-    const operation = this.store.historyOperation(sessionId, operationId)
-    if (operation === null) return { kind: "not_observed" as const, operationId }
-    return operation.status === "succeeded"
-      ? {
-          kind: "observed" as const,
-          operationId,
-          action: operation.action,
-          status: "succeeded" as const,
-          result: operation.result,
-        }
-      : { kind: "unresolved" as const, operationId, action: operation.action }
+    return this.queries.historyResult(sessionId, operationId)
   }
 
   /** A revision of the facts owner observation reports, without entry bodies or stream chunks. */
@@ -3089,9 +2739,10 @@ export class SessionHub {
   setTitle(sessionId: string, rawTitle: string | null, source: Exclude<SessionTitleSource, "auto">): SessionSummary {
     const session = this.session(sessionId)
     const normalized = normalizeManualTitle(rawTitle)
+    this.titleUpdater.bumpEpoch(sessionId)
     if (normalized === null) {
       if (source === "agent") throw invalid("title must not be empty")
-      const fallback = this.firstUserTitle(sessionId)
+      const fallback = this.titleUpdater.firstUserTitle(sessionId)
       this.commit(sessionId, (append) => {
         this.store.setSessionTitle(sessionId, fallback, "auto", 0)
         append({ type: "SESSION_TITLE_UPDATED", title: fallback, source: "auto" })
@@ -3120,101 +2771,9 @@ export class SessionHub {
     }
   }
 
-  private firstUserTitle(sessionId: string): string | null {
-    const window = this.conversation.currentWindow(sessionId)
-    if (window === null) return null
-    for (const item of this.conversation.items(sessionId, window.position)) {
-      if (item.kind === "user") {
-        const derived = deriveBaseSessionTitle(item.text)
-        if (derived !== null) return derived
-      }
-    }
-    return null
-  }
-
-  private recentTitleExchanges(sessionId: string, limit: number): ReadonlyArray<TitleExchange> {
-    const window = this.conversation.currentWindow(sessionId)
-    if (window === null) return []
-    const items = this.conversation.items(sessionId, window.position)
-    const exchanges: Array<TitleExchange> = []
-    let currentUser: Array<string> = []
-    let currentAssistant: Array<string> = []
-    const flush = () => {
-      const user = currentUser.join("\n").trim()
-      const assistant = currentAssistant.join("\n").trim()
-      if (user !== "" || assistant !== "") {
-        exchanges.push({ user, assistant })
-      }
-      currentUser = []
-      currentAssistant = []
-    }
-    for (const item of items) {
-      if (item.kind === "user") {
-        if (currentAssistant.length > 0) flush()
-        if (item.text.trim() !== "") currentUser.push(item.text)
-      } else if (item.kind === "assistant") {
-        const text = messageText(item.message).trim()
-        if (text !== "") currentAssistant.push(text)
-      }
-    }
-    flush()
-    return exchanges.slice(-limit)
-  }
-
   private scheduleTitleUpdate(sessionId: string): void {
-    if (this.stopping || this.options.autoTitle === false || this.titleGenerations.has(sessionId)) return
-    const session = this.store.getSession(sessionId)
-    if (session === null || session.titleSource !== "auto") return
-    const completedTurns = this.store.turns(sessionId).filter((turn) => turn.status === "finished").length
-    if (!shouldGenerateSessionTitle(completedTurns, session.titleSource, session.titleUpdatedTurn)) return
-
-    const task = (async () => {
-      try {
-        const current = this.store.getSession(sessionId)
-        if (current === null || current.titleSource !== "auto") return
-        const latest = this.store.turns(sessionId).at(-1)
-        const modelId =
-          this.options.auxiliaryModels?.title ??
-          this.options.auxiliaryModels?.compaction ??
-          latest?.model ??
-          current.model
-        if (modelId === null) return
-        const model = this.options.models.find((candidate) => candidate.id === modelId)
-        if (model === undefined) return
-        const isInitial = current.titleUpdatedTurn === 0
-        const exchanges = this.recentTitleExchanges(sessionId, isInitial ? 1 : 3)
-        if (exchanges.length === 0) return
-        const prompt = isInitial ? TITLE_INITIAL_PROMPT : TITLE_UPDATE_PROMPT
-        const input = buildTitleInput(isInitial ? null : current.title, exchanges)
-        const settings = callSettings(model)
-        const output = await runAuxiliaryCall(
-          this.options.port,
-          { model: model.id, settings, prompt, input, maxOutputTokens: SESSION_TITLE_MAX_OUTPUT_TOKENS },
-          this.titleAbort.signal,
-        )
-        if (this.stopping || this.titleAbort.signal.aborted) return
-        const fresh = this.store.getSession(sessionId)
-        if (fresh === null || fresh.titleSource !== "auto") return
-        const parsed = parseGeneratedTitle(output.text)
-        if (parsed.kind === "keep") {
-          this.store.setSessionTitle(sessionId, fresh.title, "auto", completedTurns)
-          return
-        }
-        if (parsed.kind === "title") {
-          this.commit(sessionId, (append) => {
-            this.store.setSessionTitle(sessionId, parsed.title, "auto", completedTurns)
-            if (parsed.title !== fresh.title) {
-              append({ type: "SESSION_TITLE_UPDATED", title: parsed.title, source: "auto" })
-            }
-          })
-        }
-      } catch {
-        // Title generation is best-effort and never interrupts session execution.
-      }
-    })().finally(() => {
-      this.titleGenerations.delete(sessionId)
-    })
-    this.titleGenerations.set(sessionId, task)
+    if (this.stopping) return
+    this.titleUpdater.schedule(sessionId)
   }
 
   async forkSession(run: ToolRun): Promise<ToolResult> {
@@ -4508,6 +4067,7 @@ export class SessionHub {
           this.store.setSessionTitle(sessionId, null, "auto", 0)
           append({ type: "SESSION_TITLE_UPDATED", title: null, source: "auto" })
         }
+        this.titleUpdater.bumpEpoch(sessionId)
         if (continuation?.kind === "component") this.queue(sessionId, continuation.component, "continuation")
         this.queue(sessionId, rewindComponent())
         this.queueReconciledNotifications(sessionId)
@@ -4528,7 +4088,14 @@ export class SessionHub {
             },
             this.now(),
           )
-          append({ type: "INPUT_WAITING", inputId: message.inputId, text: message.text, mode: "steer", sender })
+          append({
+            type: "INPUT_WAITING",
+            inputId: message.inputId,
+            text: message.text,
+            mode: "steer",
+            sender,
+            ...(message.attachments.length === 0 ? {} : { attachments: message.attachments }),
+          })
         }
       })
       this.contentReferences.cleanup(sessionId)
@@ -4544,14 +4111,29 @@ export class SessionHub {
     if (this.restoreIfPending(sessionId)) this.startNext(sessionId, { ignoreFrozen: true })
   }
 
+  listGrants(sessionId: string) {
+    this.session(sessionId)
+    return [...this.store.grantsForSession(sessionId)]
+  }
+
+  revokeGrant(sessionId: string, title: string, position: number): boolean {
+    this.session(sessionId)
+    return this.store.revokeGrant(sessionId, title, position)
+  }
+
+  clearGrants(sessionId: string, title: string): number {
+    this.session(sessionId)
+    return this.store.clearGrants(sessionId, title)
+  }
+
   /** Stops taking input and interrupts every running turn; their turns stay running for `recover`. */
   async stop() {
     this.stopping = true
     this.clearAllSubscriptionTimers()
-    this.titleAbort.abort()
     this.context.stop()
     const fibers = [...this.states.values()].flatMap((state) => (state.live === null ? [] : [state.live.fiber]))
     await Effect.runPromise(Fiber.interruptAll(fibers))
+    await this.titleUpdater.stop()
   }
 }
 

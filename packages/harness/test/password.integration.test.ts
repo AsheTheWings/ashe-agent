@@ -71,6 +71,26 @@ describe("development password sign-in", () => {
     client.close()
   })
 
+  test("an auth.exchange on an already-authenticated socket does not consume a fresh sign-in code", async () => {
+    const { url } = await passwordRun()
+    const first = await authenticateWithPassword(url, "correct horse battery staple")
+    expect(first.exchanged.error).toBeUndefined()
+
+    const { verifier, body } = passwordBody("correct horse battery staple")
+    const response = await startPassword(url, body)
+    expect(response.status).toBe(200)
+    const { signIn } = (await response.json()) as { signIn: string }
+
+    const refused = await first.client.request("auth.exchange", { code: signIn, verifier, protocolVersion: 1 })
+    expect(refused.error).toBeDefined()
+    first.client.close()
+
+    const valid = await Client.connect(url)
+    const exchanged = await valid.request("auth.exchange", { code: signIn, verifier, protocolVersion: 1 })
+    expect(exchanged.error).toBeUndefined()
+    valid.close()
+  })
+
   test("a password and a GitHub app sign in side by side", async () => {
     const { url } = await passwordRun({ github: true })
     const methods = await fetch(httpUrl(url, "/v1/auth/methods"), { headers: { Origin: "http://127.0.0.1:5173" } })

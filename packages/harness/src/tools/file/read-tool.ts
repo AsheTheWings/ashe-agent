@@ -242,6 +242,8 @@ const readFileAt = async (
   const prefix = await head(absolute, 1_024)
   const mimeType = imageType(prefix)
   if (mimeType !== null) {
+    if (size > MAX_IMAGE_BYTES) return text(`${shown} is ${size} bytes, over the ${MAX_IMAGE_BYTES}-byte limit for images.`, true)
+    if (!options.imageInput) return text(`${shown} is an image (${mimeType}), and the turn's model cannot view images.`, true)
     const mediaBytes = Math.ceil(size / 3) * 4
     if (mediaBytes > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
       return text(
@@ -251,8 +253,6 @@ const readFileAt = async (
       )
     }
     const bytes = new Uint8Array(await readFile(absolute))
-    if (size > MAX_IMAGE_BYTES) return text(`${shown} is ${size} bytes, over the ${MAX_IMAGE_BYTES}-byte limit for images.`, true)
-    if (!options.imageInput) return text(`${shown} is an image (${mimeType}), and the turn's model cannot view images.`, true)
     const content = digest(bytes)
     return {
       parts: [

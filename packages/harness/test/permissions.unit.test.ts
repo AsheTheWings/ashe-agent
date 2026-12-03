@@ -137,4 +137,14 @@ describe("layered and multi-subject decisions", () => {
       { permission: "shell", pattern: "rm *", action: "deny", granted: false },
     ])
   })
+
+  test("wildcard matches newlines, code points, and repeated stars without backtracking stalls", () => {
+    expect(wildcard("a?c", "a😀c")).toBe(true)
+    expect(wildcard("a*c", "a\nb\nc")).toBe(true)
+    const pattern = "*a".repeat(30) + "b"
+    const value = "a".repeat(60)
+    const start = performance.now()
+    expect(wildcard(pattern, value)).toBe(false)
+    expect(performance.now() - start).toBeLessThan(100)
+  })
 })

@@ -216,7 +216,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
   }
 
   /** Authenticates the connection by its first request, returning the error it answered with, if any. */
-  const authenticateConnection = async (socket: ServerWebSocket<Connection>, request: AnyRequest, exchangeUserId: number | null): Promise<ErrorObject | null> => {
+  const authenticateConnection = async (socket: ServerWebSocket<Connection>, request: AnyRequest): Promise<ErrorObject | null> => {
     const refusing = (failure: ErrorObject) => {
       refuse(socket, request.id, failure)
       return failure
@@ -236,6 +236,12 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
       return refusing(error(ErrorCode.invalidParams, `invalid params for ${method}`))
     }
     const value = params.success as { protocolVersion: number }
+    const exchangeUserId =
+      method === "auth.exchange"
+        ? (signIn?.exchange((value as unknown as ParamsOf<"auth.exchange">).code, (value as unknown as ParamsOf<"auth.exchange">).verifier) ??
+          passwordSignIn?.exchange((value as unknown as ParamsOf<"auth.exchange">).code, (value as unknown as ParamsOf<"auth.exchange">).verifier) ??
+          null)
+        : null
     if (!(PROTOCOL_VERSIONS as ReadonlyArray<number>).includes(value.protocolVersion)) {
       return refusing(unsupportedVersionError())
     }
@@ -507,13 +513,8 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
           const replyId = typeof id === "string" || Number.isInteger(id) ? (id as RequestId) : null
           return socket.data.principal === null ? refuse(socket, replyId, failure) : fail(socket, replyId, failure)
         }
-        const exchangeParams = request.success.params as { code?: unknown; verifier?: unknown } | undefined
-        const exchangeUserId = request.success.method === "auth.exchange" && typeof exchangeParams?.code === "string"
-          ? (signIn?.exchange(exchangeParams.code, typeof exchangeParams.verifier === "string" ? exchangeParams.verifier : "") ??
-            passwordSignIn?.exchange(exchangeParams.code, typeof exchangeParams.verifier === "string" ? exchangeParams.verifier : "") ?? null)
-          : null
         const principal = socket.data.principal
-        if (principal === null) return traced(request.success, () => authenticateConnection(socket, request.success, exchangeUserId))
+        if (principal === null) return traced(request.success, () => authenticateConnection(socket, request.success))
         return traced(request.success, () => handle(socket, request.success, principal))
       },
       close(socket) {

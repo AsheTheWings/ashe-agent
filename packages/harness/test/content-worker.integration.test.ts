@@ -190,4 +190,17 @@ exec sleep 30`)
       }
     })
   }, 10_000)
+
+  test("convert rejects asynchronously on an already-aborted signal and stop cancels queued jobs", async () => {
+    const converter = new BoundedPdfConverter(limits({ activeWorkers: 1, queuedJobs: 2 }), {
+      executable: "/bin/true",
+      args: [],
+    })
+    const aborted = new AbortController()
+    aborted.abort(new ConversionError("canceled", "already aborted"))
+    const result = converter.convert({ ...job("/bin/true"), signal: aborted.signal })
+    await expect(result).rejects.toThrow("already aborted")
+    converter.stop()
+    await expect(converter.convert(job("/bin/true"))).rejects.toThrow("stopped")
+  })
 })

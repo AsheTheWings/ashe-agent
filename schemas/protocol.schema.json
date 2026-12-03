@@ -413,9 +413,6 @@
             "params": {
               "type": "object",
               "properties": {
-                "cwd": {
-                  "not": {}
-                },
                 "selection": {
                   "type": "object",
                   "properties": {
@@ -8995,9 +8992,6 @@
     "session.create.params": {
       "type": "object",
       "properties": {
-        "cwd": {
-          "not": {}
-        },
         "selection": {
           "type": "object",
           "properties": {
@@ -22747,7 +22741,36 @@
                 "succeeded"
               ]
             },
-            "result": {}
+            "result": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "runId"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "sessionId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "sessionId"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
           },
           "required": [
             "kind",

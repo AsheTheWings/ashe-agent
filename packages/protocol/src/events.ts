@@ -11,6 +11,7 @@ import {
   SessionSelection,
   SessionTitleSource,
   Timestamp,
+  ToolOutcome,
   WorkflowKind,
 } from "./shared.ts"
 import { RetainedAttachmentRef } from "./owner.ts"
@@ -151,9 +152,6 @@ export const ToolExecutionStarted = event("TOOL_EXECUTION_STARTED", {
   toolCallId: Id,
   invocationId: Schema.optionalKey(Id),
 })
-
-/** How a tool call ended; every outcome but success is a failed result. */
-export const ToolOutcome = Schema.Literals(["success", "failed", "canceled", "declined", "interrupted"])
 
 export const ToolCallResult = event("TOOL_CALL_RESULT", {
   modelCallId: Id,

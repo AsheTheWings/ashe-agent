@@ -141,14 +141,31 @@ export class BoundedPdfConverter implements ConversionPort {
     readonly reject: (reason: unknown) => void
     readonly onAbort: () => void
   }> = []
+  private readonly children = new Set<WorkerChild>()
+  private stopped = false
 
   constructor(
     private readonly limits: WorkerLimits,
     private readonly command: WorkerCommand,
   ) {}
 
+  stop(): void {
+    this.stopped = true
+    for (const entry of this.queued.splice(0)) {
+      entry.job.signal.removeEventListener("abort", entry.onAbort)
+      entry.reject(new ConversionError("canceled", "PDF conversion was canceled"))
+    }
+    for (const child of this.children) {
+      try {
+        child.kill("SIGKILL")
+      } catch {}
+    }
+    this.children.clear()
+  }
+
   convert(job: PdfConversionJob): Promise<ConvertedPdf> {
     try {
+      if (this.stopped) throw new ConversionError("canceled", "PDF conversion worker is stopped")
       validateWindow(job.window)
       if (job.mode !== "images" && job.mode !== "pdf") throw new ConversionError("invalid", "PDF conversion mode must be images or pdf")
       if (job.mode === "images") {
@@ -156,10 +173,10 @@ export class BoundedPdfConverter implements ConversionPort {
         validateGeometry(job.geometry)
       }
       if (this.limits.activeWorkers < 1 || this.limits.queuedJobs < 0) throw new ConversionError("invalid", "conversion worker limits are invalid")
+      job.signal.throwIfAborted()
     } catch (error) {
       return Promise.reject(error)
     }
-    job.signal.throwIfAborted()
     const span = startSpan("ashe_agent.conversion", {})
     const started = performance.now()
     const pending = new Promise<ConvertedPdf>((resolve, reject) => {
@@ -274,14 +291,21 @@ export class BoundedPdfConverter implements ConversionPort {
       throw new ConversionError("unsupported", `the conversion worker could not start: ${inspect(error)}`)
     }
     const kill = () => { try { child.kill("SIGKILL") } catch {} }
+    this.children.add(child)
     const aborted = () => kill()
     job.signal.addEventListener("abort", aborted, { once: true })
     try {
       child.stdin.write(request)
       child.stdin.end()
-      const output = await withDeadline(this.collect(child, this.limits.outputBytes), this.limits.wallMs, kill)
-      const code = await child.exited
-      const stderr = await this.readAtMost(child.stderr, 4_096)
+      const [output, code, stderr] = await withDeadline(
+        Promise.all([
+          this.collect(child, this.limits.outputBytes),
+          child.exited,
+          this.readAtMost(child.stderr, 4_096),
+        ]),
+        this.limits.wallMs,
+        kill,
+      )
       if (job.signal.aborted) throw new ConversionError("canceled", "PDF conversion was canceled")
       if (code !== 0) {
         throw new ConversionError("failed", `PDF conversion worker exited ${code}${stderr === "" ? "" : `: ${stderr}`}`)
@@ -320,6 +344,7 @@ export class BoundedPdfConverter implements ConversionPort {
         })),
       }
     } finally {
+      this.children.delete(child)
       job.signal.removeEventListener("abort", aborted)
       kill()
       await child.exited.catch(() => undefined)

@@ -35,6 +35,9 @@ classes, under a version that changes with any of them.
   retention also emits a warning log.
 - Session communication spans record the operation and error class for
   message, fork, subscribe, unsubscribe, wait, and list calls.
+- `ashe_agent.title_generation` covers each background automatic session title
+  model call, recording the configured model id and `title_generation_failed`
+  (or `canceled` on shutdown) when it fails.
 - Context work has spans of its own: each workflow span (`ashe_agent.workflow`),
   a child of its turn's span; each tool result clearing, compaction, research, and
   handoff call, validation, and checkpoint window construction; each

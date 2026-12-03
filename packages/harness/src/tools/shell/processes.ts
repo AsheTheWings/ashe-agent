@@ -224,10 +224,12 @@ export class ShellProcesses {
       const drain = async (stream: ReadableStream<Uint8Array>) => {
         for await (const chunk of stream) push(chunk)
       }
-      Promise.all([drain(proc.stdout as ReadableStream<Uint8Array>), drain(proc.stderr as ReadableStream<Uint8Array>)]).finally(() => {
-        running.closed = true
-        this.notify(running)
-      })
+      Promise.all([drain(proc.stdout as ReadableStream<Uint8Array>), drain(proc.stderr as ReadableStream<Uint8Array>)])
+        .catch(() => {})
+        .finally(() => {
+          running.closed = true
+          this.notify(running)
+        })
     }
     const running: Running = { ...entry, proc }
     proc.exited.then((code) => {
@@ -351,20 +353,26 @@ export class ShellProcesses {
   private send(process: Running, chars: string) {
     if (process.exitCode !== null) return
     if (process.tty) {
-      process.proc.terminal!.write(chars)
+      try {
+        process.proc.terminal!.write(chars)
+      } catch {}
       return
     }
     const text = chars.replaceAll("\u0003", "")
     if (text !== "") {
       const stdin = process.proc.stdin as import("bun").FileSink
-      stdin.write(text)
-      stdin.flush()
+      try {
+        stdin.write(text)
+        stdin.flush()
+      } catch {}
     }
     if (chars.includes("\u0003")) {
       try {
         globalThis.process.kill(-process.proc.pid, "SIGINT")
       } catch {
-        process.proc.kill("SIGINT")
+        try {
+          process.proc.kill("SIGINT")
+        } catch {}
       }
     }
   }

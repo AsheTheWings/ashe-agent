@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync } from "node:fs"
+import { chmodSync, closeSync, fsyncSync, openSync, renameSync, unlinkSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 
 /**
@@ -18,7 +18,9 @@ export const dumpDatabase = (source: string, destination: string): void => {
   try {
     try {
       directory = openSync(dirname(destination), "r")
+      db.run("PRAGMA busy_timeout = 5000")
       db.query("VACUUM INTO ?").run(temporary)
+      chmodSync(temporary, 0o600)
       const file = openSync(temporary, "r")
       try {
         fsyncSync(file)
