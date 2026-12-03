@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { Database } from "bun:sqlite"
-import { Redacted } from "effect"
 import { processSources } from "@ashe-agent/harness/inputs"
 import { resolveInputs } from "@ashe-agent/harness/inputs/resolve"
+import { openDatabase, openDatabaseReadonly } from "@ashe-agent/harness/store/database"
+import { dumpDatabase } from "@ashe-agent/harness/store/dump"
 import { startTelemetry } from "@ashe-agent/harness/telemetry"
 import type { WebSessionState } from "../shared/web-state.ts"
 import { loadWebConfig, WebInputError, type WebConfig } from "./config.ts"
@@ -37,39 +37,32 @@ const usageError = (message: string): never => fail(`${message}\n\n${usage}`, 64
 
 const databasePath = (stateDir: string) => join(stateDir, "web.sqlite")
 
-const migrationDirectory = (configured: string | null) => {
-  return configured ?? fail("ASHE_AGENT_WEB_MIGRATIONS_DIR is required", 2)
-}
-
-const openDatabase = (path: string, readOnly = false) => {
-  if (!readOnly) mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const db = readOnly ? new Database(path, { readonly: true }) : new Database(path, { create: true })
-  if (!readOnly) db.run("PRAGMA journal_mode = WAL")
-  db.run("PRAGMA foreign_keys = ON")
-  db.run("PRAGMA busy_timeout = 5000")
-  return db
-}
-
 const commandMigrate = (statusOnly: boolean) => {
   const resolution = resolveInputs("webMigrate", processSources())
   if (!resolution.ok) {
     const message = resolution.issues.map((issue) => `  ${issue.input}: ${issue.problem}`).join("\n")
     return fail(`invalid inputs\n${message}`, 2)
   }
-  const directory = migrationDirectory(resolution.inputs.webMigrationsDir)
-  const migrations = discoverMigrations(directory)
+  const migrations = discoverMigrations(resolution.inputs.webMigrationsDir)
   const path = databasePath(resolution.inputs.webStateDir)
-  if (statusOnly && !existsSync(path)) {
-    process.stdout.write(`applied: 0\npending:\n${migrations.map((migration) => `  ${migration.name}`).join("\n")}\n`)
-    return
-  }
-  const db = openDatabase(path, statusOnly)
-  try {
-    const status = readMigrationStatus(db, migrations)
-    if (statusOnly) {
-      process.stdout.write(`applied: ${status.applied.length}\n${status.applied.map((row) => `  ${row.name}`).join("\n")}\npending: ${status.pending.length}\n${status.pending.map((name) => `  ${name}`).join("\n")}\n`)
+  if (statusOnly) {
+    const db = openDatabaseReadonly(path)
+    if (db === null) {
+      process.stdout.write(`applied: 0\npending:\n${migrations.map((migration) => `  ${migration.name}`).join("\n")}\n`)
       return
     }
+    try {
+      const status = readMigrationStatus(db, migrations)
+      process.stdout.write(
+        `applied: ${status.applied.length}\n${status.applied.map((row) => `  ${row.name}`).join("\n")}\npending: ${status.pending.length}\n${status.pending.map((name) => `  ${name}`).join("\n")}\n`,
+      )
+      return
+    } finally {
+      db.close()
+    }
+  }
+  const db = openDatabase(path)
+  try {
     const applied = applyMigrations(db, migrations)
     process.stdout.write(`applied ${applied} web migration(s) to ${path}\n`)
   } finally {
@@ -87,38 +80,15 @@ const commandDump = (given: string) => {
   if (!existsSync(path)) fail(`no web database at ${path}; run migrate`)
   const destination = isAbsolute(given) ? given : resolve(given)
   mkdirSync(dirname(destination), { recursive: true, mode: 0o700 })
-  const temporary = `${destination}.${process.pid}.${Date.now()}.tmp`
-  const db = new Database(path, { readonly: true })
-  try {
-    db.run("VACUUM INTO ?", [temporary])
-    const file = openSync(temporary, "r")
-    try {
-      fsyncSync(file)
-    } finally {
-      closeSync(file)
-    }
-    renameSync(temporary, destination)
-    const directory = openSync(dirname(destination), "r")
-    try {
-      fsyncSync(directory)
-    } finally {
-      closeSync(directory)
-    }
-  } catch (error) {
-    if (existsSync(temporary)) rmSync(temporary, { force: true })
-    fail(error instanceof Error ? error.message : "dump failed")
-  } finally {
-    db.close()
-  }
+  dumpDatabase(path, destination)
   process.stdout.write(`wrote ${destination}\n`)
 }
 
 const commandServe = async () => {
   const config: WebConfig = loadWebConfig(processSources())
-  const assetsDir = config.inputs.webAssetsDir ?? fail("ASHE_AGENT_WEB_ASSETS_DIR is required", 2)
-  const observerToken = config.observerToken ?? fail("ASHE_AGENT_WEB_OBSERVER_CREDENTIAL_FILE is required", 2)
-  const migrations = discoverMigrations(migrationDirectory(config.inputs.webMigrationsDir))
+  const migrations = discoverMigrations(config.inputs.webMigrationsDir)
   const path = databasePath(config.inputs.webStateDir)
+  if (!existsSync(path)) fail(`no web database at ${path}; run ashe-agent-web migrate`)
   const db = openDatabase(path)
   const status = readMigrationStatus(db, migrations)
   if (status.pending.length > 0) {
@@ -140,7 +110,7 @@ const commandServe = async () => {
   let server: WebServer | null = null
   const observer = new WebObserver({
     harnessUrl: config.inputs.webHarnessUrl,
-    token: observerToken,
+    token: config.observerToken,
     store,
     now: Date.now,
     onChange: (changed: ReadonlyArray<WebSessionState>) => server?.broadcast(changed),
@@ -150,7 +120,7 @@ const commandServe = async () => {
     port: config.inputs.webListenPort,
     harnessUrl: config.inputs.webHarnessUrl,
     origins: config.inputs.webOrigins,
-    assetsDir,
+    assetsDir: config.inputs.webAssetsDir,
     store,
     migrations,
     revision,
@@ -160,7 +130,10 @@ const commandServe = async () => {
   const filing = setInterval(() => {
     server?.broadcast(store.fileInactive(Date.now(), config.inputs.webInactivityDays))
   }, 60_000)
+  let shuttingDown = false
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
     process.stdout.write(`ashe-agent-web: ${signal}; stopping\n`)
     clearInterval(filing)
     observer.stop()
@@ -177,9 +150,15 @@ const commandServe = async () => {
 
 const args = process.argv.slice(2)
 const [command, ...rest] = args
-if (command === "--version") process.stdout.write(`${revision}\n`)
-else if (command === "serve" && rest.length === 0) await commandServe()
-else if (command === "migrate" && rest.length === 0) commandMigrate(false)
-else if (command === "migrate" && rest.length === 1 && rest[0] === "status") commandMigrate(true)
-else if (command === "db" && rest.length === 2 && rest[0] === "dump") commandDump(rest[1]!)
-else usageError(command === undefined ? "a command is required" : `unknown command ${command}`)
+try {
+  if (command === "--version") process.stdout.write(`${revision}\n`)
+  else if (command === "serve" && rest.length === 0) await commandServe()
+  else if (command === "migrate" && rest.length === 0) commandMigrate(false)
+  else if (command === "migrate" && rest.length === 1 && rest[0] === "status") commandMigrate(true)
+  else if (command === "db" && rest.length === 2 && rest[0] === "dump") commandDump(rest[1]!)
+  else usageError(command === undefined ? "a command is required" : `unknown command ${command}`)
+} catch (error) {
+  if (error instanceof WebInputError) fail(error.message, 2)
+  if (error instanceof MigrationError) fail(error.message, 1)
+  fail(error instanceof Error ? error.message : String(error), 1)
+}

@@ -20,7 +20,7 @@ const dir = mkdtempSync(join(tmpdir(), "aa-web-"))
 const name = `ashe-agent-web-qualification-${process.pid}`
 const credentials = join(dir, "credentials")
 mkdirSync(credentials, { recursive: true, mode: 0o700 })
-writeFileSync(join(credentials, "observer"), "observer-token\n", { mode: 0o600 })
+writeFileSync(join(credentials, "observer"), "observer-token", { mode: 0o600 })
 chmodSync(credentials, 0o700)
 chmodSync(join(credentials, "observer"), 0o600)
 const data = join(dir, "data")

@@ -195,7 +195,7 @@ export class WebStore {
         input.type === "INPUT_WAITING" || (input.type === "RUN_STARTED" && input.working)
       const failed = input.type === "RUN_ERROR"
       const attentionWake = input.type === "ACTION_ATTENTION" && input.needsHuman
-      const returned = input.type === "RUN_FINISHED" || input.type === "ACTION_ATTENTION"
+      const returned = input.type === "RUN_FINISHED" || attentionWake
       const explicitSubmission = input.type === "INPUT_WAITING" && input.senderKind !== "session"
       const activity = ["INPUT_WAITING", "INPUT_RECEIVED", "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR", "RUN_INTERRUPTED", "ACTION_ATTENTION", "ACTION_SETTLED", "SELECTION_CHANGED", "SESSION_REWOUND"].includes(input.type)
       const unread = row.unread === 1 || returned
@@ -206,7 +206,7 @@ export class WebStore {
            last_submission_at = CASE WHEN ? THEN ? ELSE last_submission_at END,
            last_return_at = CASE WHEN ? THEN ? ELSE last_return_at END,
            unread = ?, filed = CASE WHEN ? THEN 0 ELSE filed END,
-           snoozed_until = CASE WHEN ? THEN NULL WHEN ? THEN NULL ELSE snoozed_until END
+           snoozed_until = CASE WHEN ? THEN NULL ELSE snoozed_until END
          WHERE session_id = ?`,
         [
           input.working ? 1 : 0,
@@ -224,7 +224,6 @@ export class WebStore {
           unread ? 1 : 0,
           acceptedWork ? 1 : 0,
           explicitSubmission || failed || attentionWake ? 1 : 0,
-          failed ? 1 : 0,
           input.sessionId,
         ],
       )
@@ -264,8 +263,8 @@ export class WebStore {
       }
       const next = this.nextRevision()
       this.db.run(
-        "UPDATE web_sessions SET working = ?, needs_human = ?, available = ?, source_cursor = ?, revision = ?, updated_at = ?, last_activity_at = ? WHERE session_id = ?",
-        [work ? 1 : 0, input.needsHuman ? 1 : 0, input.available ? 1 : 0, input.cursor, next, input.now, row.last_activity_at, input.sessionId],
+        "UPDATE web_sessions SET working = ?, needs_human = ?, available = ?, source_cursor = ?, revision = ?, updated_at = ? WHERE session_id = ?",
+        [work ? 1 : 0, input.needsHuman ? 1 : 0, input.available ? 1 : 0, input.cursor, next, input.now, input.sessionId],
       )
       this.db.run(
         `INSERT INTO web_observer_sessions (session_id, cursor, reconciled_at) VALUES (?, ?, ?)
@@ -388,7 +387,7 @@ export class WebStore {
   }
 
   private execute(principal: string, command: WebCommand, now: number): ReadonlyArray<WebSessionState> {
-    if (command.kind === "undo") return this.undo(principal, command.undoOf, command.operationId, now)
+    if (command.kind === "undo") return this.undo(principal, command.undoOf, now)
     if (!("sessionId" in command)) throw new WebStoreError("invalid", "the command has no session")
     this.ensureSession(command.sessionId, now)
     const row = this.db.query<Row, [string]>("SELECT * FROM web_sessions WHERE session_id = ?").get(command.sessionId)!
@@ -432,7 +431,7 @@ export class WebStore {
       const column = field === "snoozedUntil" ? "snoozed_until" : field === "optedOut" ? "opted_out" : field
       after[field] = value
       assignments.push(`${column} = ?`)
-      values.push(field === "snoozedUntil" || field === "optedOut" ? value : value ? 1 : 0)
+      values.push(field === "snoozedUntil" ? value : value ? 1 : 0)
     }
     if (assignments.length === 0) return [toState(row)]
     const next = this.nextRevision()
@@ -451,7 +450,7 @@ export class WebStore {
     return [toState(changed)]
   }
 
-  private undo(principal: string, operationId: string, undoId: string, now: number): ReadonlyArray<WebSessionState> {
+  private undo(principal: string, operationId: string, now: number): ReadonlyArray<WebSessionState> {
     const operation = this.db
       .query<OperationRow, [string]>("SELECT * FROM web_operations WHERE operation_id = ?")
       .get(operationId)
@@ -473,7 +472,7 @@ export class WebStore {
       const column = field === "snoozedUntil" ? "snoozed_until" : field === "optedOut" ? "opted_out" : field
       assignments.push(`${column} = ?`)
       const value = result.undo.before[field]
-      values.push(field === "snoozedUntil" || field === "optedOut" ? (value ?? null) : value ? 1 : 0)
+      values.push(field === "snoozedUntil" ? (value ?? null) : value ? 1 : 0)
     }
     const next = this.nextRevision()
     this.db.run(

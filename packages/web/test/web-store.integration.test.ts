@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -35,6 +35,24 @@ describe("web store", () => {
       db.close()
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("discoverMigrations rejects malformed filenames, duplicate positions, and gaps", () => {
+    const cases: ReadonlyArray<{ readonly label: string; readonly files: ReadonlyArray<string>; readonly match: RegExp }> = [
+      { label: "bad filename", files: ["1_init.sql"], match: /NNNN_name\.sql/ },
+      { label: "duplicate position", files: ["0001_a.sql", "0001_b.sql"], match: /two web migrations have position 1/ },
+      { label: "position gap", files: ["0001_a.sql", "0003_c.sql"], match: /out of position/ },
+      { label: "zero start", files: ["0000_a.sql"], match: /out of position/ },
+    ]
+    for (const item of cases) {
+      const dir = mkdtempSync(join(tmpdir(), "ashe-web-mig-"))
+      try {
+        for (const name of item.files) writeFileSync(join(dir, name), "SELECT 1;\n")
+        expect(() => discoverMigrations(dir)).toThrow(item.match)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
     }
   })
 
@@ -192,6 +210,33 @@ describe("web store", () => {
       expect(reopened.cursorFor("s1")).toBe(7)
     } finally {
       reopened.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("ACTION_ATTENTION without needsHuman does not mark unread, and optedOut persists as integer across undo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ashe-web-store-"))
+    const store = open(join(dir, "state.sqlite"))
+    try {
+      store.ensureSession("s1", NOW)
+      const initial = store.session("s1")!
+      store.apply("login:o", { kind: "read.set", operationId: "r-init", sessionId: "s1", unread: false, generation: initial.readGeneration }, NOW)
+      store.observe({ sessionId: "s1", seq: 1, type: "ACTION_ATTENTION", now: NOW + 10, working: true, needsHuman: false, available: false, pendingText: false })
+      expect(store.session("s1")?.unread).toBe(false)
+      expect(store.session("s1")?.lastReturnAt).toBe(NOW)
+
+      store.observe({ sessionId: "s1", seq: 2, type: "ACTION_ATTENTION", now: NOW + 20, working: true, needsHuman: true, available: true, pendingText: false })
+      expect(store.session("s1")?.unread).toBe(true)
+      expect(store.session("s1")?.lastReturnAt).toBe(NOW + 20)
+
+      store.apply("login:o", { kind: "organization.set", operationId: "opt-1", sessionId: "s1", patch: { optedOut: true } }, NOW + 30)
+      expect(store.database().query<{ opted_out: number }, [string]>("SELECT opted_out FROM web_sessions WHERE session_id = ?").get("s1")?.opted_out).toBe(1)
+      expect(store.session("s1")?.optedOut).toBe(true)
+      store.apply("login:o", { kind: "undo", operationId: "opt-undo", undoOf: "opt-1" }, NOW + 31)
+      expect(store.database().query<{ opted_out: number }, [string]>("SELECT opted_out FROM web_sessions WHERE session_id = ?").get("s1")?.opted_out).toBe(0)
+      expect(store.session("s1")?.optedOut).toBe(false)
+    } finally {
+      store.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })

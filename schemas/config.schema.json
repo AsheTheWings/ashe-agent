@@ -796,39 +796,18 @@
       "description": "Browser origins allowed to use the built-in web backend."
     },
     "webObserverCredentialFile": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
+      "pattern": "^\\/",
       "description": "Path of the protected file holding the harness credential the web backend observes with."
     },
     "webAssetsDir": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
+      "pattern": "^\\/",
       "description": "Root of the immutable built browser assets the web backend serves."
     },
     "webMigrationsDir": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
+      "pattern": "^\\/",
       "description": "Directory of the web backend's ordered SQLite migrations."
     },
     "webInactivityDays": {

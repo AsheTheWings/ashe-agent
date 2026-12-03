@@ -1,5 +1,5 @@
 import { SessionEvent, SessionObservation, methods, type MethodName, type ParamsOf, type ResultOf } from "@ashe-agent/protocol"
-import { Schema } from "effect"
+import { Redacted, Schema } from "effect"
 import type { WebSessionState } from "../shared/web-state.ts"
 import type { WebStore } from "./store.ts"
 
@@ -90,7 +90,7 @@ class HarnessConnection {
 
 export type ObserverOptions = {
   readonly harnessUrl: string
-  readonly token: string
+  readonly token: string | Redacted.Redacted<string>
   readonly store: WebStore
   readonly now: () => number
   readonly onChange: (changed: ReadonlyArray<WebSessionState>) => void
@@ -107,6 +107,7 @@ export class WebObserver {
   private retry = 1_000
   private timer: ReturnType<typeof setTimeout> | null = null
   private discovery: ReturnType<typeof setInterval> | null = null
+  private discovering: { readonly connection: HarnessConnection; readonly promise: Promise<void> } | null = null
   private readonly subscribed = new Set<string>()
   private readonly working = new Map<string, boolean>()
   private readonly needsHuman = new Map<string, boolean>()
@@ -142,13 +143,20 @@ export class WebObserver {
     this.connection = connection
     void (async () => {
       try {
-        await connection.call("auth.authenticate", { token: this.options.token, protocolVersion: 1 })
+        const token = typeof this.options.token === "string" ? this.options.token : Redacted.value(this.options.token)
+        await connection.call("auth.authenticate", { token, protocolVersion: 1 })
         await connection.call("client.setActions", { actions: [] })
+        if (this.stopped || this.connection !== connection) return
         this.retry = 1_000
         this.options.store.setObserverConnected(true, this.options.now())
         this.options.onStatus?.(true)
         await this.discover(connection)
-        this.discovery = setInterval(() => void this.discover(connection), 5_000)
+        if (this.stopped || this.connection !== connection) return
+        this.discovery = setInterval(() => {
+          void this.discover(connection).catch(() => {
+            if (this.connection === connection) connection.close()
+          })
+        }, 5_000)
       } catch {
         connection.close()
       }
@@ -168,23 +176,35 @@ export class WebObserver {
     this.retry = Math.min(this.retry * 2, 30_000)
   }
 
-  private async discover(connection: HarnessConnection) {
-    const { sessions } = await connection.call("session.list", {})
-    for (const session of sessions) {
-      this.options.store.ensureSession(session.id, session.createdAt)
-      if (this.subscribed.has(session.id)) continue
-      const cursor = this.options.store.cursorFor(session.id)
-      // First discovery reconciles the owner snapshot; it never replays retained
-      // history as fresh work. A known cursor continues from its consumed position.
-      await connection.call("session.subscribe", { sessionId: session.id, afterSeq: cursor > 0 ? cursor : session.lastSeq })
-      this.subscribed.add(session.id)
-      await this.observe(connection, session.id)
-    }
-    this.options.store.markReconciled(this.options.now())
+  private discover(connection: HarnessConnection): Promise<void> {
+    if (this.discovering !== null && this.discovering.connection === connection) return this.discovering.promise
+    const promise = (async () => {
+      const { sessions } = await connection.call("session.list", {})
+      if (this.stopped || this.connection !== connection) return
+      for (const session of sessions) {
+        if (this.stopped || this.connection !== connection) return
+        this.options.store.ensureSession(session.id, session.createdAt)
+        if (this.subscribed.has(session.id)) continue
+        const cursor = this.options.store.cursorFor(session.id)
+        // First discovery reconciles the owner snapshot; it never replays retained
+        // history as fresh work. A known cursor continues from its consumed position.
+        await connection.call("session.subscribe", { sessionId: session.id, afterSeq: cursor > 0 ? cursor : session.lastSeq })
+        if (this.stopped || this.connection !== connection) return
+        this.subscribed.add(session.id)
+        await this.observe(connection, session.id)
+      }
+      if (this.stopped || this.connection !== connection) return
+      this.options.store.markReconciled(this.options.now())
+    })().finally(() => {
+      if (this.discovering?.promise === promise) this.discovering = null
+    })
+    this.discovering = { connection, promise }
+    return promise
   }
 
   private async observe(connection: HarnessConnection, sessionId: string) {
     const observation = await connection.call("session.observe", { sessionId })
+    if (this.stopped || this.connection !== connection) return
     this.applyObservation(sessionId, observation)
   }
 
@@ -205,6 +225,7 @@ export class WebObserver {
   }
 
   private async event(event: SessionEvent) {
+    if (this.stopped) return
     const sessionId = event.sessionId
     const type = event.event.type
     const attention = event.event.type === "ACTION_ATTENTION" ? event.event.needsHumanInput : undefined

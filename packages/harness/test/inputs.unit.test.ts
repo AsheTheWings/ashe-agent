@@ -306,6 +306,19 @@ describe("layer precedence", () => {
     const resolution = resolveInputs("serve", sources(env, files))
     expect(resolution.ok && (resolution.inputs.providers as unknown)).toEqual(providers)
   })
+
+  test("webServe and webMigrate require their paths without null defaults while webDb omits migrations", () => {
+    const serveMissing = resolveInputs("webServe", sources({ ASHE_AGENT_PROFILE: "development" }))
+    expect(issuesOf(serveMissing)).toEqual([
+      "ASHE_AGENT_WEB_OBSERVER_CREDENTIAL_FILE",
+      "ASHE_AGENT_WEB_ASSETS_DIR",
+      "ASHE_AGENT_WEB_MIGRATIONS_DIR",
+    ])
+    const migrateMissing = resolveInputs("webMigrate", sources({ ASHE_AGENT_PROFILE: "development" }))
+    expect(issuesOf(migrateMissing)).toEqual(["ASHE_AGENT_WEB_MIGRATIONS_DIR"])
+    const dbOk = resolveInputs("webDb", sources({ ASHE_AGENT_PROFILE: "development" }))
+    expect(dbOk.ok).toBe(true)
+  })
 })
 
 describe("GitHub and development web inputs", () => {

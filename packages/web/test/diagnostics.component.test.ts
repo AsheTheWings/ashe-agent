@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import { SeverityNumber } from "@opentelemetry/api-logs"
 import { memoryTelemetry, offCatalog } from "../../harness/test/support/telemetry.ts"
-import { diagnosticNames, exportDiagnostics, parseDiagnostics } from "../src/backend/diagnostics.ts"
+import { DiagnosticError, diagnosticNames, exportDiagnostics, parseDiagnostics } from "../src/backend/diagnostics.ts"
 
-test("web diagnostics expose catalog bodies and severities to the real log SDK", async () => {
+test("web diagnostics expose catalog bodies, severities, and scope to the real log SDK", async () => {
   const telemetry = memoryTelemetry()
   try {
     exportDiagnostics(parseDiagnostics({
@@ -12,6 +12,7 @@ test("web diagnostics expose catalog bodies and severities to the real log SDK",
     const records = telemetry.logs()
     expect(records).toHaveLength(diagnosticNames.length)
     for (const record of records) {
+      expect(record.instrumentationScope.name).toBe("ashe-agent")
       expect(record.body).toBe(record.eventName)
       const warning = record.eventName === "web.draft" || record.eventName === "web.render_failure"
       expect(record.severityText).toBe(warning ? "WARN" : "INFO")
@@ -22,4 +23,20 @@ test("web diagnostics expose catalog bodies and severities to the real log SDK",
   } finally {
     await telemetry.stop()
   }
+})
+
+test("web diagnostics reject off-catalog attribute values, wrong types, and malformed timestamps", () => {
+  expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: { "web.operation": "arbitrary-text" } }] })).toThrow(DiagnosticError)
+  expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: { "web.revision_gap": "true" } }] })).toThrow(DiagnosticError)
+  expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: { "web.protocol_version": 0 } }] })).toThrow(DiagnosticError)
+  expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: {}, timeUnixNano: "not-a-number" }] })).toThrow(DiagnosticError)
+  expect(
+    parseDiagnostics({
+      records: [{
+        name: "web.sync",
+        attributes: { "web.operation": "reconcile", "web.outcome": "ok", "web.revision_gap": true, "web.protocol_version": 1 },
+        timeUnixNano: "1700000000000000000",
+      }],
+    }),
+  ).toHaveLength(1)
 })

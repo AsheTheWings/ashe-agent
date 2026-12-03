@@ -116,6 +116,6 @@ export type WebIdentity = {
 export type DiagnosticRecord = {
   readonly name: string
   readonly timeUnixNano?: string
-  readonly attributes: Readonly<Record<string, string | number | boolean | ReadonlyArray<string>>>
+  readonly attributes: Readonly<Record<string, string | number | boolean>>
   readonly body?: string
 }
