@@ -147,6 +147,14 @@ describe("web server boundaries", () => {
     const many = { records: Array.from({ length: 101 }, () => ({ name: "web.sync", attributes: {} })) }
     expect((await fetch(base() + "/v1/web/diagnostics", { method: "POST", headers: { origin: ORIGIN, authorization: "Bearer token-a" }, body: JSON.stringify(many) })).status).toBe(400)
     expect((await fetch(base() + "/v1/web/diagnostics", { method: "POST", headers: { origin: ORIGIN, authorization: "Bearer token-a" }, body: "x".repeat(70_000) })).status).toBe(413)
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(40_000)))
+        controller.enqueue(new TextEncoder().encode("x".repeat(40_000)))
+        controller.close()
+      },
+    })
+    expect((await fetch(base() + "/v1/web/diagnostics", { method: "POST", headers: { origin: ORIGIN, authorization: "Bearer token-a" }, body: stream })).status).toBe(413)
   })
 
   test("snapshots, applies a repeat-safe command, renews on the same socket, and rejects cross-principal replacement", async () => {
@@ -204,6 +212,63 @@ describe("web server boundaries", () => {
       expect(updates[1]! - updates[0]!).toBe(1)
     } finally {
       socket.close()
+    }
+  })
+
+  test("closes unauthenticated sockets past auth deadline and validates shared reads and commands online after revocation", async () => {
+    const shortServer = new WebServer({
+      hostname: "127.0.0.1",
+      port: 0,
+      harnessUrl: `ws://127.0.0.1:${harness.port}/v1/ws`,
+      origins: [ORIGIN],
+      assetsDir: null,
+      store,
+      migrations,
+      revision: "a".repeat(40),
+      now: () => NOW,
+      authDeadlineMs: 40,
+    })
+    const idleSocket = new WebSocket(`ws://127.0.0.1:${shortServer.server.port}/v1/web-state`, { headers: { origin: ORIGIN } } as never)
+    try {
+      const closed = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("expected auth deadline close")), 1_000)
+        idleSocket.onclose = (event) => {
+          clearTimeout(timer)
+          resolve({ code: event.code, reason: event.reason })
+        }
+      })
+      expect(closed.code).toBe(4001)
+    } finally {
+      idleSocket.close()
+      shortServer.stop()
+    }
+
+    identities["ephemeral"] = { principal: { kind: "login", loginId: "alice" }, harnessId: "harness-a", credentialExpiresAt: null }
+    try {
+      for (const kind of ["web.snapshot", "web.operation", "web.command"] as const) {
+        identities["ephemeral"]!.revoked = false
+        const socket = await Socket.connect()
+        try {
+          socket.send({ type: "web.authenticate", token: "ephemeral", protocolVersion: 1 })
+          await socket.receive((message) => message.type === "web.snapshot")
+          identities["ephemeral"]!.revoked = true
+          const closed = new Promise<number>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`expected online revocation close for ${kind}`)), 1_000)
+            socket.socket.onclose = (event) => {
+              clearTimeout(timer)
+              resolve(event.code)
+            }
+          })
+          if (kind === "web.snapshot") socket.send({ type: "web.snapshot" })
+          else if (kind === "web.operation") socket.send({ type: "web.operation", operationId: "sock-1" })
+          else socket.send({ type: "web.command", command: { kind: "organization.set", operationId: "revoked-op", sessionId: "s1", patch: { pinned: false } } })
+          expect(await closed).toBe(4001)
+        } finally {
+          socket.close()
+        }
+      }
+    } finally {
+      delete identities["ephemeral"]
     }
   })
 })

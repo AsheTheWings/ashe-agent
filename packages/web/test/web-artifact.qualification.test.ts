@@ -21,7 +21,7 @@ const assets = join(extracted, "web")
 const migrations = join(extracted, "web/migrations")
 const state = join(dir, "state")
 const credential = join(dir, "observer.token")
-writeFileSync(credential, "observer-token\n", { mode: 0o600 })
+writeFileSync(credential, "observer-token", { mode: 0o600 })
 chmodSync(credential, 0o600)
 mkdirSync(state, { recursive: true, mode: 0o700 })
 

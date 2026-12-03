@@ -110,7 +110,10 @@ validated online through `GET /v1/auth/identity` before shared state is
 used and is never exposed to the browser.
 
 The browser's web-state socket authenticates with its current harness
-access credential and validates it online for every command. A replacement
+access credential and validates it online before every shared read
+(`web.snapshot`, `web.operation`) and mutation (`web.command`); live push
+updates reuse a short-lived validation window alongside periodic online
+revalidation. A replacement
 access token may arrive through `web.authenticate` on the same socket only
 when its principal and `harnessId` match. A different principal, a revoked
 credential, or a different harness binding closes shared access and

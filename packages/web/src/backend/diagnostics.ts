@@ -1,19 +1,9 @@
 import { logs, SeverityNumber } from "@opentelemetry/api-logs"
-import { LOGS } from "../../../harness/src/telemetry/signals.ts"
+import { ATTRIBUTES, LOGS, SCOPE } from "@ashe-agent/harness/telemetry/signals"
 import type { DiagnosticRecord } from "../shared/web-state.ts"
 
 export const diagnosticNames = ["web.sync", "web.interaction", "web.render_failure", "web.draft", "web.auth"] as const
 export type DiagnosticName = (typeof diagnosticNames)[number]
-
-const attributeAllowlist = new Set([
-  "web.operation",
-  "web.outcome",
-  "web.view",
-  "web.error_type",
-  "web.revision_gap",
-  "web.queue_depth",
-  "web.protocol_version",
-])
 
 export const diagnosticAttributes: Readonly<Record<DiagnosticName, ReadonlyArray<string>>> = {
   "web.sync": ["web.operation", "web.outcome", "web.revision_gap", "web.protocol_version"],
@@ -30,11 +20,24 @@ export class DiagnosticError extends Error {
   }
 }
 
-const value = (item: unknown): item is string | number | boolean | ReadonlyArray<string> =>
-  typeof item === "string" || typeof item === "number" || typeof item === "boolean" ||
-  (Array.isArray(item) && item.every((entry) => typeof entry === "string"))
+const NANO_TIMESTAMP = /^\d{1,20}$/
 
-/** Validates an allowlisted, bounded browser diagnostic batch. */
+const validAttribute = (key: string, item: unknown): item is string | number | boolean => {
+  const spec = (ATTRIBUTES as Record<string, { readonly type: string; readonly values?: ReadonlyArray<string> }>)[key]
+  if (spec === undefined) return false
+  if (spec.type === "boolean") return typeof item === "boolean"
+  if (spec.type === "int") {
+    if (typeof item !== "number" || !Number.isSafeInteger(item)) return false
+    return key === "web.protocol_version" ? item >= 1 : item >= 0
+  }
+  if (spec.type === "string") {
+    if (typeof item !== "string") return false
+    return spec.values === undefined || spec.values.includes(item)
+  }
+  return false
+}
+
+/** Validates an allowlisted, bounded browser diagnostic batch against the signal catalog. */
 export const parseDiagnostics = (body: unknown): ReadonlyArray<DiagnosticRecord> => {
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw new DiagnosticError("the body must be an object")
   const records = (body as { records?: unknown }).records
@@ -47,15 +50,17 @@ export const parseDiagnostics = (body: unknown): ReadonlyArray<DiagnosticRecord>
       throw new DiagnosticError("the signal name is not in the web catalog")
     }
     if (known.body !== undefined) throw new DiagnosticError("diagnostic bodies are not accepted")
-    if (known.timeUnixNano !== undefined && typeof known.timeUnixNano !== "string") throw new DiagnosticError("timeUnixNano must be a string")
+    if (known.timeUnixNano !== undefined && (typeof known.timeUnixNano !== "string" || !NANO_TIMESTAMP.test(known.timeUnixNano))) {
+      throw new DiagnosticError("timeUnixNano must be a non-negative integer string")
+    }
     if (known.attributes === null || typeof known.attributes !== "object" || Array.isArray(known.attributes)) {
       throw new DiagnosticError("attributes must be an object")
     }
     const name = known.name as DiagnosticName
-    const result: Record<string, string | number | boolean | ReadonlyArray<string>> = {}
+    const result: Record<string, string | number | boolean> = {}
     for (const [key, item] of Object.entries(known.attributes)) {
-      if (!attributeAllowlist.has(key) || !diagnosticAttributes[name].includes(key)) throw new DiagnosticError("an attribute is not allowed")
-      if (!value(item)) throw new DiagnosticError("an attribute has an unsupported shape")
+      if (!diagnosticAttributes[name].includes(key)) throw new DiagnosticError("an attribute is not allowed")
+      if (!validAttribute(key, item)) throw new DiagnosticError("an attribute value is not allowed")
       result[key] = item
     }
     return { name, attributes: result, ...(known.timeUnixNano === undefined ? {} : { timeUnixNano: known.timeUnixNano }) }
@@ -64,11 +69,10 @@ export const parseDiagnostics = (body: unknown): ReadonlyArray<DiagnosticRecord>
 
 /** Emits only records that passed the catalog allowlist through the backend's OTel logger. */
 export const exportDiagnostics = (records: ReadonlyArray<DiagnosticRecord>) => {
-  const logger = logs.getLogger("ashe-agent-web")
+  const logger = logs.getLogger(SCOPE)
   for (const record of records) {
     const severity = LOGS[record.name as DiagnosticName].severity
-    const attributes: Record<string, string | number | boolean | string[]> = {}
-    for (const [key, value] of Object.entries(record.attributes)) attributes[key] = typeof value === "object" ? [...value] : value
+    const attributes: Record<string, string | number | boolean> = { ...record.attributes }
     logger.emit({
       eventName: record.name,
       body: record.name,

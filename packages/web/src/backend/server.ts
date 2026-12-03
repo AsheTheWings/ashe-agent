@@ -23,6 +23,32 @@ type SocketData = {
   identity: WebIdentity | null
   token: string | null
   validatedAt: number
+  deadline: ReturnType<typeof setTimeout> | null
+}
+
+const AUTH_DEADLINE_MS = 10_000
+const VALIDATION_TTL_MS = 5_000
+
+const readBoundedBody = async (request: Request, limit: number): Promise<string | null> => {
+  if (request.body === null) return ""
+  const reader = request.body.getReader()
+  const chunks: Array<Uint8Array> = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel()
+        return null
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, total))
 }
 
 export type WebServerOptions = {
@@ -35,6 +61,7 @@ export type WebServerOptions = {
   readonly migrations: ReadonlyArray<Migration>
   readonly revision: string
   readonly now: () => number
+  readonly authDeadlineMs?: number
 }
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -90,7 +117,7 @@ export class WebServer {
         const url = new URL(request.url)
         if (url.pathname === WEB_STATE_PATH) {
           if (!originAllowed(request.headers.get("origin"), options.origins)) return new Response("forbidden", { status: 403 })
-          const data: SocketData = { identity: null, token: null, validatedAt: 0 }
+          const data: SocketData = { identity: null, token: null, validatedAt: 0, deadline: null }
           return server.upgrade(request, { data }) ? undefined : new Response("upgrade required", { status: 426 })
         }
         if (url.pathname === WEB_HEALTH_PATH) {
@@ -113,8 +140,15 @@ export class WebServer {
       websocket: {
         open: (socket) => {
           this.sockets.add(socket)
+          socket.data.deadline = setTimeout(() => {
+            if (socket.data.identity === null && socket.readyState === WebSocket.OPEN) {
+              socket.close(4001, "authentication timed out")
+            }
+          }, options.authDeadlineMs ?? AUTH_DEADLINE_MS)
         },
         close: (socket) => {
+          if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
+          socket.data.deadline = null
           this.sockets.delete(socket)
         },
         message: (socket, message) => void this.message(socket, message),
@@ -126,9 +160,17 @@ export class WebServer {
   stop() {
     if (this.validationTimer !== null) clearInterval(this.validationTimer)
     this.validationTimer = null
-    for (const socket of this.sockets) socket.close(1001, "server stopping")
+    for (const socket of this.sockets) {
+      if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
+      socket.data.deadline = null
+      socket.close(1001, "server stopping")
+    }
     this.sockets.clear()
     this.server.stop(true)
+  }
+
+  private send(socket: ServerWebSocket<SocketData>, message: unknown) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
   }
 
   broadcast(changed: ReadonlyArray<{ readonly sessionId: string }>) {
@@ -141,13 +183,13 @@ export class WebServer {
 
   private async broadcastAuthorized(message: WebServerMessage) {
     for (const socket of this.sockets) {
-      if (socket.data.identity === null) continue
+      if (socket.data.identity === null || socket.readyState !== WebSocket.OPEN) continue
       try {
         await this.currentIdentity(socket)
-        socket.send(JSON.stringify(message))
+        this.send(socket, message)
       } catch {
-        socket.send(JSON.stringify({ type: "web.error", code: "unauthenticated", message: "sign in again" }))
-        socket.close(4001, "credential is no longer authorized")
+        this.send(socket, { type: "web.error", code: "unauthenticated", message: "sign in again" })
+        if (socket.readyState === WebSocket.OPEN) socket.close(4001, "credential is no longer authorized")
       }
     }
   }
@@ -196,7 +238,7 @@ export class WebServer {
       return json({ code: "unauthenticated" }, 401)
     }
     const length = Number(request.headers.get("content-length") ?? "0")
-    if (length > MAX_MESSAGE_BYTES) return json({ code: "too_large" }, 413)
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_MESSAGE_BYTES) return json({ code: "too_large" }, 413)
     const now = this.options.now()
     const entry = this.intake.get(identity.principal)
     const window = entry === undefined || entry.resetAt <= now ? { count: 0, resetAt: now + 60_000 } : entry
@@ -205,8 +247,8 @@ export class WebServer {
     this.intake.set(identity.principal, window)
     let body: unknown
     try {
-      const text = await request.text()
-      if (Buffer.byteLength(text) > MAX_MESSAGE_BYTES) return json({ code: "too_large" }, 413)
+      const text = await readBoundedBody(request, MAX_MESSAGE_BYTES)
+      if (text === null) return json({ code: "too_large" }, 413)
       body = JSON.parse(text)
     } catch {
       return json({ code: "invalid" }, 400)
@@ -237,98 +279,101 @@ export class WebServer {
     }
     if (message.type === "web.authenticate") return this.authenticate(socket, message.token, message.protocolVersion)
     if (socket.data.identity === null || socket.data.token === null) {
-      socket.send(JSON.stringify({ type: "web.error", code: "unauthenticated", message: "authenticate first" }))
+      this.send(socket, { type: "web.error", code: "unauthenticated", message: "authenticate first" })
       return
     }
     let current: WebIdentity
     try {
-      current = await this.currentIdentity(socket)
+      current = await this.currentIdentity(socket, message.type !== "web.ping")
     } catch {
-      socket.close(4001, "credential is no longer authorized")
+      if (socket.readyState === WebSocket.OPEN) socket.close(4001, "credential is no longer authorized")
       return
     }
     if (message.type === "web.ping") {
-      socket.send(JSON.stringify({ type: "web.update", revision: this.options.store.revision(), changed: [] }))
+      this.send(socket, { type: "web.update", revision: this.options.store.revision(), changed: [] })
       return
     }
     if (message.type === "web.snapshot") {
-      socket.send(JSON.stringify(this.options.store.snapshot(current.principal, current.harnessId)))
+      this.send(socket, this.options.store.snapshot(current.principal, current.harnessId))
       return
     }
     if (message.type === "web.operation") {
       try {
         const receipt = this.options.store.operation(current.principal, message.operationId)
-        socket.send(
-          JSON.stringify(
-            receipt ?? {
-              type: "web.receipt",
-              operationId: message.operationId,
-              outcome: "uncertain",
-              revision: this.options.store.revision(),
-              changed: [],
-            },
-          ),
+        this.send(
+          socket,
+          receipt ?? {
+            type: "web.receipt",
+            operationId: message.operationId,
+            outcome: "uncertain",
+            revision: this.options.store.revision(),
+            changed: [],
+          },
         )
       } catch (error) {
-        socket.send(JSON.stringify({ type: "web.error", code: "unauthorized", message: error instanceof Error ? error.message : "operation lookup failed" }))
+        this.send(socket, { type: "web.error", code: "unauthorized", message: error instanceof Error ? error.message : "operation lookup failed" })
       }
       return
     }
     if (message.type !== "web.command" || !validCommand(message.command)) {
-      socket.send(JSON.stringify({ type: "web.error", code: "invalid", message: "invalid web command" }))
+      this.send(socket, { type: "web.error", code: "invalid", message: "invalid web command" })
       return
     }
     try {
       const result = this.options.store.apply(current.principal, message.command, this.options.now())
-      socket.send(JSON.stringify(result.receipt))
+      this.send(socket, result.receipt)
       const others: WebServerMessage = { type: "web.update", revision: result.revision, changed: result.changed }
       for (const peer of this.sockets) {
-        if (peer !== socket && peer.data.identity !== null) peer.send(JSON.stringify(others))
+        if (peer !== socket && peer.data.identity !== null) this.send(peer, others)
       }
     } catch (error) {
-      socket.send(
-        JSON.stringify({
-          type: "web.error",
-          code: error instanceof WebStoreError ? error.code : "internal",
-          message: error instanceof Error ? error.message : "web command failed",
-        }),
-      )
+      this.send(socket, {
+        type: "web.error",
+        code: error instanceof WebStoreError ? error.code : "internal",
+        message: error instanceof Error ? error.message : "web command failed",
+      })
     }
   }
 
   private async authenticate(socket: ServerWebSocket<SocketData>, token: string, version: number) {
     if (version !== WEB_PROTOCOL_VERSION) {
-      socket.send(JSON.stringify({ type: "web.error", code: "unsupported_version", message: "reload the web application" }))
-      socket.close(4004, "protocol version mismatch")
+      this.send(socket, { type: "web.error", code: "unsupported_version", message: "reload the web application" })
+      if (socket.readyState === WebSocket.OPEN) socket.close(4004, "protocol version mismatch")
       return
     }
     try {
       const identity = await validateCredential(this.options.harnessUrl, token, this.options.now)
       this.options.store.bind(identity.harnessId, this.options.now())
       if (socket.data.identity !== null && (socket.data.identity.principal !== identity.principal || socket.data.identity.harnessId !== identity.harnessId)) {
-        socket.close(4003, "credential authority changed")
+        if (socket.readyState === WebSocket.OPEN) socket.close(4003, "credential authority changed")
         return
       }
+      if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
+      socket.data.deadline = null
       socket.data.identity = identity
       socket.data.token = token
       socket.data.validatedAt = this.options.now()
-      socket.send(JSON.stringify(this.options.store.snapshot(identity.principal, identity.harnessId)))
+      this.send(socket, this.options.store.snapshot(identity.principal, identity.harnessId))
     } catch (error) {
-      socket.send(
-        JSON.stringify({
-          type: "web.error",
-          code: error instanceof WebStoreError ? error.code : error instanceof AuthenticationError ? error.code : "unauthenticated",
-          message: error instanceof Error ? error.message : "authentication failed",
-        }),
-      )
+      this.send(socket, {
+        type: "web.error",
+        code: error instanceof WebStoreError ? error.code : error instanceof AuthenticationError ? error.code : "unauthenticated",
+        message: error instanceof Error ? error.message : "authentication failed",
+      })
     }
   }
 
-  private async currentIdentity(socket: ServerWebSocket<SocketData>): Promise<WebIdentity> {
-    if (socket.data.identity === null || socket.data.token === null) throw new AuthenticationError("unauthenticated", "not authenticated")
+  private async currentIdentity(socket: ServerWebSocket<SocketData>, force = false): Promise<WebIdentity> {
+    const cached = socket.data.identity
+    if (cached === null || socket.data.token === null) throw new AuthenticationError("unauthenticated", "not authenticated")
+    const now = this.options.now()
+    if (cached.credentialExpiresAt !== null && cached.credentialExpiresAt <= now) {
+      throw new AuthenticationError("expired", "credential expired")
+    }
+    if (!force && now - socket.data.validatedAt < VALIDATION_TTL_MS) return cached
     const identity = await validateCredential(this.options.harnessUrl, socket.data.token, this.options.now)
     this.options.store.bind(identity.harnessId, this.options.now())
-    if (identity.principal !== socket.data.identity.principal || identity.harnessId !== socket.data.identity.harnessId) {
+    if (identity.principal !== cached.principal || identity.harnessId !== cached.harnessId) {
       throw new AuthenticationError("binding", "credential authority changed")
     }
     socket.data.identity = identity
@@ -338,12 +383,12 @@ export class WebServer {
 
   private async revalidateSockets() {
     for (const socket of this.sockets) {
-      if (socket.data.identity === null || socket.data.token === null) continue
+      if (socket.data.identity === null || socket.data.token === null || socket.readyState !== WebSocket.OPEN) continue
       try {
-        await this.currentIdentity(socket)
+        await this.currentIdentity(socket, true)
       } catch {
-        socket.send(JSON.stringify({ type: "web.error", code: "unauthenticated", message: "sign in again" }))
-        socket.close(4001, "credential is no longer authorized")
+        this.send(socket, { type: "web.error", code: "unauthenticated", message: "sign in again" })
+        if (socket.readyState === WebSocket.OPEN) socket.close(4001, "credential is no longer authorized")
       }
     }
   }
