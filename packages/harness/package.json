@@ -15,6 +15,22 @@
     "./telemetry": {
       "types": "./src/telemetry/sdk.ts",
       "default": "./src/telemetry/sdk.ts"
+    },
+    "./telemetry/headers": {
+      "types": "./src/telemetry/headers.ts",
+      "default": "./src/telemetry/headers.ts"
+    },
+    "./telemetry/signals": {
+      "types": "./src/telemetry/signals.ts",
+      "default": "./src/telemetry/signals.ts"
+    },
+    "./store/database": {
+      "types": "./src/store/database.ts",
+      "default": "./src/store/database.ts"
+    },
+    "./store/dump": {
+      "types": "./src/store/dump.ts",
+      "default": "./src/store/dump.ts"
     }
   },
   "dependencies": {
@@ -39,7 +55,6 @@
     "@opentelemetry/sdk-metrics": "2.12.0",
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@opentelemetry/sdk-trace-node": "2.12.0",
-    "@opentelemetry/semantic-conventions": "1.44.0",
     "diff": "9.0.0",
     "effect": "4.1.0",
     "pngjs": "7.0.0"

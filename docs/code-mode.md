@@ -1,10 +1,10 @@
 # Code mode
 
 Code mode lets the model script MCP tools: it writes a JavaScript
-program, the server runs it in a confined interpreter, and the program
-calls tools and combines their results before anything returns to the
-model. The interpreter is `packages/codemode`, imported from opencode
-v2.2.1 under its MIT licence.
+program, the server runs it in a confined bytecode interpreter, and the
+program calls tools and combines their results before anything returns to
+the model. `packages/codemode` implements the tool runtime over
+`psychoscript`, adapted from opencode v2.4.4 under its MIT licence.
 
 ## What code mode holds
 
@@ -15,27 +15,30 @@ programs. The session and context namespaces are always excluded from the
 inventory, its catalog, search results, and executable tool table. The
 model uses their tools directly. A program calls a tool as
 `tools.<server>.<tool>(input)`, with every character outside `A-Z`, `a-z`,
-`0-9`, `_`, and `-` in either name
-replaced by `_`, as in the tool's registered name.
+`0-9`, `_`, and `-` in either name replaced by `_`, as in the tool's
+registered name.
 
-The `execute` tool runs one program, `{ code }`. It is offered while the
-inventory holds at least one tool. Programs get no host globals: there is
-no `fetch`, filesystem, process, timer, or module access, and the global
-`search(...)` function finds tools in the inventory.
+The `execute` tool runs one program, `{ code }`. Each call is a fresh
+program with no state carried over from earlier calls. It is offered
+while the inventory holds at least one tool. Programs get no host
+globals: there is no `fetch`, filesystem, process, timer, or module
+access, and the global `search(...)` function finds tools in the
+inventory using field-weighted BM25 ranking (accepting either a plain
+string query or `{ query?, namespace?, limit?, offset? }`).
 
 ## The catalog
 
-The code mode catalog component carries the catalog: each
-server's namespace with its tool count, then one line per listed tool
-giving its signature and the first line of its description. The
-component, its heading, introduction, and the catalog's instructions
-included, is rendered within 4,000 tokens, estimated at 4 characters per token
-with each line, its newline included, rounded up.
-Every namespace is always listed; tools are then added one per namespace
-in turn, shortest listing first, while the budget lasts. When some tools
-are left out, the catalog says it is partial and tells the model to find
-unlisted tools with `search` instead of guessing names. A later change to
-the catalog reaches the model as a state component, as
+The code mode catalog component carries the catalog: each server's
+namespace with its tool count, then one line per listed tool giving its
+signature and the first line of its description. The component, its
+heading, introduction, and the catalog's instructions included, is
+rendered within 4,000 tokens, estimated at 4 characters per token with
+each line, its newline included, rounded up. Every namespace is always
+listed; tools are then added one per namespace in turn, shortest listing
+first, while the budget lasts. When some tools are left out, the catalog
+says it is partial and tells the model to find unlisted tools with
+`search` instead of guessing names. A later change to the catalog
+reaches the model as a state component, as
 [model context](model-context.md) describes.
 
 ## Calls inside a program
@@ -45,9 +48,10 @@ subject `*`. Each tool call the program makes is then decided under that
 tool's own permission, as a direct call would be. A denied call, or one
 the user rejects with a reason, fails inside the program, which can catch
 the error and go on. A plain reject ends the program and the turn, as it
-does for a direct call, and its result keeps the images of earlier calls. A call that succeeds returns its text to the
-program; its images join the `execute` result after the program's
-output, in the order the calls started.
+does for a direct call, and its result keeps the images of earlier calls.
+A call that succeeds returns its text to the program; its images join
+the `execute` result after the program's output, in the order the calls
+started.
 
 Each finished call emits `PROGRAM_CALL_FINISHED` with the called tool's
 registered name and outcome. When a restart interrupts a program, the
@@ -55,27 +59,26 @@ registered name and outcome. When a restart interrupts a program, the
 
 ## The language
 
-Programs are JavaScript run by an interpreter, not by the server's
-JavaScript engine, and they differ from ordinary JavaScript:
+Programs are JavaScript run by the `psychoscript` bytecode VM, not by
+the server's JavaScript engine, and they differ from ordinary JavaScript:
 
 - A program is the body of an async function: top-level `await` and
   `return` work, and a final expression is its result.
-- Values cross between the program and its tools as `JSON.stringify`
-  would carry them, so functions and `undefined` properties vanish and a
-  cyclic value throws.
-- Programs get no host globals, as stated above; the code mode component
+- Values cross between the program and its tools as JSON (`toJson`), so
+  functions and `undefined` properties vanish, `Uint8Array` asks for
+  text encoding, and cyclic values throw.
+- Programs get no host globals (`fetch`, timers, `process`, `Bun`), and
+  their `require` global resolves only confined built-in globals and
+  aliases (`url`, `util`, `buffer`, `crypto`, `console`) while refusing
+  host and package modules; the code mode component
   test "code mode programs > get no fetch, timer, process, or module
   globals and cause no host effect" in
-  `packages/harness/test/codemode.component.test.ts` shows them absent.
-- Some syntax and built-ins are not supported, among them classes,
-  user-defined constructors, getters and setters in object literals,
-  BigInt, and typed arrays other than `Uint8Array`.
+  `packages/harness/test/codemode.component.test.ts` checks this boundary.
+- Classes, getters and setters, bounded BigInt, `ArrayBuffer`, `DataView`,
+  `Uint8Array`, `Buffer`, and Node-style error stack traces are supported;
+  dynamic code generation (`eval`, `Function`) and host modules are refused.
 
-[`packages/codemode/interpreter-support.md`](../packages/codemode/interpreter-support.md)
-is the full matrix of supported features and known gaps, checked against
-test262 by `bun run test:test262`.
-
-## Limits
+## Limits and confinement boundary
 
 The code mode limits input bounds each program's tool calls and retained
 output bytes; each limit is unlimited when absent. Images count toward
@@ -90,3 +93,12 @@ limit. Permission waits count toward that budget. Each child call is
 bounded by the earlier of its own exact-name deadline and the `execute`
 call's remaining deadline. Canceling or timing out the parent interrupts
 the program and its calls; late program callbacks do not settle again.
+
+Code mode runs in-process inside the server process without an OS or
+isolate memory sandbox. Known resource-accounting limits of the
+in-process `psychoscript` runtime: `String.prototype.replace` and
+`replaceAll` do not enforce the string-length cap before allocating,
+`structuredClone` recurses on the host stack, `maxOutputBytes` truncates
+collected logs at completion rather than during `console.*`, sparse
+arrays allow indices up to `2^32 - 1`, and regular expression evaluation
+uses the host engine on the main thread.

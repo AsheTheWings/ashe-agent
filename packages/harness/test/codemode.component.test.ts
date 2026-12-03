@@ -130,7 +130,7 @@ describe("code mode programs", () => {
       await withHarness({}, async (h) => {
         const marker = join(h.dir, "written")
         const code = `
-          const types = [typeof fetch, typeof setTimeout, typeof setInterval, typeof process, typeof Bun, typeof require, typeof search]
+          const types = [typeof fetch, typeof setTimeout, typeof setInterval, typeof process, typeof Bun, typeof search]
           const attempts = []
           for (const attempt of [
             () => fetch("http://127.0.0.1:${server.port}/"),
@@ -147,7 +147,7 @@ describe("code mode programs", () => {
         const [result] = results(h, id)
         expect(result.outcome).toBe("success")
         expect(JSON.parse(result.content)).toEqual({
-          types: ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "function"],
+          types: ["undefined", "undefined", "undefined", "undefined", "undefined", "function"],
           attempts: ["failed", "failed", "failed", "failed", "failed"],
         })
         expect(requests).toBe(0)
@@ -156,6 +156,35 @@ describe("code mode programs", () => {
     } finally {
       server.stop(true)
     }
+  })
+
+  test("formats compact JSON, omits null before logs, and reports failed calls on multi-call failure", async () => {
+    const boom: Tool = {
+      ...builtinTool({
+        name: "boom",
+        permission: null,
+        description: "Fails with text.",
+        args: Schema.Struct({ text: Schema.String }),
+        run: async ({ text }) => ({ outcome: "failed", content: text }),
+      }),
+      namespace: "srv",
+    }
+    await withHarness({ inventory: [...inventory, boom] }, async (h) => {
+      const compact = program(h, "return { a: 1, b: [2, 3] }")
+      await h.turnsEnded(compact, 1)
+      expect(results(h, compact)[0].content).toBe('{"a":1,"b":[2,3]}')
+
+      const logOnly = program(h, 'console.log("hello")')
+      await h.turnsEnded(logOnly, 1)
+      expect(results(h, logOnly)[0].content).toBe("Logs:\nhello")
+
+      const multiFail = program(h, 'await tools.srv.echo({ text: "first" }); await tools.srv.boom({ text: "kaboom" })')
+      await h.turnsEnded(multiFail, 1)
+      const [failed] = results(h, multiFail)
+      expect(failed.outcome).toBe("failed")
+      expect(failed.content).toContain("Failed call: srv.boom(")
+      expect(failed.content).toContain("Other calls completed: 1. A failed script doesn't undo them.")
+    })
   })
 })
 

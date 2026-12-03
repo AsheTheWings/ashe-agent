@@ -219,7 +219,7 @@ defaults.
 The budget runs from before validation through permission collection,
 execution, and settlement. A code mode child inherits the earlier of its
 own and its parent's deadline. [Tools](tools.md#execution-budget) owns the
-observable timeout and partial-effect behavior; [code mode](code-mode.md#limits)
+observable timeout and partial-effect behavior; [code mode](code-mode.md#limits-and-confinement-boundary)
 owns its call and output limits.
 
 ## What else the inputs configure

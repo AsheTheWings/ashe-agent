@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Formatter, Schema } from "effect"
-import type { Json } from "./data.js"
 import type { DiagnosticKind } from "./codemode.js"
-import { toolError } from "./tool-error.js"
+import { ToolError, toolError } from "./tool-error.js"
+import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
 import {
   decodeInput as decodeToolInput,
   decodeOutput as decodeToolOutput,
@@ -12,19 +12,14 @@ import {
   outputTypeScript,
 } from "./tool-schema.js"
 import { isNamespace, type Namespace } from "./namespace.js"
-import { isTool, type Tool } from "./tool.js"
+import { type ExecuteFn, isTool, type Tool } from "./tool.js"
 import type { Tools } from "./tools.js"
-
-export const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
 
 export type Services<T> = ServicesOf<T, []>
 
 type ServicesOf<T, Depth extends ReadonlyArray<unknown>> = Depth["length"] extends 8
   ? never
-  : T extends {
-        readonly _tag: "CodeModeTool"
-        readonly execute: (input: unknown) => Effect.Effect<unknown, unknown, infer R>
-      }
+  : T extends Tool<infer R>
     ? R
     : T extends object
       ? string extends keyof T
@@ -37,13 +32,11 @@ export type ToolCall = {
 }
 
 /** A tool call the program is making, with its decoded input. */
-export type ToolInvocation = { readonly name: string; readonly input: unknown }
-
-/** A call the program is making to an extension global, with its arguments. */
-export type ExtensionInvocation = {
-  readonly extension: string
+export type ToolInvocation = {
   readonly name: string
-  readonly args: ReadonlyArray<unknown>
+  readonly input: unknown
+  /** The call's idempotency key, `<runId>:<callId>`. */
+  readonly key: string
 }
 
 /** How a call ended; `after` hooks observe it and cannot change it. */
@@ -52,14 +45,10 @@ export type CallResult =
   | { readonly status: "failure"; readonly error: unknown }
   | { readonly status: "interrupted" }
 
-/** Hooks around every call the program makes into the host. A failing `before` denies the call. */
+/** Hooks around every tool call the program makes into the host. A failing `before` denies the call. */
 export type Hooks<R = never> = {
   readonly "tool.before"?: ((call: ToolInvocation) => Effect.Effect<void, unknown, R>) | undefined
   readonly "tool.after"?: ((call: ToolInvocation, result: CallResult) => Effect.Effect<void, never, R>) | undefined
-  readonly "extension.before"?: ((call: ExtensionInvocation) => Effect.Effect<void, unknown, R>) | undefined
-  readonly "extension.after"?:
-    | ((call: ExtensionInvocation, result: CallResult) => Effect.Effect<void, never, R>)
-    | undefined
 }
 
 /** Runs `before`, then `run`, then `after` with how it ended, including when interrupted. */
@@ -105,16 +94,13 @@ const SearchOutput = Schema.Struct({
   remaining: NonNegativeInt,
   next: Schema.NullOr(Schema.Struct({ offset: NonNegativeInt })),
 })
+
 export const toolExpression = (path: string) =>
   "tools" +
   path
     .split(".")
     .map((segment) => (identifierSegment.test(segment) ? `.${segment}` : `[${JSON.stringify(segment)}]`))
     .join("")
-
-export class ToolReference {
-  constructor(readonly path: ReadonlyArray<string>) {}
-}
 
 // Dots in tool names are namespace separators; the last tool for a canonical path wins.
 type ToolNode<R> = {
@@ -173,7 +159,6 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
     description: visible.tool.description,
     get signature() {
       // Search ranks paths and descriptions first; only returned matches need their schemas rendered.
-      // Joining the final fragments avoids retaining the rendering's intermediate string ropes in JSC.
       return (signature ??= [
         toolExpression(visible.path),
         isEmptyInput(visible.tool) ? "()" : `(${inputTypeScript(visible.tool, true)})`,
@@ -192,49 +177,234 @@ export type Prepared<R = never> = {
 
 export type SearchEntry = {
   readonly description: ToolDescription
-  /** The path split into words, so `zones` matches `get_zones` as a word rather than as a substring of `timezones`. */
-  readonly pathWords: ReadonlyArray<string>
-  readonly searchText: string
+  /** Position in the full search index, for scoring through the word index. */
+  readonly position: number
+  /** The tool's searchable text by field, read when the word index is built. */
+  readonly text: () => Readonly<Record<SearchField, ReadonlyArray<string>>>
+  /** Words in the tool's own name (the last path segment). */
+  readonly nameLength: number
 }
 
-const tokenize = (query: string): Array<string> =>
-  query
+type SearchField = "namespace" | "name" | "description" | "parameters" | "namespaceDescription"
+
+// Field-weighted BM25 (k1 1.2, b 0.75) plus a preference for short tool names.
+const fieldWeights: Record<SearchField, number> = {
+  name: 3,
+  namespace: 2,
+  description: 1,
+  namespaceDescription: 0.4,
+  parameters: 0.3,
+}
+const searchFields = Object.keys(fieldWeights) as ReadonlyArray<SearchField>
+const k1 = 1.2
+const lengthNormalization = 0.75
+/** score × (1 + brevityBoost / words in the tool name): "users" prefers `list_users` over `list_user_groups`. */
+const brevityBoost = 0.5
+/** A query word of 4+ letters also matches longer words it starts with, at this weight: `term` → `terminal`. */
+const prefixWeight = 0.3
+
+/** Words split at case changes and non-alphanumerics: `listUserGroups` → list, user, groups. */
+const splitWords = (text: string): Array<string> =>
+  text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((term) => term.length > 0 && term !== "*")
+    .filter((word) => word.length > 0)
 
-const termForms = (term: string): Array<string> => {
-  const forms = [term]
-  if (term.endsWith("es") && term.length > 3) forms.push(term.slice(0, -2))
-  if (term.endsWith("s") && term.length > 2) forms.push(term.slice(0, -1))
-  return forms
+/** Plural endings only, applied uniformly: `settings` → `setting`, `statuses` → `status`, `vms` → `vm`. */
+const stem = (word: string) => {
+  if (word.length > 4 && word.endsWith("ies")) return word.slice(0, -3) + "y"
+  if (word.length > 4 && /(?:ss|sh|ch|x|z|us)es$/.test(word)) return word.slice(0, -2)
+  if (word.length > 2 && word.endsWith("s") && !/(?:ss|us|is)$/.test(word)) return word.slice(0, -1)
+  return word
 }
 
-const rank = (entries: ReadonlyArray<SearchEntry>, query: string): Array<SearchEntry> => {
-  const terms = tokenize(query).map(termForms)
-  return entries
-    .map((entry) => {
-      const path = entry.description.path.toLowerCase()
-      const description = entry.description.description.toLowerCase()
-      const score = terms.reduce(
-        (total, forms) =>
-          total +
-          (forms.some((form) => path === form || path.endsWith(`.${form}`)) ? 20 : 0) +
-          (forms.some((form) => entry.pathWords.includes(form)) ? 12 : 0) +
-          (forms.some((form) => path.includes(form)) ? 8 : 0) +
-          (forms.some((form) => description.includes(form)) ? 4 : 0) +
-          (forms.some((form) => entry.searchText.includes(form)) ? 2 : 0),
-        0,
-      )
-      return { entry, score }
-    })
-    .filter(({ score }) => terms.length === 0 || score > 0)
+/** Searchable words of a text: its split words, plus each camelCase word whole (`CronJob` → cron, job, cronjob). */
+const searchWords = (text: string) =>
+  splitWords(text)
+    .concat((text.match(/[A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*/g) ?? []).map((word) => word.toLowerCase()))
+    .map(stem)
+
+const fieldWords = (text: string, cache: Map<string, ReadonlyArray<string>>) => {
+  const cached = cache.get(text)
+  if (cached) return cached
+  const words = searchWords(text)
+  cache.set(text, words)
+  return words
+}
+
+/** For each word, the tools containing it and their field-weighted, length-normalized term frequency. */
+type WordIndex = {
+  readonly postings: ReadonlyMap<string, { readonly positions: Int32Array; readonly weights: Float32Array }>
+  readonly documents: number
+  /** Sorted indexed words, for partial-word matching. */
+  readonly words: ReadonlyArray<string>
+}
+
+const wordIndexes = new WeakMap<ReadonlyArray<SearchEntry>, WordIndex>()
+
+const shared =
+  typeof WeakRef === "undefined" || typeof FinalizationRegistry === "undefined"
+    ? undefined
+    : {
+        indexes: new Map<string, WeakRef<WordIndex>>(),
+        cleanup: new FinalizationRegistry<{ key: string; ref: WeakRef<WordIndex> }>(({ key, ref }) => {
+          if (shared?.indexes.get(key) === ref) shared.indexes.delete(key)
+        }),
+      }
+
+const wordIndexFor = (index: ReadonlyArray<SearchEntry>): WordIndex => {
+  const cached = wordIndexes.get(index)
+  if (cached) return cached
+  const texts = index.map((entry) => entry.text())
+  const key = shared ? textKey(texts) : undefined
+  const reused = key === undefined ? undefined : shared?.indexes.get(key)?.deref()
+  if (reused) {
+    wordIndexes.set(index, reused)
+    return reused
+  }
+  const built = buildWordIndex(texts)
+  wordIndexes.set(index, built)
+  if (shared && key !== undefined) {
+    const ref = new WeakRef(built)
+    shared.indexes.set(key, ref)
+    shared.cleanup.register(built, { key, ref })
+  }
+  return built
+}
+
+/** Tool count plus two independent 32-bit FNV-1a hashes of every indexed field, in index order. */
+const textKey = (texts: ReadonlyArray<Readonly<Record<SearchField, ReadonlyArray<string>>>>) => {
+  let first = 0x811c9dc5
+  let second = 0x9e3779b9
+  const add = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i)
+      first = Math.imul(first ^ code, 0x01000193)
+      second = Math.imul(second ^ code, 0x5bd1e995)
+      second ^= second >>> 15
+    }
+    first = Math.imul(first ^ 0x1f, 0x01000193)
+    second = Math.imul(second ^ 0x1f, 0x5bd1e995)
+  }
+  for (const text of texts)
+    for (const field of searchFields) {
+      for (const part of text[field]) add(part)
+      add("\u0000")
+    }
+  return `${texts.length}:${(first >>> 0).toString(36)}:${(second >>> 0).toString(36)}`
+}
+
+const buildWordIndex = (texts: ReadonlyArray<Readonly<Record<SearchField, ReadonlyArray<string>>>>): WordIndex => {
+  const cache = new Map<string, ReadonlyArray<string>>()
+  const words = (texts: ReadonlyArray<string>) => texts.flatMap((text) => fieldWords(text, cache))
+  const fields = texts.map((text) => ({
+    namespace: words(text.namespace),
+    name: words(text.name),
+    description: words(text.description),
+    parameters: words(text.parameters),
+    namespaceDescription: words(text.namespaceDescription),
+  }))
+  const averageLength = Object.fromEntries(
+    searchFields.map((field) => [
+      field,
+      fields.reduce((sum, entry) => sum + entry[field].length, 0) / texts.length || 1,
+    ]),
+  ) as Record<SearchField, number>
+  const building = new Map<string, { positions: Array<number>; weights: Array<number> }>()
+  const weights = new Map<string, number>()
+  fields.forEach((entry, position) => {
+    weights.clear()
+    for (const field of searchFields) {
+      const weight =
+        fieldWeights[field] /
+        (1 - lengthNormalization + (lengthNormalization * entry[field].length) / averageLength[field])
+      for (const word of entry[field]) weights.set(word, (weights.get(word) ?? 0) + weight)
+    }
+    for (const [word, weight] of weights) {
+      let posting = building.get(word)
+      if (!posting) building.set(word, (posting = { positions: [], weights: [] }))
+      posting.positions.push(position)
+      posting.weights.push(weight)
+    }
+  })
+  const postings = new Map(
+    [...building].map(([word, posting]) => [
+      word,
+      { positions: Int32Array.from(posting.positions), weights: Float32Array.from(posting.weights) },
+    ]),
+  )
+  return { postings, documents: texts.length, words: [...postings.keys()].sort() }
+}
+
+/** Indexed words longer than a 4+ letter query word that start with it. */
+const prefixMatches = (words: WordIndex, term: string): Array<readonly [string, number]> => {
+  if (term.length < 4) return []
+  let low = 0
+  let high = words.words.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (words.words[middle]! < term) low = middle + 1
+    else high = middle
+  }
+  const matches: Array<readonly [string, number]> = []
+  for (let i = low; i < words.words.length && words.words[i]!.startsWith(term); i++)
+    if (words.words[i] !== term) matches.push([words.words[i]!, prefixWeight])
+  return matches
+}
+
+const rank = (
+  entries: ReadonlyArray<SearchEntry>,
+  query: string,
+  index: ReadonlyArray<SearchEntry>,
+): Array<SearchEntry> => {
+  const terms = searchWords(query)
+  if (terms.length === 0)
+    return [...entries].sort((left, right) => compareText(left.description.path, right.description.path))
+  const words = wordIndexFor(index)
+  const allowed = entries === index ? undefined : new Set(entries.map((entry) => entry.position))
+  const scores = new Map<number, number>()
+  for (const term of terms) {
+    const best = new Map<number, number>()
+    for (const [word, factor] of [[term, 1] as const, ...prefixMatches(words, term)]) {
+      const posting = words.postings.get(word)
+      if (!posting) continue
+      const idf = Math.log(1 + (words.documents - posting.positions.length + 0.5) / (posting.positions.length + 0.5))
+      for (let i = 0; i < posting.positions.length; i++) {
+        const position = posting.positions[i]!
+        if (allowed && !allowed.has(position)) continue
+        const weight = posting.weights[i]!
+        const score = (factor * idf * weight * (k1 + 1)) / (weight + k1)
+        if (score > (best.get(position) ?? 0)) best.set(position, score)
+      }
+    }
+    for (const [position, score] of best) scores.set(position, (scores.get(position) ?? 0) + score)
+  }
+  return [...scores]
+    .map(([position, score]) => ({
+      entry: index[position]!,
+      score: score * (1 + brevityBoost / Math.max(1, index[position]!.nameLength)),
+    }))
     .sort(
       (left, right) =>
         right.score - left.score || compareText(left.entry.description.path, right.entry.description.path),
     )
     .map(({ entry }) => entry)
+}
+
+const exactEntries = new WeakMap<
+  ReadonlyArray<SearchEntry>,
+  { readonly paths: Map<string, SearchEntry>; readonly expressions: Map<string, SearchEntry> }
+>()
+const exactLookup = (searchIndex: ReadonlyArray<SearchEntry>) => {
+  const known = exactEntries.get(searchIndex)
+  if (known !== undefined) return known
+  const made = {
+    paths: new Map(searchIndex.map((entry) => [entry.description.path, entry])),
+    expressions: new Map(searchIndex.map((entry) => [toolExpression(entry.description.path), entry])),
+  }
+  exactEntries.set(searchIndex, made)
+  return made
 }
 
 const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
@@ -252,19 +422,26 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
         if (ns === "tools") ns = undefined
         else if (ns.startsWith("tools.")) ns = ns.slice("tools.".length)
       }
-      const scoped =
-        ns === undefined
-          ? searchIndex
-          : searchIndex.filter((entry) => entry.description.path === ns || entry.description.path.startsWith(`${ns}.`))
+      const inScope = (entry: SearchEntry) =>
+        ns === undefined || entry.description.path === ns || entry.description.path.startsWith(`${ns}.`)
+      const scoped = ns === undefined ? searchIndex : searchIndex.filter(inScope)
       const trimmed = query.trim()
       const pathQuery = trimmed.startsWith("tools.") ? trimmed.slice("tools.".length) : trimmed
+      const lookup = exactLookup(searchIndex)
       const exact =
         pathQuery === ""
           ? undefined
-          : scoped.find(
-              (entry) => entry.description.path === pathQuery || toolExpression(entry.description.path) === trimmed,
-            )
-      const ranked = exact !== undefined ? [exact] : rank(scoped, query)
+          : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
+              .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
+              .toSorted((left, right) => left.position - right.position)[0]
+      if (exact !== undefined) {
+        return {
+          items: offset === 0 ? [{ ...exact.description, path: toolExpression(exact.description.path) }] : [],
+          remaining: 0,
+          next: null,
+        }
+      }
+      const ranked = rank(scoped, pathQuery, searchIndex)
       const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
         ...description,
         path: toolExpression(description.path),
@@ -281,23 +458,25 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
 /** Exact callable signature of the built-in `search` function, for host-owned instructions. */
 export const searchSignature = (() => {
   const tool = makeSearchTool([])
-  return `search(${inputTypeScript(tool, true)}): ${outputTypeScript(tool, true)}`
+  return `search(query: string | ${inputTypeScript(tool, true)}): ${outputTypeScript(tool, true)}`
 })()
 
-const toSearchEntry = <R>(visible: VisibleTool<R>): SearchEntry => ({
-  description: describeTool(visible),
-  pathWords: tokenize(visible.path),
-  searchText: [
-    visible.path,
-    visible.tool.description,
-    ...visible.namespaces.flatMap((namespace) => (namespace.description === undefined ? [] : [namespace.description])),
-    ...inputProperties(visible.tool).flatMap(({ name, description: property }) =>
-      property === undefined ? [name] : [name, property],
-    ),
-  ]
-    .join("\n")
-    .toLowerCase(),
-})
+const toSearchEntry = <R>(visible: VisibleTool<R>, position: number): SearchEntry => {
+  const segments = visible.path.split(".")
+  const name = segments.at(-1) ?? ""
+  return {
+    description: describeTool(visible),
+    position,
+    text: () => ({
+      namespace: segments.slice(0, -1),
+      name: [name],
+      description: [visible.tool.description],
+      parameters: inputProperties(visible.tool).map((property) => property.name),
+      namespaceDescription: visible.namespaces.map((namespace) => namespace.description ?? ""),
+    }),
+    nameLength: splitWords(name).length,
+  }
+}
 
 export const prepare = <R>(tools: Tools<R>): Prepared<R> => {
   const root = toolTrie(tools)
@@ -309,8 +488,6 @@ export const prepare = <R>(tools: Tools<R>): Prepared<R> => {
       return (catalog ??= this.searchIndex.map((entry) => entry.description))
     },
     get searchIndex() {
-      // Executing known tools only needs the trie. Render discovery when it is actually read,
-      // ordering after canonical-path collisions settle so instruction bytes stay deterministic.
       return (searchIndex ??= flattenTools(root)
         .sort((left, right) => compareText(left.path, right.path))
         .map(toSearchEntry))
@@ -325,12 +502,16 @@ const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): Reado
   const segments = canonicalSegments(path)
   const node = lookup(root, segments)
   if (node === undefined) {
-    throw new ToolRuntimeError("UnknownTool", `Unknown tool namespace '${segments.join(".")}'.`)
+    throw toolRuntimeError("UnknownTool", `Unknown tool namespace '${segments.join(".")}'.`)
   }
   return Array.from(node.children.keys())
 }
 
-const resolve = <R>(root: ToolNode<R>, path: ReadonlyArray<string>, index: ReadonlyArray<SearchEntry>): Tool<R> => {
+const resolve = <R>(
+  root: ToolNode<R>,
+  path: ReadonlyArray<string>,
+  index: ReadonlyArray<SearchEntry>,
+): Tool<R> | HostFailure => {
   const segments = canonicalSegments(path)
   const node = lookup(root, segments)
   if (node === undefined) {
@@ -339,8 +520,9 @@ const resolve = <R>(root: ToolNode<R>, path: ReadonlyArray<string>, index: Reado
     const closest = rank(
       ns ? index.filter((entry) => entry.description.path.startsWith(`${ns}.`)) : index,
       ns ? segments.slice(1).join(" ") : name,
+      index,
     )[0]
-    throw new ToolRuntimeError(
+    return toolRuntimeError(
       "UnknownTool",
       closest
         ? `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
@@ -349,111 +531,220 @@ const resolve = <R>(root: ToolNode<R>, path: ReadonlyArray<string>, index: Reado
     )
   }
   if (node.tool === undefined) {
-    throw new ToolRuntimeError("UnknownTool", `Tool '${segments.join(".")}' is not callable.`)
+    const name = segments.join(".")
+    const under = index.filter((entry) => entry.description.path.startsWith(`${name}.`))
+    const ranked = rank(under, segments.at(-1) ?? "", index)
+    const shown = [...ranked, ...under.filter((entry) => !ranked.includes(entry))]
+      .slice(0, 3)
+      .map((entry) => toolExpression(entry.description.path))
+    const more = under.length - shown.length
+    return toolRuntimeError(
+      "UnknownTool",
+      shown.length === 0
+        ? `Tool '${name}' is not callable.`
+        : `Tool '${name}' is not callable, it is a namespace. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(shown)}?`,
+      [
+        more > 0
+          ? `${more} more under '${name}'. Use search({ namespace: ${JSON.stringify(name)} }) to list them.`
+          : "Use search to find available tools.",
+      ],
+    )
   }
   return node.tool
 }
 
-export class ToolRuntimeError extends Error {
-  constructor(
-    readonly kind: Extract<
-      DiagnosticKind,
-      "UnknownTool" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded"
-    >,
-    message: string,
-    readonly suggestions: ReadonlyArray<string> = [],
-  ) {
-    super(message)
-    this.name = "ToolRuntimeError"
-  }
+/** A tool-layer failure the program sees with its own diagnostic kind. */
+const toolRuntimeError = (
+  kind: Extract<DiagnosticKind, "UnknownTool" | "InvalidToolInput" | "InvalidToolOutput" | "ToolCallLimitExceeded">,
+  message: string,
+  suggestions: ReadonlyArray<string> = [],
+) => new HostFailure(kind, message, suggestions)
+
+const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
+  Effect.mapError(effect, (error) =>
+    error instanceof ToolError ? new HostFailure("ToolFailure", error.message) : error,
+  )
+
+type State = {
+  readonly maxToolCalls: number | null
+  readonly calls: Array<{ readonly name: string; readonly key: string }>
 }
 
-/** The tool bridge of one execution. Arguments arrive and results leave as JSON; program values never enter. */
-export type ToolRuntime<R = never> = {
-  readonly calls: Array<ToolCall>
-  readonly hooks: Hooks<R>
-  readonly execute: (
-    path: ReadonlyArray<string>,
-    args: Array<Json | undefined>,
-  ) => Effect.Effect<Json | undefined, unknown, R>
-  readonly search: (args: Array<Json | undefined>) => Effect.Effect<Json | undefined, unknown, R>
-  readonly keys: (path: ReadonlyArray<string>) => ReadonlyArray<string>
-}
+/** The tool calls a run admitted, from its `run.metadata`. */
+export const toolCalls = (metadata: Json): Array<ToolCall> =>
+  metadata === null ? [] : (metadata as unknown as State).calls.map((call) => ({ name: call.name }))
 
-/** Per-execution call state over tools prepared once for the runtime. */
-export const make = <R>(
+/**
+ * The `tools` and `search` globals of one run, over tools prepared once for the runtime.
+ * Arguments arrive as host values and are converted to JSON here; results leave as JSON.
+ */
+export const globals = <R>(
   prepared: Prepared<R>,
+  hooks: Hooks<R>,
+  run: Run,
   maxToolCalls: number | undefined,
-  hooks: Hooks<R> = {},
-): ToolRuntime<R> => {
-  const calls: Array<ToolCall> = []
+): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
+  const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const root = prepared.root
 
-  const recordCall = (call: ToolCall): void => {
-    if (maxToolCalls !== undefined && calls.length >= maxToolCalls) {
-      throw new ToolRuntimeError("ToolCallLimitExceeded", `Execution exceeded its tool-call limit of ${maxToolCalls}.`)
+  const admit = (name: string, key: string): void => {
+    if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
+      throw toolRuntimeError(
+        "ToolCallLimitExceeded",
+        `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
+      )
     }
-    calls.push(call)
+    state.calls.push({ name, key })
   }
 
-  const executeTool = (name: string, tool: Tool<R>, args: Array<Json | undefined>) =>
-    Effect.gen(function* () {
-      const normalized = args.length === 0 ? [{}] : args
-      if (normalized.length !== 1)
-        throw new ToolRuntimeError("InvalidToolInput", `Tool '${name}' expects at most one input object.`)
-      const input = yield* Effect.try({
-        try: () => decodeToolInput(tool, normalized[0]),
-        catch: (cause) =>
-          new ToolRuntimeError(
-            "InvalidToolInput",
-            `Invalid input for tool '${name}': ${String(cause)}`,
-            name === "search" ? [] : ["The signature may have changed. Use search to get the current signature."],
-          ),
-      })
-      yield* Effect.sync(() => recordCall({ name }))
-      return yield* hooked(
-        { name, input },
-        hooks["tool.before"],
-        hooks["tool.after"],
-        Effect.gen(function* () {
-          const raw = yield* Effect.suspend(() => tool.execute(input)).pipe(
-            Effect.catchCause((cause) => {
-              if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-              return Effect.fail(
-                toolError(
-                  Cause.prettyErrors(cause)
-                    .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
-                    .join("\n"),
-                ),
-              )
-            }),
-          )
-          // The same round trip a tool result would take through text: exact JSON.stringify semantics.
-          return yield* Effect.try({
-            try: (): Json | undefined => {
-              const text = JSON.stringify(decodeToolOutput(tool, raw))
-              return text === undefined ? undefined : JSON.parse(text)
-            },
-            catch: (cause) => new ToolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
-          })
-        }),
+  const decode = (name: string, tool: Tool<R>, args: ReadonlyArray<unknown>): unknown => {
+    const json = args.map(toJson)
+    const normalized = json.length === 0 ? [{}] : json
+    if (normalized.length !== 1)
+      throw toolRuntimeError("InvalidToolInput", `Tool '${name}' expects at most one input object.`)
+    const input = normalized[0]
+    try {
+      return decodeToolInput(tool, input)
+    } catch (cause) {
+      throw toolRuntimeError(
+        "InvalidToolInput",
+        `Invalid input for tool '${name}': ${String(cause)}`,
+        name === "search"
+          ? ['Pass search a query string or an object, such as search("issues") or search({ namespace: "github" }).']
+          : ["The signature may have changed. Use search to get the current signature."],
       )
+    }
+  }
+
+  const failure = <A>(effect: Effect.Effect<A, unknown, R>) =>
+    effect.pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        return Effect.fail(
+          toolError(
+            Cause.prettyErrors(cause)
+              .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
+              .join("\n"),
+          ),
+        )
+      }),
+    )
+
+  const output = (name: string, tool: Tool<R>, raw: unknown) =>
+    Effect.try({
+      try: (): Json | undefined => {
+        const text = JSON.stringify(decodeToolOutput(tool, raw))
+        return text === undefined ? undefined : JSON.parse(text)
+      },
+      catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
 
-  return {
-    calls,
-    hooks,
-    keys: (path) => namespaceKeys(root, path),
-    search: (args) => Effect.suspend(() => executeTool("search", makeSearchTool(prepared.searchIndex), args)),
-    execute: (path, args) =>
+  const executeTool = (
+    name: string,
+    tool: Tool<R>,
+    run: ExecuteFn<unknown, unknown, R>,
+    args: ReadonlyArray<unknown>,
+    call: Host.Call,
+  ) =>
+    diagnosed(
       Effect.suspend(() => {
-        const segments = canonicalSegments(path)
-        // Models often write `tools.search(...)` for the bare `search(...)`; honor it unless a tool owns that path.
-        if (segments.length === 1 && segments[0] === "search" && lookup(root, segments) === undefined)
-          return executeTool("search", makeSearchTool(prepared.searchIndex), args)
-        return executeTool(segments.join("."), resolve(root, path, prepared.searchIndex), args)
+        const key = call.key
+        let input: unknown
+        try {
+          input = decode(name, tool, args)
+          admit(name, key)
+        } catch (error) {
+          return Effect.fail(error)
+        }
+        return hooked(
+          { name, input, key },
+          hooks["tool.before"],
+          hooks["tool.after"],
+          Effect.flatMap(failure(Effect.suspend(() => run(input, { key }))), (raw) => output(name, tool, raw)),
+        )
       }),
+    )
+
+  const functions = new Map<Tool<R>, Host.Fn<R>>()
+  const toolFunction = (name: string, tool: Tool<R>): Host.Fn<R> => {
+    const known = functions.get(tool)
+    if (known !== undefined) return known
+    const made = Host.fn((args, call) => executeTool(name, tool, tool.execute, args, call), { type: "async" })
+    functions.set(tool, made as Host.Fn<R>)
+    return made as Host.Fn<R>
   }
+
+  // `search("notes")` is shorthand for `search({ query: "notes" })`.
+  let searchTool: Tool | undefined
+  const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
+    const tool = (searchTool ??= makeSearchTool(prepared.searchIndex))
+    return executeTool(
+      "search",
+      tool,
+      tool.execute as ExecuteFn<unknown, unknown, R>,
+      typeof args[0] === "string" ? [{ query: args[0] }, ...args.slice(1)] : args,
+      call,
+    )
+  }
+  const search = Host.fn(searchCall, { type: "sync-thenable" })
+  const searchAlias = Host.fn(searchCall, { type: "async" })
+
+  return {
+    tools: Host.namespace<R>({
+      keys: (path) => namespaceKeys(root, path),
+      resolve: (path) => {
+        const segments = canonicalSegments(path)
+        if (segments.length === 1 && segments[0] === "search" && lookup(root, segments) === undefined) {
+          return searchAlias as Host.Fn<R>
+        }
+        const found = resolve(root, path, prepared.searchIndex)
+        // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
+        return found instanceof HostFailure
+          ? Host.fn(() => Effect.fail(found), { type: "async" })
+          : toolFunction(segments.join("."), found)
+      },
+    }),
+    search: search as Host.Fn<R>,
+  }
+}
+
+/**
+ * A tool argument as JSON, as `JSON.stringify` would give it, with a few departures so a mistake is not a silent `{}`:
+ * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and a
+ * Uint8Array asks to be encoded as text first. A `__proto__` key is dropped.
+ */
+const toJson = (value: unknown): Json | undefined => {
+  if (value === undefined || typeof value === "function") return undefined
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value
+  if (typeof value === "number") return Number.isFinite(value) ? value : null
+  if (typeof value !== "object") return undefined
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
+  if (value instanceof URL) return value.href
+  if (value instanceof URLSearchParams) return value.toString()
+  if (value instanceof Headers) return Object.fromEntries(value)
+  if (value instanceof Uint8Array) {
+    throw new HostFailure(
+      "InvalidDataValue",
+      "A Uint8Array cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(bytes)` or `bytes.toBase64()`.",
+    )
+  }
+  const items = Array.isArray(value) ? value : value instanceof Set ? [...value] : undefined
+  if (items !== undefined) return Array.from(items, (item) => toJson(item) ?? null)
+  const out: Record<string, Json> = {}
+  const fields: Array<readonly [string, unknown]> =
+    value instanceof Error
+      ? [["name", value.name], ["message", value.message], ...Object.entries(value)]
+      : value instanceof Map || value instanceof RegExp
+        ? []
+        : Object.entries(value)
+  for (const [key, item] of fields) {
+    if (key === "__proto__") continue
+    const json = toJson(item)
+    if (json !== undefined) out[key] = json
+  }
+  return out
 }
 
 export * as ToolRuntime from "./tool-runtime.js"
+
+const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
