@@ -51,6 +51,7 @@ beforeAll(() => {
   mkdirSync(join(assets, "assets"), { recursive: true })
   writeFileSync(join(assets, "index.html"), "<!doctype html><title>AsheAgent</title>")
   writeFileSync(join(assets, "assets", "app-abcdef12.js"), "console.log('web')")
+  writeFileSync(join(assets, "assets", "pdf.worker.min-abcdef12.mjs"), "export default 1")
   server = new WebServer({
     hostname: "127.0.0.1",
     port: 0,
@@ -126,6 +127,11 @@ describe("web server boundaries", () => {
     const asset = await fetch(base() + "/assets/app-abcdef12.js")
     expect(asset.status).toBe(200)
     expect(asset.headers.get("cache-control")).toContain("immutable")
+    const moduleAsset = await fetch(base() + "/assets/pdf.worker.min-abcdef12.mjs")
+    expect(moduleAsset.status).toBe(200)
+    expect(moduleAsset.headers.get("content-type")).toBe("text/javascript; charset=utf-8")
+    expect(moduleAsset.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(moduleAsset.headers.get("cache-control")).toContain("immutable")
     expect((await fetch(base() + "/state.sqlite")).status).toBe(404)
     expect((await fetch(base() + "/assets/../state.sqlite")).status).toBe(404)
     const health = await fetch(base() + "/v1/web/health")

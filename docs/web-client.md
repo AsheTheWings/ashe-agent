@@ -155,9 +155,9 @@ appear in `NotificationBar` and never overlay the page.
   the selected checkpoint window.
 
 In Chat and Session, the Secondary Window places its tabs directly inside its
-`44px` header bar beside the close button (`Title` and `Timelines` in Chat;
-`Title`, `Timelines`, and `Insights` in Session, defaulting to `Title` with
-a pending-permission count badge). Opening a session preloads and caches
+`44px` header bar beside the close button (`Title`, `Timelines`, and `Artifacts`
+in Chat; `Title`, `Timelines`, `Artifacts`, and `Insights` in Session,
+defaulting to `Title` with a pending-permission count badge). Opening a session preloads and caches
 both **Title** and **Timelines** in client state so tabs render immediately
 when opened and refresh in place as events arrive. **Title** displays the
 active title's display name, description, preferred settings, configured
@@ -167,7 +167,10 @@ with per-grant revocation (`session.grants.revoke`) and full reset
 **Timelines** displays the exact agent-visible indexed secondary timelines
 and untrimmed primary timeline entries (with a `Created in this window`
 divider separating earlier-window entries from current-window entries, or a
-centered empty message when none exist).
+centered empty message when none exist). **Artifacts** provides a full-bleed
+side-by-side viewer for session documents and artifacts—opening sent PDFs with
+zoom controls (`Zoom to fit`, `50%`–`400%`), download, and expand-to-modal,
+and listing the session's openable PDFs when no item is selected.
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
 the last non-snapshot view) even when the composer has focus, `Alt+.` toggles the
@@ -212,8 +215,14 @@ configuration into tabs:
 ## Composer and recovery
 
 One sticky `InputComposer` overlays the bottom of every view over a soft top
-fade, keeping text, attachments (rendered as square thumbnail and document
-cards in a horizontally scrollable strip), title (rendered with its
+fade, keeping text, attachments (up to 20 per message, rendered as `120×120`
+image, page-1 PDF thumbnail, and document cards in a horizontally scrollable
+strip with shimmer pending skeletons and click-to-preview image lightbox / PDF
+modal; submitting while uploads are in flight renders an optimistic user
+message in Chat with pulsing local image previews, shimmering PDF tiles, and an
+`Uploading` timer above the composer, while sent Chat attachments render
+right-aligned above and outside the text bubble in aspect-preserving image and
+PDF/file rows), title (rendered with its
 configured display title, e.g. `Untitled`, without an icon), configured
 model (listing only configured models, tagging the title's preferred model
 or server default with `default`, and treating `No model` strictly as a

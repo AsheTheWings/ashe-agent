@@ -283,6 +283,120 @@
   transition: none !important;
 }
 
+@keyframes attachment-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes attachment-pending-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.attachment-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.attachment-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--foreground) 12%, transparent),
+    transparent
+  );
+  animation: attachment-shimmer 2s linear infinite;
+}
+
+.attachment-pending-pulse {
+  animation: attachment-pending-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachment-shimmer::after,
+  .attachment-pending-pulse {
+    animation: none;
+  }
+}
+
+/* Sent-message attachment rows and responsive aspect-ratio image frames matching Claude. */
+.chat-attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.chat-attachment-image {
+  --chat-img-tall: 320px;
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: auto;
+  min-width: 120px;
+  min-height: 120px;
+  max-width: min(100%, 480px);
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  cursor: zoom-in;
+}
+
+.chat-attachment-image::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.chat-attachment-image:not(:only-child) {
+  --chat-img-tall: 160px;
+  max-width: min(240px, calc(50% - 4px));
+}
+
+.chat-attachment-image[data-square="true"] {
+  width: 120px;
+  height: 120px;
+}
+
+.chat-attachment-image[data-square="true"] > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chat-attachment-image:not([data-square="true"]) > img {
+  position: static;
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: var(--chat-img-tall);
+}
+
 @custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
 
 @custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));

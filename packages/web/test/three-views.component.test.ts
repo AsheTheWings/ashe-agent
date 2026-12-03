@@ -31,10 +31,13 @@ import {
   SessionStatsBar,
   SessionView,
 } from "../src/client/App.tsx"
+import { ArtifactsTab, type ArtifactItem } from "../src/client/ArtifactsPanel.tsx"
+import { ImageLightbox } from "../src/client/blocks.tsx"
 import {
   composerPrimaryAction,
   computeReorderedPendingIds,
   isActionableSubmissionState,
+  MAX_MESSAGE_ATTACHMENTS,
 } from "../src/client/InputComposer.tsx"
 import { findForkPointIndex, useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
 import { buildSessionEntries } from "../src/session/live-views.ts"
@@ -2508,8 +2511,10 @@ describe("owned three-view rendering", () => {
       // Displayable image loads on mount by entry id; non-image waits for explicit download click.
       expect(downloads).toEqual([["s-media-ref", "sha-tool-media", "entry-tool-1"]])
 
-      const downloadButton = Array.from(container.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes("Download attach-test.txt"),
+      const downloadButton = Array.from(container.querySelectorAll("button")).find(
+        (button) =>
+          button.getAttribute("aria-label") === "Download attach-test.txt" ||
+          button.textContent?.includes("attach-test.txt"),
       )
       expect(downloadButton).toBeDefined()
       await act(async () => {
@@ -2777,8 +2782,12 @@ describe("owned three-view rendering", () => {
       expect(html).toContain('src="blob:chat-thumb-1"')
       expect(html).toContain('src="blob:chat-thumb-2"')
       expect(html).toContain('data-slot="chat-file-attachments"')
-      expect(html).toContain("1 attachment")
+      expect(html).toContain('data-slot="pdf-attachment-tile"')
       expect(html).toContain('title="spec.pdf"')
+      // Attachments render above and outside the user text bubble.
+      expect(html.indexOf('data-slot="user-message-attachments"')).toBeLessThan(
+        html.indexOf('data-slot="user-message-bubble"'),
+      )
     } finally {
       await act(async () => {
         root.unmount()
@@ -3004,6 +3013,49 @@ describe("owned three-view rendering", () => {
       })
       expect(submitted).toHaveLength(2)
       expect(draftStore.load("h1:login:owner", "s-upload").submissions.some((s) => s.state === "rejected")).toBe(true)
+
+      // Attachment cap enforcement: accepting 20 files succeeds, and exceeding 20 rejects the batch without adding.
+      let uploadCount = 0
+      client.uploadFile = async (file) => {
+        uploadCount += 1
+        return {
+          attachmentId: `att-cap-${uploadCount}`,
+          contentId: `sha-cap-${uploadCount}`,
+          representationId: `sha-cap-${uploadCount}`,
+          name: file.name,
+          mediaType: file.type || "application/octet-stream",
+          digest: `sha-cap-${uploadCount}`,
+        }
+      }
+      const twentyOneFiles = Array.from(
+        { length: MAX_MESSAGE_ATTACHMENTS + 1 },
+        (_, idx) => new File(["x"], `bulk-${idx}.txt`, { type: "text/plain" }),
+      )
+      Object.defineProperty(fileInput, "files", { configurable: true, value: twentyOneFiles })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+      })
+      expect(currentDraft.attachments).toHaveLength(0)
+      expect(uploadCount).toBe(0)
+
+      const twentyFiles = Array.from(
+        { length: MAX_MESSAGE_ATTACHMENTS },
+        (_, idx) => new File(["x"], `ok-${idx}.txt`, { type: "text/plain" }),
+      )
+      Object.defineProperty(fileInput, "files", { configurable: true, value: twentyFiles })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+        await waitForCondition(() => currentDraft.attachments.length === MAX_MESSAGE_ATTACHMENTS)
+      })
+      expect(currentDraft.attachments).toHaveLength(MAX_MESSAGE_ATTACHMENTS)
+
+      const extraFile = [new File(["y"], "overflow.txt", { type: "text/plain" })]
+      Object.defineProperty(fileInput, "files", { configurable: true, value: extraFile })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+      })
+      expect(currentDraft.attachments).toHaveLength(MAX_MESSAGE_ATTACHMENTS)
+      expect(uploadCount).toBe(MAX_MESSAGE_ATTACHMENTS)
     } finally {
       await act(async () => {
         root.unmount()
@@ -3016,5 +3068,211 @@ describe("owned three-view rendering", () => {
         else delete globals[key]
       }
     }
+  })
+
+  test("Artifacts tab, Claude-style lightbox, pending upload messages, and attachment cap work cleanly", () => {
+    expect(MAX_MESSAGE_ATTACHMENTS).toBe(20)
+
+    // Secondary Window tabs include Artifacts in both Chat and Session modes.
+    const chatTabsHtml = render(
+      createElement(SessionInspectorHeaderTabs, {
+        mode: "chat",
+        tab: "artifacts",
+        onTabChange: () => {},
+        pendingPermissions: 0,
+        artifactCount: 2,
+      }),
+    )
+    expect(chatTabsHtml).toContain("Title")
+    expect(chatTabsHtml).toContain("Timelines")
+    expect(chatTabsHtml).toContain("Artifacts")
+    expect(chatTabsHtml).not.toContain("Insights")
+
+    const sessionTabsHtml = render(
+      createElement(SessionInspectorHeaderTabs, {
+        mode: "session",
+        tab: "artifacts",
+        onTabChange: () => {},
+        pendingPermissions: 0,
+        artifactCount: 2,
+      }),
+    )
+    expect(sessionTabsHtml).toContain("Artifacts")
+    expect(sessionTabsHtml).toContain("Insights")
+
+    // ArtifactsTab renders empty state, session artifact list, and active viewer toolbar.
+    const emptyArtifactsHtml = render(
+      createElement(ArtifactsTab, {
+        activeArtifact: null,
+        sessionArtifacts: [],
+        onSelectArtifact: () => {},
+        onCloseArtifact: () => {},
+        onExpandArtifact: () => {},
+      }),
+    )
+    expect(emptyArtifactsHtml).toContain('data-slot="artifacts-empty"')
+
+    const samplePdfArtifact: ArtifactItem = {
+      id: "pdf:s1:sha-pdf:att-1",
+      kind: "pdf",
+      title: "architecture.pdf",
+      mediaType: "application/pdf",
+      byteLength: 4096,
+      source: { kind: "retained", sessionId: "s1", contentId: "sha-pdf", referenceId: "att-1" },
+    }
+    const listArtifactsHtml = render(
+      createElement(ArtifactsTab, {
+        activeArtifact: null,
+        sessionArtifacts: [samplePdfArtifact],
+        onSelectArtifact: () => {},
+        onCloseArtifact: () => {},
+        onExpandArtifact: () => {},
+      }),
+    )
+    expect(listArtifactsHtml).toContain('data-slot="artifacts-list"')
+    expect(listArtifactsHtml).toContain("architecture.pdf")
+
+    const activeArtifactHtml = render(
+      createElement(ArtifactsTab, {
+        activeArtifact: samplePdfArtifact,
+        sessionArtifacts: [samplePdfArtifact],
+        onSelectArtifact: () => {},
+        onCloseArtifact: () => {},
+        onExpandArtifact: () => {},
+      }),
+    )
+    expect(activeArtifactHtml).toContain('data-slot="artifacts-viewer"')
+    expect(activeArtifactHtml).toContain('data-slot="artifact-zoom-control"')
+    expect(activeArtifactHtml).toContain('data-slot="artifact-expand"')
+    expect(activeArtifactHtml).toContain('data-slot="artifact-close"')
+    expect(activeArtifactHtml).toContain("4.0 KB")
+
+    // Switching activeArtifact immediately reflects the newly selected artifact's metadata.
+    const secondPdfArtifact: ArtifactItem = {
+      id: "pdf:s1:sha-pdf-2:att-2",
+      kind: "pdf",
+      title: "spec.pdf",
+      mediaType: "application/pdf",
+      byteLength: 2048,
+      source: { kind: "retained", sessionId: "s1", contentId: "sha-pdf-2", referenceId: "att-2" },
+    }
+    const switchedArtifactHtml = render(
+      createElement(ArtifactsTab, {
+        activeArtifact: secondPdfArtifact,
+        sessionArtifacts: [samplePdfArtifact, secondPdfArtifact],
+        onSelectArtifact: () => {},
+        onCloseArtifact: () => {},
+        onExpandArtifact: () => {},
+      }),
+    )
+    expect(switchedArtifactHtml).toContain("spec.pdf")
+    expect(switchedArtifactHtml).toContain("2.0 KB")
+    expect(switchedArtifactHtml).not.toContain("4.0 KB")
+
+    // Session-scoped uploadingSince renders the composer uploading indicator only when provided.
+    const emptyDraft: Draft = {
+      version: 1,
+      id: "draft-uploading-test",
+      authority: "h1:login:owner",
+      sessionId: "s1",
+      writerId: "tab-1",
+      text: "",
+      mode: "steer",
+      selection: {},
+      attachments: [],
+      updatedAt: 1,
+      source: null,
+    }
+    const uploadingComposerHtml = render(
+      createElement(TooltipProvider, {
+        children: createElement(InputComposer, {
+          sessionId: "s1",
+          draftStore: null,
+          authority: null,
+          draft: emptyDraft,
+          onDraft: () => {},
+          projection,
+          observation,
+          pending: [],
+          uploadingSince: Date.now() - 3_000,
+        }),
+      }),
+    )
+    expect(uploadingComposerHtml).toContain('data-slot="composer-uploading-status"')
+    expect(uploadingComposerHtml).toContain("Uploading")
+
+    const idleComposerHtml = render(
+      createElement(TooltipProvider, {
+        children: createElement(InputComposer, {
+          sessionId: "s1",
+          draftStore: null,
+          authority: null,
+          draft: emptyDraft,
+          onDraft: () => {},
+          projection,
+          observation,
+          pending: [],
+          uploadingSince: null,
+        }),
+      }),
+    )
+    expect(idleComposerHtml).not.toContain('data-slot="composer-uploading-status"')
+
+    // Claude-style ImageLightbox places Close + Download beside image and filename beneath.
+    const lightboxHtml = render(
+      createElement(ImageLightbox, {
+        images: [{ key: "img-1", name: "photo.jpg", url: "blob:photo-1", downloadable: true }],
+        index: 0,
+        onIndexChange: () => {},
+        onClose: () => {},
+      }),
+    )
+    expect(lightboxHtml).toContain('data-slot="image-lightbox-close"')
+    expect(lightboxHtml).toContain('data-slot="image-lightbox-download"')
+    expect(lightboxHtml).toContain("photo.jpg")
+
+    // ChatView renders optimistic pending-upload messages with pulsing image and shimmering PDF tiles.
+    const pendingHtml = render(
+      createElement(TooltipProvider, {
+        children: createElement(ChatView, {
+          projection: { ...projection, items: [] },
+          observation: undefined,
+          pendingUploads: [
+            {
+              id: "sub-1",
+              sessionId: "s1",
+              text: "uploading right now",
+              createdAt: 1,
+              attachments: [
+                {
+                  id: "up-1",
+                  name: "hero.jpg",
+                  mediaType: "image/jpeg",
+                  isImage: true,
+                  previewUrl: "blob:hero-1",
+                  naturalWidth: 1600,
+                  naturalHeight: 900,
+                  pending: true,
+                },
+                {
+                  id: "up-2",
+                  name: "slides.pdf",
+                  mediaType: "application/pdf",
+                  isImage: false,
+                  pending: true,
+                },
+              ],
+            },
+          ],
+          onRewind: () => {},
+          onFork: () => {},
+        }),
+      }),
+    )
+    expect(pendingHtml).toContain('data-slot="pending-upload-message"')
+    expect(pendingHtml).toContain('data-pending="true"')
+    expect(pendingHtml).toContain('data-slot="pdf-attachment-tile"')
+    expect(pendingHtml).toContain('data-state="pending"')
+    expect(pendingHtml).toContain("uploading right now")
   })
 })

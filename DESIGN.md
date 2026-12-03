@@ -99,9 +99,11 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   clamped `24%`–`60%`, persisted in browser storage, separated by the same
   vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
   appears whenever a session is open: Chat and Session share the **Session inspector** Secondary Window (placing
-**Title** and **Timelines** tabs directly in its `44px` header bar in Chat,
+**Title**, **Timelines**, and **Artifacts** tabs directly in its `44px` header bar in Chat,
 plus **Insights** in Session, defaulting to **Title** and preloaded on
-session open), while **Window snapshots** displays the snapshot breakdown
+session open; **Artifacts** renders full-bleed side-by-side previews for
+PDF documents with zoom, download, and modal expand, and lists the session's
+openable artifacts when none is selected), while **Window snapshots** displays the snapshot breakdown
 and checkpoint window/snapshot switcher; clicking the Session or Window
 snapshots `ViewPanel` toggles the Secondary Window. When open on desktop, the toggle button moves into the
   Secondary Window's `44px` header while the Primary Window header keeps a
@@ -146,7 +148,7 @@ compact `36px` strip below the primary bar.
   - **Session:** Compact session insights (total/user/agent messages, tool call
     count with true `failed` count, provider-reported input/output token counts
     with up/down arrows); clicking toggles the shared **Session inspector**
-    Secondary Window (**Title**, **Timelines**, and **Insights** tabs).
+    Secondary Window (**Title**, **Timelines**, **Artifacts**, and **Insights** tabs).
   - **Window snapshots:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
@@ -299,9 +301,20 @@ incoming updates when the user has scrolled up.
   rounded-square Stop occupies the action slot when empty and switches to a
   Send split-button when a submission is ready) and transitions into a
   full-width scrollable multi-line editor with a bottom action row when lines
-  wrap or attachments are added. Image and document attachments render as
-  `120×120px` cards in a horizontally scrollable strip with edge fades and
-  hover remove buttons. A quiet footer row below holds the title selector
+  wrap or attachments are added. Image, PDF, and document attachments render as
+  `120×120px` cards in a horizontally scrollable strip (up to 20 per message)
+  with edge fades, shimmer pending skeletons, page-1 PDF thumbnails with a
+  floating `PDF` badge, click-to-preview image lightbox and PDF modal, and
+  hover remove buttons. Submitting while uploads are still in flight renders
+  an optimistic user message in Chat (pulsing local images and shimmering PDF
+  tiles) alongside an `Uploading` timer above the composer until submission
+  settles. Sent user attachments in Chat sit right-aligned above and outside
+  the text bubble in separate wrapping rows for images (`480×320px` max when
+  single, `min(240px, 50% - 4px) × 160px` max when multiple, `120×120px`
+  minimum, preserving aspect ratio) and PDF/file cards (clicking a sent PDF
+  opens it in **Secondary Window → Artifacts**). The centered image lightbox
+  places Close and Download actions beside the image's top-right edge with the
+  filename below. A quiet footer row below holds the title selector
   (no icon), the percentage-colored **Window size** ring (tooltip showing
   `Window size <pct>% · <current> / <triggerBudget>`; clicking jumps to the
   latest Window snapshot), and a combined Model + concrete Reasoning Effort menu
