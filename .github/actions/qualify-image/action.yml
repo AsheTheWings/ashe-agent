@@ -16,6 +16,9 @@ outputs:
   created:
     description: Creation time annotated on the image, the commit time
     value: ${{ steps.image.outputs.created }}
+  oras:
+    description: Path to the verified oras executable
+    value: ${{ steps.oras.outputs.oras }}
 
 runs:
   using: composite
@@ -27,20 +30,13 @@ runs:
       run: bun install --frozen-lockfile
     - shell: bash
       run: bun run gate
-    - name: Fetch oras
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir "$RUNNER_TEMP/oras"
-        curl -fsSL -o "$RUNNER_TEMP/oras/oras.tar.gz" "$ORAS_URL"
-        echo "$ORAS_ARCHIVE_SHA256  $RUNNER_TEMP/oras/oras.tar.gz" | sha256sum -c -
-        tar -xzf "$RUNNER_TEMP/oras/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
-        echo "$ORAS_SHA256  $RUNNER_TEMP/oras/oras" | sha256sum -c -
+    - id: oras
+      uses: ./.github/actions/setup-oras
     - name: Build the image
       id: image
       shell: bash
       env:
-        ORAS: ${{ runner.temp }}/oras/oras
+        ORAS: ${{ steps.oras.outputs.oras }}
         IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail

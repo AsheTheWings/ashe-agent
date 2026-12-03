@@ -49,10 +49,7 @@ const testSeed = (): string => {
 }
 
 /** Suites a test class leaves out because a task of their own runs them over what it fetches or builds. */
-const ownTaskSuites = [
-  "packages/codemode/test/test262.integration.test.ts",
-  "packages/web/test/image.qualification.test.ts",
-]
+const ownTaskSuites = ["packages/web/test/image.qualification.test.ts"]
 
 const test = async (testClass: TestClass, inputs: Record<string, string> = {}, only?: string) => {
   const seed = testSeed()
@@ -71,55 +68,16 @@ const test = async (testClass: TestClass, inputs: Record<string, string> = {}, o
   }
 }
 
-/**
- * Fetches tc39/test262 at the revision packages/codemode pins, copies its selection into a
- * run-owned corpus, and runs code mode's test262 suite over it.
- */
-const test262 = async () => {
-  const seed = testSeed()
-  process.stdout.write(`\n== code mode test262 (seed ${seed}) ==\n`)
-  const codemode = join(root, "packages/codemode")
-  const manifest = (await Bun.file(join(codemode, "test/test262/manifest.json")).json()) as { revision: string }
-  const run262 = mkdtempSync(join(tmpdir(), "ashe-agent-test262-"))
-  const checkout = join(run262, "test262")
-  const corpus = join(run262, "corpus")
-  mkdirSync(join(run262, "home"))
-  const env = testEnvironment(join(run262, "home"))
-  try {
-    for (const command of [
-      ["git", "init", "-q", checkout],
-      ["git", "-C", checkout, "fetch", "-q", "--depth", "1", "https://github.com/tc39/test262.git", manifest.revision],
-      ["git", "-C", checkout, "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
-      [process.execPath, join(codemode, "script/sync-test262.ts"), checkout, corpus],
-    ]) {
-      const code = await run(command, env)
-      if (code !== 0) return code
-    }
-    return await run(
-      [
-        process.execPath,
-        "test",
-        "--define",
-        `ASHE_AGENT_TEST_SEED=${JSON.stringify(seed)}`,
-        "--define",
-        `ASHE_AGENT_TEST262_DIR=${JSON.stringify(corpus)}`,
-        "packages/codemode/test/test262.integration.test.ts",
-      ],
-      env,
-    )
-  } finally {
-    rmSync(run262, { recursive: true, force: true })
-  }
-}
-
-/** Checks the workspace, then the separated browser and backend web configs. */
+/** Checks the workspace, then the separated browser, backend, and web test configs. */
 const typecheck = async () => {
   process.stdout.write("\n== typecheck ==\n")
   const tsc = join(root, "node_modules/.bin/tsc")
-  const code = await run([tsc, "-p", "tsconfig.json"])
-  if (code !== 0) return code
-  const client = await run([tsc, "-p", "packages/web/tsconfig.client.json"])
-  return client !== 0 ? client : await run([tsc, "-p", "packages/web/tsconfig.backend.json"])
+  return await steps([
+    () => run([tsc, "-p", "tsconfig.json"]),
+    () => run([tsc, "-p", "packages/web/tsconfig.client.json"]),
+    () => run([tsc, "-p", "packages/web/tsconfig.backend.json"]),
+    () => run([tsc, "-p", "packages/web/tsconfig.test.json"]),
+  ])
 }
 
 const git = (...args: Array<string>) => Bun.spawnSync(["git", ...args], { cwd: root }).stdout.toString().trim()
@@ -257,9 +215,11 @@ const imageLayout = (image: Image) => join(dist, `${image}-image`)
  * the web image, and annotates it into the OCI layout `dist/<image>-image`,
  * as CI does; `ORAS` names the oras executable.
  */
-const buildImage = (image: Image) => async () => {
-  const built = await buildWeb()
-  if (built !== 0) return built
+const buildImage = (image: Image, buildWebFirst = true) => async () => {
+  if (buildWebFirst) {
+    const built = await buildWeb()
+    if (built !== 0) return built
+  }
   process.stdout.write(`\n== ${image} image ==\n`)
   if (process.env.ORAS === undefined) {
     process.stderr.write("ORAS must name the oras executable\n")
@@ -279,8 +239,8 @@ const buildImage = (image: Image) => async () => {
 }
 
 /** Builds the image and qualifies the built layout. */
-const imageGate = (image: Image) => () =>
-  steps([buildImage(image), () => qualifyImage(image, imageLayout(image), git("rev-parse", "HEAD"))])
+const imageGate = (image: Image, buildWebFirst = true) => () =>
+  steps([buildImage(image, buildWebFirst), () => qualifyImage(image, imageLayout(image), git("rev-parse", "HEAD"))])
 
 const steps = async (all: ReadonlyArray<() => Promise<number>>) => {
   for (const step of all) {
@@ -299,7 +259,6 @@ const tasks: Record<string, () => Promise<number>> = {
   "test:component": () => test("component"),
   "test:integration": () => test("integration"),
   "test:conformance": () => test("conformance"),
-  "test:test262": test262,
   "dev:web": devWeb,
   "build:web-client": buildWebClient,
   "build:web": buildWeb,
@@ -310,8 +269,8 @@ const tasks: Record<string, () => Promise<number>> = {
   "web-image": buildImage("web"),
   generate: () => run([process.execPath, join(root, "scripts/generate.ts")]),
   gate,
-  /** The gate a release needs: the fast gate, then the bundle and the web image built and qualified. */
-  "release-gate": () => steps([gate, bundle, qualification, imageGate("web")]),
+  /** The gate a release needs: the fast gate, integration tests, then the bundle and the web image built and qualified. */
+  "release-gate": () => steps([gate, () => test("integration"), bundle, qualification, imageGate("web", false)]),
 }
 
 const name = process.argv[2] ?? ""

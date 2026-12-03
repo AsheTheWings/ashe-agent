@@ -25,8 +25,7 @@
     "packages/*/test/**/*.ts",
     "packages/web/scripts/**/*.ts",
     "scripts/**/*.ts",
-    "test/**/*.ts",
-    "images/*/*.ts"
+    "test/**/*.ts"
   ],
   "exclude": [
     "packages/web/src/**",

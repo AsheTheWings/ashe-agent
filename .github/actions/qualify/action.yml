@@ -23,8 +23,6 @@ runs:
       run: bun run gate
     - shell: bash
       run: bun run test:integration
-    - shell: bash
-      run: bun run test:test262
     - name: Build the bundle
       id: bundle
       shell: bash

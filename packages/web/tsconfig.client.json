@@ -4,7 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["vite/client", "bun"],
+    "types": ["vite/client"],
     "jsx": "react-jsx",
     "strict": true,
     "exactOptionalPropertyTypes": true,
@@ -32,6 +32,5 @@
     "src/chat/**/*.ts",
     "src/chat/**/*.tsx",
     "src/hooks/**/*.ts"
-    ,"test/**/*.ts"
   ]
 }
