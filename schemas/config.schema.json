@@ -604,6 +604,30 @@
       "maximum": 9007199254740991,
       "description": "Estimated token allowance for one model-facing image."
     },
+    "contentImageMaxLongEdge": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Longest pixel edge of one bounded model-facing image representation."
+    },
+    "contentImageMaxPixels": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Most pixels one bounded model-facing image representation may contain."
+    },
+    "contentImageTargetBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Target raw byte ceiling for one bounded model-facing image representation."
+    },
+    "contentRequestMaxMediaBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest combined raw media bytes one model call request may carry."
+    },
     "contentUploadQuotaBytes": {
       "type": "integer",
       "minimum": 1,

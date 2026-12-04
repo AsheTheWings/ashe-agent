@@ -28,11 +28,11 @@ classes, under a version that changes with any of them.
   arguments and results, question text, answer text, and permission notes
   are not attributes or span events.
 - Content work has spans for upload staging, retained tool output, attachment
-  projection, and each bounded PDF conversion job; conversion duration is a
-  histogram. Outcomes, routes, capture-loss presence, and error classes are
-  bounded attributes. Upload status is represented by success, invalid, or
-  quota outcome and never by bytes, filenames, or digests. A failed
-  retention also emits a warning log.
+  projection, and each bounded PDF or image conversion job; conversion
+  duration is a histogram. Outcomes, routes, capture-loss presence, and error
+  classes are bounded attributes. Upload status is represented by success,
+  invalid, or quota outcome and never by bytes, filenames, or digests. A
+  failed retention also emits a warning log.
 - Session communication spans record the operation and error class for
   message, fork, subscribe, unsubscribe, list, and set_title calls.
 - `ashe_agent.title_generation` covers each background automatic session title

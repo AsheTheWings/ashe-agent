@@ -122,6 +122,10 @@ describe("file_read documents", () => {
           const bytes = await job.load()
           return { total: 2, firstPage: job.window.offset, lastPage: Math.min(2, job.window.offset + job.window.limit - 1), pages: [], pdf: bytes }
         },
+        optimizeImage: async (job: { load: () => Promise<Uint8Array>; mediaType: string }) => {
+          const bytes = await job.load()
+          return { bytes, mediaType: job.mediaType, width: 4, height: 4, originalWidth: 4, originalHeight: 4, quality: null, transformed: false }
+        },
       }
       const read = await call(fileReadTool({ conversion: fakeConverter }), h.dir, { path: "my report;.pdf" }, false, undefined, true)
       expect(read.outcome).toBe("success")
@@ -140,6 +144,10 @@ describe("file_read documents", () => {
       convert: async (job: { load: () => Promise<Uint8Array>; window: { offset: number; limit: number } }) => {
         const bytes = await job.load()
         return { total: 2, firstPage: job.window.offset, lastPage: Math.min(2, job.window.offset + job.window.limit - 1), pages: [], pdf: bytes }
+      },
+      optimizeImage: async (job: { load: () => Promise<Uint8Array>; mediaType: string }) => {
+        const bytes = await job.load()
+        return { bytes, mediaType: job.mediaType, width: 4, height: 4, originalWidth: 4, originalHeight: 4, quality: null, transformed: false }
       },
     }
     const h = new AgentHarness({

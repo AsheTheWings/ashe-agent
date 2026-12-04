@@ -13,10 +13,14 @@ import { IntegrityFailure, TurnFailure } from "./failure.ts"
 import { ModelCallError, type ModelPort } from "./model.ts"
 import { unfinishedResult } from "./notes.ts"
 import { failedResult, invokeTool, type Tool, type ToolResult } from "./tools.ts"
+import { defaultImagePolicy, type ImagePolicy } from "../content/conversion.ts"
 import type { ProjectedAttachment } from "../content/media.ts"
 import { observeToolResult, type ContentPolicy } from "../content/retention.ts"
+import type { Item } from "../sessions/conversation.ts"
 import { contentDigest, measureCall, renderedMessageEvidence } from "./measurement.ts"
 import { renderWindow, toolContentText, type ToolContent, type ToolContentPart, type ToolOutcome } from "./window.ts"
+
+const DEFAULT_MAX_REQUEST_MEDIA_BYTES = 12 * 1024 * 1024
 
 export interface AgentOptions {
   readonly port: ModelPort
@@ -24,8 +28,104 @@ export interface AgentOptions {
   readonly imageTokens?: number
   readonly pdfTokens?: number
   readonly pagesPerWindow?: number
+  readonly imagePolicy?: ImagePolicy
+  readonly maxRequestMediaBytes?: number
   readonly contentPolicy?: ContentPolicy
 }
+
+const base64DecodedBytes = (data: string): number => {
+  if (data.length === 0) return 0
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((data.length * 3) / 4) - padding)
+}
+
+const measureWindowMedia = (
+  items: ReadonlyArray<Item>,
+  projectedAttachments: ReadonlyMap<string, ProjectedAttachment>,
+  projectedResults: ReadonlyMap<string, ToolContent>,
+  capabilities: { readonly image: boolean; readonly pdf: boolean },
+) => {
+  let imageBytes = 0
+  let pdfBytes = 0
+  let imageCount = 0
+  for (const item of items) {
+    if (item.kind === "user") {
+      const projected = projectedAttachments.get(item.entryId)
+      if (projected === undefined) continue
+      for (const part of projected.parts) {
+        if (part.type === "image" && capabilities.image) {
+          imageBytes += base64DecodedBytes(part.data)
+          imageCount += 1
+        } else if (part.type === "pdf" && capabilities.pdf) {
+          pdfBytes += base64DecodedBytes(part.data)
+        }
+      }
+      continue
+    }
+    if (item.kind === "result" && !item.cleared) {
+      const content = projectedResults.get(item.entryId) ?? item.content
+      if (typeof content === "string") continue
+      for (const part of content) {
+        if (part.type === "image" && capabilities.image) {
+          imageBytes += base64DecodedBytes(part.data)
+          imageCount += 1
+        } else if (part.type === "pdf" && capabilities.pdf) {
+          pdfBytes += base64DecodedBytes(part.data)
+        }
+      }
+    }
+  }
+  return { totalBytes: imageBytes + pdfBytes, imageBytes, pdfBytes, imageCount }
+}
+
+const omitUserAttachmentMedia = (
+  projected: ProjectedAttachment,
+): ProjectedAttachment => {
+  const reason = "omitted to stay within the request media byte budget"
+  const keptParts = projected.parts.filter((part) => part.type === "text")
+  const contributions = projected.contributions.map((contribution) =>
+    contribution.transformation !== "attachment-placeholder" &&
+    (contribution.representation.mediaType.startsWith("image/") || contribution.representation.mediaType === "application/pdf")
+      ? { representation: contribution.representation, transformation: "attachment-placeholder", reason }
+      : contribution,
+  )
+  const brief = projected.brief.map((entry) =>
+    !entry.summary.startsWith("not loaded;") &&
+    (entry.mediaType.startsWith("image/") || entry.mediaType === "application/pdf")
+      ? {
+          ...entry,
+          summary: `not loaded; ${reason}. The original is available via file_read(attachmentId="${entry.attachmentId}").`,
+        }
+      : entry,
+  )
+  return { parts: keptParts, contributions, brief }
+}
+
+const omitResultMedia = (content: ReadonlyArray<ToolContentPart>): ReadonlyArray<ToolContentPart> =>
+  content.map((part) => {
+    if (part.type === "text") return part
+    const isImage = part.type === "image"
+    const text = isImage
+      ? `[Image ${part.path} omitted to stay within the request media byte budget.]`
+      : `[PDF ${part.filename} omitted to stay within the request media byte budget.]`
+    const transformation = isImage ? "image-omitted" : "pdf-omitted"
+    const digest = contentDigest(text)
+    return {
+      type: "text" as const,
+      text,
+      representation: {
+        representationId: `${transformation}:${digest}`,
+        contentId: digest,
+        mediaType: "text/plain",
+        digest,
+        transformation,
+      },
+      metadata: {
+        ...(part.metadata ?? {}),
+        ...(isImage ? { path: part.path } : { filename: part.filename }),
+      },
+    }
+  })
 
 interface Call {
   readonly name: string
@@ -447,6 +547,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
   let modelCallOrdinal = context.nextModelCallOrdinal
   const projectedAttachments = new Map<string, ProjectedAttachment>()
   const projectedResults = new Map<string, ToolContent>()
+  const toolImageSources = new Map<string, Map<number, Extract<ToolContentPart, { type: "image" }>>>()
 
   for (;;) {
     signal.throwIfAborted()
@@ -476,25 +577,42 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     }
     for (const item of window.items) {
       if (item.kind !== "result" || item.cleared || typeof item.content === "string" || projectedResults.has(item.entryId)) continue
-      if (item.runId !== null && item.model === turn.model && item.title === turn.title) continue
-      if (!item.content.some((part) => part.type === "pdf" || part.type === "image")) continue
+      const isForeign = item.runId === null || item.model !== turn.model || item.title !== turn.title
+      const hasImages = item.content.some((part) => part.type === "image")
+      const hasPdfs = item.content.some((part) => part.type === "pdf")
+      if (!(hasImages && (isForeign || model.imageInput)) && !(isForeign && hasPdfs)) continue
       const parts: Array<ToolContentPart> = []
+      const imageSources = new Map<number, Extract<ToolContentPart, { type: "image" }>>()
       for (const part of item.content) {
         if (part.type === "text") {
           parts.push(part)
           continue
         }
         if (part.type === "image") {
-          parts.push(
-            model.imageInput
-              ? part
-              : {
-                  type: "text",
-                  text: `[Image ${part.path} is retained but unavailable to ${turn.model}.]`,
-                  ...(part.representation === undefined ? {} : { representation: part.representation }),
-                  ...(part.metadata === undefined ? {} : { metadata: part.metadata }),
-                },
+          const projected = await context.projectToolImage(
+            {
+              path: part.path,
+              mimeType: part.mimeType,
+              data: part.data,
+              ...(part.representation === undefined ? {} : { representation: part.representation }),
+              ...(part.metadata === undefined ? {} : { metadata: part.metadata }),
+            },
+            { text: true, image: model.imageInput, pdf: model.pdfInput },
+            signal,
           )
+          const index = parts.length
+          if (projected.type === "image") {
+            imageSources.set(index, part)
+            parts.push({ ...projected, path: part.path })
+          } else if (projected.type === "text") {
+            parts.push(projected)
+          } else {
+            parts.push({ ...projected, path: part.path })
+          }
+          continue
+        }
+        if (!isForeign) {
+          parts.push(part)
           continue
         }
         const attachmentId = part.metadata?.attachmentId
@@ -521,6 +639,114 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
         }
       }
       projectedResults.set(item.entryId, parts)
+      if (imageSources.size > 0) toolImageSources.set(item.entryId, imageSources)
+    }
+
+    const capabilities = { text: true, image: model.imageInput, pdf: model.pdfInput }
+    const maxRequestMediaBytes = options.maxRequestMediaBytes ?? DEFAULT_MAX_REQUEST_MEDIA_BYTES
+    const baseImagePolicy = options.imagePolicy ?? defaultImagePolicy()
+    const tightenWindowImages = async (onlyCurrentTurn: boolean) => {
+      const usage = measureWindowMedia(window.items, projectedAttachments, projectedResults, capabilities)
+      if (usage.totalBytes <= maxRequestMediaBytes || !capabilities.image || usage.imageCount === 0) return usage
+      const remainingForImages = maxRequestMediaBytes - usage.pdfBytes
+      if (remainingForImages <= 0) return usage
+      const perImageMaxBytes = Math.max(32 * 1024, Math.floor(remainingForImages / usage.imageCount))
+      const tightLongEdge = Math.min(baseImagePolicy.maxLongEdge, perImageMaxBytes < 256 * 1024 ? 768 : 1_024)
+      const tightPolicy: ImagePolicy = {
+        maxLongEdge: tightLongEdge,
+        maxPixels: Math.min(baseImagePolicy.maxPixels, tightLongEdge * tightLongEdge),
+        maxBytes: Math.min(baseImagePolicy.maxBytes, perImageMaxBytes),
+      }
+      for (const item of window.items) {
+        if (onlyCurrentTurn && item.runId !== turn.runId) continue
+        if (item.kind === "user" && (item.attachments?.length ?? 0) > 0) {
+          const currentProjection = projectedAttachments.get(item.entryId)
+          const hasOversizedImage = currentProjection?.parts.some(
+            (part) => part.type === "image" && base64DecodedBytes(part.data) > tightPolicy.maxBytes,
+          )
+          if (hasOversizedImage) {
+            try {
+              const tightened = await context.projectAttachment(item, capabilities, true, signal, tightPolicy)
+              projectedAttachments.set(item.entryId, tightened)
+            } catch {
+              // Keep the prior projection so historical omission can run before failing the current turn.
+            }
+          }
+          continue
+        }
+        if (item.kind === "result" && !item.cleared && typeof item.content !== "string") {
+          const currentParts = projectedResults.get(item.entryId)
+          const sources = toolImageSources.get(item.entryId)
+          if (currentParts === undefined || typeof currentParts === "string" || sources === undefined) continue
+          const hasOversizedImage = currentParts.some(
+            (part, idx) => part.type === "image" && sources.has(idx) && base64DecodedBytes(part.data) > tightPolicy.maxBytes,
+          )
+          if (!hasOversizedImage) continue
+          const tightened: Array<ToolContentPart> = []
+          for (let idx = 0; idx < currentParts.length; idx += 1) {
+            const part = currentParts[idx]!
+            const source = sources.get(idx)
+            if (part.type !== "image" || source === undefined || base64DecodedBytes(part.data) <= tightPolicy.maxBytes) {
+              tightened.push(part)
+              continue
+            }
+            const projected = await context.projectToolImage(
+              {
+                path: source.path,
+                mimeType: source.mimeType,
+                data: source.data,
+                ...(source.representation === undefined ? {} : { representation: source.representation }),
+                ...(source.metadata === undefined ? {} : { metadata: source.metadata }),
+              },
+              capabilities,
+              signal,
+              tightPolicy,
+            )
+            // Keep the prior valid image if tightening could not fit the diluted policy.
+            tightened.push(projected.type === "image" ? { ...projected, path: part.path } : part)
+          }
+          projectedResults.set(item.entryId, tightened)
+        }
+      }
+      return measureWindowMedia(window.items, projectedAttachments, projectedResults, capabilities)
+    }
+
+    // Phase 1: tighten oversized images across the window without prematurely failing current-turn media.
+    let mediaUsage = await tightenWindowImages(false)
+    // Phase 2: omit oldest historical media items while keeping the current turn's media intact.
+    if (mediaUsage.totalBytes > maxRequestMediaBytes) {
+      for (const item of window.items) {
+        if (mediaUsage.totalBytes <= maxRequestMediaBytes) break
+        if (item.runId === turn.runId) continue
+        if (item.kind === "user") {
+          const currentProjection = projectedAttachments.get(item.entryId)
+          if (currentProjection === undefined || !currentProjection.parts.some((part) => part.type === "image" || part.type === "pdf")) {
+            continue
+          }
+          projectedAttachments.set(item.entryId, omitUserAttachmentMedia(currentProjection))
+          mediaUsage = measureWindowMedia(window.items, projectedAttachments, projectedResults, capabilities)
+          continue
+        }
+        if (item.kind === "result" && !item.cleared) {
+          const currentContent = projectedResults.get(item.entryId) ?? item.content
+          if (typeof currentContent === "string" || !currentContent.some((part) => part.type === "image" || part.type === "pdf")) {
+            continue
+          }
+          projectedResults.set(item.entryId, omitResultMedia(currentContent))
+          toolImageSources.delete(item.entryId)
+          mediaUsage = measureWindowMedia(window.items, projectedAttachments, projectedResults, capabilities)
+        }
+      }
+    }
+    // Phase 3: once historical media is omitted, tighten the remaining current-turn images against the full budget.
+    if (mediaUsage.totalBytes > maxRequestMediaBytes) {
+      mediaUsage = await tightenWindowImages(true)
+    }
+    if (mediaUsage.totalBytes > maxRequestMediaBytes) {
+      throw new TurnFailure(
+        `The current input's media is ${mediaUsage.totalBytes} bytes, over the ${maxRequestMediaBytes}-byte request media limit.`,
+        "attachment_unsupported",
+      )
     }
     const renderedMessages: Array<{ readonly sourceEntryIds: ReadonlyArray<string>; readonly rendered: string }> = []
     const harnessDigest = contentDigest(window.harness)

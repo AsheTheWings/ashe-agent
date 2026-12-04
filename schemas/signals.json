@@ -240,6 +240,7 @@
       "type": "string",
       "values": [
         "success",
+        "invalid",
         "failed",
         "timeout",
         "output",
@@ -554,7 +555,7 @@
       ]
     },
     "ashe_agent.conversion": {
-      "description": "One bounded PDF conversion worker job.",
+      "description": "One bounded PDF or image conversion worker job.",
       "attributes": [
         "ashe_agent.conversion.outcome",
         "error.type"
@@ -641,7 +642,7 @@
     "ashe_agent.conversion.duration": {
       "kind": "histogram",
       "unit": "s",
-      "description": "Duration of one bounded PDF conversion worker job.",
+      "description": "Duration of one bounded PDF or image conversion worker job.",
       "attributes": [
         "ashe_agent.conversion.outcome"
       ]

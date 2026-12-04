@@ -34,7 +34,7 @@ import {
 import type { ModelPort } from "../agent/model.ts"
 import { programCallsNote, unfinishedResult } from "../agent/notes.ts"
 import { withholdingName, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
-import type { ConversionPort } from "../content/conversion.ts"
+import type { ConversionPort, ImagePolicy } from "../content/conversion.ts"
 import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type ProjectedPart } from "../content/media.ts"
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
@@ -186,7 +186,21 @@ export interface TurnContext {
     capabilities: ModelCapabilities,
     current: boolean,
     signal: AbortSignal,
+    imagePolicy?: ImagePolicy,
   ) => Promise<ProjectedAttachment>
+  /** Projects a retained tool-result image into a bounded model-facing representation. */
+  readonly projectToolImage: (
+    source: {
+      readonly path: string
+      readonly mimeType: string
+      readonly data: string
+      readonly representation?: RepresentationRef
+      readonly metadata?: Readonly<Record<string, unknown>>
+    },
+    capabilities: ModelCapabilities,
+    signal: AbortSignal,
+    imagePolicy?: ImagePolicy,
+  ) => Promise<ProjectedPart>
   /** Projects a retained PDF tool-result part for the model's declared capabilities. */
   readonly projectToolPdf: (
     source: {
@@ -346,6 +360,7 @@ export interface HubOptions {
     readonly pagesPerWindow: number
     readonly previewLines?: number
     readonly previewBytes: number
+    readonly imagePolicy?: ImagePolicy
     readonly imageTokens?: number
     readonly pdfTokens?: number
   }
@@ -428,6 +443,7 @@ export class SessionHub {
       pagesPerWindow: options.contentMediaOptions?.pagesPerWindow ?? 8,
       previewLines: options.contentMediaOptions?.previewLines ?? 2_000,
       previewBytes: options.contentMediaOptions?.previewBytes ?? 50 * 1024,
+      ...(options.contentMediaOptions?.imagePolicy === undefined ? {} : { imagePolicy: options.contentMediaOptions.imagePolicy }),
       now: () => this.now(),
     })
     this.sessionTools = sessionTools(this)
@@ -3581,8 +3597,10 @@ export class SessionHub {
       toolStarted: (invocationId) => {
         this.commit(sessionId, () => this.conversation.markToolStarted(sessionId, invocationId, this.now()))
       },
-      projectAttachment: (item, capabilities, current, projectionSignal) =>
-        this.attachmentMedia.project(item, capabilities, current, projectionSignal),
+      projectAttachment: (item, capabilities, current, projectionSignal, imagePolicy) =>
+        this.attachmentMedia.project(item, capabilities, current, projectionSignal, imagePolicy),
+      projectToolImage: (source, capabilities, projectionSignal, imagePolicy) =>
+        this.attachmentMedia.projectImage(source, capabilities, projectionSignal, imagePolicy),
       projectToolPdf: (source, capabilities, projectionSignal) =>
         this.attachmentMedia.projectPdf(source, capabilities, projectionSignal),
       retainedAttachmentInfo: (attachmentId) => {

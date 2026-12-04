@@ -40,8 +40,34 @@ export interface PdfConversionJob {
   readonly signal: AbortSignal
 }
 
+export interface ImagePolicy {
+  readonly maxLongEdge: number
+  readonly maxPixels: number
+  readonly maxBytes: number
+}
+
+export interface ImageOptimizationJob {
+  /** Loads retained original bytes only when the job reaches an active slot. */
+  readonly load: () => Promise<Uint8Array>
+  readonly mediaType: string
+  readonly policy: ImagePolicy
+  readonly signal: AbortSignal
+}
+
+export interface OptimizedImage {
+  readonly bytes: Uint8Array
+  readonly mediaType: string
+  readonly width: number
+  readonly height: number
+  readonly originalWidth: number
+  readonly originalHeight: number
+  readonly quality: number | null
+  readonly transformed: boolean
+}
+
 export interface ConversionPort {
   convert(job: PdfConversionJob): Promise<ConvertedPdf>
+  optimizeImage(job: ImageOptimizationJob): Promise<OptimizedImage>
 }
 
 export type ConversionFailureKind = "invalid" | "queue" | "timeout" | "output" | "unsupported" | "failed" | "canceled"
@@ -77,12 +103,23 @@ interface WorkerPage {
   readonly height: number
 }
 
-interface WorkerResult {
+interface PdfWorkerResult {
   readonly total: number
   readonly firstPage: number
   readonly lastPage: number
   readonly pages?: ReadonlyArray<WorkerPage>
   readonly pdf?: string
+  readonly unchanged?: boolean
+}
+
+interface ImageWorkerResult {
+  readonly mediaType: string
+  readonly width: number
+  readonly height: number
+  readonly originalWidth: number
+  readonly originalHeight: number
+  readonly quality: number | null
+  readonly image?: string
   readonly unchanged?: boolean
 }
 
@@ -94,7 +131,24 @@ interface WorkerChild {
   readonly kill: (signal?: string) => void
 }
 
+type QueuedConversion =
+  | {
+      readonly kind: "pdf"
+      readonly job: PdfConversionJob
+      readonly resolve: (value: ConvertedPdf) => void
+      readonly reject: (reason: unknown) => void
+      readonly onAbort: () => void
+    }
+  | {
+      readonly kind: "image"
+      readonly job: ImageOptimizationJob
+      readonly resolve: (value: OptimizedImage) => void
+      readonly reject: (reason: unknown) => void
+      readonly onAbort: () => void
+    }
+
 const defaultGeometry = (): PdfGeometry => ({ dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 })
+const defaultPolicy = (): ImagePolicy => ({ maxLongEdge: 1_568, maxPixels: 4_194_304, maxBytes: 3 * 1024 * 1024 })
 
 const positive = (value: number, what: string) => {
   if (!Number.isFinite(value) || value <= 0) throw new ConversionError("invalid", `${what} must be finite and positive`)
@@ -112,12 +166,24 @@ const validateGeometry = (geometry: PdfGeometry) => {
   positive(geometry.maxPixelsPerPage, "PDF maximum pixels per page")
 }
 
-const withDeadline = async <A>(promise: Promise<A>, wallMs: number, kill: () => void): Promise<A> => {
+const validateImagePolicy = (policy: ImagePolicy) => {
+  if (!Number.isInteger(policy.maxLongEdge) || policy.maxLongEdge < 1) {
+    throw new ConversionError("invalid", "image maximum long edge must be an integer of at least 1")
+  }
+  if (!Number.isInteger(policy.maxPixels) || policy.maxPixels < 1) {
+    throw new ConversionError("invalid", "image maximum pixels must be an integer of at least 1")
+  }
+  if (!Number.isInteger(policy.maxBytes) || policy.maxBytes < 1) {
+    throw new ConversionError("invalid", "image maximum bytes must be an integer of at least 1")
+  }
+}
+
+const withDeadline = async <A>(promise: Promise<A>, wallMs: number, kill: () => void, label: string): Promise<A> => {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       kill()
-      reject(new ConversionError("timeout", `PDF conversion exceeded its ${wallMs} ms wall deadline`))
+      reject(new ConversionError("timeout", `${label} exceeded its ${wallMs} ms wall deadline`))
     }, wallMs)
   })
   try {
@@ -128,19 +194,14 @@ const withDeadline = async <A>(promise: Promise<A>, wallMs: number, kill: () => 
 }
 
 /**
- * Runs PDF conversion workers through util-linux prlimit. The queue keeps
- * only loaders and request facts; original bytes are read after a worker
- * slot is acquired. Cancellation removes queued work or terminates and
- * reaps an active child.
+ * Runs PDF and image conversion workers through util-linux prlimit. The queue
+ * keeps only loaders and request facts; original bytes are read after a worker
+ * slot is acquired. Cancellation removes queued work or terminates and reaps
+ * an active child.
  */
-export class BoundedPdfConverter implements ConversionPort {
+export class BoundedMediaConverter implements ConversionPort {
   private active = 0
-  private readonly queued: Array<{
-    readonly job: PdfConversionJob
-    readonly resolve: (value: ConvertedPdf) => void
-    readonly reject: (reason: unknown) => void
-    readonly onAbort: () => void
-  }> = []
+  private readonly queued: Array<QueuedConversion> = []
   private readonly children = new Set<WorkerChild>()
   private stopped = false
 
@@ -153,7 +214,7 @@ export class BoundedPdfConverter implements ConversionPort {
     this.stopped = true
     for (const entry of this.queued.splice(0)) {
       entry.job.signal.removeEventListener("abort", entry.onAbort)
-      entry.reject(new ConversionError("canceled", "PDF conversion was canceled"))
+      entry.reject(new ConversionError("canceled", "conversion was canceled"))
     }
     for (const child of this.children) {
       try {
@@ -165,7 +226,7 @@ export class BoundedPdfConverter implements ConversionPort {
 
   convert(job: PdfConversionJob): Promise<ConvertedPdf> {
     try {
-      if (this.stopped) throw new ConversionError("canceled", "PDF conversion worker is stopped")
+      if (this.stopped) throw new ConversionError("canceled", "conversion worker is stopped")
       validateWindow(job.window)
       if (job.mode !== "images" && job.mode !== "pdf") throw new ConversionError("invalid", "PDF conversion mode must be images or pdf")
       if (job.mode === "images") {
@@ -177,26 +238,47 @@ export class BoundedPdfConverter implements ConversionPort {
     } catch (error) {
       return Promise.reject(error)
     }
+    return this.enqueue((resolve, reject, onAbort) => ({ kind: "pdf", job, resolve, reject, onAbort }), job.signal)
+  }
+
+  optimizeImage(job: ImageOptimizationJob): Promise<OptimizedImage> {
+    try {
+      if (this.stopped) throw new ConversionError("canceled", "conversion worker is stopped")
+      if (job.mediaType.trim() === "") throw new ConversionError("invalid", "image media type is required")
+      validateImagePolicy(job.policy)
+      if (this.limits.activeWorkers < 1 || this.limits.queuedJobs < 0) throw new ConversionError("invalid", "conversion worker limits are invalid")
+      job.signal.throwIfAborted()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    return this.enqueue((resolve, reject, onAbort) => ({ kind: "image", job, resolve, reject, onAbort }), job.signal)
+  }
+
+  private enqueue<A>(
+    build: (resolve: (value: A) => void, reject: (reason: unknown) => void, onAbort: () => void) => QueuedConversion,
+    signal: AbortSignal,
+  ): Promise<A> {
     const span = startSpan("ashe_agent.conversion", {})
     const started = performance.now()
-    const pending = new Promise<ConvertedPdf>((resolve, reject) => {
+    const pending = new Promise<A>((resolve, reject) => {
+      let entry!: QueuedConversion
       const onAbort = () => {
-        const index = this.queued.findIndex((entry) => entry.job === job)
+        const index = this.queued.indexOf(entry)
         if (index >= 0) {
           this.queued.splice(index, 1)
-          reject(job.signal.reason instanceof Error ? job.signal.reason : new ConversionError("canceled", "PDF conversion was canceled"))
+          reject(signal.reason instanceof Error ? signal.reason : new ConversionError("canceled", "conversion was canceled"))
         }
       }
-      const entry = { job, resolve, reject, onAbort }
+      entry = build(resolve, reject, onAbort)
       if (this.active < this.limits.activeWorkers) {
         void this.start(entry)
         return
       }
       if (this.queued.length >= this.limits.queuedJobs) {
-        reject(new ConversionError("queue", `PDF conversion queue is full at ${this.limits.queuedJobs} jobs`))
+        reject(new ConversionError("queue", `conversion queue is full at ${this.limits.queuedJobs} jobs`))
         return
       }
-      job.signal.addEventListener("abort", onAbort, { once: true })
+      signal.addEventListener("abort", onAbort, { once: true })
       this.queued.push(entry)
     })
     return pending.then(
@@ -227,13 +309,13 @@ export class BoundedPdfConverter implements ConversionPort {
     )
   }
 
-  private async start(entry: (typeof this.queued)[number]) {
+  private async start(entry: QueuedConversion) {
     this.active += 1
     entry.job.signal.removeEventListener("abort", entry.onAbort)
     let activeAbort: (() => void) | undefined
     const canceled = () => entry.job.signal.reason instanceof Error
       ? entry.job.signal.reason
-      : new ConversionError("canceled", "PDF conversion was canceled")
+      : new ConversionError("canceled", "conversion was canceled")
     const cancellation = new Promise<never>((_, reject) => {
       activeAbort = () => reject(canceled())
       entry.job.signal.addEventListener("abort", activeAbort, { once: true })
@@ -245,9 +327,16 @@ export class BoundedPdfConverter implements ConversionPort {
       const bytes = await Promise.race([loading, cancellation])
       entry.job.signal.throwIfAborted()
       if (bytes.byteLength > this.limits.inputBytes) {
-        throw new ConversionError("invalid", `PDF original is ${bytes.byteLength} bytes, over the worker input limit of ${this.limits.inputBytes}`)
+        throw new ConversionError(
+          "invalid",
+          `${entry.kind === "image" ? "image" : "PDF"} original is ${bytes.byteLength} bytes, over the worker input limit of ${this.limits.inputBytes}`,
+        )
       }
-      entry.resolve(await this.run(entry.job, bytes))
+      if (entry.kind === "pdf") {
+        entry.resolve(await this.runPdf(entry.job, bytes))
+      } else {
+        entry.resolve(await this.runImage(entry.job, bytes))
+      }
     } catch (error) {
       entry.reject(entry.job.signal.aborted ? canceled() : error)
     } finally {
@@ -259,15 +348,9 @@ export class BoundedPdfConverter implements ConversionPort {
     }
   }
 
-  private async run(job: PdfConversionJob, bytes: Uint8Array): Promise<ConvertedPdf> {
-    const request = JSON.stringify({
-      pdf: Buffer.from(bytes).toString("base64"),
-      mode: job.mode,
-      window: job.window,
-      ...(job.geometry === undefined ? {} : { geometry: job.geometry }),
-    })
+  private async spawnWorker(request: string, signal: AbortSignal, label: string): Promise<string> {
     if (Buffer.byteLength(request) > this.limits.inputBytes + 16 * 1024 * 1024) {
-      throw new ConversionError("invalid", "PDF conversion request is over the bounded input allowance")
+      throw new ConversionError("invalid", `${label} request is over the bounded input allowance`)
     }
     const command = [
       this.limits.prlimitPath,
@@ -293,61 +376,117 @@ export class BoundedPdfConverter implements ConversionPort {
     const kill = () => { try { child.kill("SIGKILL") } catch {} }
     this.children.add(child)
     const aborted = () => kill()
-    job.signal.addEventListener("abort", aborted, { once: true })
+    signal.addEventListener("abort", aborted, { once: true })
     try {
       child.stdin.write(request)
       child.stdin.end()
       const [output, code, stderr] = await withDeadline(
         Promise.all([
-          this.collect(child, this.limits.outputBytes),
+          this.collect(child, this.limits.outputBytes, label),
           child.exited,
           this.readAtMost(child.stderr, 4_096),
         ]),
         this.limits.wallMs,
         kill,
+        label,
       )
-      if (job.signal.aborted) throw new ConversionError("canceled", "PDF conversion was canceled")
+      if (signal.aborted) throw new ConversionError("canceled", `${label} was canceled`)
       if (code !== 0) {
-        throw new ConversionError("failed", `PDF conversion worker exited ${code}${stderr === "" ? "" : `: ${stderr}`}`)
+        throw new ConversionError("failed", `${label} worker exited ${code}${stderr === "" ? "" : `: ${stderr}`}`)
       }
-      let result: WorkerResult
-      try {
-        result = JSON.parse(output) as WorkerResult
-      } catch {
-        throw new ConversionError("failed", "PDF conversion worker returned malformed output")
-      }
-      if (job.mode === "pdf") {
-        const sliced = result.unchanged === true
-          ? bytes
-          : typeof result.pdf === "string"
-            ? new Uint8Array(Buffer.from(result.pdf, "base64"))
-            : null
-        if (sliced === null) throw new ConversionError("failed", "PDF conversion worker returned no PDF payload")
-        return {
-          total: result.total,
-          firstPage: result.firstPage,
-          lastPage: result.lastPage,
-          pages: [],
-          pdf: sliced,
-        }
-      }
+      return output
+    } finally {
+      this.children.delete(child)
+      signal.removeEventListener("abort", aborted)
+      kill()
+      await child.exited.catch(() => undefined)
+    }
+  }
+
+  private async runPdf(job: PdfConversionJob, bytes: Uint8Array): Promise<ConvertedPdf> {
+    const request = JSON.stringify({
+      kind: "pdf",
+      pdf: Buffer.from(bytes).toString("base64"),
+      mode: job.mode,
+      window: job.window,
+      ...(job.geometry === undefined ? {} : { geometry: job.geometry }),
+    })
+    const output = await this.spawnWorker(request, job.signal, "PDF conversion")
+    let result: PdfWorkerResult
+    try {
+      result = JSON.parse(output) as PdfWorkerResult
+    } catch {
+      throw new ConversionError("failed", "PDF conversion worker returned malformed output")
+    }
+    if (job.mode === "pdf") {
+      const sliced = result.unchanged === true
+        ? bytes
+        : typeof result.pdf === "string"
+          ? new Uint8Array(Buffer.from(result.pdf, "base64"))
+          : null
+      if (sliced === null) throw new ConversionError("failed", "PDF conversion worker returned no PDF payload")
       return {
         total: result.total,
         firstPage: result.firstPage,
         lastPage: result.lastPage,
-        pages: (result.pages ?? []).map((page) => ({
-          page: page.page,
-          total: page.total,
-          png: Buffer.from(page.png, "base64"),
-          width: page.width,
-          height: page.height,
-        })),
+        pages: [],
+        pdf: sliced,
       }
-    } finally {
-      this.children.delete(child)
-      job.signal.removeEventListener("abort", aborted)
-      kill()
-      await child.exited.catch(() => undefined)
+    }
+    return {
+      total: result.total,
+      firstPage: result.firstPage,
+      lastPage: result.lastPage,
+      pages: (result.pages ?? []).map((page) => ({
+        page: page.page,
+        total: page.total,
+        png: Buffer.from(page.png, "base64"),
+        width: page.width,
+        height: page.height,
+      })),
+    }
+  }
+
+  private async runImage(job: ImageOptimizationJob, bytes: Uint8Array): Promise<OptimizedImage> {
+    const request = JSON.stringify({
+      kind: "image",
+      image: Buffer.from(bytes).toString("base64"),
+      policy: job.policy,
+    })
+    const output = await this.spawnWorker(request, job.signal, "image conversion")
+    let result: ImageWorkerResult
+    try {
+      result = JSON.parse(output) as ImageWorkerResult
+    } catch {
+      throw new ConversionError("failed", "image conversion worker returned malformed output")
+    }
+    const unchanged = result.unchanged === true
+    const outBytes = unchanged
+      ? bytes
+      : typeof result.image === "string"
+        ? new Uint8Array(Buffer.from(result.image, "base64"))
+        : null
+    const validDims =
+      Number.isInteger(result.width) &&
+      result.width >= 1 &&
+      Number.isInteger(result.height) &&
+      result.height >= 1 &&
+      Number.isInteger(result.originalWidth) &&
+      result.originalWidth >= 1 &&
+      Number.isInteger(result.originalHeight) &&
+      result.originalHeight >= 1
+    if (outBytes === null || typeof result.mediaType !== "string" || result.mediaType === "" || !validDims) {
+      throw new ConversionError("failed", "image conversion worker returned malformed image payload")
+    }
+    return {
+      bytes: outBytes,
+      mediaType: result.mediaType,
+      width: result.width,
+      height: result.height,
+      originalWidth: result.originalWidth,
+      originalHeight: result.originalHeight,
+      quality: result.quality ?? null,
+      transformed: !unchanged,
     }
   }
 
@@ -369,7 +508,7 @@ export class BoundedPdfConverter implements ConversionPort {
     return Buffer.concat(chunks).toString("utf8")
   }
 
-  private async collect(child: WorkerChild, limit: number): Promise<string> {
+  private async collect(child: WorkerChild, limit: number, label: string): Promise<string> {
     const reader = child.stdout.getReader()
     const chunks: Array<Uint8Array> = []
     let size = 0
@@ -379,7 +518,7 @@ export class BoundedPdfConverter implements ConversionPort {
       size += value.byteLength
       if (size > limit) {
         try { child.kill("SIGKILL") } catch {}
-        throw new ConversionError("output", `PDF conversion output exceeded ${limit} bytes`)
+        throw new ConversionError("output", `${label} output exceeded ${limit} bytes`)
       }
       chunks.push(value)
     }
@@ -421,3 +560,4 @@ export const verifyWorkerLimits = async (limits: { readonly dataBytes: number; r
 }
 
 export const defaultPdfGeometry = defaultGeometry
+export const defaultImagePolicy = defaultPolicy

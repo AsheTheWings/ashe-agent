@@ -99,9 +99,10 @@ describe("the bundle", () => {
     expect(readFileSync(join(extracted, "LICENSE-pdfium-wrapper"), "utf8")).toContain("Permission is hereby granted")
   })
 
-  test("the exact artifact conversion worker renders bounded pages and rejects an unbounded launch", async () => {
+  test("the exact artifact conversion worker renders bounded pages, optimizes images, and rejects an unbounded launch", async () => {
     const pdf = readFileSync(join(import.meta.dir, "fixtures/documents/orchard.pdf"))
     const request = JSON.stringify({
+      kind: "pdf",
       pdf: pdf.toString("base64"),
       mode: "images",
       window: { offset: 1, limit: 1 },
@@ -130,6 +131,29 @@ describe("the bundle", () => {
     expect(result.pages[0]).toMatchObject({ page: 1 })
     expect(result.pages[0]!.width * result.pages[0]!.height).toBeLessThanOrEqual(40_000)
     expect(Buffer.from(result.pages[0]!.png, "base64").subarray(1, 4).toString()).toBe("PNG")
+    const imageRequest = JSON.stringify({
+      kind: "image",
+      image: result.pages[0]!.png,
+      policy: { maxLongEdge: 64, maxPixels: 4_096, maxBytes: 16 * 1024 },
+    })
+    const boundedImage = Bun.spawnSync([
+      "/usr/bin/prlimit",
+      `--data=${512 * 1024 ** 2}`,
+      `--stack=${8 * 1024 ** 2}`,
+      "--cpu=20",
+      "--core=0",
+      "--",
+      binary,
+      "conversion-worker",
+      expected,
+    ], { stdin: Buffer.from(imageRequest), stdout: "pipe", stderr: "pipe" })
+    expect(boundedImage.stderr.toString()).toBe("")
+    expect(boundedImage.exitCode).toBe(0)
+    const imageResult = JSON.parse(boundedImage.stdout.toString()) as { mediaType: string; width: number; height: number; image?: string }
+    expect(["image/png", "image/webp"]).toContain(imageResult.mediaType)
+    expect(imageResult.width).toBeLessThanOrEqual(64)
+    expect(imageResult.height).toBeLessThanOrEqual(64)
+    expect(typeof imageResult.image).toBe("string")
     const constrained = Bun.spawnSync([
       "/usr/bin/prlimit",
       `--data=${16 * 1024 ** 2}`,

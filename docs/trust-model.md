@@ -11,17 +11,17 @@ states how far that reach goes and what limits it.
   again; the check of the command that started the process covers it.
 - `web_search` sends its queries, and `web_fetch` the URLs it fetches, to
   Exa.
-- PDF page slicing and PNG page rendering run locally in a separate worker under
-  data, stack, CPU, wall, input, and output limits. The server passes it only
-  the bytes selected for conversion; no PDF content is sent to a conversion
-  service, and OCR is not performed. A worker failure fails the current
-  projection without an in-process fallback. These are allocation and
-  resource limits, not a security sandbox and not a full resident-memory
-  ceiling: code running as the server user remains reachable within that
-  user's OS permissions.
+- PDF page slicing, PNG page rendering, and bounded image optimization run
+  locally in a separate worker under data, stack, CPU, wall, input, and
+  output limits. The server passes it only the bytes selected for conversion;
+  no PDF or image content is sent to a conversion service, and OCR is not
+  performed. A worker failure fails the current projection without an
+  in-process fallback. These are allocation and resource limits, not a
+  security sandbox and not a full resident-memory ceiling: code running as
+  the server user remains reachable within that user's OS permissions.
 - Upload staging and attachment originals stay on this host. A model call
   sends only the representation selected for that model: a bounded native
-  PDF window or rendered page images.
+  PDF window, rendered page images, or a bounded image representation.
 - Retained tool output and derived attachment representations are readable by
   the server's user and by processes with that user's rights; their modes do
   not protect them from those processes.

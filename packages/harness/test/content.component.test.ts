@@ -8,7 +8,7 @@ import { analyzeContributions, canonicalJson, estimateContributions, Measurement
 import { builtinTool } from "../src/agent/tools.ts"
 import { contentDigest, measureCall, renderedMessageEvidence } from "../src/agent/measurement.ts"
 import { renderToolResultMessage, renderWindow, type ToolContent } from "../src/agent/window.ts"
-import type { ConversionPort, PdfConversionJob } from "../src/content/conversion.ts"
+import type { ConversionPort, ImageOptimizationJob, PdfConversionJob } from "../src/content/conversion.ts"
 import { AttachmentMedia } from "../src/content/media.ts"
 import { boundedPreview, observeToolResult, type ContentPolicy } from "../src/content/retention.ts"
 import type { Item } from "../src/sessions/conversation.ts"
@@ -30,6 +30,7 @@ const upload = (h: AgentHarness, prefix: string, name: string, mimeType: string,
 
 class FakeConverter implements ConversionPort {
   readonly calls: Array<PdfConversionJob> = []
+  readonly imageCalls: Array<ImageOptimizationJob> = []
   constructor(private readonly pages = 9) {}
   async convert(job: PdfConversionJob) {
     this.calls.push(job)
@@ -56,6 +57,33 @@ class FakeConverter implements ConversionPort {
         width: 1,
         height: 1,
       })),
+    }
+  }
+  async optimizeImage(job: ImageOptimizationJob) {
+    this.imageCalls.push(job)
+    const bytes = await job.load()
+    if (bytes.byteLength <= job.policy.maxBytes) {
+      return {
+        bytes,
+        mediaType: job.mediaType,
+        width: 4,
+        height: 4,
+        originalWidth: 4,
+        originalHeight: 4,
+        quality: null,
+        transformed: false,
+      }
+    }
+    const shrunk = bytes.subarray(0, Math.min(bytes.byteLength, Math.max(16, Math.floor(job.policy.maxBytes / 2))))
+    return {
+      bytes: new Uint8Array(shrunk),
+      mediaType: "image/webp",
+      width: Math.min(400, job.policy.maxLongEdge),
+      height: Math.min(300, job.policy.maxLongEdge),
+      originalWidth: 3200,
+      originalHeight: 2400,
+      quality: 70,
+      transformed: true,
     }
   }
 }
@@ -987,6 +1015,19 @@ describe("content measurement and retention", () => {
         pdf: new Uint8Array(7 * 1024 * 1024),
         pages: [],
       }),
+      optimizeImage: async (job) => {
+        const bytes = await job.load()
+        return {
+          bytes,
+          mediaType: job.mediaType,
+          width: 4,
+          height: 4,
+          originalWidth: 4,
+          originalHeight: 4,
+          quality: null,
+          transformed: false,
+        }
+      },
     }
     const h = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true })],
@@ -1000,6 +1041,273 @@ describe("content measurement and retention", () => {
       await h.turnsEnded(session, 1)
       const resultEvent = h.events(session).find(({ event }) => event.type === "TOOL_CALL_RESULT")
       expect(JSON.stringify(resultEvent)).toContain("base64-byte media limit")
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("bounded image representations cache per policy, tighten under Pass 1, and handle same-digest re-optimization", async () => {
+    const converter = new FakeConverter()
+    const bigBytes = new Uint8Array(120 * 1024).fill(0xab)
+    const toolBigBytes = new Uint8Array(120 * 1024).fill(0xcd)
+    const shotTool = builtinTool({
+      name: "take_shot",
+      permission: null,
+      description: "Returns a large screenshot.",
+      args: Schema.Record(Schema.String, Schema.Never),
+      run: async () => ({
+        outcome: "success",
+        content: [
+          { type: "text", text: "captured screenshot" },
+          {
+            type: "image",
+            path: "screen.png",
+            mimeType: "image/png",
+            data: Buffer.from(toolBigBytes).toString("base64"),
+          },
+        ],
+      }),
+    })
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      tools: [shotTool],
+      conversion: converter,
+      contentMediaOptions: {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 1_568, maxPixels: 4_194_304, maxBytes: 96 * 1024 },
+      },
+      maxRequestMediaBytes: 128 * 1024,
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const img1 = upload(h, "big-1", "big-1.png", "image/png", bigBytes)
+      // Turn 1: user image (48 KiB after base policy) + tool image (48 KiB) = 96 KiB <= 128 KiB.
+      h.model.next(callTools([{ id: "shot-1", name: "take_shot", args: {} }]), say("saw both"))
+      h.hub.input(session, "inspect", "steer", h.sender, { attachments: [img1] })
+      await h.turnsEnded(session, 1)
+
+      // Original remains immutable; derived image-bounded representation is cached in DB.
+      expect(h.hub.attachmentMedia.original(img1.attachmentId).bytes.byteLength).toBe(bigBytes.byteLength)
+      const cachedRows = h.db.query<{ transformation: string; media_type: string }, [string]>(
+        "SELECT transformation, media_type FROM attachment_representations WHERE attachment_id = ?",
+      ).all(img1.attachmentId)
+      expect(cachedRows).toContainEqual({ transformation: "image-bounded", media_type: "image/webp" })
+      const callCountAfterTurn1 = converter.imageCalls.length
+      expect(callCountAfterTurn1).toBe(2)
+
+      // Turn 2: follow-up text reuses cached bounded representations without re-invoking worker.
+      h.model.next(say("reused cache"))
+      h.hub.input(session, "follow up", "steer", h.sender)
+      await h.turnsEnded(session, 2)
+      expect(converter.imageCalls.length).toBe(callCountAfterTurn1)
+
+      // Turn 3: attach a third large image so combined media (3 * 48 KiB = 144 KiB) exceeds 128 KiB;
+      // Pass 1 computes tightPolicy (42 KiB < 96 KiB) and re-compresses all 3 images (~21 KiB each = 63 KiB) without omission.
+      const img2 = upload(h, "big-2", "big-2.png", "image/png", new Uint8Array(120 * 1024).fill(0x22))
+      h.model.next(say("tightened without omission"))
+      h.hub.input(session, "third screenshot", "steer", h.sender, { attachments: [img2] })
+      await h.turnsEnded(session, 3)
+      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(3)
+      expect(converter.imageCalls.some((call) => call.policy.maxBytes < 96 * 1024)).toBe(true)
+      expect(JSON.stringify(h.model.last().messages)).not.toContain("omitted to stay within the request media byte budget")
+
+      // Re-optimizing a transformed attachment under a second policy yielding identical bytes succeeds cleanly.
+      const sameBytesConverter: ConversionPort = {
+        convert: async () => ({ total: 1, firstPage: 1, lastPage: 1, pages: [] }),
+        optimizeImage: async () => ({
+          bytes: new Uint8Array([1, 2, 3, 4]),
+          mediaType: "image/webp",
+          width: 200,
+          height: 150,
+          originalWidth: 800,
+          originalHeight: 600,
+          quality: 82,
+          transformed: true,
+        }),
+      }
+      const media = new AttachmentMedia(h.db, sameBytesConverter, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 2_000,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 1_568, maxPixels: 4_194_304, maxBytes: 100 * 1024 },
+        now: Date.now,
+      })
+      const sameDigestImg = upload(h, "same-digest", "same.png", "image/png", new Uint8Array(200).fill(0x55))
+      const fakeUserItem = {
+        kind: "user" as const,
+        entryId: "e-same",
+        position: 1,
+        runId: "r-same",
+        model: "test/vision",
+        temperature: null,
+        reasoningEffort: null,
+        title: "untitled",
+        contentId: "c-same",
+        modelCallId: null,
+        authorshipSessionId: session,
+        ownershipKind: "local" as const,
+        sourceSessionId: null,
+        contentFormat: "text/plain",
+        representationId: "rep-same",
+        inputId: "in-same",
+        text: "same",
+        sender: { kind: "login" as const, loginId: "owner" },
+        attachments: [sameDigestImg],
+      }
+      const firstProj = await media.project(fakeUserItem, { text: true, image: true, pdf: false }, true, new AbortController().signal)
+      const secondProj = await media.project(
+        fakeUserItem,
+        { text: true, image: true, pdf: false },
+        true,
+        new AbortController().signal,
+        { maxLongEdge: 1_024, maxPixels: 1_048_576, maxBytes: 50 * 1024 },
+      )
+      expect(firstProj.parts[0]?.type).toBe("image")
+      expect(secondProj.parts[0]?.type).toBe("image")
+
+      // projectImage handles non-vision models and conversion failures cleanly.
+      const noVisionPart = await media.projectImage(
+        { path: "a.png", mimeType: "image/png", data: Buffer.from([1, 2, 3]).toString("base64") },
+        { text: true, image: false, pdf: false },
+        new AbortController().signal,
+      )
+      expect(noVisionPart.type).toBe("text")
+      expect(noVisionPart.type === "text" ? noVisionPart.text : "").toContain("does not accept image input")
+      const failingMedia = new AttachmentMedia(h.db, {
+        convert: async () => ({ total: 1, firstPage: 1, lastPage: 1, pages: [] }),
+        optimizeImage: async () => { throw new Error("decode failed") },
+      }, {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 2_000,
+        previewBytes: 50 * 1024,
+        now: Date.now,
+      })
+      const failedPart = await failingMedia.projectImage(
+        { path: "corrupt.png", mimeType: "image/png", data: Buffer.from([9, 9]).toString("base64") },
+        { text: true, image: true, pdf: false },
+        new AbortController().signal,
+      )
+      expect(failedPart.type).toBe("text")
+      expect(failedPart.type === "text" ? failedPart.text : "").toContain("decode failed")
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("request media budget omits historical media before Phase 3 tightening, keeps contents uncorrupted, and preserves tool image pairing", async () => {
+    const imgABytes = new Uint8Array(100 * 1024).fill(0xaa)
+    const imgBBytes = new Uint8Array(100 * 1024).fill(0xbb)
+    const imgBDigest = new Bun.CryptoHasher("sha256").update(imgBBytes).digest("hex")
+    let failImgA = true
+    const smartConverter: ConversionPort = {
+      convert: async (job) => {
+        const bytes = await job.load()
+        return { total: 1, firstPage: 1, lastPage: 1, pages: [], pdf: bytes }
+      },
+      optimizeImage: async (job) => {
+        const bytes = await job.load()
+        if (failImgA && bytes[0] === 0xaa) throw new Error("imgA decode error")
+        if (job.policy.maxBytes < 40 * 1024) throw new Error("too tight")
+        const outLen = Math.min(bytes.byteLength, Math.max(40 * 1024, Math.floor(job.policy.maxBytes * 0.75)))
+        return {
+          bytes: new Uint8Array(outLen).fill(bytes[0]!),
+          mediaType: "image/webp",
+          width: 400,
+          height: 300,
+          originalWidth: 1600,
+          originalHeight: 1200,
+          quality: 60,
+          transformed: true,
+        }
+      },
+    }
+    const twoImagesTool = builtinTool({
+      name: "two_images",
+      permission: null,
+      description: "Returns two screenshots where the first fails initial decode.",
+      args: Schema.Record(Schema.String, Schema.Never),
+      run: async () => ({
+        outcome: "success",
+        content: [
+          { type: "image", path: "a.png", mimeType: "image/png", data: Buffer.from(imgABytes).toString("base64") },
+          {
+            type: "image",
+            path: "b.png",
+            mimeType: "image/png",
+            data: Buffer.from(imgBBytes).toString("base64"),
+            representation: { representationId: imgBDigest, contentId: imgBDigest, mediaType: "image/png", digest: imgBDigest, transformation: "image-original" },
+          },
+        ],
+      }),
+    })
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision-pdf", { imageInput: true, pdfInput: true })],
+      tools: [twoImagesTool],
+      conversion: smartConverter,
+      contentMediaOptions: {
+        dpi: 144,
+        maxLongEdge: 2_048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 1_568, maxPixels: 4_194_304, maxBytes: 80 * 1024 },
+      },
+      maxRequestMediaBytes: 90 * 1024,
+    })
+    try {
+      const session = h.create({ model: "test/vision-pdf" })
+      // Turn 1: attach an 85 KiB historical PDF (<= 90 KiB budget).
+      const histPdf = upload(h, "hist-pdf", "hist.pdf", "application/pdf", new Uint8Array(85 * 1024).fill(0x25))
+      h.model.next(say("turn 1"))
+      h.hub.input(session, "turn 1", "steer", h.sender, { attachments: [histPdf] })
+      await h.turnsEnded(session, 1)
+
+      // Turn 2: call two_images (imgA fails decode, imgB compresses to 60 KiB).
+      // Combined with Turn 1's 85 KiB PDF = 145 KiB > 90 KiB; Pass 1 sees remainingForImages=5 KiB (too tight),
+      // must NOT drop imgB; Pass 2 omits Turn 1's historical PDF so Turn 2 succeeds with imgB intact (never swapped with imgA).
+      h.model.next(callTools([{ id: "pair-1", name: "two_images", args: {} }]), say("turn 2"))
+      h.hub.input(session, "turn 2", "steer", h.sender)
+      await h.turnsEnded(session, 2)
+      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(2)
+
+      // Turn 3: attach a 100 KiB current image (compresses to 60 KiB); combined with Turn 2's historical tool image (60 KiB) = 120 KiB > 90 KiB.
+      // Pass 1 tightens or Pass 2 omits Turn 2's historical tool image with a text/plain image-omitted ref (never corrupting contents[imgBDigest]).
+      failImgA = false
+      const currImg = upload(h, "curr", "curr.png", "image/png", new Uint8Array(100 * 1024).fill(0xee))
+      h.model.next(say("turn 3 succeeded"))
+      h.hub.input(session, "turn 3", "steer", h.sender, { attachments: [currImg] })
+      await h.turnsEnded(session, 3)
+      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(3)
+      const turn3Payload = JSON.stringify(h.model.last().messages)
+      expect(turn3Payload).toContain("omitted to stay within the request media byte budget")
+      // Verify imgB's original digest in contents was never overwritten with text/plain placeholder bytes.
+      const imgBRow = h.db.query<{ format: string; data: Uint8Array }, [string]>(
+        "SELECT format, data FROM contents WHERE sha256 = ?",
+      ).get(imgBDigest)
+      if (imgBRow !== null) {
+        expect(imgBRow.format).toBe("image/png")
+        expect(new TextDecoder().decode(imgBRow.data.subarray(0, 7))).not.toBe("[Image ")
+      }
+
+      // Turn 4: attach three 100 KiB images in the current turn alone (cannot compress below 40 KiB each -> 120 KiB > 90 KiB): fails closed.
+      const c1 = upload(h, "c1", "c1.png", "image/png", new Uint8Array(100 * 1024).fill(0x31))
+      const c2 = upload(h, "c2", "c2.png", "image/png", new Uint8Array(100 * 1024).fill(0x32))
+      const c3 = upload(h, "c3", "c3.png", "image/png", new Uint8Array(100 * 1024).fill(0x33))
+      h.model.next(say("must not run"))
+      h.hub.input(session, "too large alone", "steer", h.sender, { attachments: [c1, c2, c3] })
+      await h.turnsEnded(session, 4)
+      const errorEvent = h.events(session).find(({ event }) => event.type === "RUN_ERROR")?.event as { message: string } | undefined
+      expect(errorEvent?.message).toContain("request media limit")
     } finally {
       await h.cleanup()
     }
