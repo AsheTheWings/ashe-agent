@@ -3,8 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Schema } from "effect"
+import { PNG } from "pngjs"
 import { builtinTool } from "../src/agent/tools.ts"
-import { BoundedPdfConverter, type ConversionPort, type PdfConversionJob } from "../src/content/conversion.ts"
+import { BoundedMediaConverter, ConversionError, type ConversionPort, type PdfConversionJob } from "../src/content/conversion.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { AgentHarness, callTools, configuredModel, responsesInput, say } from "./support/agent.ts"
 
@@ -21,12 +22,16 @@ const limits = {
   inputBytes: 32 * 1024 ** 2,
 }
 const geometry = { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 }
-const converter = () => new BoundedPdfConverter(limits, { executable: process.execPath, args: [main, "conversion-worker"] })
+const converter = () => new BoundedMediaConverter(limits, { executable: process.execPath, args: [main, "conversion-worker"] })
 
 const upload = (h: AgentHarness, name: string, bytes: Uint8Array, mediaType = "application/pdf") => {
   const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
   const made = h.hub.attachments.create("login:component", name, name, mediaType, bytes.byteLength, Date.now())
-  h.hub.attachments.append("login:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
+  const chunkBytes = 512 * 1024
+  for (let offset = 0; offset < bytes.byteLength; offset += chunkBytes) {
+    const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + chunkBytes))
+    h.hub.attachments.append("login:component", made.uploadId, offset, Buffer.from(slice).toString("base64"), Date.now())
+  }
   h.hub.attachments.finalize("login:component", made.uploadId, bytes.byteLength, digest, Date.now())
   const attachmentId = h.hub.store.db.query<{ attachment_id: string }, [string]>(
     "SELECT attachment_id FROM uploads WHERE owner_id = 'login:component' AND upload_id = ?",
@@ -47,6 +52,19 @@ const imageOnly = () => {
         firstPage: 1,
         lastPage: 1,
         pages: [{ page: 1, total: 1, png: fixture("red.png"), width: 1, height: 1 }],
+      }
+    },
+    async optimizeImage(job) {
+      const bytes = await job.load()
+      return {
+        bytes,
+        mediaType: job.mediaType,
+        width: 4,
+        height: 4,
+        originalWidth: 4,
+        originalHeight: 4,
+        quality: null,
+        transformed: false,
       }
     },
   }
@@ -319,11 +337,12 @@ describe("real PDF conversion and retained content", () => {
   test("native PDF reads slice PDFs to the configured page window in the bounded worker", async () => {
     const real = converter()
     const modes: Array<string> = []
-    const counting = {
+    const counting: ConversionPort = {
       convert: (job: PdfConversionJob) => {
         modes.push(job.mode)
         return real.convert(job)
       },
+      optimizeImage: (job) => real.optimizeImage(job),
     }
     const path = join(import.meta.dir, "fixtures/documents/orchard.pdf")
     const native = new AgentHarness({
@@ -372,11 +391,12 @@ describe("real PDF conversion and retained content", () => {
   test("a historical native PDF tool result is lowered to PNG images only for a later image-capable model", async () => {
     const real = converter()
     let conversions = 0
-    const counting = {
+    const counting: ConversionPort = {
       convert: (job: PdfConversionJob) => {
         conversions += 1
         return real.convert(job)
       },
+      optimizeImage: (job) => real.optimizeImage(job),
     }
     const h = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true }), configuredModel("test/vision", { imageInput: true })],
@@ -442,11 +462,12 @@ describe("real PDF conversion and retained content", () => {
   test("a historical PDF tool result becomes an explicit placeholder for a text-only model without reconversion", async () => {
     let conversions = 0
     const real = converter()
-    const counting = {
+    const counting: ConversionPort = {
       convert: (job: PdfConversionJob) => {
         conversions += 1
         return real.convert(job)
       },
+      optimizeImage: (job) => real.optimizeImage(job),
     }
     const h = new AgentHarness({
       models: [configuredModel("test/native", { pdfInput: true }), configuredModel("test/text")],
@@ -590,6 +611,98 @@ describe("real PDF conversion and retained content", () => {
     } finally {
       await h.cleanup()
       rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test("bounded conversion worker downscales and compresses oversized images while keeping originals immutable", async () => {
+    // Build a 1200x800 noisy PNG (~1 MB) and run the real prlimit-bounded worker with maxLongEdge=600, maxBytes=150 KiB.
+    const width = 1_200
+    const height = 800
+    const rgba = Buffer.alloc(width * height * 4)
+    let state = 0x12345678
+    const nextByte = () => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+      return (state >>> 24) & 255
+    }
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = nextByte()
+      rgba[i + 1] = nextByte()
+      rgba[i + 2] = nextByte()
+      rgba[i + 3] = 255
+    }
+    const oversizedPng = new Uint8Array(PNG.sync.write({ width, height, data: rgba }))
+    expect(oversizedPng.byteLength).toBeGreaterThan(500 * 1024)
+
+    const worker = converter()
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      conversion: worker,
+      contentMediaOptions: {
+        ...geometry,
+        pagesPerWindow: 8,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 600, maxPixels: 600 * 600, maxBytes: 150 * 1024 },
+      },
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const ref = upload(h, "capture.png", oversizedPng, "image/png")
+      h.model.next(say("saw bounded image"))
+      h.hub.input(session, "inspect screenshot", "steer", h.sender, { attachments: [ref] })
+      await h.turnsEnded(session, 1, 60_000)
+
+      // Retained original is untouched.
+      expect(h.hub.attachmentMedia.original(ref.attachmentId).bytes.byteLength).toBe(oversizedPng.byteLength)
+
+      // Cached bounded representation fits within bounds (lossless PNG when compact, WebP when tighter).
+      const rep = h.db.query<{ media_type: string; metadata: string; content_sha256: string }, [string]>(
+        "SELECT media_type, metadata, content_sha256 FROM attachment_representations WHERE attachment_id = ? AND transformation = 'image-bounded'",
+      ).get(ref.attachmentId)
+      expect(rep).not.toBeNull()
+      expect(["image/png", "image/webp"]).toContain(rep!.media_type)
+      const meta = JSON.parse(rep!.metadata) as { width: number; height: number; originalWidth: number; originalHeight: number; byteLength: number }
+      expect(meta.width).toBeLessThanOrEqual(600)
+      expect(meta.height).toBeLessThanOrEqual(600)
+      expect(meta.originalWidth).toBe(1_200)
+      expect(meta.originalHeight).toBe(800)
+      expect(meta.byteLength).toBeLessThanOrEqual(150 * 1024)
+
+      // Tighter byte budget triggers the progressive WebP compression ladder.
+      const tighter = await worker.optimizeImage({
+        load: async () => oversizedPng,
+        mediaType: "image/png",
+        policy: { maxLongEdge: 600, maxPixels: 600 * 600, maxBytes: 40 * 1024 },
+        signal: new AbortController().signal,
+      })
+      expect(tighter.transformed).toBe(true)
+      expect(tighter.mediaType).toBe("image/webp")
+      expect(tighter.bytes.byteLength).toBeLessThanOrEqual(40 * 1024)
+      expect(tighter.quality).not.toBeNull()
+
+      // Passthrough unchanged image is cached in attachment_representations and does not re-run the worker.
+      const smallPng = fixture("red.png")
+      const smallRef = upload(h, "red.png", smallPng, "image/png")
+      h.model.next(say("saw small"))
+      h.hub.input(session, "small image", "steer", h.sender, { attachments: [smallRef] })
+      await h.turnsEnded(session, 2, 60_000)
+      const smallRep = h.db.query<{ media_type: string; metadata: string; content_sha256: string }, [string]>(
+        "SELECT media_type, metadata, content_sha256 FROM attachment_representations WHERE attachment_id = ? AND transformation = 'image-bounded'",
+      ).get(smallRef.attachmentId)
+      expect(smallRep).not.toBeNull()
+      expect(smallRep!.content_sha256).toBe(smallRef.contentId)
+      expect((JSON.parse(smallRep!.metadata) as { unchanged?: boolean }).unchanged).toBe(true)
+
+      // Corrupt image bytes fail closed inside the bounded worker.
+      const bad = await worker.optimizeImage({
+        load: async () => new Uint8Array([0, 1, 2, 3, 4]),
+        mediaType: "image/png",
+        policy: { maxLongEdge: 600, maxPixels: 600 * 600, maxBytes: 150 * 1024 },
+        signal: new AbortController().signal,
+      }).catch((error: unknown) => error)
+      expect(bad).toBeInstanceOf(ConversionError)
+    } finally {
+      worker.stop()
+      await h.cleanup()
     }
   }, 60_000)
 })

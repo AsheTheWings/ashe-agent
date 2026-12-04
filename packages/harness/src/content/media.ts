@@ -4,7 +4,7 @@ import type { Item } from "../sessions/conversation.ts"
 import { convertDocument, documentFormat } from "../tools/file/documents.ts"
 import { boundedPreview } from "./retention.ts"
 import { endSpan, startSpan, type ErrorClass } from "../telemetry/signals.ts"
-import type { ConversionPort, PdfGeometry } from "./conversion.ts"
+import { defaultImagePolicy, type ConversionPort, type ImagePolicy, type PdfGeometry } from "./conversion.ts"
 
 export interface ModelCapabilities {
   readonly text: boolean
@@ -275,6 +275,17 @@ export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfW
  * through the projection's attachment brief.
  */
 export class AttachmentMedia {
+  private readonly imagePolicy: ImagePolicy
+  private readonly toolImageCache = new Map<
+    string,
+    {
+      readonly bytes: Uint8Array
+      readonly mediaType: string
+      readonly representation: RepresentationRef
+      readonly metadata: Readonly<Record<string, unknown>>
+    }
+  >()
+
   constructor(
     private readonly db: Database,
     private readonly conversion: ConversionPort | null,
@@ -285,9 +296,17 @@ export class AttachmentMedia {
       readonly pagesPerWindow: number
       readonly previewLines: number
       readonly previewBytes: number
+      readonly imagePolicy?: ImagePolicy
       readonly now: () => number
     },
-  ) {}
+  ) {
+    this.imagePolicy = options.imagePolicy ?? defaultImagePolicy()
+  }
+
+  /** Configured default model-facing image policy. */
+  defaultImagePolicy(): ImagePolicy {
+    return this.imagePolicy
+  }
 
   private attachment(id: string): AttachmentRow {
     const row = this.db.query<AttachmentRow, [string]>(
@@ -331,7 +350,9 @@ export class AttachmentMedia {
       ? `${transformation}:${String(metadata.page ?? 1)}:${digest}`
       : transformation === "pdf-window"
         ? `${transformation}:${String(metadata.firstPage ?? 1)}-${String(metadata.lastPage ?? 1)}:${digest}`
-        : `${transformation}:${digest}`
+        : transformation === "image-bounded"
+          ? `${transformation}:${String(metadata.maxLongEdge ?? 0)}x${String(metadata.maxPixels ?? 0)}:${String(metadata.maxBytes ?? 0)}:${digest}`
+          : `${transformation}:${digest}`
     const recorded = transformation.startsWith("pdf-")
       ? { ...metadata, digest, renderer: "pdfium-wasm", rendererVersion: "3.0.0" }
       : { ...metadata, digest }
@@ -357,6 +378,51 @@ export class AttachmentMedia {
       `SELECT representation_id, content_sha256, media_type, transformation, metadata
         FROM attachment_representations WHERE attachment_id = ? ORDER BY created_at, representation_id`,
     ).all(attachmentId).map((row) => ({ ...row, metadata: JSON.parse(row.metadata) as Record<string, unknown> }))
+  }
+
+  private cachedBoundedImage(attachmentId: string, policy: ImagePolicy) {
+    return this.representations(attachmentId).find((row) => {
+      if (row.transformation !== "image-bounded") return false
+      if (
+        Number(row.metadata.maxLongEdge) === policy.maxLongEdge &&
+        Number(row.metadata.maxPixels) === policy.maxPixels &&
+        Number(row.metadata.maxBytes) === policy.maxBytes
+      ) {
+        return true
+      }
+      if (row.metadata.unchanged === true) {
+        const width = Number(row.metadata.width)
+        const height = Number(row.metadata.height)
+        const byteLength = Number(row.metadata.byteLength)
+        return (
+          Number.isFinite(width) &&
+          Number.isFinite(height) &&
+          Number.isFinite(byteLength) &&
+          width <= policy.maxLongEdge &&
+          height <= policy.maxLongEdge &&
+          width * height <= policy.maxPixels &&
+          byteLength <= policy.maxBytes
+        )
+      }
+      return false
+    })
+  }
+
+  private rememberToolImage(
+    key: string,
+    entry: {
+      readonly bytes: Uint8Array
+      readonly mediaType: string
+      readonly representation: RepresentationRef
+      readonly metadata: Readonly<Record<string, unknown>>
+    },
+  ) {
+    if (this.toolImageCache.has(key)) this.toolImageCache.delete(key)
+    this.toolImageCache.set(key, entry)
+    if (this.toolImageCache.size > 64) {
+      const oldest = this.toolImageCache.keys().next().value
+      if (oldest !== undefined) this.toolImageCache.delete(oldest)
+    }
   }
 
   private cachedPdfWindow(attachmentId: string) {
@@ -397,10 +463,11 @@ export class AttachmentMedia {
     capabilities: ModelCapabilities,
     current: boolean,
     signal: AbortSignal,
+    imagePolicyOverride?: ImagePolicy,
   ): Promise<ProjectedAttachment> {
     const span = startSpan("ashe_agent.media_projection", {})
     try {
-      const result = await this.projectInternal(item, capabilities, current, signal)
+      const result = await this.projectInternal(item, capabilities, current, signal, imagePolicyOverride ?? this.imagePolicy)
       const routes = new Set(result.contributions.map((entry) => entry.transformation))
       const route = routes.has("attachment-native-pdf") || routes.has("pdf-window")
         ? "native-pdf"
@@ -410,7 +477,7 @@ export class AttachmentMedia {
             ? "document"
             : routes.has("attachment-placeholder")
               ? "placeholder"
-              : routes.has("attachment-original") && result.parts.some((part) => part.type === "image")
+              : (routes.has("attachment-original") || routes.has("image-bounded")) && result.parts.some((part) => part.type === "image")
                 ? "image"
                 : "text"
       endSpan(span, { "ashe_agent.media.route": route, "ashe_agent.content.outcome": "success" })
@@ -425,6 +492,119 @@ export class AttachmentMedia {
         : "internal"
       endSpan(span, { "ashe_agent.content.outcome": "failed" }, failure)
       throw error
+    }
+  }
+
+  /** Projects a retained tool-result image into a bounded model-facing representation. */
+  async projectImage(
+    source: {
+      readonly path: string
+      readonly mimeType: string
+      readonly data: string
+      readonly representation?: RepresentationRef
+      readonly metadata?: Readonly<Record<string, unknown>>
+    },
+    capabilities: ModelCapabilities,
+    signal: AbortSignal,
+    policyOverride?: ImagePolicy,
+  ): Promise<ProjectedPart> {
+    if (!capabilities.image) {
+      const text = `[Image ${source.path} is retained but unavailable: the model does not accept image input.]`
+      const digest = sha256(Buffer.from(text))
+      return {
+        type: "text",
+        text,
+        representation: reference(digest, "text/plain", "image-unavailable", `image-unavailable:${digest}`),
+        metadata: { ...(source.metadata ?? {}), path: source.path },
+      }
+    }
+    const policy = policyOverride ?? this.imagePolicy
+    const rawBytes = new Uint8Array(Buffer.from(source.data, "base64"))
+    const sourceDigest = source.representation?.digest ?? sha256(rawBytes)
+    if (this.conversion === null) {
+      if (rawBytes.byteLength > policy.maxBytes) {
+        const text = `[Image ${source.path} is retained but unavailable: image conversion is unavailable.]`
+        const digest = sha256(Buffer.from(text))
+        return {
+          type: "text",
+          text,
+          representation: reference(digest, "text/plain", "image-unavailable", `image-unavailable:${digest}`),
+          metadata: { ...(source.metadata ?? {}), path: source.path },
+        }
+      }
+      const rep = source.representation ?? reference(sourceDigest, source.mimeType, null)
+      return {
+        type: "image",
+        mimeType: source.mimeType,
+        data: source.data,
+        representation: rep,
+        ...(source.metadata === undefined ? {} : { metadata: source.metadata }),
+      }
+    }
+    const cacheKey = `${sourceDigest}:${policy.maxLongEdge}:${policy.maxPixels}:${policy.maxBytes}`
+    const cached = this.toolImageCache.get(cacheKey)
+    if (cached !== undefined) {
+      return {
+        type: "image",
+        mimeType: cached.mediaType,
+        data: Buffer.from(cached.bytes).toString("base64"),
+        representation: cached.representation,
+        metadata: cached.metadata,
+      }
+    }
+    let optimized
+    try {
+      optimized = await this.conversion.optimizeImage({
+        load: async () => rawBytes,
+        mediaType: source.mimeType,
+        policy,
+        signal,
+      })
+    } catch (error) {
+      const text = `[Image ${source.path} is retained but unavailable: ${error instanceof Error ? error.message : String(error)}.]`
+      const digest = sha256(Buffer.from(text))
+      return {
+        type: "text",
+        text,
+        representation: reference(digest, "text/plain", "image-unavailable", `image-unavailable:${digest}`),
+        metadata: { ...(source.metadata ?? {}), path: source.path },
+      }
+    }
+    const outDigest = optimized.transformed ? sha256(optimized.bytes) : sourceDigest
+    const transformation = optimized.transformed ? "image-bounded" : (source.representation?.transformation ?? "image-original")
+    const representation = optimized.transformed
+      ? reference(outDigest, optimized.mediaType, "image-bounded", `image-bounded:${outDigest}`)
+      : (source.representation ?? reference(outDigest, optimized.mediaType, transformation))
+    const metadata: Record<string, unknown> = {
+      ...(source.metadata ?? {}),
+      path: source.path,
+      width: optimized.width,
+      height: optimized.height,
+      originalWidth: optimized.originalWidth,
+      originalHeight: optimized.originalHeight,
+      maxLongEdge: policy.maxLongEdge,
+      maxPixels: policy.maxPixels,
+      maxBytes: policy.maxBytes,
+      ...(optimized.quality === null ? {} : { quality: optimized.quality }),
+      renderer: "bun-image",
+      unchanged: !optimized.transformed,
+    }
+    if (optimized.transformed) {
+      this.db.query("INSERT INTO contents (sha256, data, format) VALUES (?, ?, ?) ON CONFLICT (sha256) DO NOTHING")
+        .run(outDigest, optimized.bytes, optimized.mediaType)
+    }
+    this.rememberToolImage(cacheKey, {
+      bytes: optimized.bytes,
+      mediaType: optimized.mediaType,
+      representation,
+      metadata,
+    })
+    return {
+      type: "image",
+      mimeType: optimized.mediaType,
+      data: Buffer.from(optimized.bytes).toString("base64"),
+      representation,
+      metadata,
     }
   }
 
@@ -523,6 +703,7 @@ export class AttachmentMedia {
     capabilities: ModelCapabilities,
     current: boolean,
     signal: AbortSignal,
+    imagePolicy: ImagePolicy,
   ): Promise<ProjectedAttachment> {
     const parts: Array<ProjectedPart> = []
     const contributions: Array<{ representation: RepresentationRef; transformation: string; reason?: string }> = []
@@ -593,13 +774,85 @@ export class AttachmentMedia {
           unsupported("the model does not accept image input")
           continue
         }
-        parts.push({ type: "image", mimeType: attachment.mime_type, data: Buffer.from(load()).toString("base64"), representation: original })
-        contributions.push({ representation: original, transformation: "attachment-original" })
+        if (this.conversion === null) {
+          if (attachment.size > imagePolicy.maxBytes) {
+            unsupported("image conversion is unavailable")
+            continue
+          }
+          parts.push({ type: "image", mimeType: attachment.mime_type, data: Buffer.from(load()).toString("base64"), representation: original })
+          contributions.push({ representation: original, transformation: "attachment-original" })
+          brief.push({
+            attachmentId: attachment.id,
+            name: attachment.name,
+            mediaType: attachment.mime_type,
+            summary: "loaded as an image.",
+          })
+          continue
+        }
+        let cached = this.cachedBoundedImage(attachment.id, imagePolicy)
+        if (cached === undefined) {
+          let optimized
+          try {
+            optimized = await this.conversion.optimizeImage({
+              load: async () => load(),
+              mediaType: attachment.mime_type,
+              policy: imagePolicy,
+              signal,
+            })
+          } catch (error) {
+            if (current) {
+              throw new AttachmentProjectionError(
+                "conversion",
+                `image conversion failed for ${attachment.name}: ${error instanceof Error ? error.message : String(error)}`,
+              )
+            }
+            unsupported("image conversion failed")
+            continue
+          }
+          this.put(attachment.id, optimized.bytes, optimized.mediaType, "image-bounded", {
+            width: optimized.width,
+            height: optimized.height,
+            originalWidth: optimized.originalWidth,
+            originalHeight: optimized.originalHeight,
+            byteLength: optimized.bytes.byteLength,
+            maxLongEdge: imagePolicy.maxLongEdge,
+            maxPixels: imagePolicy.maxPixels,
+            maxBytes: imagePolicy.maxBytes,
+            ...(optimized.quality === null ? {} : { quality: optimized.quality }),
+            renderer: "bun-image",
+            unchanged: !optimized.transformed,
+          })
+          cached = this.cachedBoundedImage(attachment.id, imagePolicy)
+        }
+        if (cached === undefined) {
+          unsupported("image conversion failed")
+          continue
+        }
+        const unchanged = cached.metadata.unchanged === true
+        const transformation = unchanged ? "attachment-original" : "image-bounded"
+        const representation = unchanged
+          ? reference(attachment.content_sha256, cached.media_type, null)
+          : reference(cached.content_sha256, cached.media_type, "image-bounded", cached.representation_id)
+        const bytes = this.content(cached.content_sha256)
+        parts.push({
+          type: "image",
+          mimeType: cached.media_type,
+          data: Buffer.from(bytes).toString("base64"),
+          representation,
+          metadata: cached.metadata,
+        })
+        contributions.push({ representation, transformation })
+        const width = typeof cached.metadata.width === "number" ? cached.metadata.width : null
+        const height = typeof cached.metadata.height === "number" ? cached.metadata.height : null
+        const origW = typeof cached.metadata.originalWidth === "number" ? cached.metadata.originalWidth : null
+        const origH = typeof cached.metadata.originalHeight === "number" ? cached.metadata.originalHeight : null
         brief.push({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: attachment.mime_type,
-          summary: "loaded as an image.",
+          summary: !unchanged && width !== null && height !== null && origW !== null && origH !== null
+            ? `loaded as a bounded image (${width}x${height} ${cached.media_type} derived from ${origW}x${origH} original).`
+            : "loaded as an image.",
         })
         continue
       }

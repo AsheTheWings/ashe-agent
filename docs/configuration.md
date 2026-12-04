@@ -186,14 +186,14 @@ The model and graph libraries' own process variables configure nothing:
 
 ### Content conversion
 
-PDF page slicing and PNG page rendering run in short-lived child processes
-launched through util-linux `prlimit`, never in the server process. The
-worker receives only the selected bytes, verifies its own data, stack, and
-CPU limits before opening them, and runs under a parent-enforced wall
-deadline and output ceiling. Active and queued work are bounded separately,
-and cancellation, failure, or overflow reaps the worker without an
-unrestricted fallback. [Content](content.md#pdf-conversion) owns the
-representation routes and [trust model](trust-model.md) states the limits
+PDF page slicing, PNG page rendering, and bounded image optimization run in
+short-lived child processes launched through util-linux `prlimit`, never in
+the server process. The worker receives only the selected bytes, verifies its
+own data, stack, and CPU limits before opening them, and runs under a
+parent-enforced wall deadline and output ceiling. Active and queued work are
+bounded separately, and cancellation, failure, or overflow reaps the worker
+without an unrestricted fallback. [Content](content.md#media-conversion) owns
+the representation routes and [trust model](trust-model.md) states the limits
 of this isolation.
 
 ## Changing configuration

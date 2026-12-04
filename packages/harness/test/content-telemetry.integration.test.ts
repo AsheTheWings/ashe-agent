@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { Schema } from "effect"
 import { builtinTool } from "../src/agent/tools.ts"
-import { BoundedPdfConverter } from "../src/content/conversion.ts"
+import { BoundedMediaConverter } from "../src/content/conversion.ts"
 import type { ContentPolicy } from "../src/content/retention.ts"
 import { AgentHarness, callTools, configuredModel, say } from "./support/agent.ts"
 import { exportedText, memoryTelemetry, offCatalog, type MemoryTelemetry } from "./support/telemetry.ts"
@@ -73,7 +74,7 @@ describe("content telemetry", () => {
     }
     const h = new AgentHarness({
       models: [configuredModel("test/vision", { imageInput: true })],
-      conversion: new BoundedPdfConverter(limits, { executable: "/missing/worker", args: [] }),
+      conversion: new BoundedMediaConverter(limits, { executable: "/missing/worker", args: [] }),
     })
     try {
       const session = h.create()
@@ -94,6 +95,60 @@ describe("content telemetry", () => {
       expect(exported).not.toContain("Orchard report")
     } finally {
       await h.cleanup()
+    }
+  }, 30_000)
+
+  test("invalid image conversion emits catalogued outcome without exporting image payloads", async () => {
+    const limits = {
+      prlimitPath: "/usr/bin/prlimit",
+      dataBytes: 512 * 1024 ** 2,
+      stackBytes: 8 * 1024 ** 2,
+      cpuSeconds: 20,
+      wallMs: 10_000,
+      outputBytes: 1024 * 1024,
+      activeWorkers: 1,
+      queuedJobs: 1,
+      inputBytes: 32 * 1024 ** 2,
+    }
+    const converter = new BoundedMediaConverter(limits, {
+      executable: process.execPath,
+      args: [join(import.meta.dir, "../src/main.ts"), "conversion-worker"],
+    })
+    try {
+      await converter.optimizeImage({
+        load: async () => new Uint8Array([0, 1, 2, 3]),
+        mediaType: "",
+        policy: { maxLongEdge: 64, maxPixels: 4_096, maxBytes: 1_024 },
+        signal: new AbortController().signal,
+      }).catch(() => undefined)
+      await converter.optimizeImage({
+        load: async () => new Uint8Array([0, 1, 2, 3]),
+        mediaType: "image/png",
+        policy: { maxLongEdge: 64, maxPixels: 4_096, maxBytes: 1_024 },
+        signal: new AbortController().signal,
+      }).catch(() => undefined)
+      expect(telemetry.spans()).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          name: "ashe_agent.conversion",
+          attributes: expect.objectContaining({ "ashe_agent.conversion.outcome": "failed" }),
+        }),
+      ]))
+      const oversized = await converter.optimizeImage({
+        load: async () => new Uint8Array(64 * 1024 * 1024),
+        mediaType: "image/png",
+        policy: { maxLongEdge: 64, maxPixels: 4_096, maxBytes: 1_024 },
+        signal: new AbortController().signal,
+      }).catch(() => undefined)
+      expect(oversized).toBeUndefined()
+      expect(telemetry.spans()).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          name: "ashe_agent.conversion",
+          attributes: expect.objectContaining({ "ashe_agent.conversion.outcome": "invalid" }),
+        }),
+      ]))
+      expect(await offCatalog(telemetry)).toEqual([])
+    } finally {
+      converter.stop()
     }
   }, 30_000)
 })

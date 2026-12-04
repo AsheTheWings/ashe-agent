@@ -7,7 +7,7 @@ import { convertMessagesToResponsesInput } from "@langchain/openai"
 import { PERMISSION_ACTION, QUESTIONS_ACTION, type SessionEvent } from "@ashe-agent/protocol"
 import { Effect, Schema } from "effect"
 import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
-import type { ConversionPort } from "../../src/content/conversion.ts"
+import type { ConversionPort, ImagePolicy } from "../../src/content/conversion.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
 import { measureCall } from "../../src/agent/measurement.ts"
@@ -325,9 +325,11 @@ export class AgentHarness {
         readonly pagesPerWindow: number
         readonly previewLines?: number
         readonly previewBytes: number
+        readonly imagePolicy?: ImagePolicy
         readonly imageTokens?: number
         readonly pdfTokens?: number
       }
+      readonly maxRequestMediaBytes?: number
     } = {},
   ) {
     this.db = openDatabase(join(this.dir, "ashe-agent.db"))
@@ -342,6 +344,8 @@ export class AgentHarness {
       models,
       ...(this.options.imageTokens === undefined ? {} : { imageTokens: this.options.imageTokens }),
       ...(this.options.pdfTokens === undefined ? {} : { pdfTokens: this.options.pdfTokens }),
+      ...(this.options.contentMediaOptions?.imagePolicy === undefined ? {} : { imagePolicy: this.options.contentMediaOptions.imagePolicy }),
+      ...(this.options.maxRequestMediaBytes === undefined ? {} : { maxRequestMediaBytes: this.options.maxRequestMediaBytes }),
       ...(this.options.contentPolicy === undefined ? {} : { contentPolicy: this.options.contentPolicy }),
     })
     const tools = this.options.tools ?? testTools()

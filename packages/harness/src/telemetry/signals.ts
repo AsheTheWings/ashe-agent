@@ -187,7 +187,7 @@ export const ATTRIBUTES = {
   },
   "ashe_agent.conversion.outcome": {
     type: "string",
-    values: ["success", "failed", "timeout", "output", "queue", "canceled", "unsupported"] as const,
+    values: ["success", "invalid", "failed", "timeout", "output", "queue", "canceled", "unsupported"] as const,
     description: "How a bounded conversion worker job ended.",
   },
   "ashe_agent.communication.action": {
@@ -294,7 +294,7 @@ export const SPANS = {
     attributes: ["ashe_agent.media.route", "ashe_agent.content.outcome", "error.type"],
   },
   "ashe_agent.conversion": {
-    description: "One bounded PDF conversion worker job.",
+    description: "One bounded PDF or image conversion worker job.",
     attributes: ["ashe_agent.conversion.outcome", "error.type"],
   },
   "ashe_agent.communication": {
@@ -343,7 +343,7 @@ export const METRICS = {
   "ashe_agent.conversion.duration": {
     kind: "histogram",
     unit: "s",
-    description: "Duration of one bounded PDF conversion worker job.",
+    description: "Duration of one bounded PDF or image conversion worker job.",
     attributes: ["ashe_agent.conversion.outcome"],
   },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>

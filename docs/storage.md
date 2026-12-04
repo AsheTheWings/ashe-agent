@@ -87,9 +87,10 @@ retained provider messages and `CheckpointWindowSnapshot` system/media content.
 
 `content_references` binds a history-owned tool result to the full captured
 bytes in the session's `references/` directory. `attachment_representations`
-holds immutable derived PDF page windows and page images by the original
-attachment's identity, shared by every projection that needs them. [Content](content.md)
-owns when each is written and reused.
+holds immutable derived PDF page windows, PDF page images, and bounded image
+representations by the original attachment's identity, shared by every
+projection that needs them. [Content](content.md) owns when each is written
+and reused.
 
 A rewind deletes the removed turns' rows, and the foreign keys delete
 every row they own with them, so the conversation is again what the kept

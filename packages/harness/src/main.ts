@@ -25,7 +25,7 @@ import { applyMigrations, discoverMigrations, MigrationError, readMigrationStatu
 import { mcpLogEvents } from "./telemetry/mcp-events.ts"
 import { parseOtlpHeaders } from "./telemetry/headers.ts"
 import { toolPolicy } from "./agent/tools.ts"
-import { BoundedPdfConverter } from "./content/conversion.ts"
+import { BoundedMediaConverter } from "./content/conversion.ts"
 
 declare const ASHE_AGENT_REVISION: string | undefined
 
@@ -138,7 +138,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
     })
     const endProcesses = () => processes.stopAll()
     process.on("exit", endProcesses)
-    const conversion = new BoundedPdfConverter(
+    const conversion = new BoundedMediaConverter(
       {
         prlimitPath: inputs.conversionPrlimitPath,
         dataBytes: inputs.conversionDataLimitBytes,
@@ -159,6 +159,11 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
       dpi: inputs.contentPdfDpi,
       maxLongEdge: inputs.contentPdfMaxLongEdge,
       maxPixelsPerPage: inputs.contentPdfMaxPixelsPerPage,
+    }
+    const imagePolicy = {
+      maxLongEdge: inputs.contentImageMaxLongEdge,
+      maxPixels: inputs.contentImageMaxPixels,
+      maxBytes: inputs.contentImageTargetBytes,
     }
     const contentPolicy = {
       collectionBytes: inputs.contentCollectionBytes,
@@ -242,6 +247,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
             pagesPerWindow: inputs.contentPdfPagesPerWindow,
             previewLines: inputs.contentPreviewLines,
             previewBytes: inputs.contentPreviewBytes,
+            imagePolicy,
             imageTokens: inputs.contentImageTokens,
             pdfTokens: inputs.contentPdfDocumentTokens,
           },
@@ -261,6 +267,8 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
             imageTokens: inputs.contentImageTokens,
             pdfTokens: inputs.contentPdfDocumentTokens,
             pagesPerWindow: inputs.contentPdfPagesPerWindow,
+            imagePolicy,
+            maxRequestMediaBytes: inputs.contentRequestMaxMediaBytes,
             contentPolicy,
           }),
         }),

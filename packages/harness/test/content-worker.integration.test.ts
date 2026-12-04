@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BoundedPdfConverter, ConversionError, type PdfConversionJob, type WorkerLimits } from "../src/content/conversion.ts"
+import { BoundedMediaConverter, ConversionError, type PdfConversionJob, type WorkerLimits } from "../src/content/conversion.ts"
 
 const directories: Array<string> = []
 afterEach(() => {
@@ -69,7 +69,7 @@ describe("bounded conversion worker parent", () => {
 cat >/dev/null
 exec sleep 30`)
     const loads: Array<string> = []
-    const converter = new BoundedPdfConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), {
+    const converter = new BoundedMediaConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), {
       executable: holding,
       args: [],
     })
@@ -103,11 +103,11 @@ exec sleep 30`)
   test("canceling a deferred load releases the slot without starting its worker", async () => {
     let loaded = false
     let runs = 0
-    const converter = new BoundedPdfConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), {
+    const converter = new BoundedMediaConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), {
       executable: "/bin/false",
       args: [],
     })
-    ;(converter as unknown as { run: () => Promise<unknown> }).run = async () => {
+    ;(converter as unknown as { runPdf: () => Promise<unknown> }).runPdf = async () => {
       runs += 1
       return { total: 1, firstPage: 1, lastPage: 1, pages: [] }
     }
@@ -138,14 +138,14 @@ exec sleep 30`)
 
   test("bounds output, rejects an overfull queue, and reaps a canceled worker", async () => {
     const noisy = script("cat >/dev/null\nhead -c 4096 /dev/zero | tr '\\0' x")
-    const converter = new BoundedPdfConverter(limits({ outputBytes: 128 }), { executable: noisy, args: [] })
+    const converter = new BoundedMediaConverter(limits({ outputBytes: 128 }), { executable: noisy, args: [] })
     const failure = await converter.convert(job(noisy)).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(ConversionError)
     expect((failure as ConversionError).kind).toBe("output")
 
     const pidFile = join(directories.at(-1)!, "pid")
     const holding = script(`echo $$ > ${JSON.stringify(pidFile)}\ncat >/dev/null\nexec sleep 30`)
-    const bounded = new BoundedPdfConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), { executable: holding, args: [] })
+    const bounded = new BoundedMediaConverter(limits({ activeWorkers: 1, queuedJobs: 1 }), { executable: holding, args: [] })
     const controller = new AbortController()
     const active = bounded.convert({ ...job(holding), signal: controller.signal }).catch((error: unknown) => error)
     await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "")
@@ -176,7 +176,7 @@ exec sleep 30`)
     const holding = script(`echo $$ > ${JSON.stringify(pidFile)}
 cat >/dev/null
 exec sleep 30`)
-    const converter = new BoundedPdfConverter(limits({ wallMs: 100 }), { executable: holding, args: [] })
+    const converter = new BoundedMediaConverter(limits({ wallMs: 100 }), { executable: holding, args: [] })
     const failure = await converter.convert(job(holding)).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(ConversionError)
     expect((failure as ConversionError).kind).toBe("timeout")
@@ -192,7 +192,7 @@ exec sleep 30`)
   }, 10_000)
 
   test("convert rejects asynchronously on an already-aborted signal and stop cancels queued jobs", async () => {
-    const converter = new BoundedPdfConverter(limits({ activeWorkers: 1, queuedJobs: 2 }), {
+    const converter = new BoundedMediaConverter(limits({ activeWorkers: 1, queuedJobs: 2 }), {
       executable: "/bin/true",
       args: [],
     })
@@ -200,7 +200,25 @@ exec sleep 30`)
     aborted.abort(new ConversionError("canceled", "already aborted"))
     const result = converter.convert({ ...job("/bin/true"), signal: aborted.signal })
     await expect(result).rejects.toThrow("already aborted")
+    await expect(converter.optimizeImage({
+      load: async () => new Uint8Array([1]),
+      mediaType: "",
+      policy: { maxLongEdge: 64, maxPixels: 4096, maxBytes: 1024 },
+      signal: new AbortController().signal,
+    })).rejects.toThrow("image media type")
+    await expect(converter.optimizeImage({
+      load: async () => new Uint8Array([1]),
+      mediaType: "image/png",
+      policy: { maxLongEdge: 0, maxPixels: 4096, maxBytes: 1024 },
+      signal: new AbortController().signal,
+    })).rejects.toThrow("image maximum long edge")
     converter.stop()
     await expect(converter.convert(job("/bin/true"))).rejects.toThrow("stopped")
+    await expect(converter.optimizeImage({
+      load: async () => new Uint8Array([1]),
+      mediaType: "image/png",
+      policy: { maxLongEdge: 64, maxPixels: 4096, maxBytes: 1024 },
+      signal: new AbortController().signal,
+    })).rejects.toThrow("stopped")
   })
 })

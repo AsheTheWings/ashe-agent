@@ -14,8 +14,16 @@ manifests can refer to the same original without copying its bytes.
 Before each model call, the turn projects every current attachment for the
 selected model's declared capabilities:
 
-- An image reaches an image-capable model as its original image. A model
-  without image input receives an explicit unavailable result.
+- An image reaches an image-capable model as a bounded model-facing
+  representation derived in the conversion worker: originals already within
+  the configured long-edge, pixel-area, and byte ceilings in a
+  provider-supported format pass through unchanged; larger images are
+  downscaled without upscaling and progressively compressed (keeping lossless
+  PNG when compact, otherwise WebP) to fit within the per-image byte ceiling.
+  Derived image representations are cached by the original attachment's
+  identity and policy so later turns reuse them without reconversion, while
+  the original remains immutable. A model without image input receives an
+  explicit unavailable result.
 - A PDF reaches a model with native PDF input as a sanitized `input_file`
   bounded to the first configured page window (default 8 pages), sliced in
   the conversion worker when the PDF has more pages. The projection never
@@ -47,11 +55,18 @@ canonical tool result stays unchanged; only its model-facing projection
 changes. A projected PDF window names its offset, limit, page range, total, and
 how remaining pages can be read through the result's original path or
 attachment handle. Page and window projections carry distinct representation
-identities and renderer metadata. A historical result image reaches a later
-image-capable model with its original representation; an incompatible later
-model receives an explicit placeholder. User and historical images cross the
-Responses boundary as `input_image` content, and native PDF tool results cross
-it as `input_file` content.
+identities and renderer metadata. A historical result image reaches a later image-capable model through the
+same bounded image representation pipeline; an incompatible later model
+receives an explicit placeholder. Before every model call, the harness also
+enforces a configured cumulative raw media byte budget across the active
+checkpoint window: when combined images and PDFs exceed the budget, images
+are first re-compressed under a tighter per-image byte and long-edge ceiling;
+if the request still exceeds the budget, oldest historical media items are
+omitted with explicit placeholders while keeping the current turn's media. If
+the current turn's own media still exceeds the request media budget after
+bounded compression, the turn fails explicitly. User and historical images
+cross the Responses boundary as `input_image` content, and native PDF tool
+results cross it as `input_file` content.
 
 PDF-derived page images record the renderer and version, page window, one-based
 page number, total, width, height, geometry, content digest, and a
@@ -105,12 +120,12 @@ rows of removed entries and deletes only files no kept entry owns, so a fork's
 copy remains readable after the source is rewound. The final reference's
 removal deletes its retained file and removes the empty reference directory.
 
-## PDF conversion
+## Media conversion
 
-PDF page slicing and PNG page rendering run in a short-lived worker process.
-The server starts it through util-linux `prlimit`, which verifies the worker's
-`RLIMIT_DATA` before PDFium parses the document. Direct unbounded worker
-starts fail closed.
+PDF page slicing, PNG page rendering, and bounded image optimization run in a
+short-lived worker process. The server starts it through util-linux `prlimit`,
+which verifies the worker's `RLIMIT_DATA` before PDFium or `Bun.Image` parses
+the untrusted input. Direct unbounded worker starts fail closed.
 
 Configuration bounds worker data, stack, CPU, wall time, stdin, stdout, and
 stderr. The configured active-worker count defaults to two and the queued-job
@@ -120,9 +135,11 @@ them before opening or parsing the stdin request, and carries no limits in that
 request. Cancellation, timeout, output overflow, process exit, and completion
 kill and reap the worker process group. There is no in-process conversion
 fallback: a failed worker fails the current attachment projection explicitly.
-`file_read` and attachment projection share the same bounded worker for both
-native-PDF page slicing and vision PNG page rendering; a declared type that
-does not identify a PDF is overridden by a `%PDF-` prefix.
+`file_read` and turn projection share the same bounded worker for native-PDF
+page slicing and vision PNG page rendering, while turn projection also uses
+it for bounded image optimization of user attachments and tool-result images;
+a declared type that does not identify a PDF is overridden by a `%PDF-`
+prefix.
 
 Page geometry bounds DPI, long edge, pixel count, and page-window size. The
 worker slices PDF page windows or renders PNG pages in page order; it does not
