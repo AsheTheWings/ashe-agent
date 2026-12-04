@@ -108,9 +108,30 @@ type PendingAction = {
   readonly subjectId: string
 }
 
+/** Upload chunk size (512 KiB), well within the harness 1 MiB chunk limit. */
+export const UPLOAD_CHUNK_BYTES = 512 * 1024
+
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+const base64 = (bytes: Uint8Array) => {
+  if (bytes.byteLength <= 16_384) return btoa(String.fromCharCode(...bytes))
+  const parts: Array<string> = []
+  for (let offset = 0; offset < bytes.byteLength; offset += 16_384) {
+    parts.push(String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.byteLength, offset + 16_384))))
+  }
+  return btoa(parts.join(""))
+}
 const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+const sha256Hex = async (bytes: Uint8Array): Promise<string> => {
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.subtle?.digest === "function") {
+    try {
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource)
+      return hex(new Uint8Array(digest))
+    } catch {
+      // Fall back to synchronous implementation in environments where SubtleCrypto rejects non-secure contexts.
+    }
+  }
+  return hex(sha256(bytes))
+}
 
 type AccessToken = { readonly token: string; readonly expiresAt: number }
 
@@ -199,6 +220,10 @@ export class SessionClient {
   private readonly mediaUrlCache = new Map<string, string>()
   private readonly mediaInFlight = new Map<string, Promise<string>>()
   private readonly decodedMediaUrls = new Set<string>()
+  /** Session-scoped bounded LRU blob cache so repeated PDF/document opens avoid refetching. */
+  private readonly contentBlobCache = new Map<string, Blob>()
+  private readonly contentBlobInFlight = new Map<string, Promise<Blob>>()
+  private contentBlobBytes = 0
   /** Bumped on sign-in and sign-out, so work of an earlier connection ends quietly. */
   private generation = 0
 
@@ -1727,7 +1752,7 @@ export class SessionClient {
   /** Uploads one file into a draft-owned staging area and returns its retained reference. */
   async uploadFile(file: File, draftId: string): Promise<RetainedAttachmentRef> {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const digest = hex(sha256(bytes))
+    const digest = await sha256Hex(bytes)
     let upload = (
       await this.call("upload.create", {
         draftId,
@@ -1736,12 +1761,12 @@ export class SessionClient {
         size: bytes.byteLength,
       })
     ).upload
-    for (let offset = 0; offset < bytes.byteLength; offset += 64 * 1024) {
+    for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK_BYTES) {
       upload = (
         await this.call("upload.append", {
           uploadId: upload.uploadId,
           offset,
-          data: base64(bytes.slice(offset, offset + 64 * 1024)),
+          data: base64(bytes.subarray(offset, Math.min(bytes.byteLength, offset + UPLOAD_CHUNK_BYTES))),
         })
       ).upload
     }
@@ -1764,17 +1789,64 @@ export class SessionClient {
     return (await this.call("upload.status", { uploadId })).upload
   }
 
-  /** Fetches one retained representation with the current access credential; never a token URL. */
+  private putContentBlob(key: string, blob: Blob): Blob {
+    const MAX_BLOB_ENTRIES = 24
+    const MAX_BLOB_BYTES = 64 * 1024 * 1024
+    const existing = this.contentBlobCache.get(key)
+    if (existing !== undefined) {
+      this.contentBlobCache.delete(key)
+      this.contentBlobCache.set(key, existing)
+      return existing
+    }
+    if (blob.size > MAX_BLOB_BYTES) return blob
+    this.contentBlobCache.set(key, blob)
+    this.contentBlobBytes += blob.size
+    while (this.contentBlobCache.size > MAX_BLOB_ENTRIES || this.contentBlobBytes > MAX_BLOB_BYTES) {
+      const oldestKey = this.contentBlobCache.keys().next().value
+      if (oldestKey === undefined || oldestKey === key) break
+      const oldestBlob = this.contentBlobCache.get(oldestKey)
+      this.contentBlobCache.delete(oldestKey)
+      if (oldestBlob !== undefined) this.contentBlobBytes = Math.max(0, this.contentBlobBytes - oldestBlob.size)
+    }
+    return blob
+  }
+
+  /** Returns a cached content Blob if already downloaded or seeded, refreshing its LRU position. */
+  cachedContentBlob(sessionId: string, contentId: string, referenceId: string): Blob | null {
+    const key = this.mediaKey(sessionId, contentId, referenceId)
+    const blob = this.contentBlobCache.get(key)
+    if (blob === undefined) return null
+    this.contentBlobCache.delete(key)
+    this.contentBlobCache.set(key, blob)
+    return blob
+  }
+
+  /** Fetches one retained representation with the current access credential; deduplicates and caches Blobs. */
   async downloadContent(sessionId: string, contentId: string, referenceId: string): Promise<Blob> {
+    const cached = this.cachedContentBlob(sessionId, contentId, referenceId)
+    if (cached !== null) return cached
+    const key = this.mediaKey(sessionId, contentId, referenceId)
+    const inFlight = this.contentBlobInFlight.get(key)
+    if (inFlight !== undefined) return await inFlight
     const token = this.access?.token
     if (token === undefined) throw new Error("not signed in")
+    const generation = this.generation
     const url = new URL(this.state.serverUrl)
     url.protocol = url.protocol === "wss:" ? "https:" : "http:"
     url.pathname = `/v1/content/${encodeURIComponent(sessionId)}/${encodeURIComponent(contentId)}/${encodeURIComponent(referenceId)}`
     url.search = ""
-    const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
-    if (!response.ok) throw new Error(response.status === 401 ? "sign in again" : `content download failed (${response.status})`)
-    return (await response.blob()) as Blob
+    const pending = fetch(url, { headers: { authorization: `Bearer ${token}` } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(response.status === 401 ? "sign in again" : `content download failed (${response.status})`)
+        const blob = (await response.blob()) as Blob
+        if (this.generation === generation) this.putContentBlob(key, blob)
+        return blob
+      })
+      .finally(() => {
+        if (this.contentBlobInFlight.get(key) === pending) this.contentBlobInFlight.delete(key)
+      })
+    this.contentBlobInFlight.set(key, pending)
+    return await pending
   }
 
   private mediaKey(sessionId: string, contentId: string, referenceId: string): string {
@@ -1810,6 +1882,9 @@ export class SessionClient {
     this.mediaUrlCache.clear()
     this.mediaInFlight.clear()
     this.decodedMediaUrls.clear()
+    this.contentBlobCache.clear()
+    this.contentBlobInFlight.clear()
+    this.contentBlobBytes = 0
   }
 
   private warmDecodedImage(url: string) {
@@ -1833,10 +1908,12 @@ export class SessionClient {
 
   /** Seeds the retained media cache directly from a local Blob so previews render without a refetch. */
   seedMediaBlob(sessionId: string, contentId: string, referenceId: string, blob: Blob): string | null {
+    const key = this.mediaKey(sessionId, contentId, referenceId)
+    this.putContentBlob(key, blob)
     const cached = this.cachedMediaUrl(sessionId, contentId, referenceId)
     if (cached !== null) return cached
     if (typeof URL.createObjectURL !== "function") return null
-    const url = this.putMediaUrl(this.mediaKey(sessionId, contentId, referenceId), URL.createObjectURL(blob))
+    const url = this.putMediaUrl(key, URL.createObjectURL(blob))
     if (isDisplayableImage(blob.type)) this.warmDecodedImage(url)
     return url
   }
