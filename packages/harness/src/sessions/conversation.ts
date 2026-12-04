@@ -142,7 +142,7 @@ const entryTables = `session_entries e JOIN contents c ON c.sha256 = e.content_s
 
 const JSON_FORMAT = "application/json"
 const ASSISTANT_FORMAT = "application/vnd.ashe-agent.assistant+json"
-const LEGACY_ASSISTANT_FORMAT = "application/vnd.langchain.stored-message+json"
+const PROVIDER_REPLAY_FORMAT = "application/vnd.langchain.stored-message+json"
 
 interface AssistantContent {
   readonly messageId: string | null
@@ -188,7 +188,7 @@ const itemFromRow = (row: EntryRow, cleared: boolean): Item | null => {
   if (row.kind === "developer-message") return { ...base, ...(decodeContent(row) as Extract<ItemBody, { kind: "component" }>) }
   if (row.kind === "user-message") return { ...base, ...(decodeContent(row) as Extract<ItemBody, { kind: "user" }>) }
   if (row.kind === "agent-message") {
-    if (row.format === LEGACY_ASSISTANT_FORMAT) {
+    if (row.format === PROVIDER_REPLAY_FORMAT) {
       const stored = decodeContent(row) as StoredMessage
       return { ...base, kind: "assistant", message: mapStoredMessagesToChatMessages([stored])[0] as AIMessage }
     }
@@ -665,7 +665,7 @@ export class Conversation {
     runId: string,
     call: {
       readonly modelCallId: string
-      readonly inputBoundaryId: string
+      readonly snapshotId: string
       readonly ordinal: number
       readonly windowPosition: number
       readonly request: unknown
@@ -692,7 +692,7 @@ export class Conversation {
         `INSERT INTO request_manifests (session_id, manifest_id, model_call_id, body_ref, created_at)
           VALUES (?, ?, ?, ?, ?)`,
       )
-      .run(sessionId, call.inputBoundaryId, call.modelCallId, manifestRef, startedAt)
+      .run(sessionId, call.snapshotId, call.modelCallId, manifestRef, startedAt)
     const rendered = new Set<string>()
     const request = call.request as {
       readonly providerInput?: { readonly contentId?: string }
@@ -719,7 +719,7 @@ export class Conversation {
       `INSERT OR IGNORE INTO request_manifest_rendered (session_id, manifest_id, content_ref)
         SELECT ?, ?, sha256 FROM contents WHERE sha256 = ?`,
     )
-    for (const contentRef of rendered) retain.run(sessionId, call.inputBoundaryId, contentRef)
+    for (const contentRef of rendered) retain.run(sessionId, call.snapshotId, contentRef)
   }
 
   /** The next ordinal for a model call of `runId`, including calls copied by an agent fork. */
@@ -770,7 +770,7 @@ export class Conversation {
   commitModelCall(sessionId: string, modelCallId: string, message: AIMessage, endedAt: number) {
     const replay = JSON.stringify(mapChatMessagesToStoredMessages([message])[0])
     const replayRef = contentDigest(replay)
-    this.putContent(replayRef, replay, LEGACY_ASSISTANT_FORMAT)
+    this.putContent(replayRef, replay, PROVIDER_REPLAY_FORMAT)
     const usage = (message as unknown as {
       readonly usage_metadata?: {
         readonly input_tokens?: number
@@ -823,8 +823,8 @@ export class Conversation {
     return this.successfulManifests(sessionId).at(-1) ?? null
   }
 
-  /** The latest successful model call context's identity. */
-  latestContextId(sessionId: string): string | null {
+  /** The latest successful checkpoint window snapshot's identity. */
+  latestSnapshotId(sessionId: string): string | null {
     return (
       this.db
         .query<{ manifest_id: string }, [string]>(

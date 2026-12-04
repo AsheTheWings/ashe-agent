@@ -142,7 +142,7 @@ export interface TurnContext {
   /** Freezes a model call's request before it is sent and records that it started. */
   readonly beginModelCall: (call: {
     readonly modelCallId: string
-    readonly inputBoundaryId: string
+    readonly snapshotId: string
     readonly ordinal: number
     readonly windowPosition: number
     readonly request: unknown
@@ -1387,7 +1387,7 @@ export class SessionHub {
         JSON.stringify({
           pending,
           turns,
-          selection: session.settingsRevision,
+          selection: session.selectionRevision,
           restore: this.fileState.pendingRestore(sessionId) !== null,
           context: this.store.contextWorkflow(sessionId)?.id ?? null,
           attention: this.actions.attentionForSession(sessionId),
@@ -1502,7 +1502,7 @@ export class SessionHub {
             ? null
             : maxCheckpointWindowSize(activeModel, effectiveSel.maxCheckpointWindowSize),
         reserve: RESERVE,
-        latestSnapshotId: this.conversation.latestContextId(sessionId),
+        latestSnapshotId: this.conversation.latestSnapshotId(sessionId),
       },
       providerUsage: this.conversation.sessionProviderUsage(sessionId),
       attention: this.actions.attentionForSession(sessionId),
@@ -3097,7 +3097,7 @@ export class SessionHub {
               cause: "retry",
               membership,
               userMessageIds: [],
-              settingsRevision: admitted.settingsRevision,
+              selectionRevision: admitted.selectionRevision,
               firstSeq: admitted.nextSeq,
               contextWorkflowId: null,
               contextStartItem: null,
@@ -3118,14 +3118,14 @@ export class SessionHub {
               turn.reasoningEffort,
               turn.maxCheckpointWindowSize,
             ),
-            settingsRevision: turn.settingsRevision,
+            selectionRevision: turn.selectionRevision,
             cause: "retry",
             userMessageIds: [],
             membership,
           })
           this.context.turnStarted(turn)
           return {
-            session: { ...effective, settingsRevision: admitted.settingsRevision, nextSeq: admitted.nextSeq },
+            session: { ...effective, selectionRevision: admitted.selectionRevision, nextSeq: admitted.nextSeq },
             turn,
           }
         })
@@ -3453,7 +3453,7 @@ export class SessionHub {
           cause,
           membership,
           userMessageIds,
-          settingsRevision: admitted.settingsRevision,
+          selectionRevision: admitted.selectionRevision,
           firstSeq: admitted.nextSeq,
           contextWorkflowId: association?.workflowId ?? null,
           contextStartItem: association?.startItem ?? null,
@@ -3475,14 +3475,14 @@ export class SessionHub {
           turn.reasoningEffort,
           turn.maxCheckpointWindowSize,
         ),
-        settingsRevision: turn.settingsRevision,
+        selectionRevision: turn.selectionRevision,
         cause,
         userMessageIds,
         membership,
       })
       this.context.turnStarted(turn)
       return {
-        session: { ...admission.effective, settingsRevision: admitted.settingsRevision, nextSeq: admitted.nextSeq },
+        session: { ...admission.effective, selectionRevision: admitted.selectionRevision, nextSeq: admitted.nextSeq },
         turn,
       }
     })

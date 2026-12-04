@@ -553,7 +553,7 @@ export class ContextManagement {
     const window = conversation.currentWindow(sessionId)
     if (window === null) throw new IntegrityFailure("an auxiliary request has no checkpoint window")
     const modelCallId = crypto.randomUUID()
-    const inputBoundaryId = crypto.randomUUID()
+    const snapshotId = crypto.randomUUID()
     const promptDigest = sha256(Buffer.from(call.prompt.text, "utf8"))
     const inputDigest = sha256(Buffer.from(call.input, "utf8"))
     conversation.putContent(promptDigest, call.prompt.text)
@@ -578,7 +578,7 @@ export class ContextManagement {
         runId,
         {
           modelCallId,
-          inputBoundaryId,
+          snapshotId,
           ordinal: 1_000_000 + conversation.nextModelCallOrdinal(sessionId, window.position),
           windowPosition: window.position,
           request: {

@@ -250,7 +250,7 @@ describe("turn admission ownership", () => {
       await h.turnsEnded(id, 2)
       const turns = h.hub.store.turns(id)
       expect(turns[1]).toMatchObject({ model: beta!.id, title: "untitled" })
-      expect(turns[1]!.settingsRevision).not.toBe(turns[0]!.settingsRevision)
+      expect(turns[1]!.selectionRevision).not.toBe(turns[0]!.selectionRevision)
       const revisions = h.hub.store.db
         .query<{ revision: string; model_id: string | null }, [string]>("SELECT revision, model_id FROM session_settings WHERE session_id = ? ORDER BY applied_at")
         .all(id)
@@ -261,14 +261,14 @@ describe("turn admission ownership", () => {
         )
         .all(id, turns[1]!.runId)
       expect(admissionInputs.filter((row) => row.input_id !== "system:1").map((row) => row.applied_settings_revision)).toEqual([
-        turns[1]!.settingsRevision,
+        turns[1]!.selectionRevision,
       ])
 
       h.hub.input(id, "third", "steer", h.sender, { selection: { model: { id: "test/missing" } } })
       await h.turnsEnded(id, 3)
       const failed = h.hub.store.turns(id)[2]!
       expect(failed).toMatchObject({ model: "test/missing", status: "failed" })
-      expect(failed.settingsRevision).not.toBe(turns[1]!.settingsRevision)
+      expect(failed.selectionRevision).not.toBe(turns[1]!.selectionRevision)
       expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "model_unavailable" })
     } finally {
       await h.cleanup()

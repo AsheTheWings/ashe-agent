@@ -71,7 +71,7 @@ describe("web observer", () => {
             const after = (request.params as { afterSeq?: number }).afterSeq ?? 0
             if (after === 0) {
               socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 1, timestamp: 1, event: { type: "SESSION_CREATED", sessionDir: "/tmp/s1", selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }, forkedFrom: null } } }))
-              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 2, timestamp: 2, event: { type: "RUN_STARTED", threadId: "s1", runId: "r1", selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }, settingsRevision: "v1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "user", inputId: "i1" }] } } }))
+              socket.send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s1", seq: 2, timestamp: 2, event: { type: "RUN_STARTED", threadId: "s1", runId: "r1", selection: { title: "untitled", model: { id: null, temperature: null, reasoningEffort: null }, maxCheckpointWindowSize: null }, selectionRevision: "v1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "user", inputId: "i1" }] } } }))
             }
           } else if (request.method === "session.observe") {
             respond({

@@ -92,7 +92,7 @@ export class ScriptedRunner {
           type: "MODEL_CALL_COMMITTED",
           runId: context.turn.runId,
           modelCallId,
-          inputBoundaryId: crypto.randomUUID(),
+          snapshotId: crypto.randomUUID(),
         })
       }
       say(`echo: ${text}`)

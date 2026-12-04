@@ -430,7 +430,7 @@ describe("the agent loop", () => {
           cause: "user",
           membership: [{ kind: "user", inputId: "crashed-input" }],
           userMessageIds: ["crashed-input"],
-          settingsRevision: session.settingsRevision,
+          selectionRevision: session.selectionRevision,
           firstSeq: session.nextSeq,
           contextWorkflowId: null,
           contextStartItem: null,
@@ -448,7 +448,7 @@ describe("the agent loop", () => {
             model: { id: session.model, temperature: null, reasoningEffort: null },
             maxCheckpointWindowSize: null,
           },
-          settingsRevision: runId,
+          selectionRevision: runId,
           cause: "user",
           userMessageIds: ["crashed-input"],
           membership: [{ kind: "user", inputId: "crashed-input" }],
@@ -492,7 +492,7 @@ describe("the agent loop", () => {
           cause: "user",
           membership: [{ kind: "user", inputId: "manual-input" }],
           userMessageIds: ["manual-input"],
-          settingsRevision: session.settingsRevision,
+          selectionRevision: session.selectionRevision,
           firstSeq: session.nextSeq,
           contextWorkflowId: null,
           contextStartItem: null,
@@ -507,7 +507,7 @@ describe("the agent loop", () => {
         { type: "TOOL_CALL_START", modelCallId: "mc1", toolCallId: "call_1", toolCallName: "echo" },
         timestamp,
       )
-      h.hub.store.appendEvent(id, { type: "MODEL_CALL_COMMITTED", runId, modelCallId: "mc1", inputBoundaryId: "b1" }, timestamp)
+      h.hub.store.appendEvent(id, { type: "MODEL_CALL_COMMITTED", runId, modelCallId: "mc1", snapshotId: "b1" }, timestamp)
       h.hub.store.conversation.appendItem(id, window.position, owner, {
         kind: "assistant",
         message: new AIMessage({

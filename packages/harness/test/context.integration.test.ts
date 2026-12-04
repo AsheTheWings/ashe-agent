@@ -82,7 +82,7 @@ describe("conversation state rows on a real SQLite database", () => {
       expect(rows(h, id, "tool_result_clearings")).toBeGreaterThan(0)
       expect(rows(h, id, "timeline_trims")).toBeGreaterThan(0)
       expect(rows(h, id, "compaction_texts")).toBe(3)
-      const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.inputBoundaryId)
+      const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.snapshotId)
       const manifests = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ?")
         .all(id)

@@ -30,7 +30,7 @@ describe("compactReplayEvents", () => {
       ev(12, { type: "TOOL_CALL_ARGS", modelCallId: "mc1", toolCallId: "tc2", delta: '{"d":' }),
       ev(13, { type: "TOOL_CALL_ARGS", modelCallId: "mc1", toolCallId: "tc1", delta: '"a.ts"}' }),
       ev(14, { type: "TOOL_CALL_ARGS", modelCallId: "mc1", toolCallId: "tc2", delta: '"."}' }),
-      ev(15, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" }),
+      ev(15, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" }),
     ]
 
     const compacted = compactReplayEvents(raw)

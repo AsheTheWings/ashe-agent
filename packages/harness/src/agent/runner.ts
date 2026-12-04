@@ -172,7 +172,7 @@ class TurnEvents {
    * its streams, and the start of each call the message holds that
    * streamed none, such as one with unparsable arguments.
    */
-  commitMessage(message: AIMessage, inputBoundaryId: string) {
+  commitMessage(message: AIMessage, snapshotId: string) {
     const events = this.endEvents()
     for (const call of message.tool_calls ?? []) {
       if (this.streamingCalls.has(this.callKey(call.id!))) continue
@@ -181,7 +181,7 @@ class TurnEvents {
         { type: "TOOL_CALL_END", modelCallId: this.modelCallId!, toolCallId: call.id! },
       )
     }
-    events.push({ type: "MODEL_CALL_COMMITTED", runId: this.context.turn.runId, modelCallId: this.modelCallId!, inputBoundaryId })
+    events.push({ type: "MODEL_CALL_COMMITTED", runId: this.context.turn.runId, modelCallId: this.modelCallId!, snapshotId })
     if (!this.closed) {
       this.committedCalls = message.tool_calls ?? []
       const committed = this.context.commitAssistant(message, events, this.modelCallId!)
@@ -609,7 +609,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     }
     const chunks: Array<AIMessageChunk> = []
     const modelCallId = crypto.randomUUID()
-    const inputBoundaryId = crypto.randomUUID()
+    const snapshotId = crypto.randomUUID()
     const providerRendered = retainRendered(
       context,
       JSON.stringify({ instructions: REQUEST_INSTRUCTIONS, messages, tools: specs }),
@@ -617,7 +617,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     )
     context.beginModelCall({
       modelCallId,
-      inputBoundaryId,
+      snapshotId,
       ordinal: modelCallOrdinal,
       windowPosition: window.position,
       request: {
@@ -678,7 +678,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
         "missing_usage",
       )
     }
-    events.commitMessage(message, inputBoundaryId)
+    events.commitMessage(message, snapshotId)
     for (const call of message.tool_calls ?? []) {
       const raw = invalid.get(call.id!)
       if (raw !== undefined) {

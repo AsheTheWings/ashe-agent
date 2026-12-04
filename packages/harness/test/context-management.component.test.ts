@@ -713,7 +713,7 @@ describe("the context limit", () => {
       expect(continuation).toContain(`The previous checkpoint window filled up before ContextManagement finished; \`[HANDOFF #${handoffs[0].entry.number}]\` summarizes it.`)
       expect(continuation).toContain("Task:\n- the handed-off task")
       expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "continuation"])
-      const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.inputBoundaryId)
+      const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.snapshotId)
       const manifests = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ?")
         .all(id)

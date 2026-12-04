@@ -47,8 +47,8 @@ export const RunStarted = event("RUN_STARTED", {
   runId: Id,
   /** The full effective selection established at this UserTurn boundary. */
   selection: SessionSelection,
-  /** The immutable applied-settings revision used for attribution. */
-  settingsRevision: Id,
+  /** The immutable applied selection revision used for attribution. */
+  selectionRevision: Id,
   cause: TurnCause,
   /** The user messages the run's starting input holds, none or several, in order. */
   userMessageIds: Schema.Array(Id),
@@ -84,11 +84,11 @@ export const ModelCallStarted = event("MODEL_CALL_STARTED", {
   ordinal: Seq,
 })
 
-/** Successful whole-response commitment makes the completed request boundary retained content. */
+/** Successful whole-response commitment makes the completed checkpoint window snapshot durable. */
 export const ModelCallCommitted = event("MODEL_CALL_COMMITTED", {
   runId: Id,
   modelCallId: Id,
-  inputBoundaryId: Id,
+  snapshotId: Id,
 })
 
 /** A failed, cancelled, or interrupted attempt whose provisional output clients must discard. */
@@ -231,7 +231,7 @@ export const InputReceived = event("INPUT_RECEIVED", {
 /** The session's applied title, model, and checkpoint window selection changed. */
 export const SelectionChanged = event("SELECTION_CHANGED", {
   selection: SessionSelection,
-  settingsRevisionId: Id,
+  selectionRevision: Id,
   sender: Sender,
 })
 
