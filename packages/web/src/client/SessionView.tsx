@@ -3,9 +3,10 @@ import {
   AlertTriangleIcon,
   BrainIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   Code2Icon,
   EyeIcon,
-  FileDiffIcon,
+  EyeOffIcon,
   FileIcon,
   GitForkIcon,
   Loader2Icon,
@@ -18,6 +19,7 @@ import type { EntryBodyReference, SemanticEntry, SemanticPageEntry } from "@ashe
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import { buildSessionEntries, formatDeveloperMessageText, type SessionViewEntry } from "@/session/live-views.ts"
@@ -29,18 +31,19 @@ import {
   resolveScrollPaneHeight,
   TOOL_PANE_BASE_HEIGHT,
 } from "./json-view.tsx"
-import { MarkdownText, PlainText } from "./markdown.tsx"
+import { MarkdownText, PlainText, prepareSessionMarkdown } from "./markdown.tsx"
 import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSemanticContent } from "./stats.ts"
 import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
 import {
+  DEFAULT_SESSION_DISPLAY_PREFERENCES,
   decodeBase64,
   formatTitleLabel,
   formatBytes,
-  formatFullTime,
   formatHumanDateTime,
   formatPrimaryClickModifier,
   isPrimaryModifierClick,
   isPrimaryModifierKey,
+  type SessionDisplayPreferences,
 } from "./types.ts"
 
 type SemanticToolEntry = Extract<SemanticEntry, { kind: "agent-tool" }>
@@ -79,6 +82,7 @@ const readCachedBodies = (
 export const useAutoHydrateSemanticBodies = (
   sessionId: string | null,
   specs: ReadonlyArray<PendingBodySpec>,
+  enabled = true,
 ) => {
   const client = useClient()
   const specsKey =
@@ -106,7 +110,7 @@ export const useAutoHydrateSemanticBodies = (
   }, [])
 
   useEffect(() => {
-    if (sessionId === null || specsKey === "") return
+    if (!enabled || sessionId === null || specsKey === "") return
     const currentSpecs = specsRef.current
     const cachedNow = readCachedBodies(sessionId, currentSpecs)
     const missing = currentSpecs.filter((spec) => !cachedNow.has(spec.entryId))
@@ -191,7 +195,7 @@ export const useAutoHydrateSemanticBodies = (
       cancelled = true
       observer.disconnect()
     }
-  }, [attempt, client, sessionId, specsKey])
+  }, [attempt, client, enabled, sessionId, specsKey])
 
   return { hostRef, hydratedById, loading, error, retry }
 }
@@ -304,7 +308,7 @@ const BrandMarkIcon = ({ className }: { readonly className: string }) => (
   </span>
 )
 
-const BlockKindIcon = ({
+export const BlockKindIcon = ({
   kind,
   peerAgent = false,
 }: {
@@ -348,22 +352,62 @@ export const SemanticBlockHeader = ({
   toolViewMode,
   onToggleToolViewMode,
   extraRight,
+  collapsible,
+  open = true,
+  onHeaderClick,
 }: {
   readonly entry: SemanticEntry
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
   readonly toolViewMode?: "rendered" | "raw" | undefined
   readonly onToggleToolViewMode?: (() => void) | undefined
   readonly extraRight?: ReactNode
+  readonly collapsible?: boolean | undefined
+  readonly open?: boolean | undefined
+  readonly onHeaderClick?: ((event: React.MouseEvent<HTMLDivElement>) => void) | undefined
 }) => {
   const peerSender = entry.kind === "user-message" && entry.sender?.kind === "session" ? entry.sender : null
   const showAuthor = entry.kind === "agent-message" || entry.kind === "agent-thought" || entry.kind === "agent-tool"
 
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+  const kindBadge = (
+    <>
       <BlockKindIcon kind={entry.kind} peerAgent={peerSender !== null} />
       <span className={cn("font-mono font-semibold tracking-wide", blockLabelClass(entry.kind))}>
         {SEMANTIC_BLOCK_LABEL[entry.kind]}
       </span>
+    </>
+  )
+
+  return (
+    <div
+      onClick={onHeaderClick}
+      className={cn(
+        "flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]",
+        collapsible && "group/block-header cursor-pointer select-none",
+      )}
+    >
+      {collapsible ? (
+        <CollapsibleTrigger
+          render={
+            <button
+              type="button"
+              data-slot="session-block-toggle"
+              aria-label={`${open ? "Collapse" : "Expand"} ${SEMANTIC_BLOCK_LABEL[entry.kind]}`}
+              onClick={(event) => event.stopPropagation()}
+              className="focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm py-0.5 text-start outline-none transition-colors focus-visible:ring-2"
+            />
+          }
+        >
+          <ChevronRightIcon
+            className={cn(
+              "text-muted-foreground/70 group-hover/block-header:text-foreground size-3.5 shrink-0 transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
+          {kindBadge}
+        </CollapsibleTrigger>
+      ) : (
+        kindBadge
+      )}
       {entry.kind === "system-message" && (
         <>
           <span className="text-muted-foreground/50" aria-hidden="true">·</span>
@@ -566,15 +610,17 @@ export const SemanticEntryContent = ({
   readonly toolViewMode?: "rendered" | "raw" | undefined
 }) => {
   if (entry.kind === "system-message") {
-    return <PlainText text={entry.content.text} className="text-xs leading-relaxed text-foreground" />
+    if (plain) {
+      return <PlainText text={entry.content.text} className="text-xs leading-relaxed text-foreground" />
+    }
+    return <MarkdownText text={prepareSessionMarkdown(entry.content.text)} compact className="text-foreground" />
   }
   if (entry.kind === "developer-message") {
-    return (
-      <PlainText
-        text={formatDeveloperMessageText(entry.components)}
-        className="text-xs leading-relaxed text-foreground/85"
-      />
-    )
+    const raw = formatDeveloperMessageText(entry.components)
+    if (plain) {
+      return <PlainText text={raw} className="text-xs leading-relaxed text-foreground/85" />
+    }
+    return <MarkdownText text={prepareSessionMarkdown(raw)} compact className="text-foreground/90" />
   }
   if (entry.kind === "user-message") {
     const isPeerAgent = entry.sender?.kind === "session"
@@ -648,7 +694,10 @@ export const SemanticEntryContent = ({
     )
   }
   if (entry.kind === "agent-thought") {
-    return <PlainText text={entry.text} className="text-xs leading-relaxed text-muted-foreground" />
+    if (plain) {
+      return <PlainText text={entry.text} className="text-xs leading-relaxed text-muted-foreground" />
+    }
+    return <MarkdownText text={entry.text} compact className="text-muted-foreground" />
   }
   return (
     <SemanticToolBody
@@ -667,6 +716,8 @@ const SessionBlock = memo(({
   live = false,
   pinAnchor = null,
   deferOffscreen = false,
+  defaultCollapsed = false,
+  forceExpanded = false,
   modHeld,
   onOpenSession,
   onOpenArtifact,
@@ -677,12 +728,24 @@ const SessionBlock = memo(({
   readonly live?: boolean
   readonly pinAnchor?: string | null
   readonly deferOffscreen?: boolean
+  readonly defaultCollapsed?: boolean
+  readonly forceExpanded?: boolean
   readonly modHeld: boolean
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
   readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
 }) => {
   const sessionId = useClientState((state) => state.activeSessionId)
+  const [open, setOpen] = useState(!defaultCollapsed || forceExpanded)
+
+  useEffect(() => {
+    setOpen(!defaultCollapsed)
+  }, [defaultCollapsed])
+
+  useEffect(() => {
+    if (forceExpanded) setOpen(true)
+  }, [forceExpanded])
+
   const constituents = mergedItems ?? [item]
   const bodySpecs = useMemo<ReadonlyArray<PendingBodySpec>>(
     () =>
@@ -691,7 +754,7 @@ const SessionBlock = memo(({
       ),
     [constituents],
   )
-  const { hostRef, hydratedById, loading, error, retry } = useAutoHydrateSemanticBodies(sessionId, bodySpecs)
+  const { hostRef, hydratedById, loading, error, retry } = useAutoHydrateSemanticBodies(sessionId, bodySpecs, open)
   const pendingSpecs = bodySpecs.filter((spec) => !hydratedById.has(spec.entryId))
   const pendingBody = pendingSpecs.length > 0
   const pendingByteLength = pendingSpecs.reduce((sum, spec) => sum + spec.body.byteLength, 0)
@@ -733,6 +796,15 @@ const SessionBlock = memo(({
     onInspectModelCall(inspectCallId)
   }
 
+  const handleHeaderClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (isPrimaryModifierClick(event)) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest("a, button")) return
+    const selection = typeof window !== "undefined" ? window.getSelection() : null
+    if (selection !== null && !selection.isCollapsed) return
+    setOpen((current) => !current)
+  }
+
   return (
     <article
       ref={(node) => {
@@ -740,13 +812,14 @@ const SessionBlock = memo(({
       }}
       onClick={handleBlockClick}
       className={cn(
-        "flex flex-col gap-2.5 py-5",
+        "py-5",
         deferOffscreen && "[content-visibility:auto] [contain-intrinsic-size:auto_180px]",
         inspectCallId !== null && onInspectModelCall !== undefined && modHeld && "cursor-pointer",
       )}
       data-entry-id={entry.id}
       data-content-id={entry.contentId}
       data-kind={entry.kind}
+      data-collapsed={open ? undefined : "true"}
       data-live={live ? "true" : undefined}
       data-pin-anchor={pinAnchor ?? undefined}
       data-user-anchor={entry.kind === "user-message" ? (entry.turnId ?? entry.id) : undefined}
@@ -754,62 +827,71 @@ const SessionBlock = memo(({
       data-tool-id={entry.kind === "agent-tool" ? (entry.tool.providerCallId ?? entry.tool.id) : undefined}
       data-thought-id={entry.kind === "agent-thought" ? (entry.modelCallId ?? entry.id) : undefined}
     >
-      <SemanticBlockHeader
-        entry={entry}
-        onOpenSession={onOpenSession}
-        toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
-        onToggleToolViewMode={
-          hasSpecializedTool
-            ? () => setToolViewMode((current) => (current === "rendered" ? "raw" : "rendered"))
-            : undefined
-        }
-        extraRight={
-          <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
-            {entry.createdAt > 0 && (
-              <>
-                <time dateTime={new Date(entry.createdAt).toISOString()}>
-                  {formatHumanDateTime(entry.createdAt)}
-                </time>
-                <span className="text-muted-foreground/50" aria-hidden="true">·</span>
-              </>
-            )}
-            <Tooltip>
-              <TooltipTrigger render={<span className="cursor-default" />}>
-                {formatTokens(tokenCount, true)}
-              </TooltipTrigger>
-              <TooltipContent>
-                {formatTokensTooltip(tokenCount, true)}
-                {inspectCallId !== null ? ` · ${formatPrimaryClickModifier()}+click block to inspect window snapshot` : ""}
-              </TooltipContent>
-            </Tooltip>
-          </span>
-        }
-      />
-
-      {pendingBody ? (
-        <div className="text-muted-foreground flex items-center gap-2 py-1 text-xs">
-          {error !== null ? (
-            <>
-              <span className="text-destructive">{error}</span>
-              <Button type="button" size="xs" variant="ghost" onClick={retry}>
-                Retry
-              </Button>
-            </>
-          ) : (
-            <>
-              <Loader2Icon className={cn("size-3.5 shrink-0", loading && "animate-spin")} />
-              <span>Loading content ({formatBytes(pendingByteLength)})…</span>
-            </>
-          )}
-        </div>
-      ) : (
-        <SemanticEntryContent
+      <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col">
+        <SemanticBlockHeader
           entry={entry}
+          collapsible
+          open={open}
+          onHeaderClick={handleHeaderClick}
           onOpenSession={onOpenSession}
-          onOpenArtifact={onOpenArtifact}
           toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
+          onToggleToolViewMode={
+            hasSpecializedTool
+              ? () => setToolViewMode((current) => (current === "rendered" ? "raw" : "rendered"))
+              : undefined
+          }
+          extraRight={
+            <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              {entry.createdAt > 0 && (
+                <>
+                  <time dateTime={new Date(entry.createdAt).toISOString()}>
+                    {formatHumanDateTime(entry.createdAt)}
+                  </time>
+                  <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+                </>
+              )}
+              <Tooltip>
+                <TooltipTrigger render={<span className="cursor-default" />}>
+                  {formatTokens(tokenCount, true)}
+                </TooltipTrigger>
+                <TooltipContent>
+                  {formatTokensTooltip(tokenCount, true)}
+                  {inspectCallId !== null ? ` · ${formatPrimaryClickModifier()}+click block to inspect window snapshot` : ""}
+                </TooltipContent>
+              </Tooltip>
+            </span>
+          }
         />
-      )}
+
+        <CollapsibleContent className="pt-2.5">
+          {open && (
+            pendingBody ? (
+              <div className="text-muted-foreground flex items-center gap-2 py-1 text-xs">
+                {error !== null ? (
+                  <>
+                    <span className="text-destructive">{error}</span>
+                    <Button type="button" size="xs" variant="ghost" onClick={retry}>
+                      Retry
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Loader2Icon className={cn("size-3.5 shrink-0", loading && "animate-spin")} />
+                    <span>Loading content ({formatBytes(pendingByteLength)})…</span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <SemanticEntryContent
+                entry={entry}
+                onOpenSession={onOpenSession}
+                onOpenArtifact={onOpenArtifact}
+                toolViewMode={hasSpecializedTool ? toolViewMode : undefined}
+              />
+            )
+          )}
+        </CollapsibleContent>
+      </Collapsible>
     </article>
   )
 })
@@ -897,6 +979,8 @@ export const SessionView = ({
   sessionId = "session",
   forkedFrom = null,
   forkCreatedAt,
+  displayPreferences = DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  onResetDisplayPreferences,
   onOpenSession,
   onOpenForkParent,
   onOpenArtifact,
@@ -913,6 +997,8 @@ export const SessionView = ({
   readonly sessionId?: string
   readonly forkedFrom?: ForkProvenance | null
   readonly forkCreatedAt?: number | undefined
+  readonly displayPreferences?: SessionDisplayPreferences | undefined
+  readonly onResetDisplayPreferences?: (() => void) | undefined
   readonly onOpenSession?: (sessionId: string) => void
   readonly onOpenForkParent?: (target: ForkProvenance) => void
   readonly onOpenArtifact?: (artifact: ArtifactItem) => void
@@ -944,7 +1030,7 @@ export const SessionView = ({
     }
   }, [])
 
-  const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(() => {
+  const unfilteredEntries = useMemo<ReadonlyArray<SessionViewEntry>>(() => {
     const source: ReadonlyArray<SessionViewEntry> = liveEntries ?? buildSessionEntries(entries, undefined)
     return source.filter(({ item, mergedItems }) =>
       item.body !== null ||
@@ -952,6 +1038,13 @@ export const SessionView = ({
       hasVisibleSemanticContent(item.entry),
     )
   }, [entries, liveEntries])
+
+  const blockModes = displayPreferences.blocks
+  const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(
+    () => unfilteredEntries.filter(({ item }) => blockModes[item.entry.kind] !== "hide"),
+    [blockModes, unfilteredEntries],
+  )
+  const hiddenByDisplayCount = unfilteredEntries.length - visibleEntries.length
 
   const forkPointIndex = useMemo(
     () => (forkedFrom === null ? null : findForkPointIndex(visibleEntries, hasOlderHistory)),
@@ -1019,6 +1112,11 @@ export const SessionView = ({
       />
     ) : null
 
+  const ensureVisibleEntryId =
+    ensureAnchorVisible !== FORK_POINT_ANCHOR && ensureVisibleIndex >= 0
+      ? (visibleEntries[ensureVisibleIndex]?.item.entry.id ?? null)
+      : null
+
   return (
     <div className="w-full px-6 sm:px-10 lg:px-12 xl:px-16">
       {hasMoreAbove && (
@@ -1065,6 +1163,8 @@ export const SessionView = ({
                 live={entry.live}
                 pinAnchor={entry.pinAnchor}
                 deferOffscreen={index < exactTailStart}
+                defaultCollapsed={blockModes[entry.item.entry.kind] === "collapse"}
+                forceExpanded={ensureVisibleEntryId === entry.item.entry.id}
                 modHeld={modHeld}
                 onOpenSession={onOpenSession}
                 onOpenArtifact={onOpenArtifact}
@@ -1077,13 +1177,33 @@ export const SessionView = ({
         <div aria-hidden="true" data-slot="session-extra-space" className="shrink-0 !border-t-0" />
       </div>
       {visibleEntries.length === 0 && (
-        <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-center">
-          <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
-            <FileIcon className="size-5" />
+        hiddenByDisplayCount > 0 ? (
+          <div
+            data-slot="session-all-hidden"
+            className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-center"
+          >
+            <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
+              <EyeOffIcon className="size-5" />
+            </div>
+            <p className="text-sm font-medium text-foreground">All blocks are hidden</p>
+            <p className="max-w-xs text-xs">
+              {hiddenByDisplayCount} {hiddenByDisplayCount === 1 ? "block is" : "blocks are"} hidden by Session display settings.
+            </p>
+            {onResetDisplayPreferences !== undefined && (
+              <Button type="button" size="xs" variant="outline" className="mt-1" onClick={onResetDisplayPreferences}>
+                Show all blocks
+              </Button>
+            )}
           </div>
-          <p className="text-sm font-medium text-foreground">No canonical history yet</p>
-          <p className="max-w-xs text-xs">Canonical semantic blocks appear here as the session executes.</p>
-        </div>
+        ) : (
+          <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-center">
+            <div className="bg-muted flex size-10 items-center justify-center rounded-xl border">
+              <FileIcon className="size-5" />
+            </div>
+            <p className="text-sm font-medium text-foreground">No canonical history yet</p>
+            <p className="max-w-xs text-xs">Canonical semantic blocks appear here as the session executes.</p>
+          </div>
+        )
       )}
     </div>
   )

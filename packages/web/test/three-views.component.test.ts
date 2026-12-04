@@ -36,7 +36,12 @@ import {
   isActionableSubmissionState,
   MAX_MESSAGE_ATTACHMENTS,
 } from "../src/client/InputComposer.tsx"
-import { findForkPointIndex, useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
+import {
+  findForkPointIndex,
+  FORK_POINT_ANCHOR,
+  useAutoHydrateSemanticBodies,
+  type PendingBodySpec,
+} from "../src/client/SessionView.tsx"
 import { buildSessionEntries, findLatestActivity } from "../src/session/live-views.ts"
 import { WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
@@ -45,7 +50,15 @@ import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import { DraftStore, type Draft } from "../src/client/drafts.ts"
 import { computeWindowSnapshotStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
-import { formatTitleLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
+import {
+  DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  formatTitleLabel,
+  formatFriendlyRelativeTime,
+  formatRelativeTime,
+  loadSessionDisplayPreferences,
+  saveSessionDisplayPreferences,
+  type SessionDisplayPreferences,
+} from "../src/client/types.ts"
 import { SessionSettingsPanel } from "../src/client/SettingsDialog.tsx"
 import { applyEvents, emptyProjection, type PendingInput, type SessionProjection } from "../src/session/projection.ts"
 
@@ -1392,8 +1405,11 @@ describe("owned three-view rendering", () => {
     expect(sessionTabsHtml).toContain("Title")
     expect(sessionTabsHtml).toContain("Timelines")
     expect(sessionTabsHtml).toContain("Insights")
+    expect(sessionTabsHtml).toContain("Display")
     expect(sessionTabsHtml.indexOf("Title")).toBeLessThan(sessionTabsHtml.indexOf("Timelines"))
     expect(sessionTabsHtml.indexOf("Timelines")).toBeLessThan(sessionTabsHtml.indexOf("Insights"))
+    expect(sessionTabsHtml.indexOf("Insights")).toBeLessThan(sessionTabsHtml.indexOf("Display"))
+    expect(chatTabsHtml).not.toContain("Display")
 
     const inspectorBodyHtml = render(
       createElement(SessionInspectorBody, {
@@ -3681,6 +3697,334 @@ describe("owned three-view rendering", () => {
         if (entry.present) globals[key] = entry.value
         else delete globals[key]
       }
+    }
+  })
+
+  test("Session renders markdown with Code Mode TypeScript fences, Title instructions render markdown without section icons, and Display tab collapses or hides blocks", async () => {
+    const markdownEntries: ReadonlyArray<SemanticPageEntry> = [
+      {
+        body: null,
+        entry: {
+          id: "e-sys",
+          contentId: "c-sys",
+          position: 1,
+          turnId: null,
+          kind: "system-message",
+          authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 1,
+          content: { id: "e-sys", kind: "text", text: "# Harness\n\nFollow **core** rules." },
+        },
+      },
+      {
+        body: null,
+        entry: {
+          id: "e-dev-cm",
+          contentId: "c-dev-cm",
+          position: 2,
+          turnId: null,
+          kind: "developer-message",
+          authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 2,
+          components: [
+            {
+              id: "dc-cm",
+              type: "seed",
+              heading: "Code Mode Catalog",
+              text: [
+                "# Code Mode Catalog",
+                "",
+                "Tools a program passed to `execute` can call.",
+                "",
+                "```ts",
+                "search(query: string | {",
+                "  /** @integer @exclusiveMinimum 0 */",
+                "  limit?: number,",
+                "}): { items: Array<string> }",
+                "```",
+                "",
+                "## Code Mode tools (call only inside `execute`)",
+                "",
+                "- demo (1 tool)",
+                "  - tools.demo.ping(): Promise<string> // Health check",
+              ].join("\n"),
+            },
+            {
+              id: "dc-msg",
+              type: "notification",
+              heading: "Session Message",
+              text: "# Session Message\n\n<user>\nhello <script>alert(1)</script>\n</user>",
+            },
+          ],
+        },
+      },
+      {
+        body: null,
+        entry: {
+          id: "e-th",
+          contentId: "c-th",
+          position: 3,
+          turnId: "r1",
+          kind: "agent-thought",
+          modelCallId: "mc-1",
+          authorship: { sessionId: "s1", title: "untitled", model: { id: "m1", temperature: null, reasoningEffort: null } },
+          ownership: { kind: "local" },
+          createdAt: 3,
+          text: "Plan:\n- check **syntax**\n- run `tests`",
+        },
+      },
+    ]
+
+    // Default SessionView starts SYSTEM-MESSAGE collapsed without changing its vertical spacing class.
+    const defaultSessionHtml = render(createElement(SessionView, { entries: markdownEntries }))
+    expect(defaultSessionHtml).toContain('data-kind="system-message" data-collapsed="true"')
+    expect(defaultSessionHtml).not.toContain("<strong>core</strong>")
+    expect(defaultSessionHtml).toContain('data-slot="code-fence"')
+    expect(defaultSessionHtml).toContain('data-language="ts"')
+    expect(defaultSessionHtml).toContain('data-highlighted="true"')
+    expect(defaultSessionHtml).toContain("@exclusiveMinimum")
+    expect(defaultSessionHtml).toContain("tools.demo.")
+    expect(defaultSessionHtml).toContain(">ping</span>")
+    expect(defaultSessionHtml).toContain("&lt;user&gt;")
+    expect(defaultSessionHtml).not.toContain("<script>")
+    expect(defaultSessionHtml).toContain("<strong>syntax</strong>")
+
+    const expandedSystemPrefs: SessionDisplayPreferences = {
+      blocks: {
+        ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+        "system-message": "show",
+      },
+    }
+    const sessionMdHtml = render(
+      createElement(SessionView, { entries: markdownEntries, displayPreferences: expandedSystemPrefs }),
+    )
+    expect(sessionMdHtml).toContain("<h1")
+    expect(sessionMdHtml).toContain("<strong>core</strong>")
+
+    // Title tab omits section icons on Instructions and Permissions and renders Instructions as Markdown in its bounded scroll box.
+    const mdClient = fakeClient()
+    mdClient.store.setState({
+      titleViews: {
+        s1: {
+          title: "dev",
+          displayTitle: "Software Developer",
+          description: "Writes code",
+          preferredSettings: null,
+          instructions: { source: "title", text: "# Rules\n\n- Keep **diffs** small\n- Use `bun test`" },
+          rules: [{ permission: "shell", pattern: "*", action: "ask", granted: false }],
+          grants: [],
+          hasGrants: false,
+        },
+      },
+    })
+    mdClient.store.getInitialState = mdClient.store.getState
+    const titleHtml = renderToStaticMarkup(
+      createElement(ClientProvider, {
+        client: mdClient,
+        children: createElement(SessionInspectorBody, {
+          sessionId: "s1",
+          mode: "session",
+          tab: "title",
+          projection,
+          semanticEntries: markdownEntries,
+        }),
+      }),
+    )
+    expect(titleHtml).toContain('data-slot="title-instructions-body"')
+    expect(titleHtml).toContain("max-h-64")
+    expect(titleHtml).toContain("<strong>diffs</strong>")
+    expect(titleHtml).toContain("<code")
+    expect(titleHtml).not.toContain("lucide-book-open")
+    expect(titleHtml).not.toContain("lucide-shield-check")
+
+    // Display tab renders in Session mode without a dot indicator and falls back to Title in Chat mode.
+    const customPrefs: SessionDisplayPreferences = {
+      blocks: {
+        ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+        "system-message": "show",
+        "developer-message": "collapse",
+        "agent-thought": "hide",
+      },
+    }
+    const activeTabsHtml = render(
+      createElement(SessionInspectorHeaderTabs, {
+        mode: "session",
+        tab: "display",
+        onTabChange: () => {},
+        pendingPermissions: 0,
+      }),
+    )
+    expect(activeTabsHtml).toContain("Display")
+    expect(activeTabsHtml).not.toContain('data-slot="display-active-indicator"')
+
+    const displayBodyHtml = render(
+      createElement(SessionInspectorBody, {
+        sessionId: "s1",
+        mode: "session",
+        tab: "display",
+        projection,
+        semanticEntries: markdownEntries,
+        displayPreferences: customPrefs,
+        onDisplayPreferencesChange: () => {},
+      }),
+    )
+    expect(displayBodyHtml).toContain('data-slot="session-display-tab"')
+    expect(displayBodyHtml).toContain('data-block-kind="developer-message"')
+    expect(displayBodyHtml).toContain('data-block-kind="agent-thought"')
+    expect(displayBodyHtml).toContain("Show")
+    expect(displayBodyHtml).toContain("Collapse")
+    expect(displayBodyHtml).toContain("Hide")
+    expect(displayBodyHtml).toContain("Reset")
+
+    const chatFallbackHtml = render(
+      createElement(SessionInspectorBody, {
+        sessionId: "s1",
+        mode: "chat",
+        tab: "display",
+        projection,
+        semanticEntries: markdownEntries,
+        displayPreferences: customPrefs,
+      }),
+    )
+    expect(chatFallbackHtml).not.toContain('data-slot="session-display-tab"')
+    expect(chatFallbackHtml).toContain('data-slot="title-tab"')
+
+    // SessionView applies collapse and hide modes, auto-expands targeted collapsed anchors, and shows an all-hidden state.
+    const filteredHtml = render(
+      createElement(SessionView, {
+        entries: markdownEntries,
+        displayPreferences: customPrefs,
+      }),
+    )
+    expect(filteredHtml).toContain("SYSTEM-MESSAGE")
+    expect(filteredHtml).toContain("Follow")
+    expect(filteredHtml).toContain('data-kind="developer-message" data-collapsed="true"')
+    expect(filteredHtml).not.toContain("Code Mode Catalog")
+    expect(filteredHtml).not.toContain("AGENT-THOUGHT")
+
+    const expandedAnchorHtml = render(
+      createElement(SessionView, {
+        entries: markdownEntries,
+        displayPreferences: customPrefs,
+        ensureAnchorVisible: "e-dev-cm",
+      }),
+    )
+    expect(expandedAnchorHtml).toContain("Code Mode Catalog")
+
+    // Jumping to FORK_POINT_ANCHOR keeps a collapsed SYSTEM-MESSAGE collapsed.
+    const forkedEntries: ReadonlyArray<SemanticPageEntry> = [
+      {
+        ...markdownEntries[0]!,
+        entry: {
+          ...markdownEntries[0]!.entry,
+          ownership: { kind: "inherited", sourceSessionId: "s-parent", sourceEntryId: "e-parent-sys" },
+        },
+      },
+      markdownEntries[1]!,
+      markdownEntries[2]!,
+    ]
+    const forkAnchorHtml = render(
+      createElement(SessionView, {
+        entries: forkedEntries,
+        forkedFrom: { sessionId: "s-parent", runId: "r-parent" },
+        ensureAnchorVisible: FORK_POINT_ANCHOR,
+      }),
+    )
+    expect(forkAnchorHtml).toContain('data-slot="fork-point-block"')
+    expect(forkAnchorHtml).toContain('data-kind="system-message" data-collapsed="true"')
+    expect(forkAnchorHtml).not.toContain("<strong>core</strong>")
+
+    const allHiddenPrefs: SessionDisplayPreferences = {
+      blocks: {
+        "system-message": "hide",
+        "developer-message": "hide",
+        "user-message": "hide",
+        "agent-thought": "hide",
+        "agent-tool": "hide",
+        "agent-message": "hide",
+      },
+    }
+    const allHiddenHtml = render(
+      createElement(SessionView, {
+        entries: markdownEntries,
+        displayPreferences: allHiddenPrefs,
+        onResetDisplayPreferences: () => {},
+      }),
+    )
+    expect(allHiddenHtml).toContain('data-slot="session-all-hidden"')
+    expect(allHiddenHtml).toContain("All blocks are hidden")
+    expect(allHiddenHtml).toContain("Show all blocks")
+
+    // Interactive toggle expands a collapsed block and localStorage round-trips valid display preferences safely.
+    const globals = globalThis as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "Node",
+      "Event",
+      "MouseEvent",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { present: boolean; value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const domWindow = new Window({ url: "https://example.test/sessions/s-display" })
+    globals.window = domWindow
+    globals.document = domWindow.document
+    globals.Element = domWindow.Element
+    globals.HTMLElement = domWindow.HTMLElement
+    globals.Node = domWindow.Node
+    globals.Event = domWindow.Event
+    globals.MouseEvent = domWindow.MouseEvent
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+    try {
+      saveSessionDisplayPreferences(customPrefs)
+      expect(loadSessionDisplayPreferences()).toEqual(customPrefs)
+      domWindow.localStorage.setItem("ashe-agent.web.session-display.v1", '{"blocks":{"agent-thought":"bogus"}}')
+      expect(loadSessionDisplayPreferences()).toEqual(DEFAULT_SESSION_DISPLAY_PREFERENCES)
+      domWindow.localStorage.setItem("ashe-agent.web.session-display.v1", "{bad-json")
+      expect(loadSessionDisplayPreferences()).toEqual(DEFAULT_SESSION_DISPLAY_PREFERENCES)
+
+      const host = domWindow.document.createElement("div")
+      domWindow.document.body.appendChild(host)
+      const root = createRoot(host as unknown as Element)
+      await act(async () => {
+        root.render(
+          createElement(ClientProvider, {
+            client: fakeClient(),
+            children: createElement(TooltipProvider, {
+              children: createElement(SessionView, {
+                entries: markdownEntries,
+                displayPreferences: customPrefs,
+              }),
+            }),
+          }),
+        )
+      })
+      const devBlock = host.querySelector('[data-kind="developer-message"]')
+      const collapsedClass = devBlock?.getAttribute("class")
+      expect(devBlock?.getAttribute("data-collapsed")).toBe("true")
+      expect(devBlock?.textContent).not.toContain("Code Mode Catalog")
+      const toggleBtn = devBlock?.querySelector('[data-slot="session-block-toggle"]') as unknown as HTMLButtonElement | null
+      expect(toggleBtn).not.toBeNull()
+      await act(async () => {
+        toggleBtn?.click()
+      })
+      expect(devBlock?.getAttribute("data-collapsed")).toBeNull()
+      expect(devBlock?.getAttribute("class")).toBe(collapsedClass)
+      expect(devBlock?.textContent).toContain("Code Mode Catalog")
+      await act(async () => {
+        root.unmount()
+      })
+    } finally {
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+      await domWindow.happyDOM.close()
     }
   })
 })

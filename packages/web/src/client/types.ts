@@ -45,6 +45,7 @@ export const isPrimaryModifierKey = (event: {
 
 const VIEW_KEY = "ashe-agent.web.views.v1"
 const SHORTCUTS_KEY = "ashe-agent.web.shortcuts.v1"
+const SESSION_DISPLAY_KEY = "ashe-agent.web.session-display.v1"
 const SIDEBAR_PINNED_KEY = "ashe-agent.web.sidebar-pinned.v1"
 const SIDEBAR_WIDTH_KEY = "ashe-agent.web.sidebar-width.v1"
 const SECONDARY_WINDOW_RATIO_KEY = "ashe-agent.web.secondary-window-ratio.v1"
@@ -139,6 +140,75 @@ export const loadShortcutPreferences = (): ShortcutPreferences => {
 export const saveShortcutPreferences = (prefs: ShortcutPreferences): void => {
   try {
     window.localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(prefs))
+  } catch {
+    // Preferences still apply for this tab when storage is blocked.
+  }
+}
+
+export type SessionBlockKind =
+  | "system-message"
+  | "developer-message"
+  | "user-message"
+  | "agent-thought"
+  | "agent-tool"
+  | "agent-message"
+
+export type SessionBlockDisplayMode = "show" | "collapse" | "hide"
+
+export type SessionDisplayPreferences = {
+  readonly blocks: Readonly<Record<SessionBlockKind, SessionBlockDisplayMode>>
+}
+
+export const SESSION_BLOCK_KINDS: ReadonlyArray<SessionBlockKind> = [
+  "system-message",
+  "developer-message",
+  "user-message",
+  "agent-thought",
+  "agent-tool",
+  "agent-message",
+]
+
+export const DEFAULT_SESSION_DISPLAY_PREFERENCES: SessionDisplayPreferences = {
+  blocks: {
+    "system-message": "collapse",
+    "developer-message": "show",
+    "user-message": "show",
+    "agent-thought": "show",
+    "agent-tool": "show",
+    "agent-message": "show",
+  },
+}
+
+const isSessionBlockDisplayMode = (value: unknown): value is SessionBlockDisplayMode =>
+  value === "show" || value === "collapse" || value === "hide"
+
+export const countActiveSessionDisplayRules = (prefs: SessionDisplayPreferences): number =>
+  SESSION_BLOCK_KINDS.reduce(
+    (count, kind) => count + (prefs.blocks[kind] === DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks[kind] ? 0 : 1),
+    0,
+  )
+
+export const loadSessionDisplayPreferences = (): SessionDisplayPreferences => {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(SESSION_DISPLAY_KEY) ?? "null") as {
+      readonly blocks?: Partial<Record<SessionBlockKind, unknown>>
+    } | null
+    const blocks = { ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks }
+    if (raw !== null && typeof raw === "object" && raw.blocks !== undefined && raw.blocks !== null) {
+      for (const kind of SESSION_BLOCK_KINDS) {
+        const candidate = raw.blocks[kind]
+        if (isSessionBlockDisplayMode(candidate)) blocks[kind] = candidate
+      }
+    }
+    return { blocks }
+  } catch {
+    return DEFAULT_SESSION_DISPLAY_PREFERENCES
+  }
+}
+
+export const saveSessionDisplayPreferences = (prefs: SessionDisplayPreferences): void => {
+  try {
+    window.localStorage.setItem(SESSION_DISPLAY_KEY, JSON.stringify(prefs))
   } catch {
     // Preferences still apply for this tab when storage is blocked.
   }

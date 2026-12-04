@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
+import { highlightCode } from "./code-highlight.tsx"
 
 const SAFE_URL = /^https?:\/\//i
 
@@ -98,10 +99,24 @@ export const ExternalImage = ({ alt, url }: { readonly alt: string; readonly url
   )
 }
 
-const CodeFence = ({ language, text }: { readonly language: string | null; readonly text: string }) => {
+const CodeFence = ({
+  language,
+  text,
+  compact = false,
+}: {
+  readonly language: string | null
+  readonly text: string
+  readonly compact?: boolean
+}) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
+  const highlighted = useMemo(() => highlightCode(language, text), [language, text])
   return (
-    <div className="bg-muted/50 my-2.5 overflow-hidden rounded-lg border">
+    <div
+      data-slot="code-fence"
+      data-language={language ?? undefined}
+      data-highlighted={highlighted !== null ? "true" : undefined}
+      className={cn("bg-muted/50 overflow-hidden rounded-lg border", compact ? "my-2" : "my-2.5")}
+    >
       <div className="bg-muted/60 flex items-center justify-between border-b px-3 py-1 text-[11px] text-muted-foreground">
         <span className="font-mono">{language ?? "code"}</span>
         <Button
@@ -115,8 +130,13 @@ const CodeFence = ({ language, text }: { readonly language: string | null; reado
           {isCopied ? "Copied" : "Copy"}
         </Button>
       </div>
-      <pre className="scrollbar-compact overflow-x-auto p-3 font-mono text-xs leading-relaxed">
-        <code>{text}</code>
+      <pre
+        className={cn(
+          "scrollbar-compact overflow-x-auto font-mono leading-relaxed",
+          compact ? "p-2.5 text-[11px]" : "p-3 text-xs",
+        )}
+      >
+        <code>{highlighted ?? text}</code>
       </pre>
     </div>
   )
@@ -131,20 +151,82 @@ const extractText = (node: ReactNode): string => {
   return ""
 }
 
-const markdownComponents: Components = {
-  p: ({ children }) => <p className="mb-2.5 last:mb-0 leading-6">{children}</p>,
-  h1: ({ children }) => <h1 className="mt-4 mb-2 text-lg font-semibold tracking-tight first:mt-0">{children}</h1>,
-  h2: ({ children }) => <h2 className="mt-4 mb-2 text-base font-semibold tracking-tight first:mt-0">{children}</h2>,
-  h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-sm font-semibold first:mt-0">{children}</h3>,
-  ul: ({ children }) => <ul className="mb-2.5 pl-5 list-disc space-y-1 last:mb-0">{children}</ul>,
-  ol: ({ children }) => <ol className="mb-2.5 pl-9 list-decimal space-y-1 marker:tabular-nums last:mb-0">{children}</ol>,
-  li: ({ children }) => <li className="leading-6">{children}</li>,
-  blockquote: ({ children }) => (
-    <blockquote className="border-primary/40 text-muted-foreground my-2.5 border-l-2 pl-3 italic">{children}</blockquote>
+const createMarkdownComponents = (compact: boolean): Components => ({
+  p: ({ children }) => <p className={compact ? "mb-2 last:mb-0 leading-5" : "mb-2.5 last:mb-0 leading-6"}>{children}</p>,
+  h1: ({ children }) => (
+    <h1
+      className={
+        compact
+          ? "mt-3.5 mb-1.5 text-[13px] font-semibold tracking-tight first:mt-0"
+          : "mt-4 mb-2 text-lg font-semibold tracking-tight first:mt-0"
+      }
+    >
+      {children}
+    </h1>
   ),
-  hr: () => <hr className="my-4 border-border" />,
+  h2: ({ children }) => (
+    <h2
+      className={
+        compact
+          ? "mt-3 mb-1 text-xs font-semibold tracking-tight first:mt-0"
+          : "mt-4 mb-2 text-base font-semibold tracking-tight first:mt-0"
+      }
+    >
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3
+      className={
+        compact
+          ? "mt-2.5 mb-1 text-xs font-medium first:mt-0"
+          : "mt-3 mb-1.5 text-sm font-semibold first:mt-0"
+      }
+    >
+      {children}
+    </h3>
+  ),
+  h4: ({ children }) => (
+    <h4
+      className={
+        compact
+          ? "mt-2 mb-0.5 text-[11px] font-semibold text-muted-foreground first:mt-0"
+          : "mt-2.5 mb-1 text-xs font-semibold text-muted-foreground first:mt-0"
+      }
+    >
+      {children}
+    </h4>
+  ),
+  ul: ({ children }) => (
+    <ul className={compact ? "mb-2 pl-4 list-disc space-y-0.5 last:mb-0" : "mb-2.5 pl-5 list-disc space-y-1 last:mb-0"}>
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol
+      className={
+        compact
+          ? "mb-2 pl-7 list-decimal space-y-0.5 marker:tabular-nums last:mb-0"
+          : "mb-2.5 pl-9 list-decimal space-y-1 marker:tabular-nums last:mb-0"
+      }
+    >
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => <li className={compact ? "leading-5" : "leading-6"}>{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote
+      className={cn(
+        "border-primary/40 text-muted-foreground border-l-2 italic",
+        compact ? "my-2 pl-2.5" : "my-2.5 pl-3",
+      )}
+    >
+      {children}
+    </blockquote>
+  ),
+  hr: () => <hr className={compact ? "my-3 border-border" : "my-4 border-border"} />,
   table: ({ children }) => (
-    <div className="scrollbar-compact my-2.5 overflow-x-auto rounded-lg border">
+    <div className={cn("scrollbar-compact overflow-x-auto rounded-lg border", compact ? "my-2" : "my-2.5")}>
       <table className="w-full border-collapse text-left text-xs">{children}</table>
     </div>
   ),
@@ -177,7 +259,7 @@ const markdownComponents: Components = {
       : undefined)
     const match = /language-([^\s]+)/.exec(props?.className ?? "")
     const text = extractText(props?.children ?? children).replace(/\n$/, "")
-    return <CodeFence language={match?.[1] ?? null} text={text} />
+    return <CodeFence language={match?.[1] ?? null} text={text} compact={compact} />
   },
   code: ({ className, children }) => {
     if (className?.includes("language-")) {
@@ -185,7 +267,10 @@ const markdownComponents: Components = {
     }
     return <code className="bg-muted rounded px-1 py-0.5 font-mono text-[0.85em]">{children}</code>
   },
-}
+})
+
+const markdownComponents: Components = createMarkdownComponents(false)
+const compactMarkdownComponents: Components = createMarkdownComponents(true)
 
 const REFERENCE_DEF_PATTERN = /^\s{0,3}\[[^\]]+\]:\s/m
 const FENCE_OPEN_PATTERN = /^\s{0,3}(`{3,}|~{3,})/
@@ -274,23 +359,188 @@ export const splitMarkdownBlocks = (text: string): ReadonlyArray<string> => {
   return blocks
 }
 
-const MarkdownBlock = memo(({ text }: { readonly text: string }) => (
-  <Markdown remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>
+const MarkdownBlock = memo(({ text, compact = false }: { readonly text: string; readonly compact?: boolean }) => (
+  <Markdown remarkPlugins={[remarkGfm]} skipHtml components={compact ? compactMarkdownComponents : markdownComponents}>
     {text}
   </Markdown>
 ))
 
+const HARNESS_BLOCK_TAG_PATTERN = /<(\/?)(system|developer|user|agent|tool_call|tool_result)(?=[\s>])/g
+const CODE_MODE_TOOLS_HEADING = /^#{2,6}\s+Code Mode tools\b/i
+const CODE_MODE_NAMESPACE_LINE = /^- ([^(\n]+?)\s*\((\d+\s+tools?(?:,\s*(?:none|\d+)\s+shown)?)\)\s*$/
+
+const backtickFenceFor = (text: string): string => {
+  let maxRun = 2
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length
+  }
+  return "`".repeat(maxRun + 1)
+}
+
+const findClosingBacktickRun = (line: string, from: number, runLen: number): number => {
+  let pos = from
+  while (pos < line.length) {
+    const next = line.indexOf("`", pos)
+    if (next === -1) return -1
+    let end = next
+    while (end < line.length && line[end] === "`") end += 1
+    if (end - next === runLen) return next
+    pos = end
+  }
+  return -1
+}
+
+/** Escapes harness block XML tags outside inline backtick code spans so `skipHtml` renders them verbatim. */
+const escapeHarnessTagsOutsideInlineCode = (line: string): string => {
+  if (!line.includes("<")) return line
+  let out = ""
+  let index = 0
+  while (index < line.length) {
+    const tickStart = line.indexOf("`", index)
+    if (tickStart === -1) {
+      out += line.slice(index).replace(HARNESS_BLOCK_TAG_PATTERN, "\\<$1$2")
+      break
+    }
+    if (tickStart > index) {
+      out += line.slice(index, tickStart).replace(HARNESS_BLOCK_TAG_PATTERN, "\\<$1$2")
+    }
+    let tickEnd = tickStart
+    while (tickEnd < line.length && line[tickEnd] === "`") tickEnd += 1
+    const runLen = tickEnd - tickStart
+    const close = findClosingBacktickRun(line, tickEnd, runLen)
+    if (close === -1) {
+      out += line.slice(tickStart, tickEnd)
+      index = tickEnd
+      continue
+    }
+    out += line.slice(tickStart, close + runLen)
+    index = close + runLen
+  }
+  return out
+}
+
+/**
+ * Normalizes Session system/developer markdown so Code Mode TypeScript signatures render in
+ * fenced `ts` code blocks and literal harness XML delimiters remain visible under `skipHtml`.
+ */
+export const prepareSessionMarkdown = (text: string): string => {
+  if (text === "") return ""
+  const lines = text.split("\n")
+  const out: Array<string> = []
+  let openFenceChar: string | null = null
+  let openFenceLen = 0
+  let inCodeModeTools = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+
+    if (openFenceChar !== null) {
+      out.push(line)
+      const trimmed = line.trimStart()
+      if (
+        line.length - trimmed.length <= 3 &&
+        trimmed.startsWith(openFenceChar.repeat(openFenceLen)) &&
+        trimmed.replaceAll(openFenceChar, "").trim() === ""
+      ) {
+        openFenceChar = null
+        openFenceLen = 0
+      }
+      continue
+    }
+
+    const fenceMatch = FENCE_OPEN_PATTERN.exec(line)
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!
+      const char = marker[0]!
+      const rest = line.slice(fenceMatch.index + fenceMatch[0].length)
+      if (char === "~" || !rest.includes("`")) {
+        openFenceChar = char
+        openFenceLen = marker.length
+        out.push(line)
+        continue
+      }
+    }
+
+    if (CODE_MODE_TOOLS_HEADING.test(line)) {
+      inCodeModeTools = true
+      out.push(escapeHarnessTagsOutsideInlineCode(line))
+      continue
+    }
+
+    if (inCodeModeTools && /^#{1,3}\s/.test(line)) {
+      inCodeModeTools = false
+    }
+
+    if (inCodeModeTools) {
+      const nsMatch = CODE_MODE_NAMESPACE_LINE.exec(line)
+      if (nsMatch !== null) {
+        const nsName = nsMatch[1]!.trim()
+        const nsMeta = nsMatch[2]!.trim()
+        const toolEntries: Array<string> = []
+        let currentTool: Array<string> | null = null
+        let j = i + 1
+        while (j < lines.length) {
+          const next = lines[j]!
+          if (next.trim() === "" || /^#{1,6}\s/.test(next) || CODE_MODE_NAMESPACE_LINE.test(next)) break
+          if (next.startsWith("  - ")) {
+            if (currentTool !== null) toolEntries.push(currentTool.join("\n"))
+            currentTool = [next.slice(4)]
+          } else if (currentTool !== null) {
+            currentTool.push(next)
+          } else {
+            break
+          }
+          j += 1
+        }
+        if (currentTool !== null) toolEntries.push(currentTool.join("\n"))
+
+        if (toolEntries.length === 0) {
+          out.push(`- **${nsName}** (${nsMeta})`)
+        } else {
+          const hasMultiline = toolEntries.some((entry) => entry.includes("\n"))
+          const code = toolEntries.join(hasMultiline ? "\n\n" : "\n")
+          const fence = backtickFenceFor(code)
+          if (out.length > 0 && out.at(-1)?.trim() !== "") out.push("")
+          out.push(`#### ${nsName} (${nsMeta})`, "", `${fence}ts`, code, fence, "")
+        }
+        i = j - 1
+        continue
+      }
+    }
+
+    out.push(escapeHarnessTagsOutsideInlineCode(line))
+  }
+
+  return out.join("\n")
+}
+
 /** Safe GFM Markdown renderer: block-memoized for O(1) trailing updates at high TPS, no raw HTML evaluation. */
-export const MarkdownText = memo(({ text, className }: { readonly text: string; readonly className?: string }) => {
-  const blocks = useMemo(() => splitMarkdownBlocks(text), [text])
-  return (
-    <div className={cn("min-w-0 break-words text-sm [contain:layout_style]", className)}>
-      {blocks.map((block, index) => (
-        <MarkdownBlock key={index} text={block} />
-      ))}
-    </div>
-  )
-})
+export const MarkdownText = memo(
+  ({
+    text,
+    className,
+    compact = false,
+  }: {
+    readonly text: string
+    readonly className?: string
+    readonly compact?: boolean
+  }) => {
+    const blocks = useMemo(() => splitMarkdownBlocks(text), [text])
+    return (
+      <div
+        className={cn(
+          "min-w-0 break-words [contain:layout_style]",
+          compact ? "text-xs leading-5" : "text-sm",
+          className,
+        )}
+      >
+        {blocks.map((block, index) => (
+          <MarkdownBlock key={index} text={block} compact={compact} />
+        ))}
+      </div>
+    )
+  },
+)
 
 const mediaPattern = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g
 
