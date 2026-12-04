@@ -127,7 +127,9 @@ ${
   partial
     ? `The catalog is partial. Before calling a tool that is not listed below, find it with the global \`search(...)\` function. Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
 
-- ${searchSignature}`
+\`\`\`ts
+${searchSignature}
+\`\`\``
     : "The catalog is complete. Do not guess tool names."
 }
 
