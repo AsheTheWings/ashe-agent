@@ -69,8 +69,8 @@ export interface SessionRecord {
   readonly permission: Permission | null
   readonly createdAt: number
   readonly nextSeq: number
-  /** The immutable applied-settings revision the session currently references. */
-  readonly settingsRevision: string
+  /** The immutable applied selection revision the session currently references. */
+  readonly selectionRevision: string
 }
 
 /** What started a turn: a user message, a post-context continuation, a notification, or a retry of an abnormal stop. */
@@ -92,8 +92,8 @@ export interface TurnRecord {
   readonly reasoningEffort: string | null
   /** The session's maximum checkpoint window size selection when the turn started. */
   readonly maxCheckpointWindowSize: number | null
-  /** The immutable applied-settings revision this turn references. */
-  readonly settingsRevision: string
+  /** The immutable applied selection revision this turn references. */
+  readonly selectionRevision: string
   readonly status: TurnStatus
   readonly startedAt: number
   /** The number of the turn's first event, where a rewind of it starts removing. */
@@ -152,7 +152,7 @@ const toSession = (row: SessionRow, sessionsDir: string): SessionRecord => ({
   permission: row.permission === null ? null : JSON.parse(row.permission),
   createdAt: row.created_at,
   nextSeq: row.next_seq,
-  settingsRevision: row.current_settings_revision,
+  selectionRevision: row.current_settings_revision,
 })
 
 export const selectionOf = (session: SessionRecord): SessionSelection => ({
@@ -230,7 +230,7 @@ const toTurn = (row: TurnRow): TurnRecord => ({
   temperature: row.model_temperature,
   reasoningEffort: row.reasoning_effort,
   maxCheckpointWindowSize: row.max_checkpoint_window_size,
-  settingsRevision: row.settings_revision,
+  selectionRevision: row.settings_revision,
   status: row.status,
   startedAt: row.started_at,
   firstSeq: row.first_seq,
@@ -426,7 +426,7 @@ export class SessionStore {
 
   /** Creates a session with its `SESSION_CREATED` event as event 1. */
   createSession(
-    session: Omit<SessionRecord, "sessionDir" | "nextSeq" | "settingsRevision" | "title" | "titleSource" | "titleUpdatedTurn">,
+    session: Omit<SessionRecord, "sessionDir" | "nextSeq" | "selectionRevision" | "title" | "titleSource" | "titleUpdatedTurn">,
     forkedFrom: { sessionId: string; runId: string | null } | null,
   ) {
     this.db.transaction(() => {
@@ -467,7 +467,7 @@ export class SessionStore {
         titleSource: "auto",
         titleUpdatedTurn: 0,
         nextSeq: 1,
-        settingsRevision: "settings:1",
+        selectionRevision: "settings:1",
       })
       this.saveTitleSettings(
         session.id,
@@ -526,7 +526,7 @@ export class SessionStore {
           .query("UPDATE sessions SET permission = ? WHERE id = ?")
           .run(permission === null ? null : JSON.stringify(permission), sessionId)
       }
-      return session.settingsRevision
+      return session.selectionRevision
     }
     const revision = crypto.randomUUID()
     this.db
@@ -826,7 +826,7 @@ export class SessionStore {
       readonly cause: TurnCause
       readonly membership: ReadonlyArray<TurnInput>
       readonly userMessageIds: ReadonlyArray<string>
-      readonly settingsRevision: string
+      readonly selectionRevision: string
       readonly firstSeq: number
       readonly contextWorkflowId: string | null
       readonly contextStartItem: number | null
@@ -847,7 +847,7 @@ export class SessionStore {
         sessionId,
         turn.runId,
         position,
-        turn.settingsRevision,
+        turn.selectionRevision,
         turn.cause,
         JSON.stringify(turn.userMessageIds),
         turn.firstSeq,
@@ -1031,7 +1031,7 @@ export class SessionStore {
         .all(source.id, cutoff)
         .map((row) => row.revision!)
       const keptRevisions = JSON.stringify([
-        ...new Set([...keptTurns.map((turn) => turn.settingsRevision), ...appliedRevisions, source.settingsRevision]),
+        ...new Set([...keptTurns.map((turn) => turn.selectionRevision), ...appliedRevisions, source.selectionRevision]),
       ])
       this.db
         .query(
@@ -1050,7 +1050,7 @@ export class SessionStore {
         )
         .run(
           target.id,
-          source.settingsRevision,
+          source.selectionRevision,
           source.permission === null ? null : JSON.stringify(source.permission),
           source.id,
           throughRunId,

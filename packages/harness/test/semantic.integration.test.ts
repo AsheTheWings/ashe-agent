@@ -139,11 +139,12 @@ describe("semantic history migrations", () => {
         "0043_subscription_notification_timeout.sql",
         "0044_workflow_started.sql",
         "0045_titles_and_model_selection.sql",
+        "0046_event_field_names.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
       expect(store.getSession("legacy-session")).toMatchObject({ titleKey: "reviewer", model: "test/alpha", reasoningEffort: "high" })
-      expect(store.turns("legacy-session").map((turn) => [turn.model, turn.settingsRevision])).toEqual([
+      expect(store.turns("legacy-session").map((turn) => [turn.model, turn.selectionRevision])).toEqual([
         ["test/alpha", "turn:1"],
         ["test/beta", "turn:2"],
       ])
@@ -224,6 +225,7 @@ describe("semantic history migrations", () => {
         "0043_subscription_notification_timeout.sql",
         "0044_workflow_started.sql",
         "0045_titles_and_model_selection.sql",
+        "0046_event_field_names.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -326,7 +328,10 @@ describe("semantic history migrations", () => {
       expect(Schema.decodeUnknownExit(SessionEventBody)(third)._tag).toBe("Success")
 
       expect(applyMigrations(db, migrations.slice(0, 44))).toEqual([])
-      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0045_titles_and_model_selection.sql"])
+      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual([
+        "0045_titles_and_model_selection.sql",
+        "0046_event_field_names.sql",
+      ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
     } finally {
@@ -781,7 +786,7 @@ describe("model request boundaries on real persistence", () => {
         .events(id)
         .map((event) => event.event)
         .filter((event) => event.type === "MODEL_CALL_COMMITTED")
-        .map((event) => event.inputBoundaryId)
+        .map((event) => event.snapshotId)
       expect(committed).toEqual(boundaries.map((boundary) => boundary.manifest_id))
 
       h.input(id, "failing")
@@ -1044,7 +1049,7 @@ describe("native history after restart and rewind", () => {
       {
         runId: "history-run",
         cause: "user",
-        settingsRevision: revision,
+        selectionRevision: revision,
         membership: [
           { kind: "system", inputId: "system:1" },
           { kind: "user", inputId: "history-input" },
@@ -1072,7 +1077,7 @@ describe("native history after restart and rewind", () => {
       "history-run",
       {
         modelCallId: "history-call",
-        inputBoundaryId: "history-boundary",
+        snapshotId: "history-boundary",
         ordinal: 1,
         windowPosition: window.position,
         request: { version: 1, instructions: "REQUEST", contributions: [] },
@@ -1113,7 +1118,7 @@ describe("native history after restart and rewind", () => {
       {
         runId: "failed-run",
         cause: "user",
-        settingsRevision: current,
+        selectionRevision: current,
         membership: [{ kind: "system", inputId: "system:1" }],
         userMessageIds: [],
         firstSeq: 6,
@@ -1128,8 +1133,8 @@ describe("native history after restart and rewind", () => {
     db = openDatabase(filePath)
     store = new SessionStore(db, runDir)
     try {
-      expect(store.getSession("history-session")).toMatchObject({ titleKey: "writer", model: "test/gamma", settingsRevision: current })
-      expect(store.turns("history-session").map((turn) => [turn.title, turn.model, turn.settingsRevision, turn.status])).toEqual([
+      expect(store.getSession("history-session")).toMatchObject({ titleKey: "writer", model: "test/gamma", selectionRevision: current })
+      expect(store.turns("history-session").map((turn) => [turn.title, turn.model, turn.selectionRevision, turn.status])).toEqual([
         ["helper", "test/beta", revision, "running"],
         ["writer", "test/gamma", current, "failed"],
       ])

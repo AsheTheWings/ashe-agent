@@ -3,6 +3,8 @@ import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { SessionEventBody } from "@ashe-agent/protocol"
+import { Schema } from "effect"
 import { SessionStore } from "../src/sessions/store.ts"
 import { openDatabase, openDatabaseReadonly } from "../src/store/database.ts"
 import { dumpDatabase } from "../src/store/dump.ts"
@@ -93,6 +95,18 @@ describe("migrations on a real SQLite file", () => {
           VALUES ('kept', 2, 2, '{"type":"INPUT_RECEIVED","inputId":"i-peer","text":"from peer","mode":"steer","sender":{"kind":"session","sessionId":"peer-1","agentTitle":"reviewer","modelId":"test/alpha"}}')`,
       )
       db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body)
+          VALUES ('kept', 3, 3, '{"type":"RUN_STARTED","threadId":"kept","runId":"r-1","selection":{"agentTitle":"untitled","modelSettings":{"modelId":"test/alpha","reasoningEffort":null}},"settingsRevision":"settings:1","cause":"user","userMessageIds":["i-peer"],"membership":[{"kind":"user","inputId":"i-peer"}]}')`,
+      )
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body)
+          VALUES ('kept', 4, 4, '{"type":"SELECTION_CHANGED","selection":{"agentTitle":"reviewer","modelSettings":{"modelId":"test/alpha","reasoningEffort":"high"}},"settingsRevisionId":"settings:2","sender":{"kind":"login","loginId":"owner"}}')`,
+      )
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body)
+          VALUES ('kept', 5, 5, '{"type":"MODEL_CALL_COMMITTED","runId":"r-1","modelCallId":"mc-1","inputBoundaryId":"snap-1"}')`,
+      )
+      db.run(
         `INSERT INTO waiting_input
           (session_id, position, input_id, kind, body, agent_title_change, model_settings_change, delivery_metadata, provenance, created_at)
           VALUES ('kept', 1, 'w-1', 'user',
@@ -138,6 +152,39 @@ describe("migrations on a real SQLite file", () => {
           model: { id: "test/alpha", temperature: null, reasoningEffort: null },
         },
       })
+      expect(JSON.parse(migratedEvents[2]!.body)).toEqual({
+        type: "RUN_STARTED",
+        threadId: "kept",
+        runId: "r-1",
+        selection: {
+          title: "untitled",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: null },
+          maxCheckpointWindowSize: null,
+        },
+        selectionRevision: "settings:1",
+        cause: "user",
+        userMessageIds: ["i-peer"],
+        membership: [{ kind: "user", inputId: "i-peer" }],
+      })
+      expect(JSON.parse(migratedEvents[3]!.body)).toEqual({
+        type: "SELECTION_CHANGED",
+        selection: {
+          title: "reviewer",
+          model: { id: "test/alpha", temperature: null, reasoningEffort: "high" },
+          maxCheckpointWindowSize: null,
+        },
+        selectionRevision: "settings:2",
+        sender: { kind: "login", loginId: "owner" },
+      })
+      expect(JSON.parse(migratedEvents[4]!.body)).toEqual({
+        type: "MODEL_CALL_COMMITTED",
+        runId: "r-1",
+        modelCallId: "mc-1",
+        snapshotId: "snap-1",
+      })
+      for (const migratedEvent of migratedEvents) {
+        expect(Schema.decodeUnknownExit(SessionEventBody)(JSON.parse(migratedEvent.body))._tag).toBe("Success")
+      }
       const migratedPeerContent = db
         .query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'peer-user'")
         .get()!
@@ -303,7 +350,7 @@ describe("migrations on a real SQLite file", () => {
         },
       })
       const turn = {
-        settingsRevision: "settings:1",
+        selectionRevision: "settings:1",
         membership: [{ kind: "system" as const, inputId: "system:1" }],
         contextWorkflowId: null,
         contextStartItem: null,

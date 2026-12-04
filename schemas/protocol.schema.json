@@ -3105,7 +3105,7 @@
                           ],
                           "additionalProperties": false
                         },
-                        "settingsRevision": {
+                        "selectionRevision": {
                           "type": "string",
                           "minLength": 1
                         },
@@ -3198,7 +3198,7 @@
                         "threadId",
                         "runId",
                         "selection",
-                        "settingsRevision",
+                        "selectionRevision",
                         "cause",
                         "userMessageIds",
                         "membership"
@@ -3365,7 +3365,7 @@
                           "type": "string",
                           "minLength": 1
                         },
-                        "inputBoundaryId": {
+                        "snapshotId": {
                           "type": "string",
                           "minLength": 1
                         }
@@ -3374,7 +3374,7 @@
                         "type",
                         "runId",
                         "modelCallId",
-                        "inputBoundaryId"
+                        "snapshotId"
                       ],
                       "additionalProperties": false
                     },
@@ -4523,7 +4523,7 @@
                           ],
                           "additionalProperties": false
                         },
-                        "settingsRevisionId": {
+                        "selectionRevision": {
                           "type": "string",
                           "minLength": 1
                         },
@@ -4579,7 +4579,7 @@
                       "required": [
                         "type",
                         "selection",
-                        "settingsRevisionId",
+                        "selectionRevision",
                         "sender"
                       ],
                       "additionalProperties": false
@@ -5673,7 +5673,7 @@
               ],
               "additionalProperties": false
             },
-            "settingsRevision": {
+            "selectionRevision": {
               "type": "string",
               "minLength": 1
             },
@@ -5766,7 +5766,7 @@
             "threadId",
             "runId",
             "selection",
-            "settingsRevision",
+            "selectionRevision",
             "cause",
             "userMessageIds",
             "membership"
@@ -5933,7 +5933,7 @@
               "type": "string",
               "minLength": 1
             },
-            "inputBoundaryId": {
+            "snapshotId": {
               "type": "string",
               "minLength": 1
             }
@@ -5942,7 +5942,7 @@
             "type",
             "runId",
             "modelCallId",
-            "inputBoundaryId"
+            "snapshotId"
           ],
           "additionalProperties": false
         },
@@ -7091,7 +7091,7 @@
               ],
               "additionalProperties": false
             },
-            "settingsRevisionId": {
+            "selectionRevision": {
               "type": "string",
               "minLength": 1
             },
@@ -7147,7 +7147,7 @@
           "required": [
             "type",
             "selection",
-            "settingsRevisionId",
+            "selectionRevision",
             "sender"
           ],
           "additionalProperties": false
@@ -10358,7 +10358,7 @@
                         ],
                         "additionalProperties": false
                       },
-                      "settingsRevision": {
+                      "selectionRevision": {
                         "type": "string",
                         "minLength": 1
                       },
@@ -10451,7 +10451,7 @@
                       "threadId",
                       "runId",
                       "selection",
-                      "settingsRevision",
+                      "selectionRevision",
                       "cause",
                       "userMessageIds",
                       "membership"
@@ -10618,7 +10618,7 @@
                         "type": "string",
                         "minLength": 1
                       },
-                      "inputBoundaryId": {
+                      "snapshotId": {
                         "type": "string",
                         "minLength": 1
                       }
@@ -10627,7 +10627,7 @@
                       "type",
                       "runId",
                       "modelCallId",
-                      "inputBoundaryId"
+                      "snapshotId"
                     ],
                     "additionalProperties": false
                   },
@@ -11776,7 +11776,7 @@
                         ],
                         "additionalProperties": false
                       },
-                      "settingsRevisionId": {
+                      "selectionRevision": {
                         "type": "string",
                         "minLength": 1
                       },
@@ -11832,7 +11832,7 @@
                     "required": [
                       "type",
                       "selection",
-                      "settingsRevisionId",
+                      "selectionRevision",
                       "sender"
                     ],
                     "additionalProperties": false
@@ -14367,7 +14367,7 @@
                 ],
                 "additionalProperties": false
               },
-              "settingsRevision": {
+              "selectionRevision": {
                 "type": "string",
                 "minLength": 1
               },
@@ -14387,8 +14387,18 @@
                   }
                 ]
               },
-              "contextMaintenance": {
-                "type": "boolean"
+              "workflow": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "context_management"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -14398,9 +14408,9 @@
               "inputEntryIds",
               "userMessageIds",
               "selection",
-              "settingsRevision",
+              "selectionRevision",
               "outcome",
-              "contextMaintenance"
+              "workflow"
             ],
             "additionalProperties": false
           }
@@ -16951,7 +16961,7 @@
                     ],
                     "additionalProperties": false
                   },
-                  "settingsRevision": {
+                  "selectionRevision": {
                     "type": "string",
                     "minLength": 1
                   },
@@ -16971,8 +16981,18 @@
                       }
                     ]
                   },
-                  "contextMaintenance": {
-                    "type": "boolean"
+                  "workflow": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "context_management"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -16982,9 +17002,9 @@
                   "inputEntryIds",
                   "userMessageIds",
                   "selection",
-                  "settingsRevision",
+                  "selectionRevision",
                   "outcome",
-                  "contextMaintenance"
+                  "workflow"
                 ],
                 "additionalProperties": false
               }

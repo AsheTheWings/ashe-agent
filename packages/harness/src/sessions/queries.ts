@@ -58,9 +58,9 @@ export class SessionQueries {
           turn.reasoningEffort,
           turn.maxCheckpointWindowSize,
         ),
-        settingsRevision: turn.settingsRevision,
+        selectionRevision: turn.selectionRevision,
         outcome: turnOutcome(turn.status),
-        contextMaintenance: turn.contextWorkflowId !== null,
+        workflow: turn.contextWorkflowId !== null ? "context_management" : null,
       })),
       entries: this.deps.store.conversation.semanticEntries(sessionId),
       snapshots: this.deps.store.conversation.checkpointWindowSnapshots(sessionId),
@@ -90,7 +90,7 @@ export class SessionQueries {
       if (match === null || match[1] !== object) throw invalid("the semantic page cursor does not name this collection")
       return Number(match[2])
     })()
-    const latestCheckpointWindowSnapshotId = this.deps.conversation.latestContextId(sessionId)
+    const latestCheckpointWindowSnapshotId = this.deps.conversation.latestSnapshotId(sessionId)
     if (object === "turns") {
       const { items: page, hasMore } = this.deps.store.turnsPage(sessionId, {
         direction,
@@ -114,9 +114,9 @@ export class SessionQueries {
             turn.reasoningEffort,
             turn.maxCheckpointWindowSize,
           ),
-          settingsRevision: turn.settingsRevision,
+          selectionRevision: turn.selectionRevision,
           outcome: turnOutcome(turn.status),
-          contextMaintenance: turn.contextWorkflowId !== null,
+          workflow: turn.contextWorkflowId !== null ? "context_management" : null,
         })),
         nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
         latestCheckpointWindowSnapshotId,
@@ -156,7 +156,7 @@ export class SessionQueries {
     this.deps.session(sessionId)
     return {
       checkpointWindows: [...this.deps.store.conversation.checkpointWindowsList(sessionId)],
-      latestSnapshotId: this.deps.conversation.latestContextId(sessionId),
+      latestSnapshotId: this.deps.conversation.latestSnapshotId(sessionId),
     }
   }
 
@@ -186,7 +186,7 @@ export class SessionQueries {
     return {
       items: [...items],
       nextCursor: nextOffset !== null ? `snapshots:${nextOffset}` : null,
-      latestSnapshotId: this.deps.conversation.latestContextId(sessionId),
+      latestSnapshotId: this.deps.conversation.latestSnapshotId(sessionId),
     }
   }
 

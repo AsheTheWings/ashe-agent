@@ -158,17 +158,17 @@ describe("sessions", () => {
       const withContext = await afterRestart.request("session.semantics", { sessionId: id })
       expect(withContext.error).toBeUndefined()
       expect(Schema.decodeUnknownExit(SemanticHistory)(withContext.result)._tag).toBe("Success")
-      const contextTurns = new Set<string>(
+      const workflowTurns = new Set<string>(
         withContext.result.turns
-          .filter((turn: { contextMaintenance: boolean }) => turn.contextMaintenance)
+          .filter((turn: { workflow: string | null }) => turn.workflow === "context_management")
           .map((turn: { id: string }) => turn.id),
       )
-      expect(contextTurns.size).toBeGreaterThan(0)
-      expect(withContext.result.snapshots.some((snapshot: { turnId: string }) => contextTurns.has(snapshot.turnId))).toBe(true)
+      expect(workflowTurns.size).toBeGreaterThan(0)
+      expect(withContext.result.snapshots.some((snapshot: { turnId: string }) => workflowTurns.has(snapshot.turnId))).toBe(true)
       const systemEntries = withContext.result.entries.filter((entry: { kind: string }) => entry.kind === "system-message")
       expect(systemEntries).toHaveLength(2)
       expect(systemEntries[0].turnId).toBeNull()
-      expect(contextTurns.has(systemEntries[1].turnId)).toBe(true)
+      expect(workflowTurns.has(systemEntries[1].turnId)).toBe(true)
     } finally {
       await server.cleanup()
     }
@@ -505,7 +505,7 @@ describe("sessions", () => {
       ).toBe(404)
       const committed = view.events.find((event) => event.event.type === "MODEL_CALL_COMMITTED")!.event
       const rendered = {
-        manifestId: committed.inputBoundaryId,
+        manifestId: committed.snapshotId,
         contentId: "rendered-provider-input",
         bodyId: "rendered-request-body",
       }

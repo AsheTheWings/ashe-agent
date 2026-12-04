@@ -5,14 +5,11 @@ import {
   EntryKind,
   Id,
   MessageSender,
-  ModelSelection,
-  PositiveInt,
-  SelectionPatch,
   Seq,
   SessionSelection,
   Timestamp,
-  TitleKey,
   ToolOutcome,
+  WorkflowKind,
 } from "./shared.ts"
 
 /** Who originally authored content, independent of the session that now owns it. */
@@ -47,12 +44,12 @@ export const Turn = Schema.Struct({
   userMessageIds: Schema.Array(Id),
   /** The effective selection established at this UserTurn boundary. */
   selection: SessionSelection,
-  /** The immutable applied-settings revision referenced by this turn. */
-  settingsRevision: Id,
+  /** The immutable applied selection revision referenced by this turn. */
+  selectionRevision: Id,
   /** Null while the AgentTurn is unsettled. */
   outcome: Schema.NullOr(TurnOutcome),
-  /** Whether this turn is context-maintenance work, identified by its developer boundary. */
-  contextMaintenance: Schema.Boolean,
+  /** The multi-turn workflow this turn belongs to, or null for ordinary turns. */
+  workflow: Schema.NullOr(WorkflowKind),
 })
 
 export type Turn = typeof Turn.Type
@@ -261,17 +258,6 @@ export const CaptureReference = Schema.Struct({
 })
 
 export type CaptureReference = typeof CaptureReference.Type
-
-/** The provider response grouping retained with committed output and opaque replay state. */
-export const ModelResponse = Schema.Struct({
-  id: Id,
-  modelCallId: Id,
-  entryIds: Schema.Array(Id),
-  toolInvocationIds: Schema.Array(Id),
-  providerReplay: Schema.Unknown,
-})
-
-export type ModelResponse = typeof ModelResponse.Type
 
 /** One tool offered to the model on a committed call. */
 export const OfferedToolDefinition = Schema.Struct({
@@ -528,24 +514,3 @@ export const ProviderUsage = Schema.Struct({
 })
 
 export type ProviderUsage = typeof ProviderUsage.Type
-
-/** The immutable effective values for one UserTurn or copied turn. */
-export const AppliedSettingsRevision = Schema.Struct({
-  id: Id,
-  sessionId: Id,
-  revision: Seq,
-  title: TitleKey,
-  model: ModelSelection,
-  maxCheckpointWindowSize: Schema.NullOr(PositiveInt),
-  appliedAt: Timestamp,
-})
-
-export type AppliedSettingsRevision = typeof AppliedSettingsRevision.Type
-
-export const SelectionChange = Schema.Struct({
-  patch: SelectionPatch,
-  inputId: Id,
-  settingsRevisionId: Schema.NullOr(Id),
-})
-
-export type SelectionChange = typeof SelectionChange.Type

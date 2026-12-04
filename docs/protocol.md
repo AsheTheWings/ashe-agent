@@ -342,7 +342,7 @@ cover what AG-UI does not:
 | `QUESTIONS_ANSWERED` | The first answer to a question set, with its sender. |
 | `RUN_INTERRUPTED` | A run the server was still running when it stopped. |
 | `MODEL_CALL_STARTED` | A model-call attempt whose streamed content remains provisional. |
-| `MODEL_CALL_COMMITTED` | Whole-response success made the attempt's content and successful input boundary durable. |
+| `MODEL_CALL_COMMITTED` | Whole-response success made the attempt's content and checkpoint window snapshot (`snapshotId`) durable. |
 | `MODEL_CALL_DISCARDED` | A failed, cancelled, or interrupted attempt whose provisional output clients must discard. |
 | `SESSION_REWOUND` | A rewind removed every event from `firstRemovedSeq` on. |
 | `TOOL_EXECUTION_STARTED` | The server started running a tool call. |
@@ -350,7 +350,7 @@ cover what AG-UI does not:
 | `PERMISSION_REQUESTED`, `PERMISSION_RESOLVED`, `PERMISSION_WITHDRAWN` | A tool call waiting for an answer, and its end. |
 
 `RUN_STARTED` adds to AG-UI's fields the run's immutable `selection`,
-`settingsRevision`, `cause`, `membership`, and `userMessageIds`.
+`selectionRevision`, `cause`, `membership`, and `userMessageIds`.
 `membership` is the ordered content identities admitted with the UserTurn,
 and `userMessageIds` holds the user messages its starting input carries.
 The cause is `continuation` for the run that starts a checkpoint window

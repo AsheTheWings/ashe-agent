@@ -312,7 +312,7 @@ const sender = principal
 const firstTurn: Array<[number, SessionEventBody]> = [
   [1, created],
   [2, { type: "INPUT_RECEIVED", inputId: "i1", text: "greet me", mode: "steer", sender }],
-  [3, { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, settingsRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] }],
+  [3, { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, selectionRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] }],
   [4, { type: "TEXT_MESSAGE_START", modelCallId: "mc1", messageId: "m1", role: "assistant" }],
   [5, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "m1", delta: "Hel" }],
   [6, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "m1", delta: "lo" }],
@@ -573,13 +573,13 @@ describe("session client", () => {
     expect(client.store.getState().requestedSelections[SESSION]).toBeUndefined()
 
     const applied = { title: "untitled", model: { id: "beta", temperature: null, reasoningEffort: "high" }, maxCheckpointWindowSize: null }
-    socket.push(1, { type: "SELECTION_CHANGED", selection: applied, settingsRevisionId: "s2", sender })
+    socket.push(1, { type: "SELECTION_CHANGED", selection: applied, selectionRevision: "s2", sender })
     socket.push(2, {
       type: "RUN_STARTED",
       threadId: SESSION,
       runId: "r2",
       selection: applied,
-      settingsRevision: "s2",
+      selectionRevision: "s2",
       cause: "user",
       userMessageIds: [],
       membership: [],
@@ -697,7 +697,7 @@ describe("session client", () => {
       threadId: SESSION,
       runId: "r1",
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       cause: "user",
       userMessageIds: [],
       membership: [],
@@ -705,7 +705,7 @@ describe("session client", () => {
     socket.push(3, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc1", ordinal: 1 })
     socket.push(4, { type: "TEXT_MESSAGE_START", modelCallId: "mc1", messageId: "kept", role: "assistant" })
     socket.push(5, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "kept", delta: "kept" })
-    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" })
+    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" })
     socket.push(7, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc2", ordinal: 2 })
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "discard", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "discard", delta: "discard" })
@@ -723,7 +723,7 @@ describe("session client", () => {
       threadId: SESSION,
       runId: "r1",
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       cause: "user",
       userMessageIds: [],
       membership: [],
@@ -732,7 +732,7 @@ describe("session client", () => {
     socket.push(4, { type: "TOOL_CALL_START", modelCallId: "mc1", toolCallId: "call_1", toolCallName: "echo" })
     socket.push(5, { type: "TOOL_CALL_ARGS", modelCallId: "mc1", toolCallId: "call_1", delta: '{"text":"kept"}' })
     socket.push(6, { type: "TOOL_CALL_END", modelCallId: "mc1", toolCallId: "call_1" })
-    socket.push(7, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" })
+    socket.push(7, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" })
     socket.push(8, {
       type: "TOOL_CALL_RESULT",
       modelCallId: "mc1",
@@ -764,7 +764,7 @@ describe("session client", () => {
       threadId: SESSION,
       runId: "r1",
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       cause: "user",
       userMessageIds: [],
       membership: [],
@@ -772,7 +772,7 @@ describe("session client", () => {
     socket.push(3, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc1", ordinal: 1 })
     socket.push(4, { type: "TEXT_MESSAGE_START", modelCallId: "mc1", messageId: "kept", role: "assistant" })
     socket.push(5, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "kept", delta: "kept" })
-    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" })
+    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" })
     socket.push(7, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc2", ordinal: 2 })
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
@@ -790,7 +790,7 @@ describe("session client", () => {
       threadId: SESSION,
       runId: "r1",
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       cause: "user",
       userMessageIds: [],
       membership: [],
@@ -798,7 +798,7 @@ describe("session client", () => {
     socket.push(3, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc1", ordinal: 1 })
     socket.push(4, { type: "TEXT_MESSAGE_START", modelCallId: "mc1", messageId: "kept", role: "assistant" })
     socket.push(5, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "kept", delta: "kept" })
-    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" })
+    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" })
     socket.push(7, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc2", ordinal: 2 })
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
@@ -812,11 +812,11 @@ describe("session client", () => {
     await client.open(SESSION)
     const socket = server.last()
     socket.push(1, created)
-    socket.push(2, { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, settingsRevision: "s1", cause: "user", userMessageIds: [], membership: [] })
+    socket.push(2, { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, selectionRevision: "s1", cause: "user", userMessageIds: [], membership: [] })
     socket.push(3, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc1", ordinal: 1 })
     socket.push(4, { type: "TEXT_MESSAGE_START", modelCallId: "mc1", messageId: "kept", role: "assistant" })
     socket.push(5, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc1", messageId: "kept", delta: "kept" })
-    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", inputBoundaryId: "b1" })
+    socket.push(6, { type: "MODEL_CALL_COMMITTED", runId: "r1", modelCallId: "mc1", snapshotId: "b1" })
     socket.push(7, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "mc2", ordinal: 2 })
     socket.push(8, { type: "TEXT_MESSAGE_START", modelCallId: "mc2", messageId: "partial", role: "assistant" })
     socket.push(9, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "mc2", messageId: "partial", delta: "discard" })
@@ -897,7 +897,7 @@ describe("session client", () => {
     expect(projection(client).runId).toBeNull()
     expect(projection(client).lastSeq).toBe(8)
     socket.push(9, { type: "INPUT_RECEIVED", inputId: "i2", text: "greet me again", mode: "steer", sender })
-    socket.push(10, { type: "RUN_STARTED", threadId: SESSION, runId: "r2", selection, settingsRevision: "s2", cause: "user", userMessageIds: ["i2"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i2" }] })
+    socket.push(10, { type: "RUN_STARTED", threadId: SESSION, runId: "r2", selection, selectionRevision: "s2", cause: "user", userMessageIds: ["i2"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i2" }] })
     expect(texts(projection(client))).toEqual(["user:greet me again"])
     expect(projection(client).items[0]).toMatchObject({ kind: "user", runId: "r2" })
   })
@@ -982,7 +982,7 @@ describe("session client", () => {
       created,
       { type: "CHECKPOINT_WINDOW_SEEDED", runId: null, checkpointWindow: 1, components: [] },
       { type: "INPUT_RECEIVED", inputId: "i1", text: "start", mode: "steer", sender },
-      { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, settingsRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] },
+      { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, selectionRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] },
       entry(1, "open", { Text: "Write the parser" }),
       entry(2, "compaction", { Text: "Requests:\n- old" }),
       { type: "TIMELINE_ENTRY_REPLACED", runId: "r1", number: 2, text: "Requests:\n- new" },
@@ -1047,7 +1047,7 @@ describe("session client", () => {
       developer("r2", "Continuation"),
       { type: "INPUT_RECEIVED", inputId: "i2", text: "held one", mode: "steer", sender },
       { type: "INPUT_RECEIVED", inputId: "i3", text: "held two", mode: "steer", sender },
-      { type: "RUN_STARTED", threadId: SESSION, runId: "r2", selection, settingsRevision: "s2", cause: "continuation", userMessageIds: ["i2", "i3"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "developer", inputId: "d1" }, { kind: "user", inputId: "i2" }, { kind: "user", inputId: "i3" }] },
+      { type: "RUN_STARTED", threadId: SESSION, runId: "r2", selection, selectionRevision: "s2", cause: "continuation", userMessageIds: ["i2", "i3"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "developer", inputId: "d1" }, { kind: "user", inputId: "i2" }, { kind: "user", inputId: "i3" }] },
       { type: "RUN_FINISHED", threadId: SESSION, runId: "r2", outcome: { type: "success" } },
     )
     expect(pending()).toEqual([])
@@ -1063,7 +1063,7 @@ describe("session client", () => {
     expect(projection(client).pending.map((input) => input.inputId)).toEqual(["i5"])
     push(
       { type: "INPUT_RECEIVED", inputId: "i5", text: "held two", mode: "steer", sender },
-      { type: "RUN_STARTED", threadId: SESSION, runId: "r3", selection, settingsRevision: "s3", cause: "continuation", userMessageIds: ["i4", "i5"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i4" }, { kind: "user", inputId: "i5" }] },
+      { type: "RUN_STARTED", threadId: SESSION, runId: "r3", selection, selectionRevision: "s3", cause: "continuation", userMessageIds: ["i4", "i5"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i4" }, { kind: "user", inputId: "i5" }] },
       { type: "RUN_FINISHED", threadId: SESSION, runId: "r3", outcome: { type: "success" } },
     )
     expect(pending()).toEqual([])
@@ -1182,7 +1182,7 @@ describe("session client", () => {
                   threadId: SESSION,
                   runId: "r11",
                   selection,
-                  settingsRevision: "s1",
+                  selectionRevision: "s1",
                   cause: "user",
                   userMessageIds: ["i11"],
                   membership: [{ kind: "user", inputId: "i11" }],
@@ -1487,9 +1487,9 @@ describe("GitHub browser sign-in", () => {
       inputEntryIds: [`u-${id}`],
       userMessageIds: [`in-${id}`],
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       outcome: "completed" as const,
-      contextMaintenance: false,
+      workflow: null,
     })
     const userEntry = (id: string, position: number, turnId: string, text: string) => ({
       body: null,
@@ -1618,7 +1618,7 @@ describe("GitHub browser sign-in", () => {
       threadId: SESSION,
       runId: "r2-new",
       selection,
-      settingsRevision: "s1",
+      selectionRevision: "s1",
       cause: "user",
       userMessageIds: ["in-r2-new"],
       membership: [{ kind: "user", inputId: "in-r2-new" }],
