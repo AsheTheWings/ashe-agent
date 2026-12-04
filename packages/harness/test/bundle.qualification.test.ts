@@ -108,13 +108,13 @@ describe("the bundle", () => {
       window: { offset: 1, limit: 1 },
       geometry: { dpi: 144, maxLongEdge: 200, maxPixelsPerPage: 40_000 },
     })
-    const expected = JSON.stringify({ dataBytes: 512 * 1024 ** 2, stackBytes: 8 * 1024 ** 2, cpuSeconds: 20 })
+    const expected = JSON.stringify({ dataBytes: 4 * 1024 ** 3, stackBytes: 8 * 1024 ** 2, cpuSeconds: 20 })
     const unbounded = Bun.spawnSync([binary, "conversion-worker", expected], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
     expect(unbounded.exitCode).not.toBe(0)
     expect(unbounded.stderr.toString()).toContain("RLIMIT_DATA")
     const bounded = Bun.spawnSync([
       "/usr/bin/prlimit",
-      `--data=${512 * 1024 ** 2}`,
+      `--data=${4 * 1024 ** 3}`,
       `--stack=${8 * 1024 ** 2}`,
       "--cpu=20",
       "--core=0",
@@ -125,20 +125,20 @@ describe("the bundle", () => {
     ], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
     expect(bounded.stderr.toString()).toBe("")
     expect(bounded.exitCode).toBe(0)
-    const result = JSON.parse(bounded.stdout.toString()) as { total: number; pages: Array<{ page: number; png: string; width: number; height: number }> }
+    const result = JSON.parse(bounded.stdout.toString()) as { total: number; pages: Array<{ page: number; data: string; mediaType: string; width: number; height: number }> }
     expect(result.total).toBe(2)
     expect(result.pages).toHaveLength(1)
-    expect(result.pages[0]).toMatchObject({ page: 1 })
+    expect(result.pages[0]).toMatchObject({ page: 1, mediaType: "image/png" })
     expect(result.pages[0]!.width * result.pages[0]!.height).toBeLessThanOrEqual(40_000)
-    expect(Buffer.from(result.pages[0]!.png, "base64").subarray(1, 4).toString()).toBe("PNG")
+    expect(Buffer.from(result.pages[0]!.data, "base64").subarray(1, 4).toString()).toBe("PNG")
     const imageRequest = JSON.stringify({
       kind: "image",
-      image: result.pages[0]!.png,
+      image: result.pages[0]!.data,
       policy: { maxLongEdge: 64, maxPixels: 4_096, maxBytes: 16 * 1024 },
     })
     const boundedImage = Bun.spawnSync([
       "/usr/bin/prlimit",
-      `--data=${512 * 1024 ** 2}`,
+      `--data=${4 * 1024 ** 3}`,
       `--stack=${8 * 1024 ** 2}`,
       "--cpu=20",
       "--core=0",

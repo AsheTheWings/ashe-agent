@@ -177,6 +177,7 @@ const commands: Record<string, (args: ReadonlyArray<string>) => Promise<void>> =
           conversion,
           pdfGeometry,
           pdfPagesPerWindow: inputs.contentPdfPagesPerWindow,
+          imagePolicy,
         },
       },
       processes,

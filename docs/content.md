@@ -29,9 +29,9 @@ selected model's declared capabilities:
   the conversion worker when the PDF has more pages. The projection never
   gives the provider a local path or the original filename.
 - A PDF reaches a vision-only model (`imageInput` without `pdfInput`) as
-  ordered PNG page images only (no extracted PDF text) from the first
-  configured page window. Page numbers are one-based and rendering follows
-  the byte order of the pages.
+  ordered bounded page images only (compact PNG or WebP, no extracted PDF text)
+  from the first configured page window. Page numbers are one-based and
+  rendering follows the byte order of the pages.
 - A text-only model does not accept PDFs; current PDF attachments fail
   explicitly.
 
@@ -49,7 +49,7 @@ later projection reuses them before invoking conversion again.
 
 Native PDF parts in retained tool results follow the same capability route
 when a later model reads their history: a PDF-capable model receives the
-bounded PDF window, a vision-only model receives rendered PNG page images only,
+bounded PDF window, a vision-only model receives rendered page images only,
 and a text-only model receives an explicit unavailable placeholder. The
 canonical tool result stays unchanged; only its model-facing projection
 changes. A projected PDF window names its offset, limit, page range, total, and
@@ -122,11 +122,12 @@ removal deletes its retained file and removes the empty reference directory.
 
 ## Media conversion
 
-PDF page slicing, PNG page rendering, and bounded image optimization run in a
-short-lived worker process. The server starts it through util-linux `prlimit`,
-which verifies the worker's `RLIMIT_DATA` (bounding virtual
+PDF page slicing, fallback PDF page rendering, and bounded image optimization
+run in a short-lived worker process. The server starts it through util-linux
+`prlimit`, which verifies the worker's `RLIMIT_DATA` (bounding virtual
 private-data reservations including the runtime's JIT and WebAssembly pools)
-before PDFium or `Bun.Image` parses the untrusted input. Direct unbounded worker starts fail closed.
+before PDFium or `Bun.Image` parses the untrusted input. Direct unbounded
+worker starts fail closed.
 
 Configuration bounds worker data, stack, CPU, wall time, stdin, stdout, and
 stderr. The configured active-worker count defaults to two and the queued-job
@@ -137,15 +138,17 @@ request. Cancellation, timeout, output overflow, process exit, and completion
 kill and reap the worker process group. There is no in-process conversion
 fallback: a failed worker fails the current attachment projection explicitly.
 `file_read` and turn projection share the same bounded worker for native-PDF
-page slicing and vision PNG page rendering, while turn projection also uses
-it for bounded image optimization of user attachments and tool-result images;
-a declared type that does not identify a PDF is overridden by a `%PDF-`
-prefix.
+page slicing and fallback PDF page rendering, while turn projection also uses
+it for bounded image optimization of user attachments, rendered PDF pages, and
+tool-result images; a declared type that does not identify a PDF is overridden
+by a `%PDF-` prefix.
 
 Page geometry bounds DPI, long edge, pixel count, and page-window size. The
-worker slices PDF page windows or renders PNG pages in page order; it does not
-extract PDF text or perform OCR. Upload and worker limits are configuration,
-not extensions of a model's request.
+worker slices PDF page windows or renders bounded page images in page order
+(keeping compact pages as lossless PNG and compressing larger pages to WebP
+within the configured image byte ceiling); it does not extract PDF text or
+perform OCR. Upload and worker limits are configuration, not extensions of a
+model's request.
 
 ## Third-party notices
 

@@ -95,7 +95,7 @@ turn's selected `model.temperature`, else the model entry's setting.
 
 Current user attachments are projected for the selected model's declared
 image and native PDF capabilities: native-PDF models receive at most the
-first configured PDF page window, vision-only models receive PNG page images
+first configured PDF page window, vision-only models receive bounded page images
 only for that window, and text-only models reject PDFs. Each projected user
 message with attachments is followed by a synthesized `# User Attachments`
 developer component; foreign-owner turns keep `<Transcript>` verbatim and

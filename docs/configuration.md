@@ -186,7 +186,7 @@ The model and graph libraries' own process variables configure nothing:
 
 ### Content conversion
 
-PDF page slicing, PNG page rendering, and bounded image optimization run in
+PDF page slicing, fallback PDF page rendering, and bounded image optimization run in
 short-lived child processes launched through util-linux `prlimit`, never in
 the server process. The worker receives only the selected bytes, verifies its
 own data, stack, and CPU limits before opening them, and runs under a

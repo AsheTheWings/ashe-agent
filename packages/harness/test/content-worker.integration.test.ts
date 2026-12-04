@@ -20,7 +20,7 @@ const script = (body: string) => {
 
 const limits = (overrides: Partial<WorkerLimits> = {}): WorkerLimits => ({
   prlimitPath: "/usr/bin/prlimit",
-  dataBytes: 512 * 1024 ** 2,
+  dataBytes: 4 * 1024 ** 3,
   stackBytes: 8 * 1024 ** 2,
   cpuSeconds: 20,
   wallMs: 5_000,
@@ -212,6 +212,17 @@ exec sleep 30`)
       policy: { maxLongEdge: 0, maxPixels: 4096, maxBytes: 1024 },
       signal: new AbortController().signal,
     })).rejects.toThrow("image maximum long edge")
+    await expect(converter.convert({
+      ...job("/bin/true"),
+      imagePolicy: { maxLongEdge: 0, maxPixels: 4096, maxBytes: 1024 },
+    })).rejects.toThrow("image maximum long edge")
+    const malformedWorker = script(`cat >/dev/null
+printf '{"total":1,"firstPage":1,"lastPage":1,"pages":[{"page":1,"total":1,"data":"","mediaType":"","width":1,"height":1}]}'`)
+    const malformedConverter = new BoundedMediaConverter(limits(), { executable: malformedWorker, args: [] })
+    const malformedFailure = await malformedConverter.convert(job(malformedWorker)).catch((error: unknown) => error)
+    expect(malformedFailure).toBeInstanceOf(ConversionError)
+    expect((malformedFailure as ConversionError).kind).toBe("failed")
+    expect((malformedFailure as ConversionError).message).toContain("malformed page image payload")
     converter.stop()
     await expect(converter.convert(job("/bin/true"))).rejects.toThrow("stopped")
     await expect(converter.optimizeImage({

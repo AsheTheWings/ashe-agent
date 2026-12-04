@@ -154,8 +154,8 @@ A PDF also accepts `pageOffset` and `pageLimit`, separate from the text
 line `offset` and `limit`. The page window defaults from configuration and
 `pageLimit` is clamped to at most that configured window size (default 8). A
 model declaring native PDF input receives a PDF sliced to the requested page
-window as a sanitized `input_file`; a vision-only model receives ordered PNG
-page images only; a text-only model receives an explicit failure because
+window as a sanitized `input_file`; a vision-only model receives ordered
+bounded page images only (compact PNG or WebP); a text-only model receives an explicit failure because
 text-only models do not accept PDFs. A window past the document's last page
 reports the total without inventing pages. This route applies equally to a
 disk path and a retained `attachmentId`, and a declared type that does not
