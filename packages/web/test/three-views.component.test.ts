@@ -890,6 +890,7 @@ describe("owned three-view rendering", () => {
     expect(forkedChatHeader).toContain('data-slot="header-fork-link"')
     expect(forkedChatHeader).toContain(">fork<")
     expect(forkedChatHeader).toContain("Forked from parent-1")
+    expect(forkedChatHeader).not.toContain("lucide-git-fork")
 
     const forkedSessionHeader = render(
       createElement(WorkspaceHeader, {
@@ -4016,6 +4017,186 @@ describe("owned three-view rendering", () => {
       expect(devBlock?.getAttribute("data-collapsed")).toBeNull()
       expect(devBlock?.getAttribute("class")).toBe(collapsedClass)
       expect(devBlock?.textContent).toContain("Code Mode Catalog")
+      await act(async () => {
+        root.unmount()
+      })
+    } finally {
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+      await domWindow.happyDOM.close()
+    }
+  })
+
+  test("InputComposer submits on Enter and Ctrl+Enter when focus is outside the textarea", async () => {
+    const globals = globalThis as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "Node",
+      "Event",
+      "KeyboardEvent",
+      "MouseEvent",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { present: boolean; value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const domWindow = new Window({ url: "https://example.test/sessions/s-global-submit" })
+    globals.window = domWindow
+    globals.document = domWindow.document
+    globals.Element = domWindow.Element
+    globals.HTMLElement = domWindow.HTMLElement
+    globals.Node = domWindow.Node
+    globals.Event = domWindow.Event
+    globals.KeyboardEvent = domWindow.KeyboardEvent
+    globals.MouseEvent = domWindow.MouseEvent
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+    try {
+      const submitted: Array<{ readonly sessionId: string; readonly text: string; readonly mode: string }> = []
+      const client = fakeClient()
+      client.store.setState({
+        status: "connected",
+        models: [
+          {
+            id: "m1",
+            name: "Model One",
+            contextLimit: 100_000,
+            maxCheckpointWindowSize: 50_000,
+            imageInput: true,
+            pdfInput: true,
+            temperatureCapable: false,
+            temperature: null,
+            reasoningEfforts: [],
+            reasoningEffort: null,
+          },
+        ],
+        defaultModel: "m1",
+        titles: [
+          {
+            key: "untitled",
+            title: "Untitled",
+            description: null,
+            preferredSettings: null,
+            titleFile: { state: "absent" },
+          },
+        ],
+        defaultTitle: "untitled",
+      })
+      client.store.getInitialState = client.store.getState
+      client.submit = async (sessionId, input) => {
+        submitted.push({ sessionId, text: input.text, mode: input.mode })
+        return {
+          submissionId: input.submissionId,
+          inputId: `in-${submitted.length}`,
+          disposition: "pending",
+          acceptedAt: Date.now(),
+        }
+      }
+
+      const storage = domWindow.localStorage as unknown as Storage
+      const draftStore = new DraftStore(storage, storage, () => 1)
+      const authority = "h-test:login:owner"
+      const makeDraft = (text: string): Draft => ({
+        version: 1,
+        id: `d-${text}`,
+        authority,
+        sessionId: "s-global-submit",
+        writerId: "w-1",
+        text,
+        mode: "steer",
+        selection: {},
+        attachments: [],
+        updatedAt: 1,
+        source: null,
+      })
+      const runningObs: SessionObservation = {
+        ...observation,
+        sessionId: "s-global-submit",
+        execution: { ...observation.execution, activeTurnId: "turn-1", activity: "working" },
+      }
+      const idleObs: SessionObservation = {
+        ...observation,
+        sessionId: "s-global-submit",
+        execution: { ...observation.execution, activeTurnId: null, activity: "idle" },
+      }
+
+      let currentDraft: Draft | null = makeDraft("hello from outside")
+      const host = domWindow.document.createElement("div")
+      domWindow.document.body.appendChild(host)
+      const root = createRoot(host as unknown as Element)
+      const renderComposer = async (draft: Draft | null, obs: SessionObservation = idleObs) => {
+        currentDraft = draft
+        await act(async () => {
+          root.render(
+            createElement(ClientProvider, {
+              client,
+              children: createElement(TooltipProvider, {
+                children: createElement(InputComposer, {
+                  sessionId: "s-global-submit",
+                  draftStore,
+                  authority,
+                  draft: currentDraft,
+                  onDraft: (next) => {
+                    currentDraft = next
+                  },
+                  projection: { ...emptyProjection("s-global-submit"), model: "m1" },
+                  observation: obs,
+                  pending: [],
+                  shortcuts: { sendWhileRunning: "steer-on-enter", typeToFocus: true },
+                }),
+              }),
+            }),
+          )
+        })
+      }
+
+      // Plain Enter on document.body submits when draft is ready.
+      await renderComposer(makeDraft("hello from body"))
+      await act(async () => {
+        domWindow.document.body.dispatchEvent(new domWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+        await Promise.resolve()
+      })
+      expect(submitted).toEqual([{ sessionId: "s-global-submit", text: "hello from body", mode: "steer" }])
+
+      // Plain Enter on a focused button does not hijack button activation; Ctrl+Enter submits while running as queue.
+      const externalButton = domWindow.document.createElement("button")
+      externalButton.textContent = "Other"
+      domWindow.document.body.appendChild(externalButton)
+      await renderComposer(makeDraft("queued from button"), runningObs)
+      await act(async () => {
+        externalButton.dispatchEvent(new domWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+        await Promise.resolve()
+      })
+      expect(submitted).toHaveLength(1)
+      await act(async () => {
+        externalButton.dispatchEvent(
+          new domWindow.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+        )
+        await Promise.resolve()
+      })
+      expect(submitted).toEqual([
+        { sessionId: "s-global-submit", text: "hello from body", mode: "steer" },
+        { sessionId: "s-global-submit", text: "queued from button", mode: "queue" },
+      ])
+
+      // Open dialog blocks both Enter and Ctrl+Enter.
+      const dialog = domWindow.document.createElement("div")
+      dialog.setAttribute("role", "dialog")
+      domWindow.document.body.appendChild(dialog)
+      await renderComposer(makeDraft("blocked by dialog"), runningObs)
+      await act(async () => {
+        domWindow.document.body.dispatchEvent(new domWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+        domWindow.document.body.dispatchEvent(
+          new domWindow.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+        )
+        await Promise.resolve()
+      })
+      expect(submitted).toHaveLength(2)
+
       await act(async () => {
         root.unmount()
       })

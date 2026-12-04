@@ -93,6 +93,50 @@ export type InputComposerNotificationReport = {
 
 export const MAX_MESSAGE_ATTACHMENTS = 20
 
+const GLOBAL_SUBMIT_OVERLAY_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']"
+
+const GLOBAL_SUBMIT_EDITABLE_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], [contenteditable=''], [role='textbox'], [role='combobox']"
+
+const GLOBAL_SUBMIT_LINK_SELECTOR = "a, [role='link']"
+
+const GLOBAL_SUBMIT_INTERACTIVE_SELECTOR =
+  `${GLOBAL_SUBMIT_EDITABLE_SELECTOR}, button, a, summary, [role='button'], [role='link'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [role='radio'], [role='switch']`
+
+const asClosestTarget = (
+  target: EventTarget | null,
+): { readonly closest: (selector: string) => Element | null } | null =>
+  target !== null && typeof (target as { closest?: unknown }).closest === "function"
+    ? (target as unknown as { readonly closest: (selector: string) => Element | null })
+    : null
+
+/** Decides whether a window-level Enter or Ctrl/Cmd+Enter keydown outside the composer should submit. */
+export const shouldTriggerGlobalComposerSubmit = (
+  event: Pick<
+    KeyboardEvent,
+    "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey" | "defaultPrevented" | "isComposing" | "target"
+  >,
+  composerTextarea: HTMLTextAreaElement | null,
+  doc: Pick<Document, "querySelector"> | null,
+  apple = isApplePlatform(),
+): { readonly trigger: true; readonly secondaryPressed: boolean } | { readonly trigger: false } => {
+  if (event.defaultPrevented || event.isComposing || event.key !== "Enter" || event.shiftKey || event.altKey) {
+    return { trigger: false }
+  }
+  if (!apple && event.metaKey) return { trigger: false }
+  const secondaryPressed = apple ? event.metaKey || event.ctrlKey : event.ctrlKey
+  if (composerTextarea !== null && event.target === composerTextarea) return { trigger: false }
+  if (doc !== null && doc.querySelector(GLOBAL_SUBMIT_OVERLAY_SELECTOR) !== null) return { trigger: false }
+  const target = asClosestTarget(event.target)
+  if (target !== null) {
+    if (target.closest(GLOBAL_SUBMIT_EDITABLE_SELECTOR) !== null) return { trigger: false }
+    if (!secondaryPressed && target.closest(GLOBAL_SUBMIT_INTERACTIVE_SELECTOR) !== null) return { trigger: false }
+    if (secondaryPressed && target.closest(GLOBAL_SUBMIT_LINK_SELECTOR) !== null) return { trigger: false }
+  }
+  return { trigger: true, secondaryPressed }
+}
+
 type AttachmentPreviewMeta = {
   readonly objectUrl?: string
   readonly pdfThumbnailUrl?: string
@@ -509,7 +553,7 @@ const ModelAndEffortPicker = ({
                     onClick={() => onSelectModel(candidate.id, null)}
                   >
                     {modelLabel}
-                    {active && <CheckIcon className="text-ring mt-0.5 size-3.5 shrink-0" />}
+                    {active && <CheckIcon className="text-ring! **:text-ring! mt-0.5 size-3.5 shrink-0" />}
                   </DropdownMenuItem>
                 )
               }
@@ -529,7 +573,7 @@ const ModelAndEffortPicker = ({
                     }}
                   >
                     {modelLabel}
-                    {active && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                    {active && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent side="right" sideOffset={6} className="w-52 rounded-xl p-1 shadow-lg">
                     <p className="text-muted-foreground px-2.5 pt-1.5 pb-1.5 text-[11px] leading-snug">
@@ -548,7 +592,7 @@ const ModelAndEffortPicker = ({
                             <span>{formatEffortLabel(choice)}</span>
                             {isInherited && <span className="text-muted-foreground text-[11px]">default</span>}
                           </span>
-                          {isActive && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                          {isActive && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
                         </DropdownMenuItem>
                       )
                     })}
@@ -2511,6 +2555,19 @@ export const InputComposer = ({
     }
   }
 
+  const submitFromKeyboard = (secondaryPressed: boolean) => {
+    if (!canSend) return
+    if (editingEntry !== null) {
+      void saveEditQueueEntry()
+      return
+    }
+    if (isRunning) {
+      void send(secondaryPressed ? secondaryRunningMode : primaryRunningMode)
+      return
+    }
+    void send("steer")
+  }
+
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Escape" && editingEntry !== null) {
       event.preventDefault()
@@ -2519,20 +2576,33 @@ export const InputComposer = ({
       return
     }
     if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+      const apple = isApplePlatform()
+      if (!apple && event.metaKey) return
       event.preventDefault()
-      if (!canSend) return
-      if (editingEntry !== null) {
-        void saveEditQueueEntry()
-        return
-      }
-      if (isRunning) {
-        const secondaryPressed = isApplePlatform() ? event.metaKey || event.ctrlKey : event.ctrlKey
-        void send(secondaryPressed ? secondaryRunningMode : primaryRunningMode)
-        return
-      }
-      void send("steer")
+      const secondaryPressed = apple ? event.metaKey || event.ctrlKey : event.ctrlKey
+      submitFromKeyboard(secondaryPressed)
     }
   }
+
+  const globalKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  globalKeyDownRef.current = (event: KeyboardEvent) => {
+    if (!canSend) return
+    const decision = shouldTriggerGlobalComposerSubmit(
+      event,
+      textarea.current,
+      typeof document === "undefined" ? null : document,
+    )
+    if (!decision.trigger) return
+    event.preventDefault()
+    submitFromKeyboard(decision.secondaryPressed)
+  }
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onKeyDown = (event: KeyboardEvent) => globalKeyDownRef.current(event)
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
 
   useEffect(() => {
     if (stopping !== null && observation !== undefined && observation.execution.activeTurnId !== stopping) {

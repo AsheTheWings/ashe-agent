@@ -97,7 +97,7 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   splits into a **Primary Window** (hosting the active session header, view, and
   composer) and an optional right-hand **Secondary Window** (`36%` default,
   clamped `24%`–`60%`, persisted in browser storage, separated by the same
-  vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
+  vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+S`)
   appears whenever a session is open: Chat and Session share the **Session inspector** Secondary Window (placing
 **Title**, **Timelines**, and **Artifacts** tabs directly in its `44px` header bar in Chat,
 plus **Insights** and **Display** in Session, defaulting to **Title** and preloaded on
@@ -123,7 +123,7 @@ snapshots `ViewPanel` toggles the Secondary Window. When open on desktop, the to
 
 Every active session keeps a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title (plus
-a compact background-less `fork` link immediately after the title on forked
+a compact background-less, text-only `fork` link immediately after the title on forked
 sessions in Chat and Session views that jumps to the Session fork-point block),
 a centered inset **`ViewPanel`** slot owned by the active view, the **View**
 selector dropdown (`Chat` and `Session`, displaying `Window snapshots` as the
@@ -223,14 +223,14 @@ thought, tool, continuation, or error blocks.
 ### Settings Dialog
 
 All workspace configuration lives in one extensible **Settings** dialog opened
-from the sidebar footer (`Alt+S`):
+from the sidebar footer (`Ctrl+,` / `Cmd+,`):
 
 - **Appearance:** Light/Dark/System mode, built-in and custom theme library
   (including `--brand` and `--secondary-accent` tokens), light/dark
   half-mixing, import/export, and the live custom theme editor.
 - **Shortcuts & Input:** While-running `Enter` / `Ctrl+Enter` delivery mapping
   (`Steer` vs `Queue`), type-to-compose behavior, and fixed workspace shortcut
-  reference (`Alt+I`, `Alt+.`, `Alt+S`, `Alt+N`, `Escape`).
+  reference (`Alt+I`, `Alt+S`, `Ctrl+,`/`Cmd+,`, `Alt+N`, `Escape`).
 - **Session:** Active session metadata (copyable session ID, applied title
   and model, workspace path, fork provenance).
 
@@ -284,7 +284,9 @@ incoming updates when the user has scrolled up.
   `AlertDialog`, `Sheet`, `DropdownMenu`, `Collapsible`, `Popover`, `Switch`,
   `Checkbox`, `Input`, `Textarea`, `Table`, `Badge`, `Tooltip`, `Kbd`, `Alert`,
   `Card`, `Separator`) and `lucide-react` icons. Never use `window.confirm()`,
-  `window.alert()`, or unstyled `<select>` / `<details>` elements.
+  `window.alert()`, or unstyled `<select>` / `<details>` elements. Selected-option
+  checkmarks across both `Select` and `DropdownMenu` use `--ring` (`text-ring!`)
+  so active selections share one consistent indicator style.
 - **Conversation & Markdown:** Render assistant text with GFM Markdown
   (`react-markdown` + `remark-gfm`) and user text as whitespace-preserving plain
   text without evaluating raw HTML or SVG; validate link schemes
@@ -313,7 +315,10 @@ incoming updates when the user has scrolled up.
   `InputComposer` starts as a single `44px` row (`+` attach,
   input, ghost return-arrow Send; while a turn runs, a borderless
   rounded-square Stop occupies the action slot when empty and switches to a
-  Send split-button when a submission is ready) and transitions into a
+  Send split-button when a submission is ready; `Enter` and `Ctrl+Enter`
+  (`Cmd+Enter` on macOS) also submit a ready draft when focus is outside the
+  composer, without interrupting open dialogs, menus, editable fields, or
+  focused interactive controls) and transitions into a
   full-width scrollable multi-line editor with a bottom action row when lines
   wrap or attachments are added. Image, PDF, and document attachments render as
   `120×120px` cards in a horizontally scrollable strip (up to 20 per message)

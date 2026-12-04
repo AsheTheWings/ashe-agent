@@ -8,7 +8,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CircleDotIcon,
-  GitForkIcon,
   LayersIcon,
   Loader2Icon,
   MessageSquareIcon,
@@ -603,7 +602,7 @@ export const WindowSnapshotsInsightsPanel = ({
                     <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
                       <span>{item.itemCount} blocks</span>
                       {selected ? (
-                        <CheckIcon className="text-ring size-3 shrink-0" />
+                        <CheckIcon className="text-ring! **:text-ring! size-3 shrink-0" />
                       ) : (
                         <span className="size-3 shrink-0" aria-hidden="true" />
                       )}
@@ -743,7 +742,7 @@ const WindowSnapshotsStatsContent = ({
                     Window {win.position}{" "}
                     <span className="text-muted-foreground">({win.snapshotCount})</span>
                   </span>
-                  {selected && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                  {selected && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
                 </DropdownMenuItem>
               )
             })}
@@ -926,7 +925,7 @@ export const WorkspaceHeader = ({
 }) => {
   const activeViewLabel = VIEWS.find((entry) => entry.value === currentView)?.label ?? "Chat"
   const shortcutHint = formatAltShortcut("I")
-  const secondaryShortcutHint = formatAltShortcut(".")
+  const secondaryShortcutHint = formatAltShortcut("S")
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(title)
   const titleInputRef = useRef<HTMLInputElement>(null)
@@ -1059,7 +1058,6 @@ export const WorkspaceHeader = ({
                   />
                 }
               >
-                <GitForkIcon className="size-3 shrink-0" aria-hidden="true" />
                 <span>fork</span>
               </TooltipTrigger>
               <TooltipContent>
@@ -1108,7 +1106,7 @@ export const WorkspaceHeader = ({
                   onClick={() => onViewChange(entry.value)}
                 >
                   <span>{entry.label}</span>
-                  {entry.value === currentView && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+                  {entry.value === currentView && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -1128,7 +1126,7 @@ export const WorkspaceHeader = ({
                       size="icon-sm"
                       aria-label="Open secondary window"
                       aria-expanded={false}
-                      aria-keyshortcuts="Alt+."
+                      aria-keyshortcuts="Alt+S"
                       data-slot="secondary-window-toggle"
                       onClick={onToggleSecondaryWindow}
                     />

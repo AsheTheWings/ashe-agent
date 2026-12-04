@@ -16,6 +16,7 @@ import { sessionPath } from "@/shared/routes.ts"
 import {
   formatAltShortcut,
   formatPrimaryClickModifier,
+  formatPrimaryShortcut,
   formatTitleLabel,
   type SendWhileRunningMode,
   type ShortcutPreferences,
@@ -335,11 +336,11 @@ export const SettingsDialog = ({
                     </div>
                     <div className="flex items-center justify-between gap-4 py-3">
                       <span className="text-foreground/90">Open settings</span>
-                      <Kbd>{formatAltShortcut("S")}</Kbd>
+                      <Kbd>{formatPrimaryShortcut(",")}</Kbd>
                     </div>
                     <div className="flex items-center justify-between gap-4 py-3">
                       <span className="text-foreground/90">Toggle secondary window</span>
-                      <Kbd>{formatAltShortcut(".")}</Kbd>
+                      <Kbd>{formatAltShortcut("S")}</Kbd>
                     </div>
                     <div className="flex items-center justify-between gap-4 py-3">
                       <span className="text-foreground/90">Return to Chat view</span>
