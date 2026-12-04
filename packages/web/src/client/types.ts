@@ -1,12 +1,12 @@
 import type { SessionSummary, Title } from "@ashe-agent/protocol"
 import type { SessionProjection } from "../session/projection.ts"
 
-export type ViewName = "chat" | "session" | "checkpoint-window"
+export type ViewName = "chat" | "session" | "window-snapshots"
 
 export const VIEWS: ReadonlyArray<{ readonly value: ViewName; readonly label: string; readonly description: string }> = [
   { value: "chat", label: "Chat", description: "Conversation with composer-docked questions and approvals" },
   { value: "session", label: "Session", description: "Canonical timeline with tools, thoughts, and provenance" },
-  { value: "checkpoint-window", label: "Window snapshots", description: "Checkpoint window snapshot, token breakdown, and usage" },
+  { value: "window-snapshots", label: "Window snapshots", description: "Checkpoint window snapshot, token breakdown, and usage" },
 ]
 
 export const DROPDOWN_VIEWS: ReadonlyArray<{ readonly value: "chat" | "session"; readonly label: string; readonly description: string }> = [
@@ -149,7 +149,7 @@ export const savedViews = (): Record<string, ViewName> => {
     const raw = JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? "{}") as Record<string, string>
     const result: Record<string, ViewName> = {}
     for (const [id, value] of Object.entries(raw)) {
-      if (value === "chat" || value === "session" || value === "checkpoint-window") result[id] = value
+      if (value === "chat" || value === "session" || value === "window-snapshots") result[id] = value
     }
     return result
   } catch {

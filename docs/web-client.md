@@ -134,7 +134,7 @@ appear in `NotificationBar` and never overlay the page.
 
 `ViewPanel` adapts to the active view:
 
-- **Chat:** renders `ActivityPreview`, showing the latest thought summary and
+- **Chat:** shows the latest thought summary and
   the latest tool call only when that tool call is newer than the latest
   thought (a new thought takes the full bar, and no `"Working…"` placeholder is
   shown); clicking a preview switches to Session and scrolls its matching block.

@@ -30,6 +30,12 @@ test("web diagnostics reject off-catalog attribute values, wrong types, and malf
   expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: { "web.revision_gap": "true" } }] })).toThrow(DiagnosticError)
   expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: { "web.protocol_version": 0 } }] })).toThrow(DiagnosticError)
   expect(() => parseDiagnostics({ records: [{ name: "web.sync", attributes: {}, timeUnixNano: "not-a-number" }] })).toThrow(DiagnosticError)
+  expect(() => parseDiagnostics({ records: [{ name: "web.render_failure", attributes: { "web.view": "checkpoint-window" } }] })).toThrow(DiagnosticError)
+  expect(
+    parseDiagnostics({
+      records: [{ name: "web.render_failure", attributes: { "web.error_type": "component_error", "web.view": "window-snapshots" } }],
+    }),
+  ).toHaveLength(1)
   expect(
     parseDiagnostics({
       records: [{

@@ -168,11 +168,11 @@ export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): 
   }
 }
 
-export type CheckpointWindowGroupId = "harness" | "agent-output" | "user-messages"
+export type WindowSnapshotGroupId = "harness" | "agent-output" | "user-messages"
 
-export type CheckpointWindowSegment = {
+export type WindowSnapshotSegment = {
   readonly id: string
-  readonly groupId: CheckpointWindowGroupId
+  readonly groupId: WindowSnapshotGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
@@ -180,14 +180,14 @@ export type CheckpointWindowSegment = {
   readonly colorToken: string
 }
 
-export type CheckpointWindowGroup = {
-  readonly id: CheckpointWindowGroupId
+export type WindowSnapshotGroup = {
+  readonly id: WindowSnapshotGroupId
   readonly label: string
   readonly detail?: string
   readonly tokens: number
   readonly share: number
   readonly colorToken: string
-  readonly subgroups: ReadonlyArray<CheckpointWindowSegment>
+  readonly subgroups: ReadonlyArray<WindowSnapshotSegment>
 }
 
 export type ProviderUsageEntry = {
@@ -195,7 +195,7 @@ export type ProviderUsageEntry = {
   readonly metrics: ReadonlyArray<{ readonly key: string; readonly value: string; readonly numeric: number | null }>
 }
 
-export type CheckpointWindowStats = {
+export type WindowSnapshotStats = {
   readonly snapshotId: string
   readonly checkpointWindowPosition: number
   readonly committedAt: number
@@ -206,8 +206,8 @@ export type CheckpointWindowStats = {
   readonly knownSubtotal: number
   readonly coverage: "complete" | "partial"
   readonly unavailableCount: number
-  readonly groups: ReadonlyArray<CheckpointWindowGroup>
-  readonly segments: ReadonlyArray<CheckpointWindowSegment>
+  readonly groups: ReadonlyArray<WindowSnapshotGroup>
+  readonly segments: ReadonlyArray<WindowSnapshotSegment>
   readonly providerInputTokens: number | null
   readonly providerOutputTokens: number | null
   readonly providerTotalTokens: number | null
@@ -292,7 +292,7 @@ export const estimateToolDefinitionTokens = (tool: OfferedToolDefinition): numbe
   })
 
 /** Estimates tokens contributed by one CheckpointWindowSnapshot item (0 for opaque thoughts). */
-export const estimateCheckpointWindowItemTokens = (item: CheckpointWindowSnapshotItem): number => {
+export const estimateWindowSnapshotItemTokens = (item: CheckpointWindowSnapshotItem): number => {
   switch (item.kind) {
     case "system-message":
     case "developer-message":
@@ -311,11 +311,11 @@ export const estimateCheckpointWindowItemTokens = (item: CheckpointWindowSnapsho
  * Computes checkpoint window snapshot size (provider-reported when available) and the
  * estimated 3-group semantic distribution (`Harness`, `Agent output`, `User messages`).
  */
-export const computeCheckpointWindowStats = (
+export const computeWindowSnapshotStats = (
   snapshot: CheckpointWindowSnapshot | null,
   semanticEntries: ReadonlyArray<SemanticPageEntry>,
   usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>,
-): CheckpointWindowStats | null => {
+): WindowSnapshotStats | null => {
   if (snapshot === null) return null
 
   const entryById = new Map<string, SemanticEntry>(semanticEntries.map((item) => [item.entry.id, item.entry]))
@@ -425,7 +425,7 @@ export const computeCheckpointWindowStats = (
       ? `${developerSummary} +${developerLabels.size - 3}`
       : developerSummary || undefined
 
-  const harnessSubgroups: Array<CheckpointWindowSegment> = [
+  const harnessSubgroups: Array<WindowSnapshotSegment> = [
     {
       id: "harness:system",
       groupId: "harness" as const,
@@ -469,7 +469,7 @@ export const computeCheckpointWindowStats = (
         ? "opaque reasoning unmeasured"
         : undefined
 
-  const groups: Array<CheckpointWindowGroup> = [
+  const groups: Array<WindowSnapshotGroup> = [
     {
       id: "harness" as const,
       label: "Harness",
@@ -497,7 +497,7 @@ export const computeCheckpointWindowStats = (
     },
   ]
 
-  const segments: Array<CheckpointWindowSegment> = [
+  const segments: Array<WindowSnapshotSegment> = [
     ...harnessSubgroups.filter((segment) => segment.tokens > 0),
     ...(agentOutputTokens > 0
       ? [{

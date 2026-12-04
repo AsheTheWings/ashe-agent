@@ -141,7 +141,7 @@ compact `36px` strip below the primary bar.
   (`bg-popover`, `text-popover-foreground`, subtle hairline border, no arrow)
   giving exact counts and descriptions across the workspace.
 - **`ViewPanel` by view:**
-  - **Chat:** `ActivityPreview` (latest thought summary, paired with the latest
+  - **Chat:** Compact activity preview (latest thought summary, paired with the latest
     tool call only when the tool call is newer than the latest thought; a new
     thought takes the full bar, persistent when idle, with no `"Working…"`
     placeholder).
@@ -154,8 +154,8 @@ compact `36px` strip below the primary bar.
     definitions, Developer messages, Tool results), **Agent output**, and **User
     messages**, and the snapshot label `Window <N> · <time>` (plus a `Latest`
     reset control when viewing a historical snapshot); clicking toggles the
-    **Window snapshots** Secondary Window showing **Context breakdown** (`est.
-    · ~4 chars/token`), **Checkpoint windows** tabs when multiple windows
+    **Window snapshots** Secondary Window showing **Window breakdown** (`est.
+    · ~4 chars/token`), **Windows** tabs when multiple windows
     exist, the stacked horizontal bar and 3-group breakdown, and the
     timestamped snapshot switcher.
 

@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -307,7 +307,7 @@
       "values": [
         "chat",
         "session",
-        "checkpoint-window"
+        "window-snapshots"
       ],
       "description": "The selected built-in web view."
     },

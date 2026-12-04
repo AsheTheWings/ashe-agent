@@ -7,15 +7,11 @@ import type { CheckpointWindowSnapshot, SemanticEntry, SemanticPageEntry, Sessio
 import { ClientProvider } from "../src/app/client-context.tsx"
 import { SessionClient } from "../src/session/client.ts"
 import {
-  ActivityPreview,
   App,
   applyLocalReadCommand,
   autoClearReadKey,
   ChatView,
-  CheckpointWindowInsightsPanel,
   CheckpointWindowSizeRing,
-  CheckpointWindowStatsBar,
-  CheckpointWindowView,
   evaluateAutoClearRead,
   findParentMessageChatAnchor,
   findParentMessageSemanticEntry,
@@ -28,8 +24,9 @@ import {
   SessionInsightsPanel,
   SessionInspectorBody,
   SessionInspectorHeaderTabs,
-  SessionStatsBar,
   SessionView,
+  WindowSnapshotsInsightsPanel,
+  WindowSnapshotsView,
 } from "../src/client/App.tsx"
 import { ArtifactsTab, type ArtifactItem } from "../src/client/ArtifactsPanel.tsx"
 import { ImageLightbox } from "../src/client/blocks.tsx"
@@ -40,14 +37,14 @@ import {
   MAX_MESSAGE_ATTACHMENTS,
 } from "../src/client/InputComposer.tsx"
 import { findForkPointIndex, useAutoHydrateSemanticBodies, type PendingBodySpec } from "../src/client/SessionView.tsx"
-import { buildSessionEntries } from "../src/session/live-views.ts"
-import { findLastMeaningfulContent, WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
+import { buildSessionEntries, findLatestActivity } from "../src/session/live-views.ts"
+import { WorkspaceHeader, type NotificationEntry } from "../src/client/Header.tsx"
 import { Sidebar } from "../src/client/Sidebar.tsx"
 import { isDegradedWebState, type WebStateView } from "../src/client/web-state-client.ts"
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import { DraftStore, type Draft } from "../src/client/drafts.ts"
-import { computeCheckpointWindowStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
+import { computeWindowSnapshotStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import { formatTitleLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
 import { SessionSettingsPanel } from "../src/client/SettingsDialog.tsx"
 import { applyEvents, emptyProjection, type SessionProjection } from "../src/session/projection.ts"
@@ -414,9 +411,20 @@ describe("owned three-view rendering", () => {
     expect(stats.mostUsedTool?.name).toBe("file_patch")
 
     const barHtml = render(
-      createElement(SessionStatsBar, {
-        entries: sampleEntries,
-        providerUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null },
+      createElement(WorkspaceHeader, {
+        title: "Session stats",
+        currentView: "session",
+        onViewChange: () => {},
+        notifications: [],
+        semanticEntries: sampleEntries,
+        sessionProviderUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null },
+        checkpointWindowSnapshot: null,
+        checkpointWindowUsage: [],
+        sidebarPinned: true,
+        onToggleSidebar: () => {},
+        attentionCount: 0,
+        needsHuman: false,
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
     expect(barHtml).toContain("2 msgs")
@@ -505,7 +513,7 @@ describe("owned three-view rendering", () => {
     expect(liveHtml).toContain("Live streamed session text")
   })
 
-  test("CheckpointWindowView renders semantic snapshot items, transcripts, cleared tool results, and 3-group stacked stats", () => {
+  test("WindowSnapshotsView renders semantic snapshot items, transcripts, cleared tool results, and 3-group stacked stats", () => {
     const snapshot: CheckpointWindowSnapshot = {
       id: "ctx1",
       modelCallId: "m2",
@@ -552,7 +560,7 @@ describe("owned three-view rendering", () => {
         content: { id: "e0-sys", kind: "text", text: "Harness rules for the session" },
       },
     }
-    const html = render(createElement(CheckpointWindowView, { snapshot, entries: [systemEntry, ...sampleEntries] }))
+    const html = render(createElement(WindowSnapshotsView, { snapshot, entries: [systemEntry, ...sampleEntries] }))
     expect(html).not.toContain("INSTRUCTION")
     expect(html).not.toContain("PROVIDER-MESSAGE")
     expect(html).toContain("TOOL-DEFINITIONS")
@@ -579,7 +587,7 @@ describe("owned three-view rendering", () => {
       { modelCallId: "m1", providerUsage: { inputTokens: 200, outputTokens: 525, totalTokens: 725, reasoningTokens: 500, cachedTokens: null } },
       { modelCallId: "m2", providerUsage: { inputTokens: 720, outputTokens: 30, totalTokens: 750, reasoningTokens: null, cachedTokens: null } },
     ]
-    const stats = computeCheckpointWindowStats(snapshot, [systemEntry, ...sampleEntries], usage)
+    const stats = computeWindowSnapshotStats(snapshot, [systemEntry, ...sampleEntries], usage)
     expect(stats).not.toBeNull()
     expect(stats?.checkpointWindowTokens).toBe(720)
     expect(stats?.checkpointWindowTokensSource).toBe("provider")
@@ -597,15 +605,24 @@ describe("owned three-view rendering", () => {
     expect(stats?.providerOutputTokens).toBe(30)
 
     const barHtml = render(
-      createElement(CheckpointWindowStatsBar, {
-        snapshot,
+      createElement(WorkspaceHeader, {
+        title: "Window stats",
+        currentView: "window-snapshots",
+        onViewChange: () => {},
+        notifications: [],
+        semanticEntries: [systemEntry, ...sampleEntries],
+        checkpointWindowSnapshot: snapshot,
         checkpointWindows: [
           { position: 1, createdAt: 1, snapshotCount: 1, latestSnapshotId: "ctx1", latestCommittedAt: 1 },
           { position: 2, createdAt: 2, snapshotCount: 1, latestSnapshotId: "ctx2", latestCommittedAt: 2 },
         ],
         onSelectCheckpointWindow: () => {},
-        entries: [systemEntry, ...sampleEntries],
-        usage,
+        checkpointWindowUsage: usage,
+        sidebarPinned: true,
+        onToggleSidebar: () => {},
+        attentionCount: 0,
+        needsHuman: false,
+        shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
     expect(barHtml).toContain("720")
@@ -615,7 +632,7 @@ describe("owned three-view rendering", () => {
     expect(barHtml).toContain("Agent output")
     expect(barHtml).toContain("partial")
     expect(barHtml).toContain("Window 1")
-    expect(barHtml).toContain('data-slot="checkpoint-window-switcher"')
+    expect(barHtml).toContain('data-slot="window-snapshots-switcher"')
 
     expect(formatTokens(754)).toBe("754")
     expect(formatTokens(754, true)).toBe("~754")
@@ -643,26 +660,45 @@ describe("owned three-view rendering", () => {
     expect(html).not.toContain("javascript:alert")
   })
 
-  test("CheckpointWindowView has an explicit empty state and ActivityPreview persists when idle", () => {
-    expect(render(createElement(CheckpointWindowView, { snapshot: null }))).toContain("No successful model request is retained")
-    const activeHtml = render(createElement(ActivityPreview, { projection, onReveal: () => {} }))
+  test("WindowSnapshotsView has an explicit empty state and Chat ViewPanel activity persists when idle", () => {
+    const renderChatHeader = (nextProjection: SessionProjection) =>
+      render(
+        createElement(WorkspaceHeader, {
+          title: "Chat",
+          currentView: "chat",
+          onViewChange: () => {},
+          projection: nextProjection,
+          onReveal: () => {},
+          notifications: [],
+          semanticEntries: [],
+          checkpointWindowSnapshot: null,
+          checkpointWindowUsage: [],
+          sidebarPinned: true,
+          onToggleSidebar: () => {},
+          attentionCount: 0,
+          needsHuman: false,
+          shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
+        }),
+      )
+    expect(render(createElement(WindowSnapshotsView, { snapshot: null }))).toContain("No successful model request is retained")
+    const activeHtml = renderChatHeader(projection)
     expect(activeHtml).toContain("thinking about the task")
     expect(activeHtml).toContain("file_patch")
     expect(activeHtml).toContain("a.ts")
     expect(activeHtml).toContain('data-slot="tooltip-trigger"')
-    expect(activeHtml).not.toContain('title="')
+    expect(activeHtml).not.toContain('title="thinking about the task')
 
     const idleProjection: SessionProjection = { ...projection, runId: null }
-    const idleHtml = render(createElement(ActivityPreview, { projection: idleProjection, onReveal: () => {} }))
+    const idleHtml = renderChatHeader(idleProjection)
     expect(idleHtml).toContain("thinking about the task")
     expect(idleHtml).toContain("file_patch")
 
-    const emptyHtml = render(createElement(ActivityPreview, { projection: { ...idleProjection, items: [] }, onReveal: () => {} }))
+    const emptyHtml = renderChatHeader({ ...idleProjection, items: [] })
     expect(emptyHtml).toContain("No agent activity yet")
     expect(emptyHtml).not.toContain("Working…")
 
     // Active empty projection never renders a Working… placeholder.
-    const activeEmptyHtml = render(createElement(ActivityPreview, { projection: { ...projection, items: [] }, onReveal: () => {} }))
+    const activeEmptyHtml = renderChatHeader({ ...projection, items: [] })
     expect(activeEmptyHtml).toContain("No agent activity yet")
     expect(activeEmptyHtml).not.toContain("Working…")
 
@@ -686,11 +722,11 @@ describe("owned three-view rendering", () => {
         },
       ],
     }
-    expect(findLastMeaningfulContent(thoughtAfterToolProjection)).toEqual({
+    expect(findLatestActivity(thoughtAfterToolProjection)).toEqual({
       thought: { type: "reasoning", id: "th2", modelCallId: "m2", text: "newer thought takes full bar" },
       tool: null,
     })
-    const thoughtFullHtml = render(createElement(ActivityPreview, { projection: thoughtAfterToolProjection, onReveal: () => {} }))
+    const thoughtFullHtml = renderChatHeader(thoughtAfterToolProjection)
     expect(thoughtFullHtml).toContain("newer thought takes full bar")
     expect(thoughtFullHtml).not.toContain("file_patch")
     expect(thoughtFullHtml).not.toContain("basis-1/2")
@@ -867,7 +903,7 @@ describe("owned three-view rendering", () => {
         title: "Branch run",
         forkedFrom: { sessionId: "parent-1", runId: "r1" },
         onNavigateForkPoint: () => {},
-        currentView: "checkpoint-window",
+        currentView: "window-snapshots",
         onViewChange: () => {},
         notifications: [],
         semanticEntries: [],
@@ -1267,7 +1303,7 @@ describe("owned three-view rendering", () => {
     expect(formatTitleLabel("reviewer")).toBe("reviewer")
 
     const insightsPanelHtml = render(
-      createElement(CheckpointWindowInsightsPanel, {
+      createElement(WindowSnapshotsInsightsPanel, {
         snapshot: {
           id: "ctx2",
           modelCallId: "m2",
@@ -1293,12 +1329,12 @@ describe("owned three-view rendering", () => {
         usage: [],
       }),
     )
-    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-insights-panel"')
-    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-tabs"')
+    expect(insightsPanelHtml).toContain('data-slot="window-snapshots-insights-panel"')
+    expect(insightsPanelHtml).toContain('data-slot="window-snapshots-tabs"')
     expect(insightsPanelHtml).toContain("Windows")
     expect(insightsPanelHtml).toContain("Window 2")
     expect(insightsPanelHtml).toContain("Window 1")
-    expect(insightsPanelHtml).toContain('data-slot="checkpoint-window-snapshots"')
+    expect(insightsPanelHtml).toContain('data-slot="window-snapshots-list"')
     expect(insightsPanelHtml).toContain("System message")
     expect(insightsPanelHtml).toContain("Tool definitions")
     expect(insightsPanelHtml).toContain(">1 offered tool<")
@@ -1505,7 +1541,7 @@ describe("owned three-view rendering", () => {
     expect(
       evaluateAutoClearRead({
         activeSessionId: "s1",
-        currentView: "checkpoint-window",
+        currentView: "window-snapshots",
         webLive: true,
         pageVisible: true,
         sessionState: { unread: true, readGeneration: 2 },
@@ -1813,7 +1849,7 @@ describe("owned three-view rendering", () => {
     expect(parentSessionHtml).toContain('data-entry-id="e-send-1"')
 
     const parentSnapshotHtml = render(
-      createElement(CheckpointWindowView, {
+      createElement(WindowSnapshotsView, {
         snapshot: {
           id: "ctx-parent",
           modelCallId: "m3",
