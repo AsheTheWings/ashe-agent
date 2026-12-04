@@ -20,7 +20,7 @@ describe("code mode catalog", () => {
     for (const namespace of namespaces) expect(catalog).toMatch(new RegExp(`^- ${namespace} \\(40 tools, \\d+ shown\\)$`, "m"))
     expect(catalog).toContain("The catalog is partial.")
     expect(catalog).toContain("find it with the global `search(...)` function")
-    expect(catalog).toMatch(/^- search\(/m)
+    expect(catalog).toContain("```ts\nsearch(")
   })
 
   test("one namespace far over budget stays within it, at 4 characters per token", () => {
