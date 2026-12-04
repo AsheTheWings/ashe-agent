@@ -25,6 +25,8 @@ export const isApplePlatform = (): boolean => {
 
 export const formatAltShortcut = (key: string): string => (isApplePlatform() ? `⌥${key}` : `Alt+${key}`)
 
+export const formatPrimaryShortcut = (key: string): string => (isApplePlatform() ? `⌘${key}` : `Ctrl+${key}`)
+
 export const formatPrimaryClickModifier = (): string => (isApplePlatform() ? "Cmd" : "Ctrl")
 
 export const isPrimaryModifierClick = (event: {

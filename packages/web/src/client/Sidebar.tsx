@@ -596,6 +596,7 @@ export const Sidebar = ({
           type="button"
           variant="ghost"
           size="sm"
+          aria-keyshortcuts="Control+, Meta+,"
           className="flex-1 justify-start gap-2 text-xs"
           onClick={onOpenSettings}
         >

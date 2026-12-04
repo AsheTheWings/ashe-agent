@@ -115,7 +115,7 @@ snapshots view at the snapshot that generated it.
 
 Every open session uses a `44px` primary header bar on desktop (`>= 48rem`)
 hosting the sidebar toggle (when floating or on mobile), the session title (and
-a compact background-less `fork` link immediately after the title on forked
+a compact background-less, text-only `fork` link immediately after the title on forked
 sessions in Chat and Session views that jumps to the `FORK-POINT` block in
 Session), a centered inset `ViewPanel` owned by the active view, the view selector dropdown
 (`Chat` and `Session`, displaying `Window snapshots` as the active trigger label
@@ -186,8 +186,8 @@ pages; when no item is selected, it shows the session's openable PDFs as a
 thumbnail picker grid.
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
-the last non-snapshot view) even when the composer has focus, `Alt+.` toggles the
-Secondary Window when the active view provides secondary content, `Alt+S`
+the last non-snapshot view) even when the composer has focus, `Alt+S` toggles the
+Secondary Window when the active view provides secondary content, `Ctrl+,` (`Cmd+,` on macOS)
 toggles Settings, `Alt+N` opens a new session, and `Escape` closes dialogs, the
 Secondary Window, or returns to Chat. Each session remembers its last view in
 browser storage and each view's scroll state for the current browser instance:
@@ -253,9 +253,12 @@ otherwise. Manually selecting a different model resets `temperature`,
 `reasoningEffort`, and `maxCheckpointWindowSize` to `null`. Send is always
 Send; while a turn runs, Stop occupies the right-hand action slot targeting
 the observed turn identity when the draft is empty, Send replaces it once a
-submission is ready, and `Enter` vs `Ctrl+Enter` selects Steer or Queue
+submission is ready, and `Enter` vs `Ctrl+Enter` (`Cmd+Enter` on macOS) selects Steer or Queue
 according to the **Shortcuts & Input** preference (with a split-button
-delivery selector beside Send when a submission is ready).
+delivery selector beside Send when a submission is ready). When a submission is
+ready and no dialog, menu, listbox, or editable field owns focus, `Enter`
+(outside interactive controls) and `Ctrl+Enter` / `Cmd+Enter` (outside links)
+submit the composer even when the message box is not focused.
 
 An attached `InputComposerBanner` emerges directly from the top edge of
 `InputComposer` when open agent questions, pending permission requests, waiting

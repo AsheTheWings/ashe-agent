@@ -484,7 +484,7 @@ const PdfZoomMenu = ({
         <DropdownMenuSeparator />
         <DropdownMenuItem className="justify-between gap-2 rounded-lg text-xs" onClick={() => onSelectZoom("fit")}>
           <span>Zoom to fit</span>
-          {zoomMode === "fit" && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+          {zoomMode === "fit" && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
         </DropdownMenuItem>
         {ZOOM_PRESETS.map((preset) => (
           <DropdownMenuItem
@@ -493,7 +493,7 @@ const PdfZoomMenu = ({
             onClick={() => onSelectZoom(preset)}
           >
             <span>{Math.round(preset * 100)}%</span>
-            {zoomMode === preset && <CheckIcon className="text-ring size-3.5 shrink-0" />}
+            {zoomMode === preset && <CheckIcon className="text-ring! **:text-ring! size-3.5 shrink-0" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

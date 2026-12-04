@@ -73,6 +73,7 @@ import {
   clampSidebarWidth,
   formatAltShortcut,
   formatRelativeTime,
+  isPrimaryModifierClick,
   loadSecondaryWindowRatio,
   loadSessionDisplayPreferences,
   loadShortcutPreferences,
@@ -1121,6 +1122,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      if (isPrimaryModifierClick(event) && (event.code === "Comma" || event.key === ",")) {
+        event.preventDefault()
+        setSettingsOpen((open) => !open)
+        return
+      }
       const altOnly = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
       if (altOnly && (event.code === "KeyI" || event.key.toLowerCase() === "i")) {
         event.preventDefault()
@@ -1134,17 +1140,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         switchView(active, nextView)
         return
       }
-      if (altOnly && (event.code === "KeyS" || event.key.toLowerCase() === "s")) {
-        event.preventDefault()
-        setSettingsOpen((open) => !open)
-        return
-      }
       if (altOnly && (event.code === "KeyN" || event.key.toLowerCase() === "n")) {
         event.preventDefault()
         onNewRef.current()
         return
       }
-      if (altOnly && (event.code === "Period" || event.key === ".")) {
+      if (altOnly && (event.code === "KeyS" || event.key.toLowerCase() === "s")) {
         const hasSecondary =
           active !== null &&
           (currentView === "chat" ||
@@ -2348,7 +2349,18 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             <div
               data-slot="sidebar-hover-edge"
               aria-hidden="true"
-              className="fixed inset-y-0 left-0 z-30 hidden w-3 md:block"
+              className={cn(
+                "fixed bottom-0 left-0 z-30 hidden w-8 md:block lg:w-11 xl:w-14",
+                active !== null && notifications.length > 0 ? "top-20" : "top-11",
+              )}
+              onMouseEnter={openSidebarPeek}
+            />
+            <div
+              aria-hidden="true"
+              className={cn(
+                "fixed top-0 left-0 z-30 hidden w-3 md:block",
+                active !== null && notifications.length > 0 ? "h-20" : "h-11",
+              )}
               onMouseEnter={openSidebarPeek}
             />
             {floatingVisible && (
@@ -2945,7 +2957,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                               size="icon-sm"
                               aria-label="Close secondary window"
                               aria-expanded={true}
-                              aria-keyshortcuts="Alt+."
+                              aria-keyshortcuts="Alt+S"
                               data-slot="secondary-window-toggle"
                               className="aria-expanded:bg-transparent hover:bg-muted dark:hover:bg-muted/50"
                               onClick={() => setSecondaryWindowOpen(false)}
@@ -2954,7 +2966,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         >
                           <SecondaryWindowIcon className="size-4" />
                         </TooltipTrigger>
-                        <TooltipContent>Close secondary window ({formatAltShortcut(".")})</TooltipContent>
+                        <TooltipContent>Close secondary window ({formatAltShortcut("S")})</TooltipContent>
                       </Tooltip>
                     </div>
                   </div>

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { isValidElement, type ReactNode } from "react"
 import { HIGHLIGHT_MAX_CHARS, highlightCode } from "../src/client/code-highlight.tsx"
+import { shouldTriggerGlobalComposerSubmit } from "../src/client/InputComposer.tsx"
 import { prepareSessionMarkdown } from "../src/client/markdown.tsx"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
@@ -211,5 +212,102 @@ describe("session display preferences helpers", () => {
       },
     }
     expect(countActiveSessionDisplayRules(custom)).toBe(3)
+  })
+})
+
+describe("global composer keyboard submit decision", () => {
+  const fakeTarget = (matchingSelectors: ReadonlyArray<string>) =>
+    ({
+      closest: (selector: string) =>
+        matchingSelectors.some((entry) => selector.includes(entry)) ? ({} as Element) : null,
+    }) as unknown as EventTarget
+
+  const fakeDoc = (hasOverlay: boolean) =>
+    ({
+      querySelector: () => (hasOverlay ? ({} as Element) : null),
+    }) as unknown as Document
+
+  const baseEvent = {
+    key: "Enter",
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    defaultPrevented: false,
+    isComposing: false,
+    target: fakeTarget([]),
+  }
+
+  test("triggers on Enter and Ctrl/Cmd+Enter from non-interactive targets outside the composer", () => {
+    expect(shouldTriggerGlobalComposerSubmit(baseEvent, null, fakeDoc(false), false)).toEqual({
+      trigger: true,
+      secondaryPressed: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, ctrlKey: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: true,
+      secondaryPressed: true,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, metaKey: true }, null, fakeDoc(false), true)).toEqual({
+      trigger: true,
+      secondaryPressed: true,
+    })
+    expect(shouldTriggerGlobalComposerSubmit(baseEvent, null, null, false)).toEqual({
+      trigger: true,
+      secondaryPressed: false,
+    })
+  })
+
+  test("blocks buttons on plain Enter while allowing Ctrl+Enter from non-link buttons", () => {
+    const buttonTarget = fakeTarget(["button"])
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, target: buttonTarget }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(
+      shouldTriggerGlobalComposerSubmit({ ...baseEvent, ctrlKey: true, target: buttonTarget }, null, fakeDoc(false), false),
+    ).toEqual({
+      trigger: true,
+      secondaryPressed: true,
+    })
+
+    const linkTarget = fakeTarget(["a, [role='link']"])
+    expect(
+      shouldTriggerGlobalComposerSubmit({ ...baseEvent, ctrlKey: true, target: linkTarget }, null, fakeDoc(false), false),
+    ).toEqual({
+      trigger: false,
+    })
+  })
+
+  test("ignores editable targets, overlays, the composer itself, and non-submit key combinations", () => {
+    const composer = {} as HTMLTextAreaElement
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, target: composer }, composer, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit(baseEvent, null, fakeDoc(true), false)).toEqual({ trigger: false })
+    expect(
+      shouldTriggerGlobalComposerSubmit(
+        { ...baseEvent, ctrlKey: true, target: fakeTarget(["textarea"]) },
+        null,
+        fakeDoc(false),
+        false,
+      ),
+    ).toEqual({ trigger: false })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, shiftKey: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, altKey: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, metaKey: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, isComposing: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, defaultPrevented: true }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
+    expect(shouldTriggerGlobalComposerSubmit({ ...baseEvent, key: "a" }, null, fakeDoc(false), false)).toEqual({
+      trigger: false,
+    })
   })
 })
