@@ -102,6 +102,8 @@ export const AgentContentPart = Schema.Union([
     kind: Schema.Literal("media"),
     name: Schema.String,
     content: RepresentationRef,
+    /** Original Markdown image path when snapshotted from an inline local image reference. */
+    source: Schema.optionalKey(Schema.String),
   }),
 ])
 
