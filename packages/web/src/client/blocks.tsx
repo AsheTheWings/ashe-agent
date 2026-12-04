@@ -662,7 +662,7 @@ const RetainedImageView = ({
         onClick={onOpen}
         className="border-border/70 bg-muted/25 hover:border-ring/60 focus-visible:ring-ring group flex flex-col overflow-hidden rounded-lg border text-start transition-colors outline-none focus-visible:ring-2"
       >
-        <div className="flex h-48 w-full items-center justify-center overflow-hidden p-1.5">
+        <div className="flex aspect-[4/3] w-full items-center justify-center overflow-hidden p-1.5 sm:aspect-auto sm:h-48">
           {error !== null ? (
             <span className="text-destructive px-2 text-center text-xs">{error}</span>
           ) : url === null ? (
