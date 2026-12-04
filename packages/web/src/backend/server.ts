@@ -76,12 +76,17 @@ const contentTypes: Readonly<Record<string, string>> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".pfb": "application/octet-stream",
+  ".bcmap": "application/octet-stream",
+  ".icc": "application/vnd.iccprofile",
+  ".wasm": "application/wasm",
   ".ico": "image/x-icon",
 }
 
 const securityHeaders = {
   "content-security-policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
@@ -209,7 +214,10 @@ export class WebServer {
     if (!path.startsWith(`${root}${sep}`) || !existsSync(path) || !statSync(path).isFile()) return new Response("not found", { status: 404 })
     const type = contentTypes[extname(path).toLowerCase()]
     if (type === undefined) return new Response("not found", { status: 404 })
-    const cache = shell || pathname === "/index.html" || !hashed(pathname) ? "no-cache" : "public, max-age=31536000, immutable"
+    const cache =
+      shell || pathname === "/index.html" || !pathname.startsWith("/assets/") || !hashed(pathname)
+        ? "no-cache"
+        : "public, max-age=31536000, immutable"
     return new Response(readFileSync(path), { headers: { "content-type": type, "cache-control": cache, ...securityHeaders } })
   }
 

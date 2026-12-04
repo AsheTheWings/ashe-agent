@@ -49,9 +49,16 @@ beforeAll(() => {
   store.ensureSession("s1", NOW)
   const assets = join(dir, "dist")
   mkdirSync(join(assets, "assets"), { recursive: true })
+  mkdirSync(join(assets, "pdfjs", "wasm"), { recursive: true })
+  mkdirSync(join(assets, "pdfjs", "standard_fonts"), { recursive: true })
   writeFileSync(join(assets, "index.html"), "<!doctype html><title>AsheAgent</title>")
   writeFileSync(join(assets, "assets", "app-abcdef12.js"), "console.log('web')")
   writeFileSync(join(assets, "assets", "pdf.worker.min-abcdef12.mjs"), "export default 1")
+  writeFileSync(join(assets, "pdfjs", "wasm", "openjpeg.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
+  writeFileSync(
+    join(assets, "pdfjs", "standard_fonts", "LiberationSans-BoldItalic.ttf"),
+    new Uint8Array([0x00, 0x01, 0x00, 0x00]),
+  )
   server = new WebServer({
     hostname: "127.0.0.1",
     port: 0,
@@ -132,6 +139,15 @@ describe("web server boundaries", () => {
     expect(moduleAsset.headers.get("content-type")).toBe("text/javascript; charset=utf-8")
     expect(moduleAsset.headers.get("x-content-type-options")).toBe("nosniff")
     expect(moduleAsset.headers.get("cache-control")).toContain("immutable")
+    const wasmAsset = await fetch(base() + "/pdfjs/wasm/openjpeg.wasm")
+    expect(wasmAsset.status).toBe(200)
+    expect(wasmAsset.headers.get("content-type")).toBe("application/wasm")
+    expect(wasmAsset.headers.get("cache-control")).toBe("no-cache")
+    expect(wasmAsset.headers.get("content-security-policy")).toContain("'wasm-unsafe-eval'")
+    const fontAsset = await fetch(base() + "/pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf")
+    expect(fontAsset.status).toBe(200)
+    expect(fontAsset.headers.get("content-type")).toBe("font/ttf")
+    expect(fontAsset.headers.get("cache-control")).toBe("no-cache")
     expect((await fetch(base() + "/state.sqlite")).status).toBe(404)
     expect((await fetch(base() + "/assets/../state.sqlite")).status).toBe(404)
     const health = await fetch(base() + "/v1/web/health")

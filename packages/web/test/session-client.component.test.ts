@@ -1661,10 +1661,12 @@ describe("GitHub browser sign-in", () => {
         })
       }
 
-      // Seeding returns a synchronous cached URL without triggering downloadContent.
-      const seededUrl = client.seedMediaBlob(SESSION, "sha-1", "att-1", new Blob(["img"], { type: "image/png" }))
+      // Seeding returns a synchronous cached URL and content blob without triggering downloadContent.
+      const seededBlob = new Blob(["img"], { type: "image/png" })
+      const seededUrl = client.seedMediaBlob(SESSION, "sha-1", "att-1", seededBlob)
       expect(seededUrl).toBe("blob:test-media-1")
       expect(client.cachedMediaUrl(SESSION, "sha-1", "att-1")).toBe("blob:test-media-1")
+      expect(client.cachedContentBlob(SESSION, "sha-1", "att-1")).toBe(seededBlob)
       expect(await client.loadMediaUrl(SESSION, "sha-1", "att-1")).toBe("blob:test-media-1")
       expect(downloads).toBe(0)
 
@@ -1678,10 +1680,11 @@ describe("GitHub browser sign-in", () => {
       expect(u2).toBe("blob:test-media-2")
       expect(client.cachedMediaUrl(SESSION, "sha-2", "att-2")).toBe("blob:test-media-2")
 
-      // Signing out clears the cache and revokes all created object URLs.
+      // Signing out clears both object URL and content blob caches.
       client.signOut()
       expect(client.cachedMediaUrl(SESSION, "sha-1", "att-1")).toBeNull()
       expect(client.cachedMediaUrl(SESSION, "sha-2", "att-2")).toBeNull()
+      expect(client.cachedContentBlob(SESSION, "sha-1", "att-1")).toBeNull()
       expect(revoked).toEqual(["blob:test-media-1", "blob:test-media-2"])
     } finally {
       URL.createObjectURL = origCreate
