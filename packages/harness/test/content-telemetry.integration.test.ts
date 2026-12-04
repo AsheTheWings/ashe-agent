@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { Schema } from "effect"
+import { ROOT_CONTEXT } from "@opentelemetry/api"
 import { builtinTool } from "../src/agent/tools.ts"
 import { BoundedMediaConverter } from "../src/content/conversion.ts"
 import type { ContentPolicy } from "../src/content/retention.ts"
+import { traced } from "../src/telemetry/signals.ts"
 import { AgentHarness, callTools, configuredModel, say } from "./support/agent.ts"
 import { exportedText, memoryTelemetry, offCatalog, type MemoryTelemetry } from "./support/telemetry.ts"
 
@@ -43,14 +45,22 @@ describe("content telemetry", () => {
         callTools([{ name: "session_list", args: {} }]),
         say("continued"),
       )
-      h.input(session, "exercise telemetry")
+      traced("ashe_agent.request", { "rpc.method": "session.input" }, ROOT_CONTEXT, "internal", () => {
+        h.input(session, "exercise telemetry")
+      })
       await h.turnsEnded(session, 1)
-      const names = telemetry.spans().map((span) => span.name)
+      const spans = telemetry.spans()
+      const names = spans.map((span) => span.name)
       expect(names).toContain("ashe_agent.content_retention")
       expect(names).toContain("ashe_agent.communication")
-      expect(telemetry.spans().find((span) => span.name === "ashe_agent.content_retention")?.attributes)
-        .toMatchObject({ "ashe_agent.content.outcome": "failed" })
-      expect(telemetry.spans().find((span) => span.name === "ashe_agent.communication")?.attributes)
+      const request = spans.find((span) => span.name === "ashe_agent.request")!
+      const turn = spans.find((span) => span.name === "ashe_agent.turn")!
+      const retention = spans.find((span) => span.name === "ashe_agent.content_retention")!
+      expect(retention.attributes).toMatchObject({ "ashe_agent.content.outcome": "failed" })
+      expect(retention.spanContext().traceId).toBe(turn.spanContext().traceId)
+      expect(retention.parentSpanContext?.spanId).toBe(turn.spanContext().spanId)
+      expect(retention.spanContext().traceId).not.toBe(request.spanContext().traceId)
+      expect(spans.find((span) => span.name === "ashe_agent.communication")?.attributes)
         .toMatchObject({ "ashe_agent.communication.action": "list" })
       expect(telemetry.logs().some((record) => record.eventName === "ashe_agent.content.retention_failed")).toBe(true)
       expect(await offCatalog(telemetry)).toEqual([])
@@ -80,15 +90,25 @@ describe("content telemetry", () => {
       const session = h.create()
       const ref = upload(h, "private-report.pdf", readFileSync("packages/harness/test/fixtures/documents/orchard.pdf"))
       h.model.next(say("must not run"))
-      h.hub.input(session, "inspect attachment", "steer", h.sender, { attachments: [ref] })
+      traced("ashe_agent.request", { "rpc.method": "session.input" }, ROOT_CONTEXT, "internal", () => {
+        h.hub.input(session, "inspect attachment", "steer", h.sender, { attachments: [ref] })
+      })
       await h.turnsEnded(session, 1)
-      expect(telemetry.spans()).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          name: "ashe_agent.conversion",
-          attributes: expect.objectContaining({ "ashe_agent.conversion.outcome": "unsupported" }),
-        }),
-        expect.objectContaining({ name: "ashe_agent.media_projection" }),
-      ]))
+      const spans = telemetry.spans()
+      const request = spans.find((span) => span.name === "ashe_agent.request")!
+      const admission = spans.find((span) => span.name === "ashe_agent.turn_admission")!
+      const turn = spans.find((span) => span.name === "ashe_agent.turn")!
+      const projection = spans.find((span) => span.name === "ashe_agent.media_projection")!
+      const conversion = spans.find((span) => span.name === "ashe_agent.conversion")!
+      expect(conversion.attributes).toMatchObject({ "ashe_agent.conversion.outcome": "unsupported" })
+      expect(turn.parentSpanContext).toBeUndefined()
+      expect(turn.spanContext().traceId).not.toBe(request.spanContext().traceId)
+      expect(turn.links.map((link) => link.context.traceId)).toContain(request.spanContext().traceId)
+      expect(turn.links.map((link) => link.context.spanId)).toContain(admission.spanContext().spanId)
+      expect(projection.spanContext().traceId).toBe(turn.spanContext().traceId)
+      expect(projection.parentSpanContext?.spanId).toBe(turn.spanContext().spanId)
+      expect(conversion.spanContext().traceId).toBe(turn.spanContext().traceId)
+      expect(conversion.parentSpanContext?.spanId).toBe(projection.spanContext().spanId)
       expect(await offCatalog(telemetry)).toEqual([])
       const exported = await exportedText(telemetry)
       expect(exported).not.toContain("private-report.pdf")

@@ -1,4 +1,4 @@
-import { context, metrics, trace, SpanStatusCode, type Attributes, type Context, type Span } from "@opentelemetry/api"
+import { context, isSpanContextValid, metrics, ROOT_CONTEXT, trace, SpanStatusCode, type Attributes, type Context, type Span } from "@opentelemetry/api"
 import { logs, SeverityNumber } from "@opentelemetry/api-logs"
 
 /**
@@ -441,6 +441,19 @@ export const countOne = (name: CounterName, attributes: SignalAttributes) => cou
 /** Starts the span `name`, a child of `parent` or of the active context. */
 export const startSpan = (name: SpanName, attributes: SignalAttributes, parent: Context = context.active()): Span =>
   tracer().startSpan(name, { attributes: attributes as Attributes }, parent)
+
+/** Starts a root span for asynchronous work, linking it to any active span in `origin`. */
+export const startLinkedRootSpan = (name: SpanName, attributes: SignalAttributes, origin: Context = context.active()): Span => {
+  const link = trace.getSpanContext(origin)
+  return tracer().startSpan(
+    name,
+    {
+      attributes: attributes as Attributes,
+      ...(link !== undefined && isSpanContextValid(link) ? { links: [{ context: link }] } : {}),
+    },
+    ROOT_CONTEXT,
+  )
+}
 
 /** Ends `span`, marking it failed with `errorClass` when one is given. */
 export const endSpan = (span: Span, attributes: SignalAttributes = {}, errorClass?: ErrorClass) => {

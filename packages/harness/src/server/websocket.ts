@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import type { Server, ServerWebSocket } from "bun"
+import { context as otelContext } from "@opentelemetry/api"
 import { Result, Schema } from "effect"
 import {
   AUTH_METHODS_PATH,
@@ -25,7 +26,7 @@ import {
 import { authenticate, createLogin, principalActive, refresh, type AuthenticateResult } from "../auth/credentials.ts"
 import { GithubSignIn, type GithubSignInConfig } from "../auth/github.ts"
 import { PASSWORD_REQUEST_LIMIT_BYTES, PasswordSignIn, type PasswordSignInConfig } from "../auth/password.ts"
-import { emitLog, endSpan, startSpan, type ErrorClass } from "../telemetry/signals.ts"
+import { emitLog, endSpan, startSpan, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { harnessIdentity } from "../store/identity.ts"
 
 /** How long a connection may wait before its first message, which must authenticate it. */
@@ -276,7 +277,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
     const span = startSpan("ashe_agent.request", { "rpc.method": method })
     let failed: ErrorObject | null = null
     try {
-      failed = await handle()
+      failed = await otelContext.with(withSpan(span), handle)
     } finally {
       endSpan(span, {}, failed === null ? undefined : errorClassOf(failed.code))
     }
