@@ -91,7 +91,8 @@ Each signal's exporter is `otlp`, `console`, or `none`, with one selection
 for traces, metrics, and logs in the input schema. The `otlp` exporters send over HTTP,
 as protobuf or JSON, to `<endpoint>/v1/traces`, `/v1/metrics`, and
 `/v1/logs`. Export headers, which may carry the endpoint's credentials,
-come only from a protected file of `name=value` lines; the server sends
+come only from a protected file of `name=value` lines whose values are
+percent-decoded per the OpenTelemetry OTLP headers convention; the server sends
 them with every export and never records them. `serve` and `check`
 refuse a malformed headers file as an invalid input, with status 2, naming
 the line, never its content.
