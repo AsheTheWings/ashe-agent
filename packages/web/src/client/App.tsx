@@ -27,17 +27,14 @@ import {
 import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
 import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
 import { ChatView, type ParentSessionNavigation, type PendingUploadMessage } from "./ChatView.tsx"
-import { CheckpointWindowView } from "./CheckpointWindowView.tsx"
+import { WindowSnapshotsView } from "./WindowSnapshotsView.tsx"
 import { isPdfAttachment, retainedPdfThumbnailCacheKey } from "./pdf-preview.ts"
 import { DraftStore, type Draft } from "./drafts.ts"
 import {
-  ActivityPreview,
-  CheckpointWindowInsightsPanel,
   CheckpointWindowSizeRing,
-  CheckpointWindowStatsBar,
   NotificationBar,
   SessionInsightsPanel,
-  SessionStatsBar,
+  WindowSnapshotsInsightsPanel,
   WorkspaceHeader,
   type NotificationEntry,
 } from "./Header.tsx"
@@ -88,13 +85,9 @@ import {
 import { isDegradedWebState, UncertainOperation, useWebState, WebStateClient } from "./web-state-client.ts"
 
 export {
-  ActivityPreview,
   AgentQuestion,
   ChatView,
-  CheckpointWindowInsightsPanel,
   CheckpointWindowSizeRing,
-  CheckpointWindowStatsBar,
-  CheckpointWindowView,
   InputComposer,
   InputComposerBanner,
   NotificationBar,
@@ -102,8 +95,9 @@ export {
   SessionInsightsPanel,
   SessionInspectorBody,
   SessionInspectorHeaderTabs,
-  SessionStatsBar,
   SessionView,
+  WindowSnapshotsInsightsPanel,
+  WindowSnapshotsView,
   setDraftFailureReporter,
   setRenderFailureReporter,
 }
@@ -287,7 +281,7 @@ export const evaluateAutoClearRead = ({
   const shouldClearRead =
     webLive &&
     pageVisible &&
-    currentView !== "checkpoint-window" &&
+    currentView !== "window-snapshots" &&
     sessionState.unread &&
     !nextCursor.suppressed
   return { nextCursor, shouldClearRead }
@@ -670,7 +664,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       ? `${active ?? ""}:chat:${chatProjection?.items.length ?? 0}:${projection?.lastSeq ?? 0}`
       : currentView === "session"
         ? `${active ?? ""}:session:${sessionViewEntries.length}:${semantic?.revision ?? ""}:${projection?.lastSeq ?? 0}`
-        : `${active ?? ""}:cw:${checkpointWindowSnapshotState?.snapshot.id ?? ""}`
+        : `${active ?? ""}:window-snapshots:${checkpointWindowSnapshotState?.snapshot.id ?? ""}`
 
   const clearPinTarget = useCallback(() => {
     setPinTarget(null)
@@ -681,7 +675,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     contentRef: scrollContentRef,
     composerDockRef,
     memoryKey: scrollMemoryKey,
-    enabled: active !== null && currentView !== "checkpoint-window",
+    enabled: active !== null && currentView !== "window-snapshots",
     contentReady,
     pinTarget,
     onPinSettled: clearPinTarget,
@@ -753,7 +747,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     (modelCallId: string) => {
       if (active === null) return
       setSelectedCheckpointWindowSnapshot({ sessionId: active, modelCallId })
-      switchView(active, "checkpoint-window")
+      switchView(active, "window-snapshots")
     },
     [active, switchView],
   )
@@ -1041,7 +1035,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     semantic?.latestCheckpointWindowSnapshotId ?? observation?.checkpointWindow.latestSnapshotId ?? null
 
   useEffect(() => {
-    if (currentView !== "checkpoint-window" || checkpointWindowSnapshotState === null) return
+    if (currentView !== "window-snapshots" || checkpointWindowSnapshotState === null) return
     if (pendingParentNavigationRef.current !== null && pendingParentNavigationRef.current.sessionId === active) return
     requestAnimationFrame(() => {
       const el = scroller.current
@@ -1102,7 +1096,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const lastNonSnapshotViewRef = useRef<"chat" | "session">("chat")
 
   useEffect(() => {
-    if (currentView !== "checkpoint-window") {
+    if (currentView !== "window-snapshots") {
       lastNonSnapshotViewRef.current = currentView
     }
   }, [currentView])
@@ -1116,7 +1110,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         event.preventDefault()
         if (active === null) return
         const nextView =
-          currentView === "checkpoint-window"
+          currentView === "window-snapshots"
             ? lastNonSnapshotViewRef.current
             : currentView === "chat"
               ? "session"
@@ -1139,7 +1133,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           active !== null &&
           (currentView === "chat" ||
             currentView === "session" ||
-            (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null))
+            (currentView === "window-snapshots" && checkpointWindowSnapshotState !== null))
         if (hasSecondary) {
           event.preventDefault()
           setSecondaryWindowOpen((open) => !open)
@@ -1154,7 +1148,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           active !== null &&
           (currentView === "chat" ||
             currentView === "session" ||
-            (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null))
+            (currentView === "window-snapshots" && checkpointWindowSnapshotState !== null))
         ) {
           event.preventDefault()
           setSecondaryWindowOpen(false)
@@ -1595,7 +1589,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       return cleanup ?? undefined
     }
 
-    if (currentView === "checkpoint-window") {
+    if (currentView === "window-snapshots") {
       if (semantic === undefined) return
       if (semantic.latestCheckpointWindowSnapshotId === null) {
         clearPending()
@@ -2239,11 +2233,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         ),
       }
     }
-    if (currentView === "checkpoint-window" && checkpointWindowSnapshotState !== null) {
+    if (currentView === "window-snapshots" && checkpointWindowSnapshotState !== null) {
       return {
         title: "Window snapshots",
         content: (
-          <CheckpointWindowInsightsPanel
+          <WindowSnapshotsInsightsPanel
             snapshot={checkpointWindowSnapshotState.snapshot}
             checkpointWindows={semantic?.checkpointWindows ?? []}
             snapshots={semantic?.checkpointWindowSnapshots ?? []}
@@ -2804,8 +2798,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         onInspectModelCall={inspectModelCall}
                       />
                     )}
-                    {currentView === "checkpoint-window" && (
-                      <CheckpointWindowView
+                    {currentView === "window-snapshots" && (
+                      <WindowSnapshotsView
                         snapshot={checkpointWindowSnapshotState?.snapshot ?? null}
                         entries={semantic?.entries ?? []}
                         onOpenSession={(sessionId) => openSession(sessionId, false)}
@@ -2814,7 +2808,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   </div>
 
                   <div ref={composerDockRef} className="pointer-events-none sticky bottom-0 z-10 mt-auto w-full">
-                    {scrollController.showScrollBottom && currentView !== "checkpoint-window" && (
+                    {scrollController.showScrollBottom && currentView !== "window-snapshots" && (
                       <button
                         type="button"
                         aria-label="Scroll to latest"
@@ -2844,7 +2838,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                           checkpointWindow={observation?.checkpointWindow}
                           onClick={() => {
                             setSelectedCheckpointWindowSnapshot(null)
-                            switchView(active, "checkpoint-window")
+                            switchView(active, "window-snapshots")
                           }}
                         />
                       }

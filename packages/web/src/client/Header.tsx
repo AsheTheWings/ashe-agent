@@ -34,16 +34,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
-import type { AgentTurnItem, ReasoningPart, SessionProjection, ToolPart } from "@/session/projection.ts"
+import type { SessionProjection } from "@/session/projection.ts"
 import { findLatestActivity } from "@/session/live-views.ts"
 import { SecondaryWindowIcon, SidebarPaneIcon } from "./icons.tsx"
 import { NotificationBar, type NotificationEntry } from "./NotificationBar.tsx"
 import {
-  computeCheckpointWindowStats,
+  computeWindowSnapshotStats,
   computeSessionStats,
   formatTokens,
   formatTokensTooltip,
-  type CheckpointWindowSegment,
+  type WindowSnapshotSegment,
 } from "./stats.ts"
 import {
   DROPDOWN_VIEWS,
@@ -56,12 +56,6 @@ import {
 } from "./types.ts"
 
 export { NotificationBar, type NotificationEntry }
-
-export const findLastMeaningfulContent = (
-  projection: SessionProjection | undefined,
-  semanticEntries?: ReadonlyArray<SemanticPageEntry>,
-): { readonly thought: ReasoningPart | null; readonly tool: ToolPart | null } =>
-  findLatestActivity(projection, semanticEntries)
 
 const summarizeToolArgs = (argsText: string): string => {
   const trimmed = argsText.trim()
@@ -82,7 +76,7 @@ const summarizeToolArgs = (argsText: string): string => {
   return trimmed.split("\n")[0] ?? ""
 }
 
-/** ActivityPreview content showing the latest thought and/or tool call, even when idle. */
+/** Chat ViewPanel activity preview showing the latest thought and/or tool call, even when idle. */
 const ActivityPreviewContent = ({
   projection,
   semanticEntries,
@@ -93,7 +87,7 @@ const ActivityPreviewContent = ({
   readonly onReveal: (target: string) => void
 }) => {
   const active = projection?.runId !== null && projection?.runId !== undefined
-  const { thought, tool } = findLastMeaningfulContent(projection, semanticEntries)
+  const { thought, tool } = findLatestActivity(projection, semanticEntries)
   const thoughtLine = thought?.text.trim().split(/\r?\n/)[0]?.trim() ?? ""
   const toolSummary = tool === null ? "" : summarizeToolArgs(tool.argsText)
   const toolOutcome = tool?.result?.outcome ?? null
@@ -185,22 +179,6 @@ const ActivityPreviewContent = ({
   )
 }
 
-/** Standalone ActivityPreview strip. */
-export const ActivityPreview = ({
-  projection,
-  onReveal,
-}: {
-  readonly projection: SessionProjection | undefined
-  readonly onReveal: (target: string) => void
-}) => (
-  <div
-    data-slot="activity-preview-bar"
-    className="bg-muted/30 flex h-9 shrink-0 items-stretch border-b text-xs"
-  >
-    <ActivityPreviewContent projection={projection} onReveal={onReveal} />
-  </div>
-)
-
 /** Secondary-window panel body for Session insights. */
 export const SessionInsightsPanel = ({
   entries,
@@ -256,7 +234,7 @@ export const SessionInsightsPanel = ({
   )
 }
 
-/** Compact Session stats trigger rendered inside ViewPanel (or standalone SessionStatsBar). */
+/** Compact Session stats trigger rendered inside ViewPanel. */
 const SessionStatsContent = ({
   entries,
   providerUsage,
@@ -336,27 +314,11 @@ const SessionStatsContent = ({
   )
 }
 
-/** Standalone Session stats strip. */
-export const SessionStatsBar = ({
-  entries,
-  providerUsage,
-}: {
-  readonly entries: ReadonlyArray<SemanticPageEntry>
-  readonly providerUsage?: SessionProviderUsage | undefined
-}) => (
-  <div
-    data-slot="session-stats-bar"
-    className="@container/view-panel bg-muted/30 relative flex h-9 shrink-0 items-stretch border-b text-xs"
-  >
-    <SessionStatsContent entries={entries} providerUsage={providerUsage} />
-  </div>
-)
-
-const CheckpointWindowDistributionBar = ({
+const WindowSnapshotsDistributionBar = ({
   segments,
   className,
 }: {
-  readonly segments: ReadonlyArray<CheckpointWindowSegment>
+  readonly segments: ReadonlyArray<WindowSnapshotSegment>
   readonly className?: string
 }) => (
   <div
@@ -377,8 +339,8 @@ const CheckpointWindowDistributionBar = ({
   </div>
 )
 
-/** Secondary-window panel body for checkpoint window breakdown and 2D Checkpoint Window × Snapshot navigation. */
-export const CheckpointWindowInsightsPanel = ({
+/** Secondary-window panel body for Window snapshots breakdown and 2D Checkpoint Window × Snapshot navigation. */
+export const WindowSnapshotsInsightsPanel = ({
   snapshot,
   checkpointWindows = [],
   snapshots = [],
@@ -399,7 +361,7 @@ export const CheckpointWindowInsightsPanel = ({
   readonly entries: ReadonlyArray<SemanticPageEntry>
   readonly usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
 }) => {
-  const stats = useMemo(() => computeCheckpointWindowStats(snapshot, entries, usage), [snapshot, entries, usage])
+  const stats = useMemo(() => computeWindowSnapshotStats(snapshot, entries, usage), [snapshot, entries, usage])
 
   const windows = useMemo(() => {
     const grouped = new Map<number, Array<CheckpointWindowSnapshotSummary>>()
@@ -452,7 +414,7 @@ export const CheckpointWindowInsightsPanel = ({
   }
 
   return (
-    <div data-slot="checkpoint-window-insights-panel" className="flex flex-col gap-4">
+    <div data-slot="window-snapshots-insights-panel" className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-foreground">
@@ -485,7 +447,7 @@ export const CheckpointWindowInsightsPanel = ({
             </span>
             <span className="text-muted-foreground text-[10px]">est. · ~4 chars/token</span>
           </div>
-          <CheckpointWindowDistributionBar segments={stats.segments} className="h-3.5 w-full" />
+          <WindowSnapshotsDistributionBar segments={stats.segments} className="h-3.5 w-full" />
           <div className="flex flex-col gap-2 pt-1">
             {stats.groups.map((group) => (
               <div key={group.id} className="flex flex-col gap-1">
@@ -565,7 +527,7 @@ export const CheckpointWindowInsightsPanel = ({
               <div
                 role="tablist"
                 aria-label="Checkpoint windows"
-                data-slot="checkpoint-window-tabs"
+                data-slot="window-snapshots-tabs"
                 className="flex flex-wrap gap-1"
               >
                 {windows.map((entry) => {
@@ -614,7 +576,7 @@ export const CheckpointWindowInsightsPanel = ({
             <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
               Snapshots{windows.length > 1 && selectedCheckpointWindowPosition !== null ? ` · Window ${selectedCheckpointWindowPosition}` : ""}
             </span>
-            <div data-slot="checkpoint-window-snapshots" className="flex flex-col gap-0.5">
+            <div data-slot="window-snapshots-list" className="flex flex-col gap-0.5">
               {visibleSnapshots.map((item, index) => {
                 const selected = item.id === stats.snapshotId
                 const isLatest = item.id === latestSnapshotId
@@ -657,8 +619,8 @@ export const CheckpointWindowInsightsPanel = ({
   )
 }
 
-/** Compact Window snapshots stats trigger rendered inside ViewPanel (or standalone CheckpointWindowStatsBar). */
-const CheckpointWindowStatsContent = ({
+/** Compact Window snapshots stats trigger rendered inside ViewPanel. */
+const WindowSnapshotsStatsContent = ({
   snapshot,
   checkpointWindows = [],
   isHistorical = false,
@@ -679,7 +641,7 @@ const CheckpointWindowStatsContent = ({
   readonly secondaryWindowOpen?: boolean
   readonly onToggleSecondaryWindow?: (() => void) | undefined
 }) => {
-  const stats = useMemo(() => computeCheckpointWindowStats(snapshot, entries, usage), [snapshot, entries, usage])
+  const stats = useMemo(() => computeWindowSnapshotStats(snapshot, entries, usage), [snapshot, entries, usage])
 
   if (stats === null) {
     return (
@@ -728,7 +690,7 @@ const CheckpointWindowStatsContent = ({
           <>
             <span className="bg-border h-3.5 w-px shrink-0" aria-hidden="true" />
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <CheckpointWindowDistributionBar segments={stats.segments} className="h-2 min-w-16 max-w-44 flex-1" />
+              <WindowSnapshotsDistributionBar segments={stats.segments} className="h-2 min-w-16 max-w-44 flex-1" />
               <span className="text-muted-foreground hidden truncate text-[11px] xl:inline">
                 {stats.groups
                   .map((group) => `${group.label} ${Math.round(group.share * 100)}%`)
@@ -760,7 +722,7 @@ const CheckpointWindowStatsContent = ({
               <button
                 type="button"
                 aria-label="Switch checkpoint window"
-                data-slot="checkpoint-window-switcher"
+                data-slot="window-snapshots-switcher"
                 className="hover:bg-accent/70 focus-visible:bg-accent/70 text-foreground flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] font-medium tabular-nums outline-none transition-colors"
               />
             }
@@ -809,40 +771,6 @@ const CheckpointWindowStatsContent = ({
     </div>
   )
 }
-
-/** Standalone Window snapshots stats strip. */
-export const CheckpointWindowStatsBar = ({
-  snapshot,
-  checkpointWindows = [],
-  isHistorical = false,
-  onSelectCheckpointWindow,
-  onSelectSnapshot,
-  entries,
-  usage,
-}: {
-  readonly snapshot: CheckpointWindowSnapshot | null
-  readonly checkpointWindows?: ReadonlyArray<CheckpointWindowSummary>
-  readonly isHistorical?: boolean
-  readonly onSelectCheckpointWindow?: ((checkpointWindowPosition: number) => void) | undefined
-  readonly onSelectSnapshot?: ((snapshotId: string | null) => void) | undefined
-  readonly entries: ReadonlyArray<SemanticPageEntry>
-  readonly usage: ReadonlyArray<{ readonly modelCallId: string; readonly providerUsage: unknown }>
-}) => (
-  <div
-    data-slot="checkpoint-window-stats-bar"
-    className="bg-muted/30 relative flex h-9 shrink-0 items-stretch border-b text-xs"
-  >
-    <CheckpointWindowStatsContent
-      snapshot={snapshot}
-      checkpointWindows={checkpointWindows}
-      isHistorical={isHistorical}
-      onSelectCheckpointWindow={onSelectCheckpointWindow}
-      onSelectSnapshot={onSelectSnapshot}
-      entries={entries}
-      usage={usage}
-    />
-  </div>
-)
 
 /** View-owned inset panel slot inside the primary header bar. */
 export const ViewPanel = ({
@@ -1033,7 +961,7 @@ export const WorkspaceHeader = ({
         onToggleSecondaryWindow={onToggleSessionInsights ?? onToggleSecondaryWindow}
       />
     ) : (
-      <CheckpointWindowStatsContent
+      <WindowSnapshotsStatsContent
         snapshot={checkpointWindowSnapshot}
         checkpointWindows={checkpointWindows}
         isHistorical={isHistoricalSnapshot}
@@ -1118,7 +1046,7 @@ export const WorkspaceHeader = ({
               {title}
             </h2>
           )}
-          {!editingTitle && forkedFrom !== null && currentView !== "checkpoint-window" && (
+          {!editingTitle && forkedFrom !== null && currentView !== "window-snapshots" && (
             <Tooltip>
               <TooltipTrigger
                 render={

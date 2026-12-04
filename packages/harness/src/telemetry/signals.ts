@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 12
+export const SIGNAL_CATALOG_VERSION = 13
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -205,7 +205,7 @@ export const ATTRIBUTES = {
     values: WEB_OUTCOMES,
     description: "The bounded outcome class of a built-in web operation.",
   },
-  "web.view": { type: "string", values: ["chat", "session", "checkpoint-window"] as const, description: "The selected built-in web view." },
+  "web.view": { type: "string", values: ["chat", "session", "window-snapshots"] as const, description: "The selected built-in web view." },
   "web.error_type": {
     type: "string",
     values: WEB_ERROR_TYPES,

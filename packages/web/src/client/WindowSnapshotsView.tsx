@@ -23,7 +23,7 @@ import {
   useAutoHydrateSemanticBody,
   type PendingBodySpec,
 } from "./SessionView.tsx"
-import { estimateCheckpointWindowItemTokens, estimateToolDefinitionTokens, formatTokens, formatTokensTooltip } from "./stats.ts"
+import { estimateWindowSnapshotItemTokens, estimateToolDefinitionTokens, formatTokens, formatTokensTooltip } from "./stats.ts"
 import { formatBytes } from "./types.ts"
 
 const CLEARED_RESULT_TEXT = "[Result cleared to free context. Run the call again if you need it.]"
@@ -55,7 +55,7 @@ const MediaProjectionList = ({ items }: { readonly items: ReadonlyArray<ContextM
   )
 }
 
-const CheckpointWindowDeveloperRow = memo(({
+const WindowSnapshotDeveloperRow = memo(({
   item,
   index,
   pageEntryById,
@@ -112,7 +112,7 @@ const CheckpointWindowDeveloperRow = memo(({
     kind: "developer-message",
     components,
   }
-  const itemTokens = estimateCheckpointWindowItemTokens(item)
+  const itemTokens = estimateWindowSnapshotItemTokens(item)
   const metaTag = (
     <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
       <span>#{index + 1}</span>
@@ -158,7 +158,7 @@ const CheckpointWindowDeveloperRow = memo(({
   )
 })
 
-const CheckpointWindowItemRow = memo(({
+const WindowSnapshotItemRow = memo(({
   snapshotId,
   item,
   index,
@@ -222,7 +222,7 @@ const CheckpointWindowItemRow = memo(({
     }
   }, [attempt, client, snapshotId, fallbackSystemKey, item, sessionId])
 
-  const itemTokens = estimateCheckpointWindowItemTokens(item)
+  const itemTokens = estimateWindowSnapshotItemTokens(item)
   const metaTag = (
     <span className="text-muted-foreground/75 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
       <span>#{index + 1}</span>
@@ -403,7 +403,7 @@ const ToolDefinitionsBlock = memo(({ tools }: { readonly tools: ReadonlyArray<Of
         </CollapsibleTrigger>
         <CollapsibleContent>
           {toolMetrics.length === 0 ? (
-            <p className="text-muted-foreground pt-3 text-xs">No tools offered in this checkpoint window.</p>
+            <p className="text-muted-foreground pt-3 text-xs">No tools offered in this window snapshot.</p>
           ) : (
             <div className="mt-3 divide-y divide-border/60 border-t border-border/60">
               {toolMetrics.map(({ tool, tokens }, index) => (
@@ -429,7 +429,7 @@ const ToolDefinitionsBlock = memo(({ tools }: { readonly tools: ReadonlyArray<Of
   )
 })
 
-export const CheckpointWindowView = ({
+export const WindowSnapshotsView = ({
   snapshot,
   entries = [],
   onOpenSession,
@@ -462,7 +462,7 @@ export const CheckpointWindowView = ({
         {snapshot.items.map((item, index) => {
           if (item.kind === "developer-message") {
             return (
-              <CheckpointWindowDeveloperRow
+              <WindowSnapshotDeveloperRow
                 key={`developer-message:${item.sourceEntryIds[0] ?? index}:${index}`}
                 item={item}
                 index={index}
@@ -474,7 +474,7 @@ export const CheckpointWindowView = ({
           const sourceId = item.sourceEntryId
           const matchedPageEntry = sourceId !== null ? pageEntryById.get(sourceId) : undefined
           return (
-            <CheckpointWindowItemRow
+            <WindowSnapshotItemRow
               key={`${item.kind}:${sourceId ?? index}:${index}`}
               snapshotId={snapshot.id}
               item={item}
