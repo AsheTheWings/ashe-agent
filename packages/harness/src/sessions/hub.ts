@@ -1,5 +1,5 @@
 import type { AIMessage } from "@langchain/core/messages"
-import { context as otelContext, type Context as TraceContext, type Span } from "@opentelemetry/api"
+import { context as otelContext, ROOT_CONTEXT, type Context as TraceContext, type Span } from "@opentelemetry/api"
 import { Context, Effect, Exit, Fiber, Layer } from "effect"
 import {
   type ActiveWorkflow,
@@ -84,7 +84,7 @@ import {
 } from "../permissions/rules.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { Store } from "../store/database.ts"
-import { endSpan, isErrorClass, recordDuration, startSpan, traced, withSpan, type ErrorClass } from "../telemetry/signals.ts"
+import { endSpan, isErrorClass, recordDuration, startLinkedRootSpan, startSpan, traced, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { toolPolicy as defaultToolPolicy, type ToolExecutionPolicy } from "../agent/tools.ts"
 import { ContextManagement } from "./context-management.ts"
 import { ActionBroker } from "./actions.ts"
@@ -3522,10 +3522,11 @@ export class SessionHub {
   private launchTurn(sessionId: string, session: SessionRecord, turn: TurnRecord) {
     const state = this.state(sessionId)
     const model = this.options.models.find((candidate) => candidate.id === turn.model)
-    const span = startSpan("ashe_agent.turn", {
+    const span = startLinkedRootSpan("ashe_agent.turn", {
       ...(turn.model === null ? {} : { "ashe_agent.model": turn.model }),
       "ashe_agent.turn.cause": turn.cause,
     })
+    const turnTrace = withSpan(span, ROOT_CONTEXT)
     const live: Live = { fiber: null as unknown as Fiber.Fiber<TurnOutcome>, turn, cancelled: false, span, startedAt: performance.now() }
     const author = this.turnAgent(sessionId, turn)
     const owner = {
@@ -3598,11 +3599,11 @@ export class SessionHub {
         this.commit(sessionId, () => this.conversation.markToolStarted(sessionId, invocationId, this.now()))
       },
       projectAttachment: (item, capabilities, current, projectionSignal, imagePolicy) =>
-        this.attachmentMedia.project(item, capabilities, current, projectionSignal, imagePolicy),
+        otelContext.with(turnTrace, () => this.attachmentMedia.project(item, capabilities, current, projectionSignal, imagePolicy)),
       projectToolImage: (source, capabilities, projectionSignal, imagePolicy) =>
-        this.attachmentMedia.projectImage(source, capabilities, projectionSignal, imagePolicy),
+        otelContext.with(turnTrace, () => this.attachmentMedia.projectImage(source, capabilities, projectionSignal, imagePolicy)),
       projectToolPdf: (source, capabilities, projectionSignal) =>
-        this.attachmentMedia.projectPdf(source, capabilities, projectionSignal),
+        otelContext.with(turnTrace, () => this.attachmentMedia.projectPdf(source, capabilities, projectionSignal)),
       retainedAttachmentInfo: (attachmentId) => {
         const row = this.store.db.query<{ name: string; mediaType: string; format: string }, [string, string]>(
           `SELECT u.name, a.mime_type AS mediaType, a.format AS format
@@ -3687,7 +3688,7 @@ export class SessionHub {
       isCancelled: () => live.cancelled,
       authorize: (toolCallId, check, signal) =>
         this.authorize(sessionId, turn.runId, turn.title, rules(), toolCallId, check, signal),
-      trace: withSpan(span),
+      trace: turnTrace,
       offered: (tool) => !whollyDenied(rules(), withholdingName(tool)),
       toolPolicy: this.toolPolicy,
       maxCheckpointWindowSize:
@@ -3700,10 +3701,10 @@ export class SessionHub {
       limitReached: (signal) => this.context.limitReached(this.session(sessionId), turn, signal),
       idle: (signal) => this.context.idle(this.session(sessionId), turn, signal),
     }
-    const fiber = Effect.runFork(this.options.runner(context))
+    const fiber = otelContext.with(turnTrace, () => Effect.runFork(this.options.runner(context)))
     live.fiber = fiber
     state.live = live
-    fiber.addObserver((exit) => this.endTurn(sessionId, live, exit))
+    fiber.addObserver((exit) => otelContext.with(ROOT_CONTEXT, () => this.endTurn(sessionId, live, exit)))
   }
 
   /** Finalizes a turn that failed before its runner started, then drains eligible input it left waiting. */

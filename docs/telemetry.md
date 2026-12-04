@@ -14,7 +14,10 @@ classes, under a version that changes with any of them.
 `schemas/signals.json` is generated from it with `bun run generate`.
 
 - A span covers each protocol request, authentication included, each turn
-  admission, each turn, each model call, and each tool call. A tool call
+  admission, each turn, each model call, and each tool call. Each turn starts
+  its own root trace linked to any triggering request span, and carries its
+  attachment projection, conversion, model, tool, and context spans as
+  descendants. A tool call
   records whether its execution budget expired.
   A code mode program's tool calls are child spans of their `execute` call.
 - `ashe_agent.github_sign_in` covers the GitHub callback and

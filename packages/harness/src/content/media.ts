@@ -3,7 +3,8 @@ import type { RepresentationRef } from "@ashe-agent/protocol"
 import type { Item } from "../sessions/conversation.ts"
 import { convertDocument, documentFormat } from "../tools/file/documents.ts"
 import { boundedPreview } from "./retention.ts"
-import { endSpan, startSpan, type ErrorClass } from "../telemetry/signals.ts"
+import { context as otelContext } from "@opentelemetry/api"
+import { endSpan, startSpan, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { defaultImagePolicy, type ConversionPort, type ImagePolicy, type PdfGeometry } from "./conversion.ts"
 
 export interface ModelCapabilities {
@@ -467,7 +468,9 @@ export class AttachmentMedia {
   ): Promise<ProjectedAttachment> {
     const span = startSpan("ashe_agent.media_projection", {})
     try {
-      const result = await this.projectInternal(item, capabilities, current, signal, imagePolicyOverride ?? this.imagePolicy)
+      const result = await otelContext.with(withSpan(span), () =>
+        this.projectInternal(item, capabilities, current, signal, imagePolicyOverride ?? this.imagePolicy),
+      )
       const routes = new Set(result.contributions.map((entry) => entry.transformation))
       const route = routes.has("attachment-native-pdf") || routes.has("pdf-window")
         ? "native-pdf"

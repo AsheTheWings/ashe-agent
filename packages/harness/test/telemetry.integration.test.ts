@@ -627,4 +627,64 @@ describe("telemetry", () => {
       await h.cleanup()
     }
   }, 15_000)
+
+  test("websocket session.input parents turn_admission under request and isolates linked turns and queued follow-ups", async () => {
+    const before = new Set(telemetry.spans())
+    const server = new TestServer({})
+    const token = server.token("ws-trace")
+    await server.start()
+    try {
+      const client = await Client.connect(server.url)
+      try {
+        expect((await client.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+        const created = await client.request("session.create", {})
+        const sessionId = created.result.session.id as string
+        expect((await client.request("session.input", { sessionId, text: "first", mode: "steer" })).error).toBeUndefined()
+        expect((await client.request("session.input", { sessionId, text: "second", mode: "queue" })).error).toBeUndefined()
+        server.script.release("first")
+        server.script.release("second")
+        const hub = await server.hub()
+        await waitFor("both turns finished", () =>
+          hub.store.turns(sessionId).filter((turn) => turn.status === "finished").length === 2 ? true : undefined,
+        )
+        const spans = telemetry.spans().filter((span) => !before.has(span))
+        const inputRequests = spans.filter((span) => span.name === "ashe_agent.request" && span.attributes["rpc.method"] === "session.input")
+        const admissions = spans.filter((span) => span.name === "ashe_agent.turn_admission")
+        const turns = spans.filter((span) => span.name === "ashe_agent.turn")
+        expect(inputRequests).toHaveLength(2)
+        expect(admissions).toHaveLength(2)
+        expect(turns).toHaveLength(2)
+
+        const firstRequest = inputRequests[0]!
+        const firstAdmission = admissions[0]!
+        const firstTurn = turns[0]!
+        const secondAdmission = admissions[1]!
+        const secondTurn = turns[1]!
+
+        // First admission is a child of the WebSocket session.input request span.
+        expect(firstAdmission.spanContext().traceId).toBe(firstRequest.spanContext().traceId)
+        expect(firstAdmission.parentSpanContext?.spanId).toBe(firstRequest.spanContext().spanId)
+
+        // First turn starts its own root trace linked to the triggering admission/request trace.
+        expect(firstTurn.parentSpanContext).toBeUndefined()
+        expect(firstTurn.spanContext().traceId).not.toBe(firstRequest.spanContext().traceId)
+        expect(firstTurn.links.map((link) => link.context.traceId)).toContain(firstRequest.spanContext().traceId)
+        expect(firstTurn.links.map((link) => link.context.spanId)).toContain(firstAdmission.spanContext().spanId)
+
+        // Queued follow-up turn started from endTurn does not leak onto the first turn's request/admission trace.
+        expect(secondAdmission.parentSpanContext).toBeUndefined()
+        expect(secondAdmission.spanContext().traceId).not.toBe(firstRequest.spanContext().traceId)
+        expect(secondAdmission.spanContext().traceId).not.toBe(firstTurn.spanContext().traceId)
+        expect(secondTurn.parentSpanContext).toBeUndefined()
+        expect(secondTurn.spanContext().traceId).not.toBe(firstRequest.spanContext().traceId)
+        expect(secondTurn.spanContext().traceId).not.toBe(firstTurn.spanContext().traceId)
+        expect(secondTurn.links.map((link) => link.context.spanId)).toContain(secondAdmission.spanContext().spanId)
+        expect(await offCatalog(telemetry)).toEqual([])
+      } finally {
+        client.close()
+      }
+    } finally {
+      await server.cleanup()
+    }
+  }, 15_000)
 })
