@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react"
 import {
-  BookOpenIcon,
   FileTextIcon,
   LayersIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react"
@@ -28,13 +26,24 @@ import {
 } from "@/components/ui/alert-dialog.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx"
 import type { SessionProjection } from "@/session/projection.ts"
 import { ArtifactsTab, type ArtifactItem, type ArtifactPdfMeta, type PdfZoomMode } from "./ArtifactsPanel.tsx"
 import { Permissions } from "./blocks.tsx"
 import { SessionInsightsPanel } from "./Header.tsx"
-import { formatTitleLabel } from "./types.ts"
+import { MarkdownText } from "./markdown.tsx"
+import { BlockKindIcon } from "./SessionView.tsx"
+import {
+  DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  SESSION_BLOCK_KINDS,
+  countActiveSessionDisplayRules,
+  formatTitleLabel,
+  type SessionBlockDisplayMode,
+  type SessionBlockKind,
+  type SessionDisplayPreferences,
+} from "./types.ts"
 
-export type InspectorTab = "title" | "timelines" | "artifacts" | "insights"
+export type InspectorTab = "title" | "timelines" | "artifacts" | "insights" | "display"
 
 const INSPECTOR_LOADING_DELAY_MS = 250
 
@@ -73,6 +82,7 @@ export const SessionInspectorHeaderTabs = ({
           { value: "timelines", label: "Timelines" },
           { value: "artifacts", label: "Artifacts" },
           { value: "insights", label: "Insights" },
+          { value: "display", label: "Display" },
         ]
       : [
           { value: "title", label: "Title" },
@@ -85,7 +95,7 @@ export const SessionInspectorHeaderTabs = ({
       role="tablist"
       aria-label="Session inspector"
       data-slot="secondary-window-tabs"
-      className="flex min-w-0 items-center gap-1"
+      className="scrollbar-compact flex min-w-0 items-center gap-0.5 overflow-x-auto @[420px]/secondary:gap-1"
     >
       {tabs.map((item) => {
         const selected = tab === item.value
@@ -97,7 +107,7 @@ export const SessionInspectorHeaderTabs = ({
             aria-selected={selected}
             onClick={() => onTabChange(item.value)}
             className={cn(
-              "focus-visible:ring-ring/50 inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 sm:px-2.5",
+              "focus-visible:ring-ring/50 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 @[420px]/secondary:px-2",
               selected
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -427,8 +437,7 @@ const TitleTab = ({
 
           <section data-slot="title-instructions" className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <BookOpenIcon className="size-3.5" />
+              <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Instructions
               </h4>
               <Badge
@@ -445,16 +454,18 @@ const TitleTab = ({
                 Instructions file could not be loaded: {cached.instructions.reason}
               </p>
             ) : (
-              <pre className="bg-card scrollbar-compact max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/70 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-                {cached.instructions.text}
-              </pre>
+              <div
+                data-slot="title-instructions-body"
+                className="bg-card scrollbar-compact max-h-64 overflow-auto rounded-lg border border-border/70 p-2.5"
+              >
+                <MarkdownText text={cached.instructions.text} compact className="text-foreground" />
+              </div>
             )}
           </section>
 
           <section data-slot="title-permissions" className="flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <ShieldCheckIcon className="size-3.5" />
+              <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Permissions
               </h4>
               {hasGrants && (
@@ -567,6 +578,106 @@ const TitleTab = ({
   )
 }
 
+const SESSION_BLOCK_DISPLAY_LABEL: Readonly<Record<SessionBlockKind, string>> = {
+  "system-message": "System",
+  "developer-message": "Developer",
+  "user-message": "User",
+  "agent-thought": "Thought",
+  "agent-tool": "Tool",
+  "agent-message": "Agent",
+}
+
+const SessionDisplayTab = ({
+  preferences,
+  onChange,
+}: {
+  readonly preferences: SessionDisplayPreferences
+  readonly onChange?: ((next: SessionDisplayPreferences) => void) | undefined
+}) => {
+  const activeRules = countActiveSessionDisplayRules(preferences)
+
+  const handleBlockModeChange = (kind: SessionBlockKind, nextMode: SessionBlockDisplayMode) => {
+    if (onChange === undefined || preferences.blocks[kind] === nextMode) return
+    onChange({
+      ...preferences,
+      blocks: {
+        ...preferences.blocks,
+        [kind]: nextMode,
+      },
+    })
+  }
+
+  return (
+    <div data-slot="session-display-tab" className="flex flex-col gap-4">
+      <section data-slot="session-display-blocks" className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Blocks
+          </h4>
+          {activeRules > 0 && onChange !== undefined && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-[11px]"
+              onClick={() => onChange(DEFAULT_SESSION_DISPLAY_PREFERENCES)}
+            >
+              <RotateCcwIcon className="size-3" />
+              Reset
+            </Button>
+          )}
+        </div>
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          Choose whether each block type opens expanded, starts collapsed, or is hidden in Session view.
+        </p>
+        <div className="bg-card divide-y divide-border/60 rounded-lg border border-border/70">
+          {SESSION_BLOCK_KINDS.map((kind) => {
+            const label = SESSION_BLOCK_DISPLAY_LABEL[kind]
+            const mode = preferences.blocks[kind]
+            return (
+              <div
+                key={kind}
+                data-slot="session-display-block-row"
+                data-block-kind={kind}
+                className="flex items-center justify-between gap-2 px-2.5 py-2"
+              >
+                <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+                  <BlockKindIcon kind={kind} />
+                  <span className="truncate">{label}</span>
+                </span>
+                <Tabs
+                  className="shrink-0"
+                  value={mode}
+                  onValueChange={(value) => {
+                    if (value === "show" || value === "collapse" || value === "hide") {
+                      handleBlockModeChange(kind, value)
+                    }
+                  }}
+                >
+                  <TabsList
+                    aria-label={`${label} block display`}
+                    className="h-7 p-[2px]"
+                  >
+                    <TabsTrigger value="show" className="px-2 text-[11px]">
+                      Show
+                    </TabsTrigger>
+                    <TabsTrigger value="collapse" className="px-2 text-[11px]">
+                      Collapse
+                    </TabsTrigger>
+                    <TabsTrigger value="hide" className="px-2 text-[11px]">
+                      Hide
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    </div>
+  )
+}
+
 /** Scrollable body for the Secondary Window inspector tabs. */
 export const SessionInspectorBody = ({
   sessionId,
@@ -575,6 +686,8 @@ export const SessionInspectorBody = ({
   projection,
   selectedTitle,
   semanticEntries,
+  displayPreferences = DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  onDisplayPreferencesChange,
   activeArtifact = null,
   sessionArtifacts = [],
   artifactZoomMode = "fit",
@@ -588,6 +701,8 @@ export const SessionInspectorBody = ({
   readonly projection: SessionProjection | undefined
   readonly selectedTitle?: string | undefined
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
+  readonly displayPreferences?: SessionDisplayPreferences | undefined
+  readonly onDisplayPreferencesChange?: ((next: SessionDisplayPreferences) => void) | undefined
   readonly activeArtifact?: ArtifactItem | null
   readonly sessionArtifacts?: ReadonlyArray<ArtifactItem>
   readonly artifactZoomMode?: PdfZoomMode
@@ -595,7 +710,7 @@ export const SessionInspectorBody = ({
   readonly onArtifactMetaChange?: ((meta: ArtifactPdfMeta) => void) | undefined
   readonly onSelectArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
-  const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "title" : tab
+  const effectiveTab: InspectorTab = mode === "chat" && (tab === "insights" || tab === "display") ? "title" : tab
   const pendingPermissions = projection?.permissions.length ?? 0
 
   if (effectiveTab === "artifacts") {
@@ -612,6 +727,9 @@ export const SessionInspectorBody = ({
   }
   if (effectiveTab === "insights" && mode === "session") {
     return <SessionInsightsPanel entries={semanticEntries} />
+  }
+  if (effectiveTab === "display" && mode === "session") {
+    return <SessionDisplayTab preferences={displayPreferences} onChange={onDisplayPreferencesChange} />
   }
   if (effectiveTab === "title") {
     return (

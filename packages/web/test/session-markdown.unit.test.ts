@@ -1,0 +1,215 @@
+import { describe, expect, test } from "bun:test"
+import { isValidElement, type ReactNode } from "react"
+import { HIGHLIGHT_MAX_CHARS, highlightCode } from "../src/client/code-highlight.tsx"
+import { prepareSessionMarkdown } from "../src/client/markdown.tsx"
+import {
+  DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  countActiveSessionDisplayRules,
+  type SessionDisplayPreferences,
+} from "../src/client/types.ts"
+
+const flattenText = (node: ReactNode): string => {
+  if (node === null || node === undefined || typeof node === "boolean") return ""
+  if (typeof node === "string" || typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(flattenText).join("")
+  if (isValidElement<{ readonly children?: ReactNode }>(node)) return flattenText(node.props.children)
+  return ""
+}
+
+const collectSpans = (node: ReactNode): Array<{ readonly className: string; readonly text: string }> => {
+  if (node === null || node === undefined || typeof node === "boolean" || typeof node === "string" || typeof node === "number") {
+    return []
+  }
+  if (Array.isArray(node)) return node.flatMap(collectSpans)
+  if (isValidElement<{ readonly className?: string; readonly children?: ReactNode }>(node)) {
+    const own =
+      node.type === "span" && typeof node.props.className === "string"
+        ? [{ className: node.props.className, text: flattenText(node.props.children) }]
+        : []
+    return [...own, ...collectSpans(node.props.children)]
+  }
+  return []
+}
+
+describe("session markdown preparation", () => {
+  test("fences Code Mode namespace tool signatures as TypeScript and preserves already-fenced search blocks", () => {
+    const raw = [
+      "# Code Mode Catalog",
+      "",
+      "Tools a program passed to `execute` can call.",
+      "",
+      "```ts",
+      "search(query: string | {",
+      "  query?: string,",
+      "  /** @integer @exclusiveMinimum 0 */",
+      "  limit?: number,",
+      "}): {",
+      "  items: Array<{ path: string }>,",
+      "}",
+      "```",
+      "",
+      "## Code Mode tools (call only inside `execute`)",
+      "",
+      "- browserctl (10 tools, 2 shown)",
+      "  - tools.browserctl.status(): Promise<{",
+      "  bound: boolean,",
+      "}> // Check session status",
+      "  - tools.browserctl.close(): Promise<void> // Close session",
+      "- github (5 tools, none shown)",
+      "",
+      "# Session Facts",
+      "",
+      "- Session id: `s1`",
+    ].join("\n")
+
+    const prepared = prepareSessionMarkdown(raw)
+    expect(prepared).toContain("```ts\nsearch(query: string | {")
+    expect(prepared).toContain("  /** @integer @exclusiveMinimum 0 */")
+    expect(prepared).toContain("#### browserctl (10 tools, 2 shown)\n\n```ts\ntools.browserctl.status(): Promise<{")
+    expect(prepared).toContain("tools.browserctl.close(): Promise<void> // Close session\n```")
+    expect(prepared).toContain("- **github** (5 tools, none shown)")
+    expect(prepared).toContain("# Session Facts\n\n- Session id: `s1`")
+  })
+
+  test("chooses longer fences when Code Mode tool signatures contain backticks", () => {
+    const raw = [
+      "## Code Mode tools (call only inside `execute`)",
+      "",
+      "- demo (1 tool)",
+      "  - tools.demo.run(): Promise<string> // Returns ```raw```",
+    ].join("\n")
+
+    const prepared = prepareSessionMarkdown(raw)
+    expect(prepared).toContain("````ts\ntools.demo.run(): Promise<string> // Returns ```raw```\n````")
+  })
+
+  test("escapes literal harness XML block tags outside code while preserving inline code spans", () => {
+    const raw = [
+      "Inline `<user>` stays inline.",
+      "Unmatched `` before <user> still preserves `<agent>` inline.",
+      "Multi-backtick ``a ` <user> `` keeps inner backticks and tags untouched.",
+      "Single backtick `a ``` <user> ` does not close early on triple backticks.",
+      "",
+      "<user>",
+      "hello",
+      "</user>",
+      '<agent session_id="s2" title="reviewer">',
+      "reply <script>alert(1)</script>",
+      "</agent>",
+      "```xml",
+      "<user>inside fence</user>",
+      "```",
+    ].join("\n")
+
+    const prepared = prepareSessionMarkdown(raw)
+    expect(prepared).toContain("Inline `<user>` stays inline.")
+    expect(prepared).toContain("Unmatched `` before \\<user> still preserves `<agent>` inline.")
+    expect(prepared).toContain("Multi-backtick ``a ` <user> `` keeps inner backticks and tags untouched.")
+    expect(prepared).toContain("Single backtick `a ``` <user> ` does not close early on triple backticks.")
+    expect(prepared).toContain("\\<user>\nhello\n\\</user>")
+    expect(prepared).toContain('\\<agent session_id="s2" title="reviewer">')
+    expect(prepared).toContain("reply <script>alert(1)</script>")
+    expect(prepared).toContain("\\</agent>")
+    expect(prepared).toContain("```xml\n<user>inside fence</user>\n```")
+  })
+})
+
+describe("code syntax highlighting", () => {
+  test("highlights TypeScript/JavaScript tokens including JSDoc tags, comments, strings, numbers, and calls", () => {
+    const source = [
+      "/** @integer @exclusiveMinimum 0 */",
+      "// line comment",
+      'export async function run(limit: number): Promise<string> {',
+      '  const msg = "ok\\n";',
+      "  return format(msg, 42, 0xff);",
+      "}",
+    ].join("\n")
+
+    const nodes = highlightCode("ts", source)
+    expect(nodes).not.toBeNull()
+    expect(flattenText(nodes)).toBe(source)
+    const spans = collectSpans(nodes)
+    expect(spans.some((s) => s.text === "@integer" && s.className.includes("text-chart-4/85"))).toBe(true)
+    expect(spans.some((s) => s.text === "// line comment" && s.className.includes("italic"))).toBe(true)
+    expect(spans.some((s) => s.text === "async" && s.className.includes("text-chart-4"))).toBe(true)
+    expect(spans.some((s) => s.text === "Promise" && s.className.includes("text-chart-2"))).toBe(true)
+    expect(spans.some((s) => s.text === '"ok\\n"' && s.className.includes("text-positive"))).toBe(true)
+    expect(spans.some((s) => s.text === "42" && s.className.includes("text-warning"))).toBe(true)
+    expect(spans.some((s) => s.text === "format" && s.className.includes("text-brand"))).toBe(true)
+
+    expect(flattenText(highlightCode("JavaScript", source))).toBe(source)
+  })
+
+  test("highlights JSON and JSONC with comments without misclassifying commented tokens", () => {
+    const json = '{"ok": true, "count": 3, "name": "demo", "empty": null}'
+    const jsonNodes = highlightCode("json", json)
+    expect(jsonNodes).not.toBeNull()
+    expect(flattenText(jsonNodes)).toBe(json)
+    const jsonSpans = collectSpans(jsonNodes)
+    expect(jsonSpans.some((s) => s.text === '"ok"' && s.className.includes("text-chart-2"))).toBe(true)
+    expect(jsonSpans.some((s) => s.text === "true" && s.className.includes("text-chart-4"))).toBe(true)
+    expect(jsonSpans.some((s) => s.text === "3" && s.className.includes("text-warning"))).toBe(true)
+    expect(jsonSpans.some((s) => s.text === '"demo"' && s.className.includes("text-positive"))).toBe(true)
+
+    const jsonc = '{\n  // true "not-a-key": 99\n  /* block false */\n  "active": true\n}'
+    const jsoncNodes = highlightCode("jsonc", jsonc)
+    expect(jsoncNodes).not.toBeNull()
+    expect(flattenText(jsoncNodes)).toBe(jsonc)
+    const jsoncSpans = collectSpans(jsoncNodes)
+    expect(jsoncSpans.some((s) => s.text === '// true "not-a-key": 99' && s.className.includes("italic"))).toBe(true)
+    expect(jsoncSpans.some((s) => s.text === "/* block false */" && s.className.includes("italic"))).toBe(true)
+    expect(jsoncSpans.filter((s) => s.text === "true")).toHaveLength(1)
+  })
+
+  test("highlights diff and patch headers, hunks, additions, and deletions", () => {
+    const diff = ["--- a/file.ts", "+++ b/file.ts", "@@ -1,2 +1,2 @@", "-old line", "+new line", " context"].join("\n")
+    const nodes = highlightCode("diff", diff)
+    expect(nodes).not.toBeNull()
+    expect(flattenText(nodes)).toBe(diff)
+    const spans = collectSpans(nodes)
+    expect(spans.some((s) => s.text.startsWith("--- a/file.ts") && s.className.includes("font-medium"))).toBe(true)
+    expect(spans.some((s) => s.text.startsWith("@@ -1,2 +1,2 @@") && s.className.includes("text-chart-2"))).toBe(true)
+    expect(spans.some((s) => s.text.startsWith("-old line") && s.className.includes("text-destructive"))).toBe(true)
+    expect(spans.some((s) => s.text.startsWith("+new line") && s.className.includes("text-positive"))).toBe(true)
+    expect(flattenText(highlightCode("patch", diff))).toBe(diff)
+  })
+
+  test("enforces HIGHLIGHT_MAX_CHARS boundary, returns null for unknown languages, and preserves malformed input verbatim", () => {
+    const atLimit = "a".repeat(HIGHLIGHT_MAX_CHARS)
+    const overLimit = "a".repeat(HIGHLIGHT_MAX_CHARS + 1)
+    expect(highlightCode("ts", atLimit)).not.toBeNull()
+    expect(flattenText(highlightCode("ts", atLimit))).toBe(atLimit)
+    expect(highlightCode("ts", overLimit)).toBeNull()
+
+    expect(highlightCode(null, "const x = 1")).toBeNull()
+    expect(highlightCode("python", "x = 1")).toBeNull()
+    expect(highlightCode("", "const x = 1")).toBeNull()
+
+    const malformedTs = 'const s = "unterminated string\n/* unclosed comment with `backtick'
+    const malformedTsNodes = highlightCode("ts", malformedTs)
+    expect(malformedTsNodes).not.toBeNull()
+    expect(flattenText(malformedTsNodes)).toBe(malformedTs)
+
+    const malformedJsonc = '{"broken": "unclosed\n/* unclosed comment'
+    const malformedJsoncNodes = highlightCode("jsonc", malformedJsonc)
+    expect(malformedJsoncNodes).not.toBeNull()
+    expect(flattenText(malformedJsoncNodes)).toBe(malformedJsonc)
+  })
+})
+
+describe("session display preferences helpers", () => {
+  test("defaults system blocks to collapsed and counts non-default block visibility rules", () => {
+    expect(DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks["system-message"]).toBe("collapse")
+    expect(DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks["developer-message"]).toBe("show")
+    expect(countActiveSessionDisplayRules(DEFAULT_SESSION_DISPLAY_PREFERENCES)).toBe(0)
+    const custom: SessionDisplayPreferences = {
+      blocks: {
+        ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+        "system-message": "show",
+        "developer-message": "collapse",
+        "agent-thought": "hide",
+      },
+    }
+    expect(countActiveSessionDisplayRules(custom)).toBe(3)
+  })
+})

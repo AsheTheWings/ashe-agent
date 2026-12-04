@@ -62,6 +62,7 @@ import { SettingsDialog, type SettingsTab } from "./SettingsDialog.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 import {
   DEFAULT_SECONDARY_WINDOW_RATIO,
+  DEFAULT_SESSION_DISPLAY_PREFERENCES,
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SECONDARY_WINDOW_RATIO,
   MAX_SIDEBAR_WIDTH,
@@ -73,17 +74,20 @@ import {
   formatAltShortcut,
   formatRelativeTime,
   loadSecondaryWindowRatio,
+  loadSessionDisplayPreferences,
   loadShortcutPreferences,
   loadSidebarPinned,
   loadSidebarWidth,
   randomId,
   saveSecondaryWindowRatio,
+  saveSessionDisplayPreferences,
   saveShortcutPreferences,
   saveSidebarPinned,
   saveSidebarWidth,
   saveView,
   savedViews,
   sessionDisplayTitle,
+  type SessionDisplayPreferences,
   type ShortcutPreferences,
   type ViewName,
 } from "./types.ts"
@@ -406,6 +410,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance")
   const [shortcuts, setShortcuts] = useState<ShortcutPreferences>(loadShortcutPreferences)
+  const [sessionDisplayPreferences, setSessionDisplayPreferences] = useState<SessionDisplayPreferences>(
+    loadSessionDisplayPreferences,
+  )
   const autoReadCursorRef = useRef<AutoReadCursor | null>(null)
   const [autoReadResetTick, setAutoReadResetTick] = useState(0)
   const inFlightReadRef = useRef<string | null>(null)
@@ -605,6 +612,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   useEffect(() => {
     saveSecondaryWindowRatio(secondaryWindowRatio)
   }, [secondaryWindowRatio])
+
+  useEffect(() => {
+    saveSessionDisplayPreferences(sessionDisplayPreferences)
+  }, [sessionDisplayPreferences])
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
@@ -2187,7 +2198,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const activeArtifact = active === null ? null : (activeArtifactBySession[active] ?? null)
 
   const effectiveInspectorTab: InspectorTab =
-    currentView === "chat" && inspectorTab === "insights" ? "title" : inspectorTab
+    currentView === "chat" && (inspectorTab === "insights" || inspectorTab === "display") ? "title" : inspectorTab
 
   const viewingActiveArtifact =
     (currentView === "chat" || currentView === "session") &&
@@ -2239,6 +2250,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             projection={projection}
             selectedTitle={draft?.selection.title ?? projection?.title}
             semanticEntries={semantic?.entries ?? []}
+            displayPreferences={sessionDisplayPreferences}
+            onDisplayPreferencesChange={setSessionDisplayPreferences}
             activeArtifact={activeArtifact}
             sessionArtifacts={sessionArtifacts}
             artifactZoomMode={artifactViewer.zoomMode}
@@ -2293,6 +2306,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     semantic?.checkpointWindows,
     semantic?.entries,
     sessionArtifacts,
+    sessionDisplayPreferences,
   ])
 
   const hasSecondaryContent = secondaryWindow !== null
@@ -2810,6 +2824,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         liveEntries={sessionViewEntries}
                         forkedFrom={activeForkedFrom}
                         forkCreatedAt={session?.createdAt}
+                        displayPreferences={sessionDisplayPreferences}
+                        onResetDisplayPreferences={() => setSessionDisplayPreferences(DEFAULT_SESSION_DISPLAY_PREFERENCES)}
                         scrollerRef={scroller}
                         runProgrammaticScroll={scrollController.runProgrammaticScroll}
                         hasOlderHistory={semantic?.olderEntriesCursor !== null && semantic?.olderEntriesCursor !== undefined}
@@ -2902,7 +2918,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   data-slot="secondary-window"
                   aria-label={secondaryWindow.title}
                   style={{ flex: `${secondaryWindowRatio * 100} 1 0%` }}
-                  className="bg-background border-border hidden min-w-[280px] flex-col overflow-hidden border-s md:flex"
+                  className="@container/secondary bg-background border-border hidden min-w-[384px] flex-col overflow-hidden border-s md:flex"
                 >
                   <div
                     className={cn(
@@ -2959,7 +2975,11 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 open={showSecondaryWindow}
                 onOpenChange={(open) => setSecondaryWindowOpen(open)}
               >
-                <SheetContent side="right" showCloseButton={false} className="flex w-[min(24rem,100vw)] flex-col gap-0 p-0 sm:max-w-[24rem]">
+                <SheetContent
+                  side="right"
+                  showCloseButton={false}
+                  className="@container/secondary flex w-[min(24rem,100vw)] flex-col gap-0 p-0 data-[side=right]:w-[min(24rem,100vw)] sm:max-w-[24rem]"
+                >
                   {secondaryWindow !== null && (
                     <>
                       <div

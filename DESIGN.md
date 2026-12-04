@@ -100,8 +100,12 @@ with explicit labels or icons (`Working`, `Needs you`, `Filed`, `Unread`).
   vertical drag-resize handle). The mirrored right-rail toggle icon (`Alt+.`)
   appears whenever a session is open: Chat and Session share the **Session inspector** Secondary Window (placing
 **Title**, **Timelines**, and **Artifacts** tabs directly in its `44px` header bar in Chat,
-plus **Insights** in Session, defaulting to **Title** and preloaded on
-session open; when an artifact is open, **Artifacts** replaces the Secondary
+plus **Insights** and **Display** in Session, defaulting to **Title** and preloaded on
+session open; **Title** renders configured instructions as compact Markdown inside a
+bounded scroll area (`max-h-64`) with plain uppercase section headings (`Instructions`,
+`Permissions`); **Display** hosts Session view UI preferences including per-block-type
+`Show` / `Collapse` / `Hide` controls persisted in browser storage, with `SYSTEM-MESSAGE`
+collapsed by default; when an artifact is open, **Artifacts** replaces the Secondary
 Window's `44px` header bar with a single unified Claude-style artifact header
 (middle-truncated filename, Zoom menu, Download, Close to return to the
 Artifacts picker and normal tabs header, Expand to modal, and the Secondary
@@ -151,7 +155,7 @@ compact `36px` strip below the primary bar.
   - **Session:** Compact session insights (total/user/agent messages, tool call
     count with true `failed` count, provider-reported input/output token counts
     with up/down arrows); clicking toggles the shared **Session inspector**
-    Secondary Window (**Title**, **Timelines**, **Artifacts**, and **Insights** tabs).
+    Secondary Window (**Title**, **Timelines**, **Artifacts**, **Insights**, and **Display** tabs).
   - **Window snapshots:** Input-only compact token count, a stacked horizontal
     distribution bar grouped into **Harness** (System message, Tool
     definitions, Developer messages, Tool results), **Agent output**, and **User
@@ -170,8 +174,15 @@ the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`, plus a compact
 `FORK-POINT` boundary block in Session on forked sessions separating inherited
 history from local turns with a clickable parent session link that navigates to
 the parent session's forked turn) separated by horizontal hairline dividers
-(`divide-y`) without card backgrounds. Window snapshots omits fork/parent
-indicators so every block reflects the model-facing request payload. Every block
+(`divide-y`) without card backgrounds. Session renders `SYSTEM-MESSAGE`,
+`DEVELOPER-MESSAGE` (including fenced, syntax-highlighted TypeScript code blocks
+for Code Mode Catalog signatures and visible harness block delimiters),
+`AGENT-THOUGHT`, `AGENT-MESSAGE`, and peer-agent `USER-MESSAGE` as safe compact
+GFM Markdown while keeping human `USER-MESSAGE` as plain text; every Session
+block is individually collapsible via `Collapsible` and honors per-block-type
+`Show` / `Collapse` / `Hide` rules configured in **Secondary Window → Display**.
+Window snapshots omits fork/parent
+indicators and keeps raw text payloads so every block reflects the model-facing request payload. Every block
 groups its header details together inline on the left (icon, kind label,
 tool/component metadata, author/model identity where applicable, and compact
 token estimate with exact tooltips) for single-glance lookup. Session blocks include a human-readable full

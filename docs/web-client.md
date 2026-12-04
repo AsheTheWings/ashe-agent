@@ -76,13 +76,18 @@ timeline entries, errors, and answered question cards out of the
 conversation stream.
 Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
 `2 hours ago`, `Yesterday`) on hover/focus with exact date/time tooltips.
-Session displays full-width, horizontally padded, always-expanded canonical
+Session displays full-width, horizontally padded canonical
 semantic blocks (`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE`—combining all components
 of one `<developer>` block into one unified developer message—`USER-MESSAGE`, `AGENT-MESSAGE` with the `AA`
 monogram, `AGENT-THOUGHT`, `AGENT-TOOL`, plus a compact `FORK-POINT` boundary
 block on forked sessions separating inherited history from local turns with a
 clickable immediate-parent session link that opens the parent session at the
-forked turn) separated by horizontal dividers—omitting
+forked turn) separated by horizontal dividers—rendering safe GFM Markdown in
+`SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE` (with syntax-highlighted TypeScript code
+blocks for Code Mode Catalog signatures and visible harness block delimiters),
+`AGENT-THOUGHT`, `AGENT-MESSAGE`, and peer-agent `USER-MESSAGE` while keeping
+human `USER-MESSAGE` as plain text, supporting per-block collapse and
+per-block-type `Show` / `Collapse` / `Hide` display rules, omitting
 empty text-less agent carrier entries, grouping each block's header metadata (including human-readable full date/time and
 compact estimated token count with exact tooltips) inline on the left, showing
 agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
@@ -156,14 +161,18 @@ appear in `NotificationBar` and never overlay the page.
 
 In Chat and Session, the Secondary Window places its tabs directly inside its
 `44px` header bar beside the close button (`Title`, `Timelines`, and `Artifacts`
-in Chat; `Title`, `Timelines`, `Artifacts`, and `Insights` in Session,
+in Chat; `Title`, `Timelines`, `Artifacts`, `Insights`, and `Display` in Session,
 defaulting to `Title` with a pending-permission count badge). Opening a session preloads and caches
 both **Title** and **Timelines** in client state so tabs render immediately
 when opened and refresh in place as events arrive. **Title** displays the
 active title's display name, description, preferred settings, configured
-instructions (with source badge), pending approval requests, session grants
+instructions rendered as compact Markdown inside a bounded scroll box (with
+source badge), pending approval requests, session grants
 with per-grant revocation (`session.grants.revoke`) and full reset
 (`session.grants.clear`), and resolved effective permission rules.
+**Display** (Session view only) hosts Session view UI preferences persisted in
+browser storage, including per-block-type `Show` / `Collapse` / `Hide` controls
+(`SYSTEM-MESSAGE` starts collapsed by default) and a reset action.
 **Timelines** displays the exact agent-visible indexed secondary timelines
 and untrimmed primary timeline entries (with a `Created in this window`
 divider separating earlier-window entries from current-window entries, or a
