@@ -6,7 +6,6 @@ import {
   ChevronUpIcon,
   CornerDownLeftIcon,
   GripVerticalIcon,
-  ImageIcon,
   Loader2Icon,
   PaperclipIcon,
   PencilIcon,
@@ -44,6 +43,7 @@ import { ProtocolError } from "@/session/connection.ts"
 import { defaultEffort, titleNamed } from "@/session/efforts.ts"
 import type { PendingInput, QuestionsItem, SessionProjection } from "@/session/projection.ts"
 import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import { AttachmentFallbackBody } from "./attachment-artwork.tsx"
 import {
   AgentQuestion,
   ImageLightbox,
@@ -57,7 +57,15 @@ import {
 import type { PendingUploadMessage } from "./ChatView.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
-import { isPdfAttachment, renderPdfThumbnail } from "./pdf-preview.ts"
+import {
+  aliasCachedPdfDocument,
+  getCachedPdfThumbnail,
+  isPdfAttachment,
+  preloadPdfJs,
+  renderPdfThumbnail,
+  retainedPdfThumbnailCacheKey,
+  seedPdfThumbnail,
+} from "./pdf-preview.ts"
 import {
   formatBytes,
   formatPrimaryClickModifier,
@@ -88,6 +96,7 @@ export const MAX_MESSAGE_ATTACHMENTS = 20
 type AttachmentPreviewMeta = {
   readonly objectUrl?: string
   readonly pdfThumbnailUrl?: string
+  readonly pdfThumbnailLoading?: boolean
   readonly pdfPageCount?: number
   readonly naturalWidth?: number
   readonly naturalHeight?: number
@@ -107,14 +116,6 @@ const isTextLikeFile = (file: File): boolean =>
   file.type.startsWith("text/") ||
   /^(application\/(json|xml|javascript|typescript|x-yaml))$/i.test(file.type) ||
   /\.(txt|md|markdown|json|ya?ml|toml|csv|ts|tsx|js|jsx|py|rs|go|sh|css|html|xml|sql|log)$/i.test(file.name)
-
-const extensionBadge = (attachment: DraftAttachment): string => {
-  const match = /\.([a-zA-Z0-9]{1,6})$/.exec(attachment.name.trim())
-  if (match !== null) return match[1]!.toUpperCase()
-  const subtype = attachment.mediaType.split("/")[1]
-  if (subtype !== undefined && subtype !== "") return subtype.replace(/^x-/, "").slice(0, 6).toUpperCase()
-  return "FILE"
-}
 
 const AttachmentTile = ({
   attachment,
@@ -143,7 +144,9 @@ const AttachmentTile = ({
           ? `${preview.pdfPageCount} ${preview.pdfPageCount === 1 ? "page" : "pages"}`
           : preview?.lineCount !== undefined
             ? `${preview.lineCount.toLocaleString()} ${preview.lineCount === 1 ? "line" : "lines"}`
-            : formatBytes(attachment.size)
+            : attachment.size > 0
+              ? formatBytes(attachment.size)
+              : undefined
 
   return (
     <div
@@ -183,12 +186,13 @@ const AttachmentTile = ({
               />
             </button>
           ) : (
-            <div className="text-muted-foreground flex flex-col items-center gap-1.5 px-2 text-center">
-              <ImageIcon className="size-6 opacity-70" />
-              <span className="line-clamp-2 break-words text-[11px] leading-tight text-foreground">
-                {attachment.name}
-              </span>
-            </div>
+            <AttachmentFallbackBody
+              name={attachment.name}
+              mediaType={attachment.mediaType || "image/png"}
+              subtitle={subtitle}
+              subtitleDestructive={attachment.state === "failed"}
+              className={isPending ? "opacity-75" : undefined}
+            />
           )}
 
           {isPending && (
@@ -216,7 +220,9 @@ const AttachmentTile = ({
           <PdfTileCard
             name={attachment.name}
             thumbnailUrl={preview?.pdfThumbnailUrl}
+            thumbnailLoading={preview?.pdfThumbnailLoading === true}
             pending={isPending}
+            showPendingPreview
             needsAttention={needsAttention}
             onClick={onPreview}
             ariaLabel={`Preview ${attachment.name}`}
@@ -240,39 +246,29 @@ const AttachmentTile = ({
       ) : (
         <div
           className={cn(
-            "bg-card hover:border-ring/60 relative flex size-full flex-col justify-between overflow-hidden rounded-[10px] border border-border/80 p-3 text-start shadow-xs transition-colors",
+            "bg-card hover:border-ring/60 relative flex size-full flex-col overflow-hidden rounded-[10px] border border-border/80 text-start shadow-xs transition-colors",
             needsAttention && "border-destructive/60",
           )}
           title={attachment.failure ? `${attachment.name} — ${attachment.failure}` : attachment.name}
         >
-          <div className={cn("flex min-w-0 flex-col gap-0.5", isPending && "invisible")}>
-            <span className="line-clamp-3 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
-              {attachment.name}
-            </span>
-            <span
-              className={cn(
-                "truncate text-[11px] leading-tight",
-                attachment.state === "failed" ? "text-destructive" : "text-muted-foreground",
-              )}
-            >
-              {subtitle}
-            </span>
-          </div>
-
-          <div className={cn("flex items-center justify-between gap-1", isPending && "invisible")}>
-            <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center gap-1 rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-              <span className="truncate">{extensionBadge(attachment)}</span>
-            </span>
-            {needsAttention && (
-              <button
-                type="button"
-                className="text-primary shrink-0 text-[10px] font-medium underline underline-offset-2"
-                onClick={onReupload}
-              >
-                Re-upload
-              </button>
-            )}
-          </div>
+          <AttachmentFallbackBody
+            name={attachment.name}
+            mediaType={attachment.mediaType}
+            subtitle={subtitle}
+            subtitleDestructive={attachment.state === "failed"}
+            className={isPending ? "opacity-75" : undefined}
+            badgeTrailing={
+              needsAttention ? (
+                <button
+                  type="button"
+                  className="text-primary shrink-0 text-[10px] font-medium underline underline-offset-2"
+                  onClick={onReupload}
+                >
+                  Re-upload
+                </button>
+              ) : undefined
+            }
+          />
 
           {isPending && (
             <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
@@ -296,12 +292,14 @@ const AttachmentTile = ({
 }
 
 const AttachmentsStrip = ({
+  sessionId,
   attachments,
   previews,
   localFiles,
   onRemove,
   onReupload,
 }: {
+  readonly sessionId: string | null
   readonly attachments: ReadonlyArray<DraftAttachment>
   readonly previews: ReadonlyMap<string, AttachmentPreviewMeta>
   readonly localFiles: ReadonlyMap<string, File>
@@ -387,14 +385,32 @@ const AttachmentsStrip = ({
               : isPdf && localFile !== undefined
                 ? () =>
                     setPdfModalArtifact({
-                      id: `composer-pdf:${attachment.uploadId}`,
+                      id: `draft-pdf:${attachment.stagingUploadId ?? attachment.uploadId}`,
                       kind: "pdf",
                       title: attachment.name,
                       mediaType: attachment.mediaType || "application/pdf",
                       byteLength: localFile.size,
                       source: { kind: "blob", blob: localFile },
                     })
-                : undefined
+                : isPdf && attachment.attachment !== undefined && sessionId !== null
+                  ? () =>
+                      setPdfModalArtifact({
+                        id: retainedPdfThumbnailCacheKey(
+                          sessionId,
+                          attachment.attachment!.contentId,
+                          attachment.attachment!.attachmentId,
+                        ),
+                        kind: "pdf",
+                        title: attachment.name,
+                        mediaType: attachment.mediaType || "application/pdf",
+                        source: {
+                          kind: "retained",
+                          sessionId,
+                          contentId: attachment.attachment!.contentId,
+                          referenceId: attachment.attachment!.attachmentId,
+                        },
+                      })
+                  : undefined
 
           return (
             <AttachmentTile
@@ -555,13 +571,18 @@ export const isActionableSubmissionState = (state: Submission["state"]): boolean
 /** Grace window before showing PendingInputQueue on empty->non-empty transitions so idle sends never flash. */
 export const PENDING_QUEUE_REVEAL_DELAY_MS = 200
 
+export const OPTIMISTIC_PENDING_INPUT_PREFIX = "optimistic:"
+
+export const isOptimisticPendingInput = (entry: Pick<PendingInput, "inputId">): boolean =>
+  entry.inputId.startsWith(OPTIMISTIC_PENDING_INPUT_PREFIX)
+
 const EMPTY_PENDING_INPUTS: ReadonlyArray<PendingInput> = []
 const EMPTY_TITLE_SETTINGS: Readonly<Record<string, TitleSettings>> = {}
 
 /**
  * Decides whether revealing a newly non-empty pending input queue should wait briefly.
- * Already-visible queues and while-running `queue` entries show immediately; idle sends
- * and empty-queue `steer` submissions wait so immediate admission never flashes the banner.
+ * Already-visible queues and while-running pending entries (`steer` or `queue`) show
+ * immediately; idle sends wait briefly so immediate admission never flashes the banner.
  */
 export const shouldDelayPendingQueueReveal = ({
   wasVisible,
@@ -573,8 +594,86 @@ export const shouldDelayPendingQueueReveal = ({
   readonly isRunning: boolean
 }): boolean => {
   if (wasVisible || inputs.length === 0) return false
-  return !(isRunning && inputs[0]?.mode === "queue")
+  return !isRunning
 }
+
+/**
+ * Returns true when an outgoing submission will enter PendingInputQueue rather than starting
+ * an immediate idle turn, so the composer can show an optimistic queue entry on Frame 0.
+ */
+export const shouldShowOptimisticPendingQueueEntry = ({
+  isRunning,
+  effectiveMode,
+  pendingCount,
+}: {
+  readonly isRunning: boolean
+  readonly effectiveMode: InputMode
+  readonly pendingCount: number
+}): boolean => isRunning || effectiveMode === "queue" || pendingCount > 0
+
+/**
+ * Merges optimistic in-flight submissions with harness-backed pending inputs, deduplicating by
+ * `submissionId` and coalescing optimistic `steer` submissions into any existing `steer` entry.
+ */
+export const mergePendingInputs = (
+  serverPending: ReadonlyArray<PendingInput>,
+  optimisticPending: ReadonlyArray<PendingInput>,
+): ReadonlyArray<PendingInput> => {
+  if (optimisticPending.length === 0) return serverPending
+  const settledSubmissions = new Set(
+    serverPending.flatMap((entry) => (entry.submissionId === undefined ? [] : [entry.submissionId])),
+  )
+  const merged: Array<PendingInput> = [...serverPending]
+  for (const candidate of optimisticPending) {
+    if (candidate.submissionId !== undefined && settledSubmissions.has(candidate.submissionId)) continue
+    if (candidate.mode === "steer") {
+      const existingIdx = merged.findIndex((entry) => entry.mode === "steer")
+      if (existingIdx >= 0) {
+        const existing = merged[existingIdx]!
+        const mergedText =
+          existing.text.trim() === ""
+            ? candidate.text
+            : candidate.text.trim() === ""
+              ? existing.text
+              : `${existing.text}\n\n${candidate.text}`
+        const seen = new Set((existing.attachments ?? []).map((attachment) => attachment.attachmentId))
+        const mergedAttachments = [
+          ...(existing.attachments ?? []),
+          ...(candidate.attachments ?? []).filter((attachment) => !seen.has(attachment.attachmentId)),
+        ]
+        merged[existingIdx] = {
+          ...existing,
+          text: mergedText,
+          ...(mergedAttachments.length === 0 ? {} : { attachments: mergedAttachments }),
+        }
+        continue
+      }
+    }
+    merged.push(candidate)
+  }
+  return merged.sort((a, b) => {
+    if (a.mode !== b.mode) return a.mode === "steer" ? -1 : 1
+    const orderDiff = (a.order ?? a.seq) - (b.order ?? b.seq)
+    return orderDiff !== 0 ? orderDiff : a.seq - b.seq
+  })
+}
+
+/**
+ * Shows an optimistic uploading message in Chat only when the submission will enter Chat
+ * immediately (idle session, empty pending queue, not queued). Queued inputs and inputs
+ * sent behind an active turn or non-empty queue wait in PendingInputQueue instead.
+ */
+export const shouldShowOptimisticPendingUpload = ({
+  hasInFlightUploads,
+  isRunning,
+  effectiveMode,
+  pendingCount,
+}: {
+  readonly hasInFlightUploads: boolean
+  readonly isRunning: boolean
+  readonly effectiveMode: InputMode
+  readonly pendingCount: number
+}): boolean => hasInFlightUploads && !isRunning && effectiveMode !== "queue" && pendingCount === 0
 
 export const composerPrimaryAction = ({
   isRunning,
@@ -710,7 +809,7 @@ export const PendingInputQueue = ({
   const topAttachments = top.attachments?.length ?? 0
   const editingEntry = editingInputId === null ? null : (inputs.find((entry) => entry.inputId === editingInputId) ?? null)
   const canSendNowEntry = (entry: PendingInput): boolean =>
-    onSendNow !== undefined && (paused || (isRunning && entry.mode === "queue"))
+    onSendNow !== undefined && !isOptimisticPendingInput(entry) && (paused || (isRunning && entry.mode === "queue"))
   const modeCounts = {
     steer: inputs.filter((entry) => entry.mode === "steer").length,
     queue: inputs.filter((entry) => entry.mode === "queue").length,
@@ -759,6 +858,7 @@ export const PendingInputQueue = ({
 
   const renderRowActions = (entry: PendingInput, showReorder = false) => {
     const busy = busyInputId === entry.inputId
+    const disabled = busy || isOptimisticPendingInput(entry)
     const showSendNow = canSendNowEntry(entry)
     return (
       <div className="flex shrink-0 items-center gap-0.5">
@@ -769,7 +869,7 @@ export const PendingInputQueue = ({
                 <button
                   type="button"
                   aria-label={`Reorder ${entry.mode} input`}
-                  disabled={busy}
+                  disabled={disabled}
                   onClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => {
                     if (event.key === "ArrowUp") {
@@ -798,7 +898,7 @@ export const PendingInputQueue = ({
               <button
                 type="button"
                 aria-label={`Edit ${entry.mode} input`}
-                disabled={busy}
+                disabled={disabled}
                 onClick={(event) => {
                   event.stopPropagation()
                   setExpanded(false)
@@ -818,7 +918,7 @@ export const PendingInputQueue = ({
               <button
                 type="button"
                 aria-label={`Delete ${entry.mode} input`}
-                disabled={busy}
+                disabled={disabled}
                 onClick={(event) => {
                   event.stopPropagation()
                   onDelete(entry)
@@ -976,7 +1076,8 @@ export const PendingInputQueue = ({
             {inputs.map((entry, index) => {
               const attachmentCount = entry.attachments?.length ?? 0
               const isEditing = editingInputId === entry.inputId
-              const canReorder = onReorder !== undefined && modeCounts[entry.mode] > 1
+              const canReorder =
+                onReorder !== undefined && !isOptimisticPendingInput(entry) && modeCounts[entry.mode] > 1
               const isDragging = draggingId === entry.inputId
               const dropPosition =
                 dropTarget?.inputId === entry.inputId &&
@@ -1232,7 +1333,6 @@ export const InputComposer = ({
   onPendingUploadStart,
   onPendingUploadAttachmentSettled,
   onPendingUploadEnd,
-  uploadingSince = null,
   onRetry,
   retrying = false,
   onCreateSession,
@@ -1254,7 +1354,6 @@ export const InputComposer = ({
   readonly onPendingUploadStart?: (message: PendingUploadMessage, ownedObjectUrls: ReadonlyArray<string>) => void
   readonly onPendingUploadAttachmentSettled?: (submissionId: string, attachmentId: string) => void
   readonly onPendingUploadEnd?: (submissionId: string) => void
-  readonly uploadingSince?: number | null
   readonly onRetry?: (() => void) | undefined
   readonly retrying?: boolean
   readonly onCreateSession?: (options: {
@@ -1289,6 +1388,10 @@ export const InputComposer = ({
   const [editingEntry, setEditingEntry] = useState<PendingInput | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
   const [busyQueueInputId, setBusyQueueInputId] = useState<string | null>(null)
+  const [optimisticPending, setOptimisticPending] = useState<
+    ReadonlyArray<{ readonly sessionId: string; readonly entry: PendingInput }>
+  >([])
+  const optimisticSeqRef = useRef(0)
   const stashedDraftRef = useRef<{
     readonly text: string
     readonly attachments: ReadonlyArray<DraftAttachment>
@@ -1304,18 +1407,6 @@ export const InputComposer = ({
   const localFilesRef = useRef<Map<string, File>>(new Map())
   const submitQueuesRef = useRef<Map<string, Promise<void>>>(new Map())
   const mountedRef = useRef(true)
-  const [uploadElapsedSeconds, setUploadElapsedSeconds] = useState(0)
-
-  useEffect(() => {
-    if (uploadingSince === null) {
-      setUploadElapsedSeconds(0)
-      return
-    }
-    const update = () => setUploadElapsedSeconds(Math.max(0, Math.floor((Date.now() - uploadingSince) / 1000)))
-    update()
-    const timer = window.setInterval(update, 1000)
-    return () => window.clearInterval(timer)
-  }, [uploadingSince])
   const sessionIdRef = useRef<string | null>(sessionId)
   sessionIdRef.current = sessionId
   const draftRef = useRef<Draft | null>(draft)
@@ -1364,26 +1455,43 @@ export const InputComposer = ({
       return orderDiff !== 0 ? orderDiff : a.seq - b.seq
     })
   }, [pending])
-  const [queueVisible, setQueueVisible] = useState(() => userPending.length > 0)
+  const sessionOptimisticPending = useMemo(
+    () =>
+      sessionId === null
+        ? EMPTY_PENDING_INPUTS
+        : optimisticPending.filter((item) => item.sessionId === sessionId).map((item) => item.entry),
+    [optimisticPending, sessionId],
+  )
+  const effectiveUserPending = useMemo(
+    () => mergePendingInputs(userPending, sessionOptimisticPending),
+    [sessionOptimisticPending, userPending],
+  )
+  const [queueVisible, setQueueVisible] = useState(() => effectiveUserPending.length > 0)
   const queueSessionRef = useRef<string | null>(sessionId)
+  const delayQueueReveal = shouldDelayPendingQueueReveal({
+    wasVisible: queueVisible,
+    inputs: effectiveUserPending,
+    isRunning,
+  })
   useEffect(() => {
     if (queueSessionRef.current !== sessionId) {
       queueSessionRef.current = sessionId
-      setQueueVisible(userPending.length > 0)
+      setQueueVisible(effectiveUserPending.length > 0)
       return
     }
-    if (userPending.length === 0) {
+    if (effectiveUserPending.length === 0) {
       setQueueVisible(false)
       return
     }
-    if (!shouldDelayPendingQueueReveal({ wasVisible: queueVisible, inputs: userPending, isRunning })) {
+    if (!delayQueueReveal) {
       setQueueVisible(true)
       return
     }
     const timer = window.setTimeout(() => setQueueVisible(true), PENDING_QUEUE_REVEAL_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [isRunning, queueVisible, sessionId, userPending])
-  const visibleUserPending = queueVisible ? userPending : EMPTY_PENDING_INPUTS
+  }, [delayQueueReveal, effectiveUserPending.length, sessionId])
+  const visibleUserPending =
+    effectiveUserPending.length === 0 || delayQueueReveal ? EMPTY_PENDING_INPUTS : effectiveUserPending
   const isSendableAttachment = (attachment: DraftAttachment): boolean =>
     attachment.state === "ready" ||
     (attachment.state === "preparing" && inFlightUploadsRef.current.has(attachment.uploadId))
@@ -1682,6 +1790,7 @@ export const InputComposer = ({
     }
 
     let resolvedAttachmentId: string | null = null
+    let resolvedRef: RetainedAttachmentRef | null = null
 
     // Build client-side thumbnail preview, PDF page-1 thumbnail, or text line count for Claude-style attachment cards.
     if (isImageAttachment(local) && typeof URL.createObjectURL === "function") {
@@ -1722,27 +1831,46 @@ export const InputComposer = ({
         probe.src = objectUrl
       }
     } else if (isPdfAttachment(local.mediaType, local.name)) {
-      void renderPdfThumbnail(file, `draft-pdf:${localId}`)
+      const draftPdfKey = `draft-pdf:${localId}`
+      setPreviews((current) => {
+        const next = new Map(current)
+        next.set(localId, { ...(next.get(localId) ?? {}), pdfThumbnailLoading: true })
+        return next
+      })
+      void renderPdfThumbnail(file, draftPdfKey)
         .then((info) => {
-          if (info === null) return
+          if (info !== null && resolvedRef !== null && draftSessionId !== null) {
+            const retainedKey = retainedPdfThumbnailCacheKey(draftSessionId, resolvedRef.contentId, resolvedRef.attachmentId)
+            seedPdfThumbnail(retainedKey, info)
+            aliasCachedPdfDocument(draftPdfKey, retainedKey)
+          }
           setPreviews((current) => {
             const next = new Map(current)
-            next.set(localId, {
-              ...(next.get(localId) ?? {}),
-              pdfThumbnailUrl: info.dataUrl,
-              pdfPageCount: info.pageCount,
-            })
+            const patch: Partial<AttachmentPreviewMeta> =
+              info === null
+                ? { pdfThumbnailLoading: false }
+                : {
+                    pdfThumbnailLoading: false,
+                    pdfThumbnailUrl: info.dataUrl,
+                    pdfPageCount: info.pageCount,
+                  }
+            next.set(localId, { ...(next.get(localId) ?? {}), ...patch })
             if (resolvedAttachmentId !== null) {
-              next.set(resolvedAttachmentId, {
-                ...(next.get(resolvedAttachmentId) ?? {}),
-                pdfThumbnailUrl: info.dataUrl,
-                pdfPageCount: info.pageCount,
-              })
+              next.set(resolvedAttachmentId, { ...(next.get(resolvedAttachmentId) ?? {}), ...patch })
             }
             return next
           })
         })
-        .catch(() => {})
+        .catch(() => {
+          setPreviews((current) => {
+            const next = new Map(current)
+            next.set(localId, { ...(next.get(localId) ?? {}), pdfThumbnailLoading: false })
+            if (resolvedAttachmentId !== null) {
+              next.set(resolvedAttachmentId, { ...(next.get(resolvedAttachmentId) ?? {}), pdfThumbnailLoading: false })
+            }
+            return next
+          })
+        })
     } else if (isTextLikeFile(file) && file.size <= 512 * 1024) {
       void file
         .text()
@@ -1766,10 +1894,18 @@ export const InputComposer = ({
     save({ attachments: [...currentDraft.attachments, local] })
     try {
       const ref = await uploadPromise
+      resolvedRef = ref
       resolvedAttachmentId = ref.attachmentId
       inFlightUploadsRef.current.delete(localId)
       if (draftSessionId !== null) {
         client.seedMediaBlob(draftSessionId, ref.contentId, ref.attachmentId, file)
+        const draftKey = `draft-pdf:${localId}`
+        const retainedKey = retainedPdfThumbnailCacheKey(draftSessionId, ref.contentId, ref.attachmentId)
+        const cachedThumb = getCachedPdfThumbnail(draftKey)
+        if (cachedThumb !== null) {
+          seedPdfThumbnail(retainedKey, cachedThumb)
+        }
+        aliasCachedPdfDocument(draftKey, retainedKey)
       }
       if (localFilesRef.current.get(localId) === file) {
         localFilesRef.current.delete(localId)
@@ -1815,7 +1951,7 @@ export const InputComposer = ({
       localFilesRef.current.delete(attachment.stagingUploadId)
     }
     const meta = previews.get(attachment.uploadId) ?? (attachment.stagingUploadId ? previews.get(attachment.stagingUploadId) : undefined)
-    if (meta?.objectUrl !== undefined) {
+    if (meta?.objectUrl !== undefined && previewUrlsRef.current.has(meta.objectUrl)) {
       URL.revokeObjectURL(meta.objectUrl)
       previewUrlsRef.current.delete(meta.objectUrl)
     }
@@ -1861,6 +1997,13 @@ export const InputComposer = ({
       if (item.file !== undefined) {
         client.seedMediaBlob(targetSessionId, ref.contentId, ref.attachmentId, item.file)
       }
+      const draftKey = `draft-pdf:${item.attachment.stagingUploadId ?? item.attachment.uploadId}`
+      const retainedKey = retainedPdfThumbnailCacheKey(targetSessionId, ref.contentId, ref.attachmentId)
+      const cachedThumb = getCachedPdfThumbnail(draftKey)
+      if (cachedThumb !== null) {
+        seedPdfThumbnail(retainedKey, cachedThumb)
+      }
+      aliasCachedPdfDocument(draftKey, retainedKey)
       resolved.push(ref)
     }
     return resolved
@@ -1885,31 +2028,45 @@ export const InputComposer = ({
     const outgoingSelection: Draft["selection"] = isNewSession ? {} : draft.selection
     const captured = captureAttachments(draft.attachments)
     const hasInFlightUploads = captured.some((item) => item.attachment.state === "preparing")
+    const showOptimisticInChat =
+      onPendingUploadStart !== undefined &&
+      shouldShowOptimisticPendingUpload({
+        hasInFlightUploads,
+        isRunning,
+        effectiveMode,
+        pendingCount: effectiveUserPending.length,
+      })
+    const showOptimisticInQueue =
+      !isNewSession &&
+      shouldShowOptimisticPendingQueueEntry({
+        isRunning,
+        effectiveMode,
+        pendingCount: effectiveUserPending.length,
+      })
     const handedOffUrls = new Set<string>()
-    const pendingItems: Array<PendingChatAttachment> =
-      hasInFlightUploads && onPendingUploadStart !== undefined
-        ? captured.map((item) => {
-            const meta =
-              previews.get(item.attachment.uploadId) ??
-              (item.attachment.stagingUploadId !== undefined ? previews.get(item.attachment.stagingUploadId) : undefined)
-            const isImg = isImageAttachment(item.attachment)
-            if (meta?.objectUrl !== undefined) {
-              handedOffUrls.add(meta.objectUrl)
-              previewUrlsRef.current.delete(meta.objectUrl)
-            }
-            return {
-              id: item.attachment.uploadId,
-              name: item.attachment.name,
-              mediaType: item.attachment.mediaType,
-              isImage: isImg,
-              previewUrl: isImg ? meta?.objectUrl : meta?.pdfThumbnailUrl,
-              naturalWidth: meta?.naturalWidth,
-              naturalHeight: meta?.naturalHeight,
-              pending: item.attachment.state === "preparing",
-              file: item.file,
-            }
-          })
-        : []
+    const pendingItems: Array<PendingChatAttachment> = showOptimisticInChat
+      ? captured.map((item) => {
+          const meta =
+            previews.get(item.attachment.uploadId) ??
+            (item.attachment.stagingUploadId !== undefined ? previews.get(item.attachment.stagingUploadId) : undefined)
+          const isImg = isImageAttachment(item.attachment)
+          if (meta?.objectUrl !== undefined && previewUrlsRef.current.has(meta.objectUrl)) {
+            handedOffUrls.add(meta.objectUrl)
+            previewUrlsRef.current.delete(meta.objectUrl)
+          }
+          return {
+            id: item.attachment.uploadId,
+            name: item.attachment.name,
+            mediaType: item.attachment.mediaType,
+            isImage: isImg,
+            previewUrl: isImg ? meta?.objectUrl : meta?.pdfThumbnailUrl,
+            naturalWidth: meta?.naturalWidth,
+            naturalHeight: meta?.naturalHeight,
+            pending: item.attachment.state === "preparing",
+            file: item.file,
+          }
+        })
+      : []
     let targetSessionId = sessionId
     if (targetSessionId === null) {
       if (onCreateSession === undefined) {
@@ -1956,7 +2113,29 @@ export const InputComposer = ({
         }
       }
     }
-    if (hasInFlightUploads && onPendingUploadStart !== undefined) {
+    if (showOptimisticInQueue) {
+      const seq = Number.MAX_SAFE_INTEGER - 1_000_000 + ++optimisticSeqRef.current
+      const optimisticAttachments: ReadonlyArray<RetainedAttachmentRef> = snapshot.attachments.map((att) => ({
+        attachmentId: att.attachment?.attachmentId ?? att.uploadId,
+        contentId: att.attachment?.contentId ?? "",
+        representationId: att.attachment?.representationId ?? "",
+        name: att.name,
+        mediaType: att.mediaType,
+        digest: att.sha256 ?? "",
+      }))
+      const optimisticEntry: PendingInput = {
+        inputId: `${OPTIMISTIC_PENDING_INPUT_PREFIX}${submissionId}`,
+        submissionId,
+        seq,
+        order: seq,
+        mode: effectiveMode,
+        text: snapshot.text,
+        sender: { kind: "login", loginId: "owner" },
+        ...(optimisticAttachments.length === 0 ? {} : { attachments: optimisticAttachments }),
+      }
+      setOptimisticPending((current) => [...current, { sessionId: targetSessionId, entry: optimisticEntry }])
+    }
+    if (showOptimisticInChat) {
       onPendingUploadStart(
         {
           id: submissionId,
@@ -2068,7 +2247,10 @@ export const InputComposer = ({
             .catch(() => {})
         }
       } finally {
-        if (hasInFlightUploads) {
+        if (showOptimisticInQueue && mountedRef.current) {
+          setOptimisticPending((current) => current.filter((item) => item.entry.submissionId !== submissionId))
+        }
+        if (showOptimisticInChat) {
           onPendingUploadEnd?.(submissionId)
         }
       }
@@ -2100,6 +2282,92 @@ export const InputComposer = ({
     previewUrlsRef.current.clear()
     setPreviews(new Map())
   }, [sessionId, setStatusText])
+
+  // Hydrate image and PDF previews for retained draft attachments (e.g. when editing a pending input or restoring a draft).
+  const retainedAttachments = draft?.attachments
+  useEffect(() => {
+    if (sessionId === null || retainedAttachments === undefined || retainedAttachments.length === 0) return
+    let active = true
+    for (const attachment of retainedAttachments) {
+      const ref = attachment.attachment
+      if (ref === undefined) continue
+      const key = attachment.uploadId
+      if (isImageAttachment(attachment)) {
+        const cachedUrl = client.cachedMediaUrl(sessionId, ref.contentId, ref.attachmentId)
+        if (cachedUrl !== null) {
+          setPreviews((current) => {
+            if (current.get(key)?.objectUrl === cachedUrl) return current
+            const next = new Map(current)
+            next.set(key, { ...(next.get(key) ?? {}), objectUrl: cachedUrl })
+            return next
+          })
+          continue
+        }
+        void client
+          .loadMediaUrl(sessionId, ref.contentId, ref.attachmentId)
+          .then((url) => {
+            if (!active) return
+            setPreviews((current) => {
+              if (current.get(key)?.objectUrl === url) return current
+              const next = new Map(current)
+              next.set(key, { ...(next.get(key) ?? {}), objectUrl: url })
+              return next
+            })
+          })
+          .catch(() => {})
+      } else if (isPdfAttachment(attachment.mediaType, attachment.name)) {
+        const retainedKey = retainedPdfThumbnailCacheKey(sessionId, ref.contentId, ref.attachmentId)
+        const cachedThumb = getCachedPdfThumbnail(retainedKey)
+        if (cachedThumb !== null) {
+          setPreviews((current) => {
+            if (current.get(key)?.pdfThumbnailUrl === cachedThumb.dataUrl) return current
+            const next = new Map(current)
+            next.set(key, {
+              ...(next.get(key) ?? {}),
+              pdfThumbnailUrl: cachedThumb.dataUrl,
+              pdfPageCount: cachedThumb.pageCount,
+              pdfThumbnailLoading: false,
+            })
+            return next
+          })
+          continue
+        }
+        setPreviews((current) => {
+          const existing = current.get(key)
+          if (existing?.pdfThumbnailUrl !== undefined || existing?.pdfThumbnailLoading === true) return current
+          const next = new Map(current)
+          next.set(key, { ...(existing ?? {}), pdfThumbnailLoading: true })
+          return next
+        })
+        void client
+          .downloadContent(sessionId, ref.contentId, ref.attachmentId)
+          .then((blob) => renderPdfThumbnail(blob, retainedKey))
+          .then((info) => {
+            if (!active) return
+            setPreviews((current) => {
+              const next = new Map(current)
+              next.set(key, {
+                ...(next.get(key) ?? {}),
+                pdfThumbnailLoading: false,
+                ...(info === null ? {} : { pdfThumbnailUrl: info.dataUrl, pdfPageCount: info.pageCount }),
+              })
+              return next
+            })
+          })
+          .catch(() => {
+            if (!active) return
+            setPreviews((current) => {
+              const next = new Map(current)
+              next.set(key, { ...(next.get(key) ?? {}), pdfThumbnailLoading: false })
+              return next
+            })
+          })
+      }
+    }
+    return () => {
+      active = false
+    }
+  }, [client, retainedAttachments, sessionId])
 
   useEffect(() => {
     if (editingEntry === null) return
@@ -2291,7 +2559,12 @@ export const InputComposer = ({
             type="button"
             aria-label="Attach files"
             className="text-foreground/85 hover:bg-foreground/[0.08] hover:text-foreground active:bg-foreground/[0.12] focus-visible:ring-ring/60 inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-transparent outline-none transition-colors focus-visible:ring-2"
-            onClick={() => fileInput.current?.click()}
+            onPointerEnter={() => preloadPdfJs()}
+            onFocus={() => preloadPdfJs()}
+            onClick={() => {
+              preloadPdfJs()
+              fileInput.current?.click()
+            }}
           />
         }
       >
@@ -2429,8 +2702,6 @@ export const InputComposer = ({
           >
             {savingEdit ? (
               <Loader2Icon className="size-4 animate-spin" />
-            ) : editingEntry !== null ? (
-              <CheckIcon className="size-4" />
             ) : centered ? (
               <ClaudeArrowUpIcon className="size-4" />
             ) : (
@@ -2459,6 +2730,7 @@ export const InputComposer = ({
 
   const attachmentsEl = hasAttachments ? (
     <AttachmentsStrip
+      sessionId={sessionId}
       attachments={draft.attachments}
       previews={previews}
       localFiles={localFilesRef.current}
@@ -2476,6 +2748,11 @@ export const InputComposer = ({
       if (target?.closest("button, a, [role='button'], input, textarea")) return
       textarea.current?.focus()
     },
+    onDragEnter: (event: React.DragEvent<HTMLDivElement>) => {
+      if (event.dataTransfer.types.includes("Files")) {
+        preloadPdfJs()
+      }
+    },
     onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
       if (event.dataTransfer.types.includes("Files")) {
         event.preventDefault()
@@ -2491,18 +2768,6 @@ export const InputComposer = ({
       }
     },
   }
-
-  const uploadingIndicatorEl =
-    uploadingSince !== null ? (
-      <div
-        data-slot="composer-uploading-status"
-        role="status"
-        className="text-muted-foreground mb-1 flex items-center gap-1.5 px-2 text-xs tabular-nums"
-      >
-        <Loader2Icon className="text-brand size-3 animate-spin" />
-        <span>Uploading {uploadElapsedSeconds > 0 ? `${uploadElapsedSeconds}s` : "…"}</span>
-      </div>
-    ) : null
 
   const bannerEl = (
     <InputComposerBanner
@@ -2577,7 +2842,6 @@ export const InputComposer = ({
     <div className="composer-dock-host pointer-events-auto px-4 pb-2.5">
       <div className="mx-auto flex w-full max-w-3xl flex-col">
         <div className="flex flex-col">
-          {uploadingIndicatorEl}
           {bannerEl}
 
           <div

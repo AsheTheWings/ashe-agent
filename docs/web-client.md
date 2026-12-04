@@ -168,9 +168,13 @@ with per-grant revocation (`session.grants.revoke`) and full reset
 and untrimmed primary timeline entries (with a `Created in this window`
 divider separating earlier-window entries from current-window entries, or a
 centered empty message when none exist). **Artifacts** provides a full-bleed
-side-by-side viewer for session documents and artifacts—opening sent PDFs with
-zoom controls (`Zoom to fit`, `50%`–`400%`), download, and expand-to-modal,
-and listing the session's openable PDFs when no item is selected.
+side-by-side viewer for session documents and artifacts—when a PDF is open, it
+uses the Secondary Window's single `44px` header bar for the middle-truncated
+filename, zoom controls (`Zoom to fit`, `25%`–`200%`, plus `Zoom in`/`Zoom out`),
+download, close (returning to the Artifacts thumbnail picker and normal tabs
+header), expand-to-modal, and Secondary Window toggle above edge-to-edge PDF
+pages; when no item is selected, it shows the session's openable PDFs as a
+thumbnail picker grid.
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
 the last non-snapshot view) even when the composer has focus, `Alt+.` toggles the
@@ -216,11 +220,11 @@ configuration into tabs:
 
 One sticky `InputComposer` overlays the bottom of every view over a soft top
 fade, keeping text, attachments (up to 20 per message, rendered as `120×120`
-image, page-1 PDF thumbnail, and document cards in a horizontally scrollable
-strip with shimmer pending skeletons and click-to-preview image lightbox / PDF
-modal; submitting while uploads are in flight renders an optimistic user
-message in Chat with pulsing local image previews, shimmering PDF tiles, and an
-`Uploading` timer above the composer, while sent Chat attachments render
+image, page-1 PDF thumbnail, and type-illustrated document cards in a horizontally scrollable
+strip with type-based fallback artwork, shimmer pending overlays, and click-to-preview image lightbox / PDF
+modal—hydrating the same previews and normal send button when editing a pending input; submitting an immediate idle message while uploads are in flight renders an optimistic user
+message in Chat with pulsing local image previews and pulsing or shimmering PDF
+tiles without an uploading banner above the composer, while queued or running-turn submissions stay out of Chat until admitted, and sent Chat attachments render
 right-aligned above and outside the text bubble in aspect-preserving image and
 PDF/file rows), title (rendered with its
 configured display title, e.g. `Untitled`, without an icon), configured
@@ -257,7 +261,9 @@ free of badges:
   pinned above `Queue`, drag/keyboard reordering, inline edit/delete controls,
   a collapsed editing bar while editing in the composer, a `Paused` indicator
   when the queue is frozen after an abnormal stop, and an icon-only `Send now`
-  action on every eligible entry).
+  action on every eligible entry). Submitting while a turn is running or the
+  queue is non-empty renders an immediate optimistic pending entry until the
+  harness event arrives.
 - When owner observation reports `canRetry`, the banner shows the abnormal
   stop (`Last turn failed` with `Retry`, or `Last turn cancelled` /
   `Last turn interrupted` with `Resume`), which calls `session.retry` with any

@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { isDisplayableImage } from "@/session/client.ts"
 import type { PendingPermission, QuestionsItem, UserAttachmentRef } from "@/session/projection.ts"
 import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import { AttachmentFallbackBody } from "./attachment-artwork.tsx"
 import { PlainText } from "./markdown.tsx"
 import {
   getCachedPdfThumbnail,
@@ -146,14 +147,6 @@ export const transparentImageBackingStyle = (radius = 8): React.CSSProperties =>
   colorScheme: "light",
 })
 
-const fileExtensionBadge = (name: string, mediaType: string): string => {
-  const match = /\.([a-zA-Z0-9]{1,6})$/.exec(name.trim())
-  if (match !== null) return match[1]!.toUpperCase()
-  const subtype = mediaType.split("/")[1]
-  if (subtype !== undefined && subtype !== "") return subtype.replace(/^x-/, "").slice(0, 6).toUpperCase()
-  return "FILE"
-}
-
 const useRetainedImageUrl = (
   contentId: string,
   referenceId: string,
@@ -215,14 +208,19 @@ const useRetainedPdfThumbnail = (
   contentId: string,
   referenceId: string,
   enabled: boolean,
-): PdfThumbnailInfo | null => {
+): { readonly info: PdfThumbnailInfo | null; readonly loading: boolean } => {
   const client = useClient()
   const sessionId = useClientState((state) => state.activeSessionId)
   const cacheKey = sessionId === null ? "" : retainedPdfThumbnailCacheKey(sessionId, contentId, referenceId)
   const cached = enabled && cacheKey !== "" ? getCachedPdfThumbnail(cacheKey) : null
-  const [loaded, setLoaded] = useState<{ readonly key: string; readonly info: PdfThumbnailInfo | null }>(() => ({
+  const [loaded, setLoaded] = useState<{
+    readonly key: string
+    readonly info: PdfThumbnailInfo | null
+    readonly settled: boolean
+  }>(() => ({
     key: cacheKey,
     info: cached,
+    settled: cached !== null,
   }))
 
   useEffect(() => {
@@ -232,25 +230,30 @@ const useRetainedPdfThumbnail = (
       .downloadContent(sessionId, contentId, referenceId)
       .then((blob) => renderPdfThumbnail(blob, cacheKey))
       .then((info) => {
-        if (active && info !== null) setLoaded({ key: cacheKey, info })
+        if (active) setLoaded({ key: cacheKey, info, settled: true })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) setLoaded({ key: cacheKey, info: null, settled: true })
+      })
     return () => {
       active = false
     }
   }, [cacheKey, cached, client, contentId, enabled, referenceId, sessionId])
 
-  if (!enabled || sessionId === null) return null
-  if (cached !== null) return cached
-  return loaded.key === cacheKey ? loaded.info : null
+  if (!enabled || sessionId === null) return { info: null, loading: false }
+  if (cached !== null) return { info: cached, loading: false }
+  if (loaded.key === cacheKey && loaded.settled) return { info: loaded.info, loading: false }
+  return { info: null, loading: true }
 }
 
 /** Claude-style 120×120 PDF thumbnail tile (rendered page 1 + floating bottom-left PDF pill). */
 export const PdfTileCard = ({
   name,
   thumbnailUrl,
+  thumbnailLoading = false,
   retained,
   pending = false,
+  showPendingPreview = false,
   needsAttention = false,
   onClick,
   ariaLabel,
@@ -258,8 +261,10 @@ export const PdfTileCard = ({
 }: {
   readonly name: string
   readonly thumbnailUrl?: string | undefined
+  readonly thumbnailLoading?: boolean
   readonly retained?: { readonly contentId: string; readonly referenceId: string } | undefined
   readonly pending?: boolean
+  readonly showPendingPreview?: boolean
   readonly needsAttention?: boolean
   readonly onClick?: (() => void) | undefined
   readonly ariaLabel?: string | undefined
@@ -270,14 +275,17 @@ export const PdfTileCard = ({
     retained?.referenceId ?? "",
     retained !== undefined && thumbnailUrl === undefined && !pending,
   )
-  const resolvedThumbUrl = thumbnailUrl ?? retainedThumb?.dataUrl
+  const resolvedThumbUrl = thumbnailUrl ?? retainedThumb.info?.dataUrl
+  const showPendingThumbnail = pending && showPendingPreview && resolvedThumbUrl !== undefined
+  const showFallback = resolvedThumbUrl === undefined || (pending && !showPendingThumbnail)
+  const showShimmer = showFallback && (pending || thumbnailLoading || retainedThumb.loading)
 
   return (
     <button
       type="button"
       data-slot="pdf-attachment-tile"
       data-state={pending ? "pending" : "ready"}
-      aria-busy={pending ? "true" : undefined}
+      aria-busy={pending || showShimmer ? "true" : undefined}
       title={name}
       aria-label={ariaLabel ?? `Preview ${name}`}
       disabled={pending || onClick === undefined}
@@ -288,31 +296,30 @@ export const PdfTileCard = ({
         className,
       )}
     >
-      {pending ? (
-        <span aria-hidden="true" className="attachment-shimmer absolute inset-0 rounded-[inherit]" />
-      ) : resolvedThumbUrl !== undefined ? (
+      {showFallback ? (
+        <AttachmentFallbackBody name={name} mediaType="application/pdf" compactBadgeOnly />
+      ) : (
         <img
           src={resolvedThumbUrl}
           alt={name}
-          className="size-full object-contain transition-opacity duration-300"
+          className={cn(
+            "size-full object-contain transition-opacity duration-200",
+            showPendingThumbnail && "attachment-pending-pulse",
+          )}
         />
-      ) : (
-        <div className="flex size-full flex-col justify-between p-3">
-          <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
-            {name}
-          </span>
-        </div>
       )}
 
-      {!pending && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center px-2.5 pb-2.5">
-          <span className="bg-card inline-flex rounded-full shadow-xs">
-            <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-              PDF
-            </span>
-          </span>
-        </div>
+      {showShimmer && (
+        <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
       )}
+
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center px-2.5 pb-2.5">
+        <span className="bg-card inline-flex rounded-full shadow-xs">
+          <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[11px] font-medium uppercase tracking-wide">
+            PDF
+          </span>
+        </span>
+      </div>
     </button>
   )
 }
@@ -386,15 +393,13 @@ const RetainedDocumentTile = ({
       aria-label={`Download ${entry.name}`}
       disabled={downloading || sessionId === null}
       onClick={() => void handleDownload()}
-      className="bg-card border-border/80 hover:border-ring/60 focus-visible:ring-ring relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs transition-colors outline-none focus-visible:ring-2 disabled:opacity-60"
+      className="bg-card border-border/80 hover:border-ring/60 focus-visible:ring-ring relative flex size-[120px] shrink-0 flex-col overflow-hidden rounded-[10px] border p-0 text-start shadow-xs transition-colors outline-none focus-visible:ring-2 disabled:opacity-60"
     >
-      <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
-        {entry.name}
-      </span>
-      <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center gap-1 self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-        {downloading && <Loader2Icon className="size-2.5 animate-spin" />}
-        <span className="truncate">{fileExtensionBadge(entry.name, entry.content.mediaType)}</span>
-      </span>
+      <AttachmentFallbackBody
+        name={entry.name}
+        mediaType={entry.content.mediaType}
+        badgeTrailing={downloading ? <Loader2Icon className="text-muted-foreground size-3 shrink-0 animate-spin" /> : undefined}
+      />
     </button>
   )
 }
@@ -921,6 +926,7 @@ export const ChatAttachmentPreviews = ({
                 name={item.name}
                 thumbnailUrl={item.previewUrl}
                 pending={item.pending}
+                showPendingPreview
                 onClick={
                   item.file !== undefined && !item.pending
                     ? () => {
@@ -945,19 +951,15 @@ export const ChatAttachmentPreviews = ({
                 data-state={item.pending ? "pending" : "ready"}
                 aria-busy={item.pending ? "true" : undefined}
                 title={item.name}
-                className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs"
+                className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col overflow-hidden rounded-[10px] border text-start shadow-xs"
               >
-                {item.pending ? (
-                  <span aria-hidden="true" className="attachment-shimmer absolute inset-0 rounded-[inherit]" />
-                ) : (
-                  <>
-                    <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
-                      {item.name}
-                    </span>
-                    <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-                      <span className="truncate">{fileExtensionBadge(item.name, item.mediaType)}</span>
-                    </span>
-                  </>
+                <AttachmentFallbackBody
+                  name={item.name}
+                  mediaType={item.mediaType}
+                  className={item.pending ? "opacity-75" : undefined}
+                />
+                {item.pending && (
+                  <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
                 )}
               </div>
             ),
@@ -967,14 +969,9 @@ export const ChatAttachmentPreviews = ({
               key={`fallback:${name}:${index}`}
               data-slot="file-attachment-tile"
               title={name}
-              className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] border p-3 text-start shadow-xs"
+              className="bg-card border-border/80 relative flex size-[120px] shrink-0 flex-col overflow-hidden rounded-[10px] border text-start shadow-xs"
             >
-              <span className="line-clamp-4 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-foreground">
-                {name}
-              </span>
-              <span className="bg-muted text-muted-foreground inline-flex h-[18px] max-w-full items-center self-start rounded-full px-2 text-[10px] font-medium uppercase tracking-wide">
-                <span className="truncate">{fileExtensionBadge(name, "")}</span>
-              </span>
+              <AttachmentFallbackBody name={name} mediaType="" />
             </div>
           ))}
         </div>
