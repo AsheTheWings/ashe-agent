@@ -25,11 +25,19 @@ states how far that reach goes and what limits it.
 - Retained tool output and derived attachment representations are readable by
   the server's user and by processes with that user's rights; their modes do
   not protect them from those processes.
-- Owner-original downloads use authenticated, session-scoped references.
-  Every response is an attachment with `nosniff` and a sandbox CSP, so even
-  active-looking or unknown content is not served as a privileged inline
-  application document. Downloading the bytes grants the same reach the
-  owner credential has over them.
+- Owner-original downloads use authenticated, session-scoped references
+  (`/v1/content/<sessionId>/<contentId>/<referenceId>`) or owner-scoped staged
+  upload references (`/v1/uploads/<uploadId>/content`). Every response is an
+  attachment with `nosniff`, `Cache-Control: no-store`, and a sandbox CSP, so
+  even active-looking or unknown content is not served as a privileged inline
+  application document. Downloading the bytes grants the same reach the owner
+  credential has over them.
+- `upload.stagePath` and `fs.complete` run under the authenticated owner's
+  reach on the server's machine: `upload.stagePath` reads only supported
+  non-text regular files (refusing device streams and directories) and
+  `fs.complete` lists host or session-workspace paths without reading file
+  contents. Agent-embedded Markdown local images snapshot only regular raster
+  files that are not denied by static `read` permission rules.
 - `context_append` and `context_get_open_items` are never
   permission-checked; they only record and read the session's timeline
   entries. The user's answers to `context_ask_question` are recorded as

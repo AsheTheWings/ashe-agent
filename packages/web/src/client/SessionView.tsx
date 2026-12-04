@@ -25,13 +25,13 @@ import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import { buildSessionEntries, formatDeveloperMessageText, type SessionViewEntry } from "@/session/live-views.ts"
 import { sessionPath } from "@/shared/routes.ts"
 import type { ArtifactItem } from "./ArtifactsPanel.tsx"
-import { BlockBoundary, RetainedMediaCollection, type RetainedMediaItem } from "./blocks.tsx"
+import { BlockBoundary, RetainedMedia, RetainedMediaCollection, type RetainedMediaItem } from "./blocks.tsx"
 import {
   FormattedPayload,
   resolveScrollPaneHeight,
   TOOL_PANE_BASE_HEIGHT,
 } from "./json-view.tsx"
-import { MarkdownText, PlainText, prepareSessionMarkdown } from "./markdown.tsx"
+import { MarkdownText, PlainText, prepareSessionMarkdown, type EmbeddedMarkdownImage } from "./markdown.tsx"
 import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSemanticContent } from "./stats.ts"
 import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
 import {
@@ -661,6 +661,7 @@ export const SemanticEntryContent = ({
     )
   }
   if (entry.kind === "agent-message") {
+    const embeddedImages: Array<EmbeddedMarkdownImage> = []
     const segments: Array<
       | { readonly kind: "text"; readonly key: string; readonly text: string }
       | { readonly kind: "media"; readonly key: string; readonly items: Array<RetainedMediaItem> }
@@ -669,6 +670,13 @@ export const SemanticEntryContent = ({
       const part = entry.parts[index]!
       if (part.kind === "text") {
         segments.push({ kind: "text", key: `text:${index}`, text: part.text })
+      } else if (part.source !== undefined) {
+        embeddedImages.push({
+          source: part.source,
+          name: part.name,
+          content: part.content,
+          referenceId: entry.id,
+        })
       } else {
         const mediaItem: RetainedMediaItem = {
           key: `${part.content.contentId}:${index}`,
@@ -681,11 +689,23 @@ export const SemanticEntryContent = ({
         else segments.push({ kind: "media", key: `media:${index}`, items: [mediaItem] })
       }
     }
+    const renderEmbedded = (image: EmbeddedMarkdownImage, alt: string) => (
+      <RetainedMedia
+        entry={{ content: image.content, name: alt || image.name }}
+        referenceId={image.referenceId}
+        onOpenArtifact={onOpenArtifact}
+      />
+    )
     return (
       <div className="flex flex-col gap-2">
         {segments.map((segment) =>
           segment.kind === "text" ? (
-            <MarkdownText key={segment.key} text={segment.text} />
+            <MarkdownText
+              key={segment.key}
+              text={segment.text}
+              embeddedImages={embeddedImages}
+              renderEmbeddedImage={renderEmbedded}
+            />
           ) : (
             <RetainedMediaCollection key={segment.key} items={segment.items} onOpenArtifact={onOpenArtifact} />
           ),

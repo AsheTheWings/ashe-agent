@@ -3,6 +3,7 @@ import { Count, Id, Seq, Sender, Timestamp } from "./shared.ts"
 
 export const OWNER_IDENTITY_PATH = "/v1/auth/identity"
 export const RETAINED_CONTENT_PATH = "/v1/content"
+export const STAGED_UPLOAD_CONTENT_PATH = "/v1/uploads"
 
 /** GET /v1/auth/identity: the authenticated owner and the credential's actual expiry. */
 export const OwnerIdentity = Schema.Struct({
@@ -99,6 +100,53 @@ export const RetainedAttachmentRef = Schema.Struct({
   name: Schema.String,
   mediaType: Schema.String,
   digest: Schema.String,
+  /** Optional host path when staged directly from a host or workspace file. */
+  sourcePath: Schema.optionalKey(Schema.String),
 })
 
 export type RetainedAttachmentRef = typeof RetainedAttachmentRef.Type
+
+/** Outcome of attempting to stage a host or workspace file path as a draft attachment. */
+export const StagePathResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("staged"),
+    upload: UploadStatus,
+    attachment: RetainedAttachmentRef,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("not_attachable"),
+    reason: Schema.Literals(["not_found", "not_file", "unsupported_type", "no_session_workspace", "refused"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("rejected"),
+    message: Schema.String,
+  }),
+])
+
+export type StagePathResult = typeof StagePathResult.Type
+
+export const PathCompletionEntryKind = Schema.Literals(["file", "directory"])
+
+export type PathCompletionEntryKind = typeof PathCompletionEntryKind.Type
+
+/** One file or directory candidate returned for composer `@` path autocomplete. */
+export const PathCompletionItem = Schema.Struct({
+  /** Path string to display and insert (relative to sessionDir, or absolute/~/ for host paths). */
+  path: Schema.String,
+  /** Final path component (basename). */
+  name: Schema.String,
+  kind: PathCompletionEntryKind,
+  /** Sorted, deduplicated character indices into `path` matching the query. */
+  indices: Schema.Array(Count),
+})
+
+export type PathCompletionItem = typeof PathCompletionItem.Type
+
+/** Bounded result set for composer `@` host/workspace path completion. */
+export const PathCompletionResult = Schema.Struct({
+  query: Schema.String,
+  items: Schema.Array(PathCompletionItem),
+  truncated: Schema.Boolean,
+})
+
+export type PathCompletionResult = typeof PathCompletionResult.Type

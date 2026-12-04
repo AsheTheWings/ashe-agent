@@ -144,12 +144,19 @@ const JSON_FORMAT = "application/json"
 const ASSISTANT_FORMAT = "application/vnd.ashe-agent.assistant+json"
 const PROVIDER_REPLAY_FORMAT = "application/vnd.langchain.stored-message+json"
 
+export interface EmbeddedAgentImage {
+  readonly source: string
+  readonly name: string
+  readonly content: RepresentationRef
+}
+
 interface AssistantContent {
   readonly messageId: string | null
   readonly text: string
   readonly content?: string | Array<Record<string, unknown>>
   readonly additional_kwargs?: Record<string, unknown>
   readonly response_metadata?: Record<string, unknown>
+  readonly embeddedImages?: ReadonlyArray<EmbeddedAgentImage>
 }
 
 const textContent = (message: AIMessage): string =>
@@ -322,14 +329,20 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
   }
   if (row.kind === "agent-message") {
     const content = decodeContent(row) as AssistantContent
-    const parts = typeof content.content === "string" || content.content === undefined
+    const textParts = typeof content.content === "string" || content.content === undefined
       ? [{ kind: "text" as const, text: content.content ?? content.text }]
       : content.content.flatMap((part) =>
           part.type === "text" && typeof part.text === "string"
             ? [{ kind: "text" as const, text: part.text }]
             : [],
         )
-    return { ...base, kind: "agent-message", modelCallId: row.model_call_id, parts }
+    const mediaParts = (content.embeddedImages ?? []).map((image) => ({
+      kind: "media" as const,
+      name: image.name,
+      source: image.source,
+      content: image.content,
+    }))
+    return { ...base, kind: "agent-message", modelCallId: row.model_call_id, parts: [...textParts, ...mediaParts] }
   }
   if (row.kind === "agent-thought") {
     const content = decodeContent(row) as { readonly text?: string }
@@ -1433,6 +1446,7 @@ export class Conversation {
     },
     message: AIMessage,
     modelCallId: string | null,
+    embeddedImages: ReadonlyArray<EmbeddedAgentImage> = [],
   ): { readonly item: Item; readonly toolInvocationIds: ReadonlyArray<string> } {
     const content: AssistantContent = {
       messageId: message.id ?? null,
@@ -1440,6 +1454,7 @@ export class Conversation {
       content: typeof message.content === "string" ? message.content : message.content,
       additional_kwargs: message.additional_kwargs,
       response_metadata: message.response_metadata,
+      ...(embeddedImages.length === 0 ? {} : { embeddedImages }),
     }
     const thought = reasoningText(message)
     if (thought !== "") this.appendEntry(sessionId, window, owner, "agent-thought", { kind: "thought", text: thought }, { modelCallId })
@@ -1714,9 +1729,10 @@ export class Conversation {
       }
     }
     const toolMedia = this.retainedToolMedia(sessionId, contentId, referenceId)
+    const agentMedia = toolMedia === null ? this.retainedAgentMedia(sessionId, contentId, referenceId) : null
     if (attachments.length > 0 && proof === null) return null
     const manifestContainsContent = manifest !== null && this.manifestContainsContent(sessionId, referenceId, contentId)
-    if (attachments.length === 0 && entry === null && !manifestContainsContent && toolMedia === null) return null
+    if (attachments.length === 0 && entry === null && !manifestContainsContent && toolMedia === null && agentMedia === null) return null
     const content = this.db
       .query<{ format: string; size: number }, [string]>(
         "SELECT format, length(data) AS size FROM contents WHERE sha256 = ?",
@@ -1732,12 +1748,13 @@ export class Conversation {
       content?.format ?? toolMedia!.representation.mediaType,
       content?.size ?? toolMedia!.bytes?.byteLength ?? 0,
     )
-    const format = proof?.mediaType ?? toolMedia?.representation.mediaType ?? entry?.format ?? content!.format
+    const format = proof?.mediaType ?? toolMedia?.representation.mediaType ?? agentMedia?.representation.mediaType ?? entry?.format ?? content!.format
     const transformation = proof?.transformation
       ?? toolMedia?.representation.transformation
+      ?? agentMedia?.representation.transformation
       ?? renderedRepresentation?.transformation
       ?? null
-    const metadata = proof?.metadata ?? toolMedia?.metadata ?? renderedRepresentation?.metadata ?? {}
+    const metadata = proof?.metadata ?? toolMedia?.metadata ?? agentMedia?.metadata ?? renderedRepresentation?.metadata ?? {}
     const parsedMetadata = (typeof metadata === "string"
       ? JSON.parse(metadata) as Record<string, unknown>
       : metadata) as Record<string, unknown>
@@ -1752,13 +1769,14 @@ export class Conversation {
         {
           representationId: proof?.representationId
             ?? toolMedia?.representation.representationId
+            ?? agentMedia?.representation.representationId
             ?? renderedRepresentation?.representationId
             ?? contentId,
           kind,
           mediaType: format,
-          digest: toolMedia?.representation.digest ?? contentId,
+          digest: toolMedia?.representation.digest ?? agentMedia?.representation.digest ?? contentId,
           byteLength: content?.size ?? toolMedia!.bytes!.byteLength,
-          filename: attachment?.name ?? toolMedia?.filename ?? null,
+          filename: attachment?.name ?? toolMedia?.filename ?? agentMedia?.filename ?? null,
           page,
           transformation,
           metadata: parsedMetadata,
@@ -1770,6 +1788,29 @@ export class Conversation {
   /** Bytes retained by a semantic reference, including a tool media part's stored base64 data. */
   retainedContentBytes(sessionId: string, contentId: string, referenceId: string): Uint8Array | null {
     return this.contentBytes(contentId) ?? this.retainedToolMedia(sessionId, contentId, referenceId)?.bytes ?? null
+  }
+
+  private retainedAgentMedia(sessionId: string, contentId: string, referenceId: string) {
+    const row = this.db.query<{ data: Uint8Array }, [string, string]>(
+      `SELECT c.data AS data
+        FROM session_entries e
+        JOIN contents c ON c.sha256 = e.content_sha256
+        WHERE e.session_id = ? AND e.entry_id = ? AND e.kind = 'agent-message'`,
+    ).get(sessionId, referenceId)
+    if (row === null) return null
+    let decoded: AssistantContent
+    try {
+      decoded = JSON.parse(Buffer.from(row.data).toString("utf8")) as AssistantContent
+    } catch {
+      return null
+    }
+    const image = (decoded.embeddedImages ?? []).find((candidate) => candidate.content.contentId === contentId)
+    if (image === undefined) return null
+    return {
+      representation: image.content,
+      filename: image.name,
+      metadata: { source: image.source },
+    }
   }
 
   private retainedToolMedia(sessionId: string, contentId: string, referenceId: string) {

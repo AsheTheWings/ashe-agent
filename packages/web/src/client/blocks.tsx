@@ -691,9 +691,9 @@ const RetainedImageView = ({
   if (error !== null) return <span className="text-destructive text-xs">{error}</span>
   if (url === null) {
     return (
-      <div
+      <span
         data-slot="media-image-placeholder"
-        className="attachment-shimmer h-48 w-64 max-w-full rounded-lg border"
+        className="attachment-shimmer inline-block h-48 w-64 max-w-full rounded-lg border"
       />
     )
   }

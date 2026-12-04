@@ -42,6 +42,7 @@ export interface AttachmentBriefEntry {
   readonly name: string
   readonly mediaType: string
   readonly summary: string
+  readonly sourcePath?: string
 }
 
 export interface ProjectedAttachment {
@@ -725,6 +726,9 @@ export class AttachmentMedia {
     const contributions: Array<{ representation: RepresentationRef; transformation: string; reason?: string }> = []
     const brief: Array<AttachmentBriefEntry> = []
     for (const ref of item.attachments ?? []) {
+      const pushBrief = (entry: Omit<AttachmentBriefEntry, "sourcePath">) => {
+        brief.push(ref.sourcePath === undefined ? entry : { ...entry, sourcePath: ref.sourcePath })
+      }
       let attachment: AttachmentRow
       try {
         attachment = this.attachment(ref.attachmentId)
@@ -741,7 +745,7 @@ export class AttachmentMedia {
             transformation: "attachment-placeholder",
             reason: "its retained original is missing",
           })
-          brief.push({
+          pushBrief({
             attachmentId: ref.attachmentId,
             name: ref.name,
             mediaType: ref.mediaType,
@@ -765,7 +769,7 @@ export class AttachmentMedia {
           transformation: "attachment-placeholder",
           reason: "its retained original is missing",
         })
-        brief.push({
+        pushBrief({
           attachmentId: ref.attachmentId,
           name: ref.name,
           mediaType: ref.mediaType,
@@ -778,7 +782,7 @@ export class AttachmentMedia {
       const unsupported = (reason: string) => {
         if (current) throw new AttachmentProjectionError("unsupported", reason)
         contributions.push({ representation: original, transformation: "attachment-placeholder", reason })
-        brief.push({
+        pushBrief({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: attachment.mime_type,
@@ -797,7 +801,7 @@ export class AttachmentMedia {
           }
           parts.push({ type: "image", mimeType: attachment.mime_type, data: Buffer.from(load()).toString("base64"), representation: original })
           contributions.push({ representation: original, transformation: "attachment-original" })
-          brief.push({
+          pushBrief({
             attachmentId: attachment.id,
             name: attachment.name,
             mediaType: attachment.mime_type,
@@ -862,7 +866,7 @@ export class AttachmentMedia {
         const height = typeof cached.metadata.height === "number" ? cached.metadata.height : null
         const origW = typeof cached.metadata.originalWidth === "number" ? cached.metadata.originalWidth : null
         const origH = typeof cached.metadata.originalHeight === "number" ? cached.metadata.originalHeight : null
-        brief.push({
+        pushBrief({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: attachment.mime_type,
@@ -950,7 +954,7 @@ export class AttachmentMedia {
           })
           contributions.push({ representation, transformation })
           const accessNote = formatPdfAccessNote(firstPage, lastPage, total, this.options.pagesPerWindow, accessHandle)
-          brief.push({
+          pushBrief({
             attachmentId: attachment.id,
             name: attachment.name,
             mediaType: "application/pdf",
@@ -1072,7 +1076,7 @@ export class AttachmentMedia {
           contributions.push({ representation, transformation: "pdf-page-image" })
         }
         const accessNote = formatPdfAccessNote(firstPage, lastPage, total, this.options.pagesPerWindow, accessHandle)
-        brief.push({
+        pushBrief({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: "application/pdf",
@@ -1104,7 +1108,7 @@ export class AttachmentMedia {
           representation,
         })
         contributions.push({ representation, transformation: "document-markdown" })
-        brief.push({
+        pushBrief({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: attachment.mime_type,
@@ -1129,7 +1133,7 @@ export class AttachmentMedia {
           representation,
         })
         contributions.push({ representation, transformation: "text-preview" })
-        brief.push({
+        pushBrief({
           attachmentId: attachment.id,
           name: attachment.name,
           mediaType: attachment.mime_type,
