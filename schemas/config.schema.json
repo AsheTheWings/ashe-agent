@@ -655,7 +655,7 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "RLIMIT_DATA private-allocation ceiling for one conversion worker."
+      "description": "RLIMIT_DATA virtual private-data ceiling for one conversion worker."
     },
     "conversionStackLimitBytes": {
       "type": "integer",

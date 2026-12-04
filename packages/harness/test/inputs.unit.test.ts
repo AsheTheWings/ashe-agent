@@ -92,7 +92,7 @@ describe("defaults", () => {
     expect(resolution.inputs.contentUploadQuotaBytes).toBe(512 * 1024 ** 2)
     expect(resolution.inputs.contentUploadExpiryMs).toBe(24 * 60 * 60 * 1_000)
     expect(resolution.inputs.contentUploadChunkBytes).toBe(1024 ** 2)
-    expect(resolution.inputs.conversionDataLimitBytes).toBe(512 * 1024 ** 2)
+    expect(resolution.inputs.conversionDataLimitBytes).toBe(4 * 1024 ** 3)
     expect(resolution.inputs.conversionStackLimitBytes).toBe(8 * 1024 ** 2)
     expect(resolution.inputs.conversionCpuSeconds).toBe(20)
     expect(resolution.inputs.conversionWallMs).toBe(30_000)
