@@ -318,14 +318,14 @@ describe("live-views unified tail + streaming builders", () => {
     expect(merged[1]!.item.entry.id).toBe("d4")
   })
 
-  test("shouldDelayPendingQueueReveal delays idle and empty-queue steer sends without delaying while-running queues", () => {
+  test("shouldDelayPendingQueueReveal delays idle sends without delaying while-running steer or queue entries", () => {
     const steerInput = { inputId: "i1", seq: 1, text: "hi", mode: "steer" as const, sender: humanSender }
     const queueInput = { inputId: "i2", seq: 2, text: "next", mode: "queue" as const, sender: humanSender }
 
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [], isRunning: false })).toBe(false)
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: false })).toBe(true)
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [queueInput], isRunning: false })).toBe(true)
-    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: true })).toBe(true)
+    expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [steerInput], isRunning: true })).toBe(false)
     expect(shouldDelayPendingQueueReveal({ wasVisible: false, inputs: [queueInput], isRunning: true })).toBe(false)
     expect(shouldDelayPendingQueueReveal({ wasVisible: true, inputs: [steerInput], isRunning: false })).toBe(false)
   })

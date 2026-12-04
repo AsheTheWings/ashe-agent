@@ -25,7 +25,12 @@ import {
   type PinTarget,
 } from "../hooks/use-session-scroll.ts"
 import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from "./blocks.tsx"
-import { ArtifactPreviewModal, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import {
+  ArtifactPreviewModal,
+  ArtifactViewerHeader,
+  useArtifactViewerState,
+  type ArtifactItem,
+} from "./ArtifactsPanel.tsx"
 import { ChatView, type ParentSessionNavigation, type PendingUploadMessage } from "./ChatView.tsx"
 import { WindowSnapshotsView } from "./WindowSnapshotsView.tsx"
 import { isPdfAttachment, retainedPdfThumbnailCacheKey } from "./pdf-preview.ts"
@@ -1464,14 +1469,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     () => (active === null ? [] : pendingUploads.filter((entry) => entry.sessionId === active)),
     [active, pendingUploads],
   )
-  const activeUploadingSince = useMemo(
-    () =>
-      activePendingUploads.reduce<number | null>(
-        (earliest, entry) => (earliest === null || entry.createdAt < earliest ? entry.createdAt : earliest),
-        null,
-      ),
-    [activePendingUploads],
-  )
 
   const isEmptyChat =
     activePendingUploads.length === 0 &&
@@ -2192,18 +2189,40 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const effectiveInspectorTab: InspectorTab =
     currentView === "chat" && inspectorTab === "insights" ? "title" : inspectorTab
 
+  const viewingActiveArtifact =
+    (currentView === "chat" || currentView === "session") &&
+    effectiveInspectorTab === "artifacts" &&
+    activeArtifact !== null
+  const artifactViewer = useArtifactViewerState(viewingActiveArtifact ? activeArtifact : null)
+
   const secondaryWindow = useMemo<{
     readonly title: string
     readonly header?: React.ReactNode
     readonly content: React.ReactNode
     readonly fullBleed?: boolean
+    readonly compactToggle?: boolean
   } | null>(() => {
     if (active === null) return null
     if (currentView === "chat" || currentView === "session") {
+      const showingArtifactHeader = effectiveInspectorTab === "artifacts" && activeArtifact !== null
       return {
-        title: "Session inspector",
+        title: showingArtifactHeader ? activeArtifact.title : "Session inspector",
         fullBleed: effectiveInspectorTab === "artifacts",
-        header: (
+        compactToggle: showingArtifactHeader,
+        header: showingArtifactHeader ? (
+          <ArtifactViewerHeader
+            artifact={activeArtifact}
+            zoomMode={artifactViewer.zoomMode}
+            effectiveScale={artifactViewer.effectiveScale}
+            onSelectZoom={artifactViewer.setZoomMode}
+            downloading={artifactViewer.downloading}
+            onDownload={() => void artifactViewer.download()}
+            onCloseArtifact={() =>
+              setActiveArtifactBySession((current) => ({ ...current, [active]: null }))
+            }
+            onExpandArtifact={(artifact) => setExpandedArtifact(artifact)}
+          />
+        ) : (
           <SessionInspectorHeaderTabs
             mode={currentView}
             tab={effectiveInspectorTab}
@@ -2222,13 +2241,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             semanticEntries={semantic?.entries ?? []}
             activeArtifact={activeArtifact}
             sessionArtifacts={sessionArtifacts}
+            artifactZoomMode={artifactViewer.zoomMode}
+            onArtifactFitScaleChange={artifactViewer.setFitScale}
+            onArtifactMetaChange={artifactViewer.onMetaChange}
             onSelectArtifact={(artifact) =>
               setActiveArtifactBySession((current) => ({ ...current, [active]: artifact }))
             }
-            onCloseArtifact={() =>
-              setActiveArtifactBySession((current) => ({ ...current, [active]: null }))
-            }
-            onExpandArtifact={(artifact) => setExpandedArtifact(artifact)}
           />
         ),
       }
@@ -2255,6 +2273,13 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [
     active,
     activeArtifact,
+    artifactViewer.download,
+    artifactViewer.downloading,
+    artifactViewer.effectiveScale,
+    artifactViewer.onMetaChange,
+    artifactViewer.setFitScale,
+    artifactViewer.setZoomMode,
+    artifactViewer.zoomMode,
     checkpointWindowSnapshotState,
     currentView,
     draft?.selection.title,
@@ -2601,7 +2626,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                     onPendingUploadStart={handlePendingUploadStart}
                     onPendingUploadAttachmentSettled={handlePendingUploadAttachmentSettled}
                     onPendingUploadEnd={handlePendingUploadEnd}
-                    uploadingSince={activeUploadingSince}
                   />
                 </div>
               ) : (
@@ -2850,7 +2874,6 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                       onPendingUploadStart={handlePendingUploadStart}
                       onPendingUploadAttachmentSettled={handlePendingUploadAttachmentSettled}
                       onPendingUploadEnd={handlePendingUploadEnd}
-                      uploadingSince={activeUploadingSince}
                     />
                   </div>
                 </>
@@ -2881,13 +2904,21 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                   style={{ flex: `${secondaryWindowRatio * 100} 1 0%` }}
                   className="bg-background border-border hidden min-w-[280px] flex-col overflow-hidden border-s md:flex"
                 >
-                  <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+                  <div
+                    className={cn(
+                      "flex h-11 shrink-0 items-center justify-between border-b",
+                      secondaryWindow.compactToggle ? "gap-0.5 px-2.5" : "gap-2 px-3",
+                    )}
+                  >
                     {secondaryWindow.header ?? (
                       <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
                     )}
                     <div
                       data-slot="secondary-window-toggle-slot"
-                      className="flex h-7 w-12 shrink-0 items-center justify-center"
+                      className={cn(
+                        "flex h-7 shrink-0 items-center justify-center",
+                        secondaryWindow.compactToggle ? "w-7" : "w-12",
+                      )}
                     >
                       <Tooltip>
                         <TooltipTrigger
@@ -2931,13 +2962,21 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 <SheetContent side="right" showCloseButton={false} className="flex w-[min(24rem,100vw)] flex-col gap-0 p-0 sm:max-w-[24rem]">
                   {secondaryWindow !== null && (
                     <>
-                      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+                      <div
+                        className={cn(
+                          "flex h-11 shrink-0 items-center justify-between border-b",
+                          secondaryWindow.compactToggle ? "gap-0.5 px-2.5" : "gap-2 px-3",
+                        )}
+                      >
                         {secondaryWindow.header ?? (
                           <h3 className="truncate text-sm font-medium text-foreground">{secondaryWindow.title}</h3>
                         )}
                         <div
                           data-slot="secondary-window-toggle-slot"
-                          className="flex h-7 w-8 shrink-0 items-center justify-center"
+                          className={cn(
+                            "flex h-7 shrink-0 items-center justify-center",
+                            secondaryWindow.compactToggle ? "w-7" : "w-8",
+                          )}
                         >
                           <Button
                             type="button"

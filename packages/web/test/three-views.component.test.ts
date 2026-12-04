@@ -28,7 +28,7 @@ import {
   WindowSnapshotsInsightsPanel,
   WindowSnapshotsView,
 } from "../src/client/App.tsx"
-import { ArtifactsTab, type ArtifactItem } from "../src/client/ArtifactsPanel.tsx"
+import { ArtifactsTab, ArtifactViewerHeader, type ArtifactItem } from "../src/client/ArtifactsPanel.tsx"
 import { ImageLightbox } from "../src/client/blocks.tsx"
 import {
   composerPrimaryAction,
@@ -47,7 +47,7 @@ import { DraftStore, type Draft } from "../src/client/drafts.ts"
 import { computeWindowSnapshotStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import { formatTitleLabel, formatFriendlyRelativeTime, formatRelativeTime } from "../src/client/types.ts"
 import { SessionSettingsPanel } from "../src/client/SettingsDialog.tsx"
-import { applyEvents, emptyProjection, type SessionProjection } from "../src/session/projection.ts"
+import { applyEvents, emptyProjection, type PendingInput, type SessionProjection } from "../src/session/projection.ts"
 
 const fakeClient = () =>
   new SessionClient({
@@ -2864,6 +2864,10 @@ describe("owned three-view rendering", () => {
     globals.HTMLTextAreaElement = dom.HTMLTextAreaElement
     globals.Node = dom.Node
     globals.Event = dom.Event
+    globals.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 0
+    }
     globals.IS_REACT_ACT_ENVIRONMENT = true
 
     const origCreate = URL.createObjectURL
@@ -3136,14 +3140,12 @@ describe("owned three-view rendering", () => {
     expect(sessionTabsHtml).toContain("Artifacts")
     expect(sessionTabsHtml).toContain("Insights")
 
-    // ArtifactsTab renders empty state, session artifact list, and active viewer toolbar.
+    // ArtifactsTab renders empty state, artifact picker cards, and edge-to-edge viewer without a duplicate header.
     const emptyArtifactsHtml = render(
       createElement(ArtifactsTab, {
         activeArtifact: null,
         sessionArtifacts: [],
         onSelectArtifact: () => {},
-        onCloseArtifact: () => {},
-        onExpandArtifact: () => {},
       }),
     )
     expect(emptyArtifactsHtml).toContain('data-slot="artifacts-empty"')
@@ -3151,7 +3153,7 @@ describe("owned three-view rendering", () => {
     const samplePdfArtifact: ArtifactItem = {
       id: "pdf:s1:sha-pdf:att-1",
       kind: "pdf",
-      title: "architecture.pdf",
+      title: "short-stories-for-children-ingles-primaria-continuemos-estudiando.pdf",
       mediaType: "application/pdf",
       byteLength: 4096,
       source: { kind: "retained", sessionId: "s1", contentId: "sha-pdf", referenceId: "att-1" },
@@ -3161,51 +3163,48 @@ describe("owned three-view rendering", () => {
         activeArtifact: null,
         sessionArtifacts: [samplePdfArtifact],
         onSelectArtifact: () => {},
-        onCloseArtifact: () => {},
-        onExpandArtifact: () => {},
       }),
     )
     expect(listArtifactsHtml).toContain('data-slot="artifacts-list"')
-    expect(listArtifactsHtml).toContain("architecture.pdf")
+    expect(listArtifactsHtml).toContain('data-slot="artifact-list-item"')
+    expect(listArtifactsHtml).toContain("short-stories-for-children-ingles-primaria-continuemos-estudiando.pdf")
 
     const activeArtifactHtml = render(
       createElement(ArtifactsTab, {
         activeArtifact: samplePdfArtifact,
         sessionArtifacts: [samplePdfArtifact],
         onSelectArtifact: () => {},
-        onCloseArtifact: () => {},
-        onExpandArtifact: () => {},
       }),
     )
     expect(activeArtifactHtml).toContain('data-slot="artifacts-viewer"')
-    expect(activeArtifactHtml).toContain('data-slot="artifact-zoom-control"')
-    expect(activeArtifactHtml).toContain('data-slot="artifact-expand"')
-    expect(activeArtifactHtml).toContain('data-slot="artifact-close"')
-    expect(activeArtifactHtml).toContain("4.0 KB")
+    expect(activeArtifactHtml).toContain('data-edge-to-edge="true"')
+    expect(activeArtifactHtml).not.toContain('data-slot="artifact-viewer-header"')
 
-    // Switching activeArtifact immediately reflects the newly selected artifact's metadata.
-    const secondPdfArtifact: ArtifactItem = {
-      id: "pdf:s1:sha-pdf-2:att-2",
-      kind: "pdf",
-      title: "spec.pdf",
-      mediaType: "application/pdf",
-      byteLength: 2048,
-      source: { kind: "retained", sessionId: "s1", contentId: "sha-pdf-2", referenceId: "att-2" },
-    }
-    const switchedArtifactHtml = render(
-      createElement(ArtifactsTab, {
-        activeArtifact: secondPdfArtifact,
-        sessionArtifacts: [samplePdfArtifact, secondPdfArtifact],
-        onSelectArtifact: () => {},
-        onCloseArtifact: () => {},
-        onExpandArtifact: () => {},
+    // Unified Secondary Window ArtifactViewerHeader renders Claude-style single-row controls.
+    const headerHtml = render(
+      createElement(TooltipProvider, {
+        children: createElement(ArtifactViewerHeader, {
+          artifact: samplePdfArtifact,
+          zoomMode: "fit",
+          effectiveScale: 0.98,
+          onSelectZoom: () => {},
+          downloading: false,
+          onDownload: () => {},
+          onCloseArtifact: () => {},
+          onExpandArtifact: () => {},
+        }),
       }),
     )
-    expect(switchedArtifactHtml).toContain("spec.pdf")
-    expect(switchedArtifactHtml).toContain("2.0 KB")
-    expect(switchedArtifactHtml).not.toContain("4.0 KB")
+    expect(headerHtml).toContain('data-slot="artifact-viewer-header"')
+    expect(headerHtml).toContain('data-slot="artifact-filename"')
+    expect(headerHtml).toContain("ando.pdf")
+    expect(headerHtml).toContain('data-slot="artifact-zoom-control"')
+    expect(headerHtml).toContain("98%")
+    expect(headerHtml).toContain('data-slot="artifact-download"')
+    expect(headerHtml).toContain('data-slot="artifact-close"')
+    expect(headerHtml).toContain('data-slot="artifact-expand"')
 
-    // Session-scoped uploadingSince renders the composer uploading indicator only when provided.
+    // InputComposer never renders an "Uploading" status strip above the composer.
     const emptyDraft: Draft = {
       version: 1,
       id: "draft-uploading-test",
@@ -3219,7 +3218,7 @@ describe("owned three-view rendering", () => {
       updatedAt: 1,
       source: null,
     }
-    const uploadingComposerHtml = render(
+    const composerHtml = render(
       createElement(TooltipProvider, {
         children: createElement(InputComposer, {
           sessionId: "s1",
@@ -3230,29 +3229,10 @@ describe("owned three-view rendering", () => {
           projection,
           observation,
           pending: [],
-          uploadingSince: Date.now() - 3_000,
         }),
       }),
     )
-    expect(uploadingComposerHtml).toContain('data-slot="composer-uploading-status"')
-    expect(uploadingComposerHtml).toContain("Uploading")
-
-    const idleComposerHtml = render(
-      createElement(TooltipProvider, {
-        children: createElement(InputComposer, {
-          sessionId: "s1",
-          draftStore: null,
-          authority: null,
-          draft: emptyDraft,
-          onDraft: () => {},
-          projection,
-          observation,
-          pending: [],
-          uploadingSince: null,
-        }),
-      }),
-    )
-    expect(idleComposerHtml).not.toContain('data-slot="composer-uploading-status"')
+    expect(composerHtml).not.toContain("Uploading")
 
     // Claude-style ImageLightbox places Close + Download beside image and filename beneath.
     const lightboxHtml = render(
@@ -3309,6 +3289,398 @@ describe("owned three-view rendering", () => {
     expect(pendingHtml).toContain('data-pending="true"')
     expect(pendingHtml).toContain('data-slot="pdf-attachment-tile"')
     expect(pendingHtml).toContain('data-state="pending"')
+    expect(pendingHtml).toContain('data-slot="attachment-fallback-artwork"')
+    expect(pendingHtml).toContain('data-artwork-kind="pdf"')
     expect(pendingHtml).toContain("uploading right now")
+  })
+
+  test("InputComposer hydrates retained attachment previews on pending edit and skips optimistic Chat preview for queued uploads", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "Element",
+      "HTMLElement",
+      "HTMLInputElement",
+      "HTMLTextAreaElement",
+      "Node",
+      "Event",
+      "requestAnimationFrame",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) saved.set(key, { present: key in globals, value: globals[key] })
+
+    const dom = new Window({ url: "http://127.0.0.1:4173/sessions/s-queue-edit" })
+    globals.window = dom
+    globals.document = dom.document
+    globals.Element = dom.Element
+    globals.HTMLElement = dom.HTMLElement
+    globals.HTMLInputElement = dom.HTMLInputElement
+    globals.HTMLTextAreaElement = dom.HTMLTextAreaElement
+    globals.Node = dom.Node
+    globals.Event = dom.Event
+    globals.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 0
+    }
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    const revokedUrls: Array<string> = []
+    let seq = 0
+    URL.createObjectURL = () => `blob:local-queue-${++seq}`
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const client = fakeClient()
+    client.store.setState({
+      status: "connected",
+      activeSessionId: "s-queue-edit",
+      models: [
+        {
+          id: "m1",
+          name: "Model 1",
+          contextLimit: 200_000,
+          maxCheckpointWindowSize: 200_000,
+          imageInput: true,
+          pdfInput: true,
+          temperatureCapable: false,
+          temperature: null,
+          reasoningEfforts: [],
+          reasoningEffort: null,
+        },
+      ],
+      defaultModel: "m1",
+    })
+    client.cachedMediaUrl = (_sid, contentId) => (contentId === "sha-img-1" ? "blob:client-owned-img-1" : null)
+    client.loadMediaUrl = async (_sid, contentId) => `blob:client-owned-${contentId}`
+    let resolvePendingUpload!: (ref: {
+      readonly attachmentId: string
+      readonly contentId: string
+      readonly representationId: string
+      readonly name: string
+      readonly mediaType: string
+      readonly digest: string
+    }) => void
+    client.uploadFile = async () =>
+      new Promise((resolve) => {
+        resolvePendingUpload = resolve
+      })
+    client.submit = async (_sid, input) => ({
+      submissionId: input.submissionId,
+      inputId: "in-queued-1",
+      disposition: "pending",
+      acceptedAt: Date.now(),
+    })
+
+    const runningObservation: SessionObservation = {
+      ...observation,
+      sessionId: "s-queue-edit",
+      execution: { ...observation.execution, activeTurnId: "turn-running", activity: "working" },
+    }
+    const waitingEntry: PendingInput = {
+      inputId: "in-edit-1",
+      seq: 5,
+      text: "I see",
+      mode: "queue",
+      sender: { kind: "login", loginId: "owner" },
+      attachments: [
+        {
+          attachmentId: "att-img-1",
+          contentId: "sha-img-1",
+          representationId: "sha-img-1",
+          name: "FLORA-Untitled-0815fe0b.jpeg",
+          mediaType: "image/jpeg",
+          digest: "sha-img-1",
+        },
+      ],
+    }
+
+    const optimisticStarts: Array<string> = []
+    const storage = dom.localStorage as unknown as Storage
+    const draftStore = new DraftStore(storage, storage, () => 1)
+    let currentDraft: Draft = draftStore.load("h1:login:owner", "s-queue-edit").active!
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const renderComposer = (pendingList: ReadonlyArray<PendingInput>) =>
+      createElement(TooltipProvider, {
+        children: createElement(ClientProvider, {
+          client,
+          children: createElement(InputComposer, {
+            sessionId: "s-queue-edit",
+            authority: "h1:login:owner",
+            draftStore,
+            draft: currentDraft,
+            onDraft: (next) => {
+              if (next !== null) currentDraft = next
+              root.render(renderComposer(pendingList))
+            },
+            projection: { ...emptyProjection("s-queue-edit"), model: "m1", runId: "turn-running" },
+            observation: runningObservation,
+            pending: pendingList,
+            onPendingUploadStart: (msg) => {
+              optimisticStarts.push(msg.id)
+            },
+          }),
+        }),
+      })
+
+    try {
+      await act(async () => {
+        root.render(renderComposer([waitingEntry]))
+      })
+
+      // Click Edit on the queued pending input.
+      const editBtn = container.querySelector('button[aria-label="Edit queue input"]') as unknown as HTMLButtonElement | null
+      expect(editBtn).not.toBeNull()
+      await act(async () => {
+        editBtn!.click()
+      })
+
+      // Retained image preview hydrates into the composer tile and uses the normal send glyph (not CheckIcon).
+      const imgEl = container.querySelector('img[alt="FLORA-Untitled-0815fe0b.jpeg"]') as unknown as HTMLImageElement | null
+      expect(imgEl).not.toBeNull()
+      expect(imgEl!.getAttribute("src")).toBe("blob:client-owned-img-1")
+      expect(container.innerHTML).toContain("M15.75 5.25v4.5a2 2 0 0 1-2 2H4.75")
+
+      // Removing a client-owned retained attachment while editing must not revoke the SessionClient URL.
+      const removeBtn = container.querySelector(
+        'button[aria-label="Remove FLORA-Untitled-0815fe0b.jpeg"]',
+      ) as unknown as HTMLButtonElement | null
+      expect(removeBtn).not.toBeNull()
+      await act(async () => {
+        removeBtn!.click()
+      })
+      expect(revokedUrls).not.toContain("blob:client-owned-img-1")
+
+      // Cancel edit and attach a new in-flight image, then send as queue while running -> no optimistic Chat message.
+      const cancelBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Cancel",
+      ) as unknown as HTMLButtonElement | undefined
+      expect(cancelBtn).toBeDefined()
+      await act(async () => {
+        cancelBtn!.click()
+      })
+
+      const fileInput = container.querySelector('input[type="file"]') as unknown as HTMLInputElement
+      const imgFile = new File([new Uint8Array([1, 2, 3])], "queued.png", { type: "image/png" })
+      Object.defineProperty(fileInput, "files", { value: [imgFile], configurable: true })
+      await act(async () => {
+        fileInput.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event)
+      })
+
+      const textarea = container.querySelector('textarea[aria-label="Message"]') as unknown as HTMLTextAreaElement
+      await act(async () => {
+        textarea.dispatchEvent(
+          new dom.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }) as unknown as Event,
+        )
+      })
+
+      // Queued upload while running must NOT emit an optimistic Chat preview.
+      expect(optimisticStarts).toHaveLength(0)
+
+      resolvePendingUpload({
+        attachmentId: "att-queued-1",
+        contentId: "sha-queued-1",
+        representationId: "sha-queued-1",
+        name: "queued.png",
+        mediaType: "image/png",
+        digest: "sha-queued-1",
+      })
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
+  })
+
+  test("InputComposer renders an optimistic steer entry immediately on an empty queue while working", async () => {
+    const dom = new Window({ url: "http://127.0.0.1:4173/" })
+    const globals = globalThis as Record<string, unknown>
+    const priorKeys = [
+      "window",
+      "document",
+      "HTMLElement",
+      "Element",
+      "Node",
+      "Event",
+      "CustomEvent",
+      "MouseEvent",
+      "PointerEvent",
+      "KeyboardEvent",
+      "MutationObserver",
+      "ResizeObserver",
+      "navigator",
+      "getComputedStyle",
+      "requestAnimationFrame",
+      "IS_REACT_ACT_ENVIRONMENT",
+    ] as const
+    const saved = new Map<string, { readonly present: boolean; readonly value: unknown }>()
+    for (const key of priorKeys) {
+      saved.set(key, { present: key in globals, value: globals[key] })
+    }
+    globals.window = dom.window
+    globals.document = dom.document
+    globals.HTMLElement = dom.HTMLElement
+    globals.Element = dom.Element
+    globals.Node = dom.Node
+    globals.Event = dom.Event
+    globals.CustomEvent = dom.CustomEvent
+    globals.MouseEvent = dom.MouseEvent
+    globals.PointerEvent = dom.MouseEvent
+    globals.KeyboardEvent = dom.KeyboardEvent
+    globals.MutationObserver = dom.MutationObserver
+    globals.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globals.navigator = dom.navigator
+    globals.getComputedStyle = dom.window.getComputedStyle.bind(dom.window)
+    globals.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+
+    const client = fakeClient()
+    client.store.setState({
+      status: "connected",
+      activeSessionId: "s-steer-instant",
+      models: [
+        {
+          id: "m1",
+          name: "Model One",
+          contextLimit: 200_000,
+          maxCheckpointWindowSize: 200_000,
+          imageInput: true,
+          pdfInput: true,
+          temperatureCapable: false,
+          temperature: null,
+          reasoningEfforts: [],
+          reasoningEffort: null,
+        },
+      ],
+      defaultModel: "m1",
+    })
+    let resolveSubmit!: (receipt: {
+      readonly submissionId: string
+      readonly inputId: string
+      readonly disposition: "pending" | "admitted" | "removed"
+      readonly acceptedAt: number
+    }) => void
+    let capturedSubmissionId = ""
+    client.submit = async (_sid, input) => {
+      capturedSubmissionId = input.submissionId
+      return new Promise((resolve) => {
+        resolveSubmit = resolve
+      })
+    }
+
+    const runningObservation: SessionObservation = {
+      ...observation,
+      sessionId: "s-steer-instant",
+      execution: { ...observation.execution, activeTurnId: "turn-running", activity: "working" },
+    }
+    const storage = dom.localStorage as unknown as Storage
+    const draftStore = new DraftStore(storage, storage, () => 1)
+    let currentDraft: Draft = {
+      ...draftStore.load("h1:login:owner", "s-steer-instant").active!,
+      text: "switch to plan B",
+    }
+
+    const container = dom.document.createElement("div")
+    dom.document.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const renderComposer = (pendingList: ReadonlyArray<PendingInput>) =>
+      createElement(TooltipProvider, {
+        children: createElement(ClientProvider, {
+          client,
+          children: createElement(InputComposer, {
+            sessionId: "s-steer-instant",
+            authority: "h1:login:owner",
+            draftStore,
+            draft: currentDraft,
+            onDraft: (next) => {
+              if (next !== null) currentDraft = next
+              root.render(renderComposer(pendingList))
+            },
+            projection: { ...emptyProjection("s-steer-instant"), model: "m1", runId: "turn-running" },
+            observation: runningObservation,
+            pending: pendingList,
+          }),
+        }),
+      })
+
+    try {
+      await act(async () => {
+        root.render(renderComposer([]))
+      })
+      expect(container.querySelector('[data-slot="pending-input-queue"]')).toBeNull()
+
+      // Press Enter while agent is working and queue is empty -> steer renders immediately before RPC resolves.
+      const textarea = container.querySelector('textarea[aria-label="Message"]') as unknown as HTMLTextAreaElement
+      await act(async () => {
+        textarea.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as Event)
+      })
+
+      const queueBanner = container.querySelector('[data-slot="pending-input-queue"]')
+      expect(queueBanner).not.toBeNull()
+      expect(queueBanner!.textContent).toContain("Steer")
+      expect(queueBanner!.textContent).toContain("switch to plan B")
+      const editBtnBeforeSettle = container.querySelector(
+        'button[aria-label="Edit steer input"]',
+      ) as unknown as HTMLButtonElement | null
+      expect(editBtnBeforeSettle?.disabled).toBe(true)
+
+      // Server INPUT_WAITING arrives and RPC resolves -> real entry replaces optimistic entry with enabled actions.
+      const settledPending: ReadonlyArray<PendingInput> = [
+        {
+          inputId: "in-steer-real",
+          submissionId: capturedSubmissionId,
+          seq: 12,
+          text: "switch to plan B",
+          mode: "steer",
+          sender: { kind: "login", loginId: "owner" },
+        },
+      ]
+      await act(async () => {
+        root.render(renderComposer(settledPending))
+        resolveSubmit({
+          submissionId: capturedSubmissionId,
+          inputId: "in-steer-real",
+          disposition: "pending",
+          acceptedAt: Date.now(),
+        })
+      })
+
+      const editBtnAfterSettle = container.querySelector(
+        'button[aria-label="Edit steer input"]',
+      ) as unknown as HTMLButtonElement | null
+      expect(editBtnAfterSettle?.disabled).toBe(false)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      dom.close()
+      for (const [key, entry] of saved) {
+        if (entry.present) globals[key] = entry.value
+        else delete globals[key]
+      }
+    }
   })
 })

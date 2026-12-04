@@ -302,32 +302,34 @@
   }
 }
 
-.attachment-shimmer {
-  position: relative;
-  overflow: hidden;
-  background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
-}
-.attachment-shimmer::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--foreground) 12%, transparent),
-    transparent
-  );
-  animation: attachment-shimmer 2s linear infinite;
-}
+@layer components {
+  .attachment-shimmer {
+    position: relative;
+    overflow: hidden;
+    background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+  }
+  .attachment-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--foreground) 12%, transparent),
+      transparent
+    );
+    animation: attachment-shimmer 2s linear infinite;
+  }
 
-.attachment-pending-pulse {
-  animation: attachment-pending-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .attachment-shimmer::after,
   .attachment-pending-pulse {
-    animation: none;
+    animation: attachment-pending-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .attachment-shimmer::after,
+    .attachment-pending-pulse {
+      animation: none;
+    }
   }
 }
 

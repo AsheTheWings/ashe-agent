@@ -29,7 +29,7 @@ import {
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import type { SessionProjection } from "@/session/projection.ts"
-import { ArtifactsTab, type ArtifactItem } from "./ArtifactsPanel.tsx"
+import { ArtifactsTab, type ArtifactItem, type ArtifactPdfMeta, type PdfZoomMode } from "./ArtifactsPanel.tsx"
 import { Permissions } from "./blocks.tsx"
 import { SessionInsightsPanel } from "./Header.tsx"
 import { formatTitleLabel } from "./types.ts"
@@ -577,9 +577,10 @@ export const SessionInspectorBody = ({
   semanticEntries,
   activeArtifact = null,
   sessionArtifacts = [],
+  artifactZoomMode = "fit",
+  onArtifactFitScaleChange,
+  onArtifactMetaChange,
   onSelectArtifact,
-  onCloseArtifact,
-  onExpandArtifact,
 }: {
   readonly sessionId: string
   readonly mode: "chat" | "session"
@@ -589,9 +590,10 @@ export const SessionInspectorBody = ({
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
   readonly activeArtifact?: ArtifactItem | null
   readonly sessionArtifacts?: ReadonlyArray<ArtifactItem>
+  readonly artifactZoomMode?: PdfZoomMode
+  readonly onArtifactFitScaleChange?: ((scale: number) => void) | undefined
+  readonly onArtifactMetaChange?: ((meta: ArtifactPdfMeta) => void) | undefined
   readonly onSelectArtifact?: ((artifact: ArtifactItem) => void) | undefined
-  readonly onCloseArtifact?: (() => void) | undefined
-  readonly onExpandArtifact?: ((artifact: ArtifactItem) => void) | undefined
 }) => {
   const effectiveTab: InspectorTab = mode === "chat" && tab === "insights" ? "title" : tab
   const pendingPermissions = projection?.permissions.length ?? 0
@@ -601,9 +603,10 @@ export const SessionInspectorBody = ({
       <ArtifactsTab
         activeArtifact={activeArtifact}
         sessionArtifacts={sessionArtifacts}
+        zoomMode={artifactZoomMode}
+        onFitScaleChange={onArtifactFitScaleChange}
+        onMetaChange={onArtifactMetaChange}
         onSelectArtifact={onSelectArtifact ?? (() => {})}
-        onCloseArtifact={onCloseArtifact ?? (() => {})}
-        onExpandArtifact={onExpandArtifact ?? (() => {})}
       />
     )
   }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import {
   CheckIcon,
@@ -24,12 +24,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
+import { AttachmentFallbackBody } from "./attachment-artwork.tsx"
 import {
+  PDF_CSS_UNITS,
+  acquireCachedPdfDocument,
+  computePdfCanvasDimensions,
   getCachedPdfThumbnail,
   loadPdfDocument,
   renderPdfThumbnail,
   retainedPdfThumbnailCacheKey,
   type LoadedPdfDocument,
+  type PdfPageSize,
   type PdfThumbnailInfo,
 } from "./pdf-preview.ts"
 import { formatBytes } from "./types.ts"
@@ -59,11 +64,35 @@ export type ArtifactItem = {
   readonly source: PdfArtifactSource
 }
 
-type PdfZoomMode = "fit" | number
+export type PdfZoomMode = "fit" | number
 
-const ZOOM_PRESETS: ReadonlyArray<number> = [0.5, 0.75, 1, 1.5, 2, 4]
+export type ArtifactPdfMeta = {
+  readonly artifactId: string
+  readonly pageCount: number | null
+  readonly byteLength: number | null
+  readonly blob: Blob | null
+}
+
+export type ArtifactViewerState = {
+  readonly zoomMode: PdfZoomMode
+  readonly setZoomMode: (next: PdfZoomMode) => void
+  readonly fitScale: number
+  readonly setFitScale: (scale: number) => void
+  readonly effectiveScale: number
+  readonly meta: ArtifactPdfMeta | null
+  readonly onMetaChange: (meta: ArtifactPdfMeta) => void
+  readonly downloading: boolean
+  readonly download: () => Promise<void>
+}
+
+const ZOOM_PRESETS: ReadonlyArray<number> = [0.25, 0.5, 0.75, 1, 1.5, 2]
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 4
+
+const artifactCacheKey = (artifact: ArtifactItem): string =>
+  artifact.source.kind === "retained"
+    ? retainedPdfThumbnailCacheKey(artifact.source.sessionId, artifact.source.contentId, artifact.source.referenceId)
+    : artifact.id
 
 const triggerBlobDownload = (blob: Blob, filename: string) => {
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") return
@@ -79,111 +108,327 @@ const triggerBlobDownload = (blob: Blob, filename: string) => {
   }, 1000)
 }
 
+/**
+ * Computes per-page CSS dimensions and PDF.js render scale so `Zoom to fit` fits EVERY page
+ * (including mixed single covers and wide double-page spreads) within the container with zero
+ * horizontal overflow, while manual zoom uses standard 96-DPI CSS units (100% = actual size).
+ */
+export const computePdfPageLayout = ({
+  pageWidth,
+  pageHeight,
+  containerWidth,
+  zoomMode,
+  edgeToEdge,
+}: {
+  readonly pageWidth: number
+  readonly pageHeight: number
+  readonly containerWidth: number
+  readonly zoomMode: PdfZoomMode
+  readonly edgeToEdge: boolean
+}): {
+  readonly cssWidth: number
+  readonly cssHeight: number
+  readonly pdfScale: number
+  readonly displayZoom: number
+} => {
+  const safeW = Math.max(pageWidth, 1)
+  const safeH = Math.max(pageHeight, 1)
+  const naturalCssW = safeW * PDF_CSS_UNITS
+  const naturalCssH = safeH * PDF_CSS_UNITS
+  if (zoomMode === "fit") {
+    const rawAvailable = edgeToEdge ? Math.floor(containerWidth) : Math.floor(containerWidth) - 32
+    const available = Math.max(1, rawAvailable)
+    const rawZoom = available / naturalCssW
+    const clampedZoom = Math.min(MAX_ZOOM, rawZoom)
+    const cssWidth = rawZoom <= MAX_ZOOM ? available : Math.max(1, Math.floor(naturalCssW * clampedZoom))
+    const cssHeight = Math.max(1, Math.round((safeH / safeW) * cssWidth))
+    return {
+      cssWidth,
+      cssHeight,
+      pdfScale: cssWidth / safeW,
+      displayZoom: cssWidth / naturalCssW,
+    }
+  }
+  const cssWidth = Math.max(1, Math.round(naturalCssW * zoomMode))
+  const cssHeight = Math.max(1, Math.round(naturalCssH * zoomMode))
+  return {
+    cssWidth,
+    cssHeight,
+    pdfScale: zoomMode * PDF_CSS_UNITS,
+    displayZoom: zoomMode,
+  }
+}
+
+/**
+ * Splits a long filename into a truncatable prefix and preserved tail (including extension)
+ * so narrow headers display middle truncation like `short-stories-...ando.pdf`.
+ */
+export const splitFilenameForMiddleTruncate = (
+  name: string,
+): { readonly prefix: string; readonly suffix: string } => {
+  if (name.length <= 16) return { prefix: name, suffix: "" }
+  const dotIdx = name.lastIndexOf(".")
+  const extLen = dotIdx > 0 && dotIdx < name.length - 1 && name.length - dotIdx <= 10 ? name.length - dotIdx : 0
+  const tailLen = Math.min(name.length - 6, Math.max(8, extLen + 4))
+  if (tailLen <= 0 || name.length - tailLen < 6) return { prefix: name, suffix: "" }
+  return {
+    prefix: name.slice(0, name.length - tailLen),
+    suffix: name.slice(name.length - tailLen),
+  }
+}
+
+const MiddleTruncatedFilename = ({
+  name,
+  className,
+}: {
+  readonly name: string
+  readonly className?: string | undefined
+}) => {
+  const { prefix, suffix } = splitFilenameForMiddleTruncate(name)
+  return (
+    <span
+      title={name}
+      data-slot="artifact-filename"
+      className={cn("inline-flex min-w-0 max-w-full items-baseline text-[13px] font-medium text-foreground", className)}
+    >
+      <span className="min-w-0 truncate">{prefix}</span>
+      {suffix !== "" && <span className="shrink-0 whitespace-pre">{suffix}</span>}
+    </span>
+  )
+}
+
+export const useArtifactViewerState = (artifact: ArtifactItem | null): ArtifactViewerState => {
+  const client = useClient()
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit")
+  const [fitScale, setFitScale] = useState(1)
+  const [meta, setMeta] = useState<ArtifactPdfMeta | null>(null)
+  const [downloading, setDownloading] = useState(false)
+
+  useEffect(() => {
+    setZoomMode("fit")
+  }, [artifact?.id])
+
+  const onMetaChange = useCallback((next: ArtifactPdfMeta) => {
+    setMeta(next)
+  }, [])
+
+  const download = useCallback(async () => {
+    if (artifact === null || downloading) return
+    setDownloading(true)
+    try {
+      const cachedBlob = meta !== null && meta.artifactId === artifact.id ? meta.blob : null
+      const blob =
+        cachedBlob ??
+        (artifact.source.kind === "blob"
+          ? artifact.source.blob
+          : await client.downloadContent(
+              artifact.source.sessionId,
+              artifact.source.contentId,
+              artifact.source.referenceId,
+            ))
+      triggerBlobDownload(blob, artifact.title)
+    } catch (failure) {
+      toast.error(failure instanceof Error ? failure.message : `Could not download ${artifact.title}`)
+    } finally {
+      setDownloading(false)
+    }
+  }, [artifact, client, downloading, meta])
+
+  const effectiveScale = zoomMode === "fit" ? fitScale : zoomMode
+  return {
+    zoomMode,
+    setZoomMode,
+    fitScale,
+    setFitScale,
+    effectiveScale,
+    meta,
+    onMetaChange,
+    downloading,
+    download,
+  }
+}
+
+type QueuedRenderJob = {
+  readonly pageNumber: number
+  readonly run: () => Promise<void>
+  cancelled: boolean
+}
+
+/**
+ * Serializes PDF.js page paints per viewer and always runs the page closest to the current
+ * viewport first, preventing worker contention and scroll-fling frame drops.
+ */
+class PdfRenderQueue {
+  private readonly pending: Array<QueuedRenderJob> = []
+  private running = false
+  private priorityPage = 1
+
+  setPriorityPage(pageNumber: number) {
+    this.priorityPage = pageNumber
+  }
+
+  enqueue(pageNumber: number, run: () => Promise<void>): () => void {
+    const job: QueuedRenderJob = { pageNumber, run, cancelled: false }
+    this.pending.push(job)
+    this.pump()
+    return () => {
+      job.cancelled = true
+      const idx = this.pending.indexOf(job)
+      if (idx >= 0) this.pending.splice(idx, 1)
+    }
+  }
+
+  private pump() {
+    if (this.running) return
+    while (this.pending.length > 0) {
+      let bestIdx = 0
+      let bestDist = Math.abs(this.pending[0]!.pageNumber - this.priorityPage)
+      for (let i = 1; i < this.pending.length; i++) {
+        const dist = Math.abs(this.pending[i]!.pageNumber - this.priorityPage)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestIdx = i
+        }
+      }
+      const [next] = this.pending.splice(bestIdx, 1)
+      if (next === undefined || next.cancelled) continue
+      this.running = true
+      void next
+        .run()
+        .catch(() => {})
+        .finally(() => {
+          this.running = false
+          this.pump()
+        })
+      return
+    }
+  }
+}
+
 const PdfPageCanvas = ({
   doc,
   pageNumber,
-  scale,
-  baseWidth,
-  baseHeight,
+  cssWidth,
+  cssHeight,
+  pageWidth,
+  edgeToEdge,
+  active,
+  renderQueue,
+  placeholderThumbUrl,
+  registerNode,
 }: {
   readonly doc: PDFDocumentProxy
   readonly pageNumber: number
-  readonly scale: number
-  readonly baseWidth: number
-  readonly baseHeight: number
+  readonly cssWidth: number
+  readonly cssHeight: number
+  readonly pageWidth: number
+  readonly edgeToEdge: boolean
+  readonly active: boolean
+  readonly renderQueue: PdfRenderQueue
+  readonly placeholderThumbUrl?: string | undefined
+  readonly registerNode: (pageNumber: number, node: HTMLDivElement | null) => void
 }) => {
-  const hostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [visible, setVisible] = useState(pageNumber <= 3)
-  const [pageBaseSize, setPageBaseSize] = useState<{
-    readonly width: number
-    readonly height: number
-  } | null>(null)
+  const paintedRef = useRef(false)
+  const [painted, setPainted] = useState(false)
 
   useEffect(() => {
-    setPageBaseSize(null)
+    paintedRef.current = false
+    setPainted(false)
   }, [doc, pageNumber])
 
   useEffect(() => {
-    if (visible) return
-    const node = hostRef.current
-    if (node === null || typeof IntersectionObserver === "undefined") {
-      setVisible(true)
+    if (!active) {
+      // Release GPU backing store when a page scrolls far out of the viewport window.
+      const canvas = canvasRef.current
+      if (canvas !== null) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      paintedRef.current = false
+      setPainted(false)
       return
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true)
-          observer.disconnect()
-        }
-      },
-      { rootMargin: "480px 0px" },
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [visible])
+    if (cssWidth <= 0 || cssHeight <= 0) return
 
-  useEffect(() => {
-    if (!visible) return
     let cancelled = false
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null
+    let cancelQueued: (() => void) | null = null
 
-    const paint = async () => {
-      const canvas = canvasRef.current
-      if (canvas === null) return
-      const page = await doc.getPage(pageNumber)
-      if (cancelled) return
-      const naturalViewport = page.getViewport({ scale: 1 })
-      setPageBaseSize((current) =>
-        current !== null &&
-        current.width === naturalViewport.width &&
-        current.height === naturalViewport.height
-          ? current
-          : { width: naturalViewport.width, height: naturalViewport.height },
-      )
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const viewport = page.getViewport({ scale })
-      const renderViewport = page.getViewport({ scale: scale * dpr })
-      canvas.width = Math.max(1, Math.round(renderViewport.width))
-      canvas.height = Math.max(1, Math.round(renderViewport.height))
-      canvas.style.width = `${Math.round(viewport.width)}px`
-      canvas.style.height = `${Math.round(viewport.height)}px`
-      const ctx = canvas.getContext("2d")
-      if (ctx === null || cancelled) return
-      ctx.fillStyle = "#ffffff"
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      renderTask = page.render({ canvas, viewport: renderViewport })
-      try {
-        await renderTask.promise
-      } catch {
-        // Ignore expected cancellations when scale or document changes mid-paint.
-      }
+    const schedulePaint = () => {
+      cancelQueued = renderQueue.enqueue(pageNumber, async () => {
+        if (cancelled) return
+        const targetCanvas = canvasRef.current
+        if (targetCanvas === null) return
+        const page = await doc.getPage(pageNumber)
+        if (cancelled) return
+        const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1
+        const { width: pixelW, height: pixelH } = computePdfCanvasDimensions(cssWidth, cssHeight, dpr)
+        const renderScale = pixelW / Math.max(pageWidth, 1)
+        const renderViewport = page.getViewport({ scale: renderScale })
+        // Render into a scratch canvas and swap atomically so resize/zoom never flashes blank white.
+        const scratch = document.createElement("canvas")
+        scratch.width = Math.max(1, pixelW)
+        scratch.height = Math.max(1, pixelH)
+        const scratchCtx = scratch.getContext("2d", { alpha: false })
+        if (scratchCtx === null || cancelled) return
+        scratchCtx.fillStyle = "#ffffff"
+        scratchCtx.fillRect(0, 0, scratch.width, scratch.height)
+        renderTask = page.render({ canvas: scratch, viewport: renderViewport })
+        try {
+          await renderTask.promise
+          if (cancelled) return
+          const live = canvasRef.current
+          if (live === null) return
+          live.width = scratch.width
+          live.height = scratch.height
+          const liveCtx = live.getContext("2d", { alpha: false })
+          if (liveCtx !== null) liveCtx.drawImage(scratch, 0, 0)
+          paintedRef.current = true
+          setPainted(true)
+        } catch {
+          // Ignore expected cancellations when scrolling past or changing zoom mid-paint.
+        } finally {
+          scratch.width = 0
+          scratch.height = 0
+        }
+      })
     }
 
-    void paint()
+    // Paint immediately on first reveal; debounce re-rasterization during live resize/zoom drags.
+    const debounceTimer = paintedRef.current ? window.setTimeout(schedulePaint, 80) : null
+    if (debounceTimer === null) schedulePaint()
+
     return () => {
       cancelled = true
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+      cancelQueued?.()
       try {
         renderTask?.cancel()
       } catch {}
     }
-  }, [doc, pageNumber, scale, visible])
-
-  const resolvedWidth = pageBaseSize?.width ?? baseWidth
-  const resolvedHeight = pageBaseSize?.height ?? baseHeight
-  const cssWidth = Math.max(1, Math.round(resolvedWidth * scale))
-  const cssHeight = Math.max(1, Math.round(resolvedHeight * scale))
+  }, [active, cssHeight, cssWidth, doc, pageNumber, pageWidth, renderQueue])
 
   return (
     <div
-      ref={hostRef}
+      ref={(node) => registerNode(pageNumber, node)}
       data-slot="pdf-page"
       data-page-number={pageNumber}
       style={{ width: cssWidth, height: cssHeight }}
-      className="relative mx-auto shrink-0 overflow-hidden rounded-[4px] bg-white shadow-sm ring-1 ring-black/15"
+      className={cn(
+        "relative mx-auto shrink-0 overflow-hidden bg-white [contain:layout_paint_style]",
+        edgeToEdge ? "shadow-xs" : "rounded-[4px] shadow-sm ring-1 ring-black/15",
+      )}
     >
-      <canvas ref={canvasRef} className="block" />
+      {placeholderThumbUrl !== undefined && !painted && (
+        <img
+          src={placeholderThumbUrl}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 size-full object-fill"
+        />
+      )}
+      {active && <canvas ref={canvasRef} className="block size-full" />}
     </div>
   )
 }
@@ -220,7 +465,7 @@ const PdfZoomMenu = ({
             size="xs"
             data-slot="artifact-zoom-control"
             aria-label={`Zoom: ${pct}%`}
-            className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 font-mono text-xs tabular-nums"
+            className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs font-medium tabular-nums"
           />
         }
       >
@@ -236,15 +481,15 @@ const PdfZoomMenu = ({
           <ZoomOutIcon className="size-3.5 text-muted-foreground" />
           <span>Zoom out</span>
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem className="justify-between gap-2 rounded-lg text-xs" onClick={() => onSelectZoom("fit")}>
           <span>Zoom to fit</span>
           {zoomMode === "fit" && <CheckIcon className="text-ring size-3.5 shrink-0" />}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
         {ZOOM_PRESETS.map((preset) => (
           <DropdownMenuItem
             key={preset}
-            className="justify-between gap-2 rounded-lg font-mono text-xs tabular-nums"
+            className="justify-between gap-2 rounded-lg text-xs tabular-nums"
             onClick={() => onSelectZoom(preset)}
           >
             <span>{Math.round(preset * 100)}%</span>
@@ -256,54 +501,177 @@ const PdfZoomMenu = ({
   )
 }
 
+/** Single-row Claude-style header rendered directly inside the Secondary Window header bar when viewing an artifact. */
+export const ArtifactViewerHeader = ({
+  artifact,
+  zoomMode,
+  effectiveScale,
+  onSelectZoom,
+  downloading,
+  onDownload,
+  onCloseArtifact,
+  onExpandArtifact,
+}: {
+  readonly artifact: ArtifactItem
+  readonly zoomMode: PdfZoomMode
+  readonly effectiveScale: number
+  readonly onSelectZoom: (next: PdfZoomMode) => void
+  readonly downloading: boolean
+  readonly onDownload: () => void
+  readonly onCloseArtifact: () => void
+  readonly onExpandArtifact: (artifact: ArtifactItem) => void
+}) => (
+  <div data-slot="artifact-viewer-header" className="flex min-w-0 flex-1 items-center justify-between gap-2">
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <FileTextIcon className="text-muted-foreground size-4 shrink-0" />
+      <MiddleTruncatedFilename name={artifact.title} />
+    </div>
+
+    <div className="flex shrink-0 items-center gap-0.5">
+      <PdfZoomMenu zoomMode={zoomMode} effectiveScale={effectiveScale} onSelectZoom={onSelectZoom} />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Download ${artifact.title}`}
+              data-slot="artifact-download"
+              disabled={downloading}
+              onClick={onDownload}
+            />
+          }
+        >
+          {downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
+        </TooltipTrigger>
+        <TooltipContent>Download</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close artifact"
+              data-slot="artifact-close"
+              onClick={onCloseArtifact}
+            />
+          }
+        >
+          <XIcon className="size-4" />
+        </TooltipTrigger>
+        <TooltipContent>Close artifact</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Expand artifact"
+              data-slot="artifact-expand"
+              onClick={() => onExpandArtifact(artifact)}
+            />
+          }
+        >
+          <Maximize2Icon className="size-4" />
+        </TooltipTrigger>
+        <TooltipContent>Expand</TooltipContent>
+      </Tooltip>
+    </div>
+  </div>
+)
+
 const useArtifactPdfDocument = (
   artifact: ArtifactItem,
 ): {
   readonly doc: PDFDocumentProxy | null
   readonly blob: Blob | null
-  readonly pageCount: number | null
-  readonly baseSize: { readonly width: number; readonly height: number } | null
+  readonly pageSizes: ReadonlyArray<PdfPageSize>
   readonly byteLength: number | null
   readonly loading: boolean
   readonly error: string | null
 } => {
   const client = useClient()
-  const [state, setState] = useState<{
-    readonly artifactId: string
-    readonly doc: PDFDocumentProxy | null
-    readonly blob: Blob | null
-    readonly pageCount: number | null
-    readonly baseSize: { readonly width: number; readonly height: number } | null
-    readonly byteLength: number | null
-    readonly loading: boolean
-    readonly error: string | null
-  }>({
-    artifactId: artifact.id,
-    doc: null,
-    blob: null,
-    pageCount: null,
-    baseSize: null,
-    byteLength: artifact.byteLength ?? null,
-    loading: true,
-    error: null,
-  })
-
+  const cacheKey = artifactCacheKey(artifact)
   const sourceKind = artifact.source.kind
   const sourceBlob = artifact.source.kind === "blob" ? artifact.source.blob : null
   const sourceSessionId = artifact.source.kind === "retained" ? artifact.source.sessionId : null
   const sourceContentId = artifact.source.kind === "retained" ? artifact.source.contentId : null
   const sourceReferenceId = artifact.source.kind === "retained" ? artifact.source.referenceId : null
 
+  const [state, setState] = useState<{
+    readonly artifactId: string
+    readonly doc: PDFDocumentProxy | null
+    readonly blob: Blob | null
+    readonly pageSizes: ReadonlyArray<PdfPageSize>
+    readonly byteLength: number | null
+    readonly loading: boolean
+    readonly error: string | null
+  }>(() => {
+    const warm = acquireCachedPdfDocument(cacheKey)
+    if (warm !== null) {
+      // Release the initial probe immediately; the effect below acquires the lifecycle-owned handle.
+      void warm.destroy()
+      const cachedBlob =
+        sourceKind === "blob"
+          ? sourceBlob
+          : client.cachedContentBlob(sourceSessionId!, sourceContentId!, sourceReferenceId!)
+      return {
+        artifactId: artifact.id,
+        doc: warm.doc,
+        blob: cachedBlob,
+        pageSizes: warm.pageSizes,
+        byteLength: cachedBlob?.size ?? artifact.byteLength ?? null,
+        loading: false,
+        error: null,
+      }
+    }
+    return {
+      artifactId: artifact.id,
+      doc: null,
+      blob: sourceBlob,
+      pageSizes: [],
+      byteLength: artifact.byteLength ?? null,
+      loading: true,
+      error: null,
+    }
+  })
+
   useEffect(() => {
     let cancelled = false
     let loaded: LoadedPdfDocument | null = null
 
+    const warm = acquireCachedPdfDocument(cacheKey)
+    if (warm !== null) {
+      loaded = warm
+      const cachedBlob =
+        sourceKind === "blob"
+          ? sourceBlob
+          : client.cachedContentBlob(sourceSessionId!, sourceContentId!, sourceReferenceId!)
+      setState({
+        artifactId: artifact.id,
+        doc: warm.doc,
+        blob: cachedBlob,
+        pageSizes: warm.pageSizes,
+        byteLength: cachedBlob?.size ?? artifact.byteLength ?? null,
+        loading: false,
+        error: null,
+      })
+      return () => {
+        cancelled = true
+        void warm.destroy()
+      }
+    }
+
     setState({
       artifactId: artifact.id,
       doc: null,
-      blob: null,
-      pageCount: null,
-      baseSize: null,
+      blob: sourceBlob,
+      pageSizes: [],
       byteLength: artifact.byteLength ?? null,
       loading: true,
       error: null,
@@ -316,23 +684,16 @@ const useArtifactPdfDocument = (
             ? sourceBlob!
             : await client.downloadContent(sourceSessionId!, sourceContentId!, sourceReferenceId!)
         if (cancelled) return
-        loaded = await loadPdfDocument(blob)
+        loaded = await loadPdfDocument(blob, cacheKey)
         if (cancelled) {
           void loaded.destroy()
           return
         }
-        const firstPage = await loaded.doc.getPage(1)
-        if (cancelled) {
-          void loaded.destroy()
-          return
-        }
-        const viewport = firstPage.getViewport({ scale: 1 })
         setState({
           artifactId: artifact.id,
           doc: loaded.doc,
           blob,
-          pageCount: loaded.doc.numPages,
-          baseSize: { width: viewport.width, height: viewport.height },
+          pageSizes: loaded.pageSizes,
           byteLength: blob.size,
           loading: false,
           error: null,
@@ -343,8 +704,7 @@ const useArtifactPdfDocument = (
           artifactId: artifact.id,
           doc: null,
           blob: null,
-          pageCount: null,
-          baseSize: null,
+          pageSizes: [],
           byteLength: artifact.byteLength ?? null,
           loading: false,
           error: failure instanceof Error ? failure.message : "Could not render PDF preview.",
@@ -361,14 +721,13 @@ const useArtifactPdfDocument = (
         } catch {}
       }
     }
-  }, [artifact.byteLength, artifact.id, client, sourceBlob, sourceContentId, sourceKind, sourceReferenceId, sourceSessionId])
+  }, [artifact.byteLength, artifact.id, cacheKey, client, sourceBlob, sourceContentId, sourceKind, sourceReferenceId, sourceSessionId])
 
   if (state.artifactId !== artifact.id) {
     return {
       doc: null,
       blob: null,
-      pageCount: null,
-      baseSize: null,
+      pageSizes: [],
       byteLength: artifact.byteLength ?? null,
       loading: true,
       error: null,
@@ -377,36 +736,47 @@ const useArtifactPdfDocument = (
   return state
 }
 
-type ArtifactPdfMeta = {
-  readonly artifactId: string
-  readonly pageCount: number | null
-  readonly byteLength: number | null
-  readonly blob: Blob | null
-}
-
 const PdfArtifactViewerBody = ({
   artifact,
   zoomMode,
+  edgeToEdge = false,
   onFitScaleChange,
   onMetaChange,
 }: {
   readonly artifact: ArtifactItem
   readonly zoomMode: PdfZoomMode
+  readonly edgeToEdge?: boolean
   readonly onFitScaleChange: (scale: number) => void
   readonly onMetaChange: (meta: ArtifactPdfMeta) => void
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const [renderQueue] = useState(() => new PdfRenderQueue())
   const [containerWidth, setContainerWidth] = useState(0)
-  const { doc, blob, pageCount, baseSize, byteLength, loading, error } = useArtifactPdfDocument(artifact)
+  const [activePage, setActivePage] = useState(1)
+  const [mountedPages, setMountedPages] = useState<ReadonlySet<number>>(() => new Set([1]))
+  const { doc, blob, pageSizes, byteLength, loading, error } = useArtifactPdfDocument(artifact)
+  const cacheKey = artifactCacheKey(artifact)
+  const cachedPageOneThumb = getCachedPdfThumbnail(cacheKey)?.dataUrl
+  const pageCount = pageSizes.length > 0 ? pageSizes.length : null
+
+  useEffect(() => {
+    setActivePage(1)
+    setMountedPages(new Set([1]))
+    renderQueue.setPriorityPage(1)
+  }, [artifact.id, renderQueue])
 
   useEffect(() => {
     onMetaChange({ artifactId: artifact.id, pageCount, byteLength, blob })
   }, [artifact.id, blob, byteLength, onMetaChange, pageCount])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current
     if (el === null) return
-    const measure = () => setContainerWidth(el.clientWidth)
+    const measure = () => {
+      const next = el.clientWidth
+      setContainerWidth((current) => (current === next ? current : next))
+    }
     measure()
     if (typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(measure)
@@ -414,50 +784,139 @@ const PdfArtifactViewerBody = ({
     return () => observer.disconnect()
   }, [])
 
-  const fitScale = useMemo(() => {
-    if (baseSize === null || containerWidth <= 0) return 1
-    const available = Math.max(120, containerWidth - 32)
-    return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, available / Math.max(baseSize.width, 1)))
-  }, [baseSize, containerWidth])
+  const pageLayouts = useMemo(() => {
+    if (containerWidth <= 0 || pageSizes.length === 0) return []
+    return pageSizes.map((size) =>
+      computePdfPageLayout({
+        pageWidth: size.width,
+        pageHeight: size.height,
+        containerWidth,
+        zoomMode,
+        edgeToEdge,
+      }),
+    )
+  }, [containerWidth, edgeToEdge, pageSizes, zoomMode])
+
+  // Track active page and virtualize mounted canvases to ±600px around the scroll viewport.
+  useEffect(() => {
+    const root = scrollRef.current
+    if (root === null || pageLayouts.length === 0) return
+    if (typeof IntersectionObserver === "undefined") {
+      setMountedPages(new Set(Array.from({ length: Math.min(pageLayouts.length, 3) }, (_, i) => i + 1)))
+      return
+    }
+    const visibleRatios = new Map<number, number>()
+    const mountObserver = new IntersectionObserver(
+      (entries) => {
+        setMountedPages((current) => {
+          let changed = false
+          const next = new Set(current)
+          for (const entry of entries) {
+            const num = Number((entry.target as HTMLElement).dataset.pageNumber)
+            if (!Number.isFinite(num)) continue
+            if (entry.isIntersecting) {
+              if (!next.has(num)) {
+                next.add(num)
+                changed = true
+              }
+            } else if (next.has(num)) {
+              next.delete(num)
+              changed = true
+            }
+          }
+          if (next.size === 0) next.add(1)
+          return changed ? next : current
+        })
+      },
+      { root, rootMargin: "600px 0px" },
+    )
+    const activeObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const num = Number((entry.target as HTMLElement).dataset.pageNumber)
+          if (!Number.isFinite(num)) continue
+          if (entry.isIntersecting) visibleRatios.set(num, entry.intersectionRatio)
+          else visibleRatios.delete(num)
+        }
+        let bestPage = 1
+        let bestRatio = -1
+        for (const [num, ratio] of visibleRatios) {
+          if (ratio > bestRatio || (ratio === bestRatio && num < bestPage)) {
+            bestRatio = ratio
+            bestPage = num
+          }
+        }
+        if (bestRatio >= 0) {
+          renderQueue.setPriorityPage(bestPage)
+          setActivePage((current) => (current === bestPage ? current : bestPage))
+        }
+      },
+      { root, threshold: [0, 0.25, 0.5, 0.75, 1] },
+    )
+    for (const node of pageNodesRef.current.values()) {
+      mountObserver.observe(node)
+      activeObserver.observe(node)
+    }
+    return () => {
+      mountObserver.disconnect()
+      activeObserver.disconnect()
+    }
+  }, [doc, pageLayouts.length, renderQueue])
+
+  const registerNode = useCallback((pageNumber: number, node: HTMLDivElement | null) => {
+    if (node === null) pageNodesRef.current.delete(pageNumber)
+    else pageNodesRef.current.set(pageNumber, node)
+  }, [])
+
+  const activeLayout = pageLayouts[Math.min(Math.max(activePage - 1, 0), Math.max(pageLayouts.length - 1, 0))]
+  const reportedFitScale = activeLayout?.displayZoom ?? 1
 
   useEffect(() => {
-    onFitScaleChange(fitScale)
-  }, [fitScale, onFitScaleChange])
-
-  const effectiveScale = zoomMode === "fit" ? fitScale : zoomMode
-  const pages = useMemo(
-    () => (pageCount !== null ? Array.from({ length: pageCount }, (_, index) => index + 1) : []),
-    [pageCount],
-  )
+    onFitScaleChange(reportedFitScale)
+  }, [onFitScaleChange, reportedFitScale])
 
   return (
     <div
       ref={scrollRef}
       data-slot="pdf-viewer-canvas"
-      className="scrollbar-compact bg-muted/40 dark:bg-black/35 flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4"
+      data-edge-to-edge={edgeToEdge ? "true" : "false"}
+      className={cn(
+        "scrollbar-compact bg-muted/40 dark:bg-black/35 flex min-h-0 flex-1 flex-col will-change-scroll",
+        zoomMode === "fit" ? "overflow-x-hidden overflow-y-auto" : "overflow-auto",
+        edgeToEdge ? "gap-1.5 p-0" : "gap-3 p-4",
+      )}
     >
       {loading ? (
-        <div className="text-muted-foreground flex flex-1 items-center justify-center gap-2 text-xs">
+        <div className="text-muted-foreground flex flex-1 items-center justify-center gap-2 p-6 text-xs">
           <Loader2Icon className="size-4 animate-spin" />
           <span>Rendering PDF…</span>
         </div>
-      ) : error !== null || doc === null || baseSize === null ? (
-        <div className="text-muted-foreground flex flex-1 flex-col items-center justify-center gap-2 text-center text-xs">
+      ) : error !== null || doc === null || pageSizes.length === 0 ? (
+        <div className="text-muted-foreground flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs">
           <FileTextIcon className="size-6 opacity-60" />
           <p className="text-foreground font-medium">Preview unavailable</p>
           <p className="max-w-xs">{error ?? "Could not render this PDF in the browser."}</p>
         </div>
       ) : (
-        pages.map((pageNumber) => (
-          <PdfPageCanvas
-            key={`${artifact.id}:page:${pageNumber}`}
-            doc={doc}
-            pageNumber={pageNumber}
-            scale={effectiveScale}
-            baseWidth={baseSize.width}
-            baseHeight={baseSize.height}
-          />
-        ))
+        pageLayouts.map((layout, index) => {
+          const pageNumber = index + 1
+          const size = pageSizes[index]!
+          return (
+            <PdfPageCanvas
+              key={`${artifact.id}:page:${pageNumber}`}
+              doc={doc}
+              pageNumber={pageNumber}
+              cssWidth={layout.cssWidth}
+              cssHeight={layout.cssHeight}
+              pageWidth={size.width}
+              edgeToEdge={edgeToEdge}
+              active={mountedPages.has(pageNumber)}
+              renderQueue={renderQueue}
+              placeholderThumbUrl={pageNumber === 1 ? cachedPageOneThumb : undefined}
+              registerNode={registerNode}
+            />
+          )
+        })
       )}
     </div>
   )
@@ -471,20 +930,7 @@ export const ArtifactPreviewModal = ({
   readonly artifact: ArtifactItem
   readonly onClose: () => void
 }) => {
-  const client = useClient()
-  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit")
-  const [fitScale, setFitScale] = useState(1)
-  const [meta, setMeta] = useState<ArtifactPdfMeta>({
-    artifactId: artifact.id,
-    pageCount: null,
-    byteLength: artifact.byteLength ?? null,
-    blob: artifact.source.kind === "blob" ? artifact.source.blob : null,
-  })
-  const [downloading, setDownloading] = useState(false)
-
-  useEffect(() => {
-    setZoomMode("fit")
-  }, [artifact.id])
+  const viewer = useArtifactViewerState(artifact)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -498,9 +944,9 @@ export const ArtifactPreviewModal = ({
     return () => window.removeEventListener("keydown", onKeyDown, true)
   }, [onClose])
 
-  const effectiveMeta =
-    meta.artifactId === artifact.id
-      ? meta
+  const effectiveMeta: ArtifactPdfMeta =
+    viewer.meta !== null && viewer.meta.artifactId === artifact.id
+      ? viewer.meta
       : {
           artifactId: artifact.id,
           pageCount: null,
@@ -508,28 +954,6 @@ export const ArtifactPreviewModal = ({
           blob: artifact.source.kind === "blob" ? artifact.source.blob : null,
         }
 
-  const handleDownload = async () => {
-    if (downloading) return
-    setDownloading(true)
-    try {
-      const blob =
-        effectiveMeta.blob ??
-        (artifact.source.kind === "blob"
-          ? artifact.source.blob
-          : await client.downloadContent(
-              artifact.source.sessionId,
-              artifact.source.contentId,
-              artifact.source.referenceId,
-            ))
-      triggerBlobDownload(blob, artifact.title)
-    } catch (failure) {
-      toast.error(failure instanceof Error ? failure.message : `Could not download ${artifact.title}`)
-    } finally {
-      setDownloading(false)
-    }
-  }
-
-  const effectiveScale = zoomMode === "fit" ? fitScale : zoomMode
   const subtitleParts: Array<string> = ["PDF"]
   if (effectiveMeta.pageCount !== null) {
     subtitleParts.push(`${effectiveMeta.pageCount} ${effectiveMeta.pageCount === 1 ? "page" : "pages"}`)
@@ -545,13 +969,13 @@ export const ArtifactPreviewModal = ({
       aria-label={artifact.title}
       data-slot="artifact-preview-modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/62.5 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/62.5 p-4"
     >
       <div
         onClick={(event) => event.stopPropagation()}
         className="bg-popover text-popover-foreground border-border/80 flex h-[calc(100dvh-2rem)] max-h-[calc(100dvh-2rem)] w-full max-w-[1152px] flex-col overflow-hidden rounded-2xl border shadow-2xl"
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5">
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-sm font-semibold text-foreground" title={artifact.title}>
               {artifact.title}
@@ -560,8 +984,12 @@ export const ArtifactPreviewModal = ({
               {subtitleParts.join(" · ")}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <PdfZoomMenu zoomMode={zoomMode} effectiveScale={effectiveScale} onSelectZoom={setZoomMode} />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <PdfZoomMenu
+              zoomMode={viewer.zoomMode}
+              effectiveScale={viewer.effectiveScale}
+              onSelectZoom={viewer.setZoomMode}
+            />
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -570,12 +998,12 @@ export const ArtifactPreviewModal = ({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Download ${artifact.title}`}
-                    disabled={downloading}
-                    onClick={() => void handleDownload()}
+                    disabled={viewer.downloading}
+                    onClick={() => void viewer.download()}
                   />
                 }
               >
-                {downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
+                {viewer.downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
               </TooltipTrigger>
               <TooltipContent>Download</TooltipContent>
             </Tooltip>
@@ -594,9 +1022,9 @@ export const ArtifactPreviewModal = ({
 
         <PdfArtifactViewerBody
           artifact={artifact}
-          zoomMode={zoomMode}
-          onFitScaleChange={setFitScale}
-          onMetaChange={setMeta}
+          zoomMode={viewer.zoomMode}
+          onFitScaleChange={viewer.setFitScale}
+          onMetaChange={viewer.onMetaChange}
         />
       </div>
     </div>
@@ -605,7 +1033,7 @@ export const ArtifactPreviewModal = ({
   return typeof document === "undefined" ? modal : createPortal(modal, document.body)
 }
 
-const ArtifactListRow = ({
+const ArtifactPickerCard = ({
   artifact,
   onSelect,
 }: {
@@ -618,14 +1046,16 @@ const ArtifactListRow = ({
   const sourceSessionId = artifact.source.kind === "retained" ? artifact.source.sessionId : null
   const sourceContentId = artifact.source.kind === "retained" ? artifact.source.contentId : null
   const sourceReferenceId = artifact.source.kind === "retained" ? artifact.source.referenceId : null
-  const cacheKey =
-    sourceKind === "retained"
-      ? retainedPdfThumbnailCacheKey(sourceSessionId!, sourceContentId!, sourceReferenceId!)
-      : artifact.id
+  const cacheKey = artifactCacheKey(artifact)
   const cached = getCachedPdfThumbnail(cacheKey)
-  const [loaded, setLoaded] = useState<{ readonly key: string; readonly info: PdfThumbnailInfo | null }>(() => ({
+  const [loaded, setLoaded] = useState<{
+    readonly key: string
+    readonly info: PdfThumbnailInfo | null
+    readonly settled: boolean
+  }>(() => ({
     key: cacheKey,
     info: cached,
+    settled: cached !== null,
   }))
 
   useEffect(() => {
@@ -639,8 +1069,10 @@ const ArtifactListRow = ({
             : await client.downloadContent(sourceSessionId!, sourceContentId!, sourceReferenceId!)
         if (cancelled) return
         const info = await renderPdfThumbnail(blob, cacheKey)
-        if (!cancelled && info !== null) setLoaded({ key: cacheKey, info })
-      } catch {}
+        if (!cancelled) setLoaded({ key: cacheKey, info, settled: true })
+      } catch {
+        if (!cancelled) setLoaded({ key: cacheKey, info: null, settled: true })
+      }
     }
     void load()
     return () => {
@@ -649,58 +1081,63 @@ const ArtifactListRow = ({
   }, [cacheKey, cached, client, sourceBlob, sourceContentId, sourceKind, sourceReferenceId, sourceSessionId])
 
   const thumb = cached ?? (loaded.key === cacheKey ? loaded.info : null)
+  const loading = cached === null && !(loaded.key === cacheKey && loaded.settled)
 
   return (
     <button
       type="button"
       data-slot="artifact-list-item"
+      title={artifact.title}
       onClick={() => onSelect(artifact)}
-      className="bg-card hover:bg-accent/55 border-border/75 focus-visible:ring-ring flex w-full items-center gap-3 rounded-xl border p-2.5 text-start transition-colors outline-none focus-visible:ring-2"
+      className="group/artifact focus-visible:ring-ring flex flex-col gap-1.5 rounded-xl text-start outline-none focus-visible:ring-2"
     >
-      <div className="bg-muted/50 border-border/70 flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border">
+      <div className="bg-card border-border/80 group-hover/artifact:border-ring/60 relative flex h-[120px] w-full items-center justify-center overflow-hidden rounded-[10px] border shadow-xs transition-colors">
         {thumb !== null ? (
           <img src={thumb.dataUrl} alt={artifact.title} className="size-full object-contain" />
         ) : (
-          <FileTextIcon className="text-muted-foreground size-5" />
+          <AttachmentFallbackBody name={artifact.title} mediaType={artifact.mediaType} compactBadgeOnly />
         )}
+        {loading && (
+          <span aria-hidden="true" className="attachment-shimmer pointer-events-none absolute inset-0 rounded-[inherit]" />
+        )}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center px-2.5 pb-2.5">
+          <span className="bg-card inline-flex rounded-full shadow-xs">
+            <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[11px] font-medium uppercase tracking-wide">
+              PDF
+            </span>
+          </span>
+        </div>
       </div>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 px-0.5">
         <p className="truncate text-xs font-medium text-foreground">{artifact.title}</p>
-        <p className="text-muted-foreground text-[11px] tabular-nums">
-          PDF{thumb !== null ? ` · ${thumb.pageCount} ${thumb.pageCount === 1 ? "page" : "pages"}` : ""}
-        </p>
+        {thumb !== null && (
+          <p className="text-muted-foreground text-[11px] tabular-nums">
+            {thumb.pageCount} {thumb.pageCount === 1 ? "page" : "pages"}
+          </p>
+        )}
       </div>
     </button>
   )
 }
 
-/** Full-bleed Secondary Window tab body for PDF artifacts. */
+/** Full-bleed Secondary Window tab body for PDF artifacts (header controls live in Secondary Window header). */
 export const ArtifactsTab = ({
   activeArtifact,
   sessionArtifacts,
+  zoomMode = "fit",
+  onFitScaleChange,
+  onMetaChange,
   onSelectArtifact,
-  onCloseArtifact,
-  onExpandArtifact,
 }: {
   readonly activeArtifact: ArtifactItem | null
   readonly sessionArtifacts: ReadonlyArray<ArtifactItem>
+  readonly zoomMode?: PdfZoomMode
+  readonly onFitScaleChange?: ((scale: number) => void) | undefined
+  readonly onMetaChange?: ((meta: ArtifactPdfMeta) => void) | undefined
   readonly onSelectArtifact: (artifact: ArtifactItem) => void
-  readonly onCloseArtifact: () => void
-  readonly onExpandArtifact: (artifact: ArtifactItem) => void
 }) => {
-  const client = useClient()
-  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit")
-  const [fitScale, setFitScale] = useState(1)
-  const [meta, setMeta] = useState<ArtifactPdfMeta | null>(null)
-  const [downloading, setDownloading] = useState(false)
-
-  useEffect(() => {
-    setZoomMode("fit")
-  }, [activeArtifact?.id])
-
-  const handleMetaChange = useCallback((next: ArtifactPdfMeta) => {
-    setMeta(next)
-  }, [])
+  const noopFit = useCallback(() => {}, [])
+  const noopMeta = useCallback(() => {}, [])
 
   if (activeArtifact === null) {
     if (sessionArtifacts.length === 0) {
@@ -717,164 +1154,30 @@ export const ArtifactsTab = ({
     }
 
     return (
-      <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
-        <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">
-          Session artifacts ({sessionArtifacts.length})
-        </span>
-        <div className="flex flex-col gap-2">
+      <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold text-foreground">Content</h4>
+          <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+            {sessionArtifacts.length}
+          </span>
+        </div>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
           {sessionArtifacts.map((artifact) => (
-            <ArtifactListRow key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
+            <ArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
           ))}
         </div>
       </div>
     )
   }
 
-  const effectiveMeta: ArtifactPdfMeta =
-    meta !== null && meta.artifactId === activeArtifact.id
-      ? meta
-      : {
-          artifactId: activeArtifact.id,
-          pageCount: null,
-          byteLength: activeArtifact.byteLength ?? null,
-          blob: activeArtifact.source.kind === "blob" ? activeArtifact.source.blob : null,
-        }
-
-  const effectiveScale = zoomMode === "fit" ? fitScale : zoomMode
-  const subtitleParts: Array<string> = ["PDF"]
-  if (effectiveMeta.pageCount !== null) {
-    subtitleParts.push(`${effectiveMeta.pageCount} ${effectiveMeta.pageCount === 1 ? "page" : "pages"}`)
-  }
-  if (effectiveMeta.byteLength !== null && effectiveMeta.byteLength > 0) {
-    subtitleParts.push(formatBytes(effectiveMeta.byteLength))
-  }
-
-  const handleDownload = async () => {
-    if (downloading) return
-    setDownloading(true)
-    try {
-      const blob =
-        effectiveMeta.blob ??
-        (activeArtifact.source.kind === "blob"
-          ? activeArtifact.source.blob
-          : await client.downloadContent(
-              activeArtifact.source.sessionId,
-              activeArtifact.source.contentId,
-              activeArtifact.source.referenceId,
-            ))
-      triggerBlobDownload(blob, activeArtifact.title)
-    } catch (failure) {
-      toast.error(failure instanceof Error ? failure.message : `Could not download ${activeArtifact.title}`)
-    } finally {
-      setDownloading(false)
-    }
-  }
-
   return (
     <div data-slot="artifacts-viewer" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="bg-background flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
-        <div className="min-w-0 flex-1">
-          {sessionArtifacts.length > 1 ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    className="hover:bg-accent/60 focus-visible:ring-ring inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-start text-xs font-medium text-foreground outline-none transition-colors focus-visible:ring-2"
-                  />
-                }
-              >
-                <FileTextIcon className="text-muted-foreground size-3.5 shrink-0" />
-                <span className="truncate">{activeArtifact.title}</span>
-                <ChevronDownIcon className="text-muted-foreground size-3 shrink-0" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" sideOffset={6} className="max-w-72 rounded-xl p-1 shadow-lg">
-                {sessionArtifacts.map((item) => (
-                  <DropdownMenuItem
-                    key={item.id}
-                    className="justify-between gap-2 rounded-lg text-xs"
-                    onClick={() => onSelectArtifact(item)}
-                  >
-                    <span className="truncate">{item.title}</span>
-                    {item.id === activeArtifact.id && <CheckIcon className="text-ring size-3.5 shrink-0" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <FileTextIcon className="text-muted-foreground size-3.5 shrink-0" />
-              <span className="truncate text-xs font-medium text-foreground" title={activeArtifact.title}>
-                {activeArtifact.title}
-              </span>
-            </div>
-          )}
-          <p className="text-muted-foreground truncate ps-5 text-[11px] tabular-nums">
-            {subtitleParts.join(" · ")}
-          </p>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          <PdfZoomMenu zoomMode={zoomMode} effectiveScale={effectiveScale} onSelectZoom={setZoomMode} />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Download ${activeArtifact.title}`}
-                  disabled={downloading}
-                  onClick={() => void handleDownload()}
-                />
-              }
-            >
-              {downloading ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-            </TooltipTrigger>
-            <TooltipContent>Download</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Expand artifact"
-                  data-slot="artifact-expand"
-                  onClick={() => onExpandArtifact(activeArtifact)}
-                />
-              }
-            >
-              <Maximize2Icon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipContent>Expand</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Close artifact"
-                  data-slot="artifact-close"
-                  onClick={onCloseArtifact}
-                />
-              }
-            >
-              <XIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipContent>Close</TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-
       <PdfArtifactViewerBody
         artifact={activeArtifact}
         zoomMode={zoomMode}
-        onFitScaleChange={setFitScale}
-        onMetaChange={handleMetaChange}
+        edgeToEdge
+        onFitScaleChange={onFitScaleChange ?? noopFit}
+        onMetaChange={onMetaChange ?? noopMeta}
       />
     </div>
   )
