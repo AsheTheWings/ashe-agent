@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
-import { untitledTitle } from "../src/agents/agents.ts"
+import { untitledTitle } from "../src/titles/registry.ts"
 import type { Permission } from "../src/inputs/shapes.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { contextHarness, filler } from "./support/context.ts"

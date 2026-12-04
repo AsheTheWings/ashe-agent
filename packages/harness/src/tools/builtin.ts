@@ -1,6 +1,6 @@
 import { Redacted } from "effect"
 import type { Tool } from "../agent/tools.ts"
-import { skillTool } from "../agents/skill-tool.ts"
+import { skillTool } from "../titles/skill-tool.ts"
 import { fileTools } from "./file/index.ts"
 import type { FileReadOptions } from "./file/read-tool.ts"
 import { shellTools, type ShellProcesses } from "./shell/index.ts"

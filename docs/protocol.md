@@ -69,7 +69,7 @@ the next section explains, and then sends any of these:
   the reasoning efforts it lists, and its configured effort, plus the
   default model. `titles.list` gives each configured title (plus synthetic
   `untitled`) with its display title, title-file state, `preferredSettings`,
-  and `defaultTitle`, as [titles and skills](agents-and-skills.md) explains.
+  and `defaultTitle`, as [titles and skills](titles-and-skills.md) explains.
 - `session.list` gives every session's summary (including `title`,
   `titleSource`, `agent`, `selection`, `activeSelection`, and remembered
   `titleSettings`), `session.create` starts one from an optional selection,

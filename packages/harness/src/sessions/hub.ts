@@ -39,10 +39,10 @@ import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
-import type { SessionTitle } from "../agents/agents.ts"
+import type { SessionTitle } from "../titles/registry.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
-import { InstructionsUnreadable, type KnownInstructions } from "../agents/setup.ts"
-import { displayTitle, type FileMetadata } from "../agents/titles.ts"
+import { InstructionsUnreadable, type KnownInstructions } from "../titles/setup.ts"
+import { displayTitle, type FileMetadata } from "../titles/titles.ts"
 import {
   currentDates,
   abnormalIdle,
@@ -594,7 +594,7 @@ export class SessionHub {
    * Settles what a stopped server left, before the hub serves, in order:
    * removes the files of sessions with no row, completes interrupted
    * memory publishes, attempts pending restores, settles the drafts of
-   * context turns left running, records interrupted results, checks the
+   * ContextManagement workflows left running, records interrupted results, checks the
    * memory of every session without a pending restore, then starts turns
    * for waiting input in arrival order.
    */
@@ -1535,7 +1535,7 @@ export class SessionHub {
   }
 
   /**
-   * The seed sources of a construction after a context turn in the
+   * The seed sources of a construction after a ContextManagement workflow in the
    * checkpoint window `window`, read now; user instructions that cannot be
    * read keep those `window` knows, with an error saying so.
    */

@@ -34,7 +34,7 @@ classes, under a version that changes with any of them.
   quota outcome and never by bytes, filenames, or digests. A failed
   retention also emits a warning log.
 - Session communication spans record the operation and error class for
-  message, fork, subscribe, unsubscribe, wait, and list calls.
+  message, fork, subscribe, unsubscribe, list, and set_title calls.
 - `ashe_agent.title_generation` covers each background automatic session title
   model call, recording the configured model id and `title_generation_failed`
   (or `canceled` on shutdown) when it fails.

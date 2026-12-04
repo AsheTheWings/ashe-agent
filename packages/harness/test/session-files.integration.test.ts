@@ -27,7 +27,7 @@ import { AgentHarness, callTools, gate, hold, messageText, say, type Reply } fro
 import { waitFor } from "./support/cli.ts"
 import { contextHarness, windowModel } from "./support/context.ts"
 
-/** A checkpoint window of 120,000 tokens: a context turn starts past 80,000. */
+/** A checkpoint window of 120,000 tokens: ContextManagement starts past 80,000. */
 const mid = windowModel("test/mid", 120_000)
 
 const blob = (tokens: number) => callTools([{ name: "blob", args: { tokens } }])
@@ -70,7 +70,7 @@ const roots = (h: AgentHarness) => [h.files.sessionsDir, h.files.memoryDir, h.fi
 const entries = (h: AgentHarness) => roots(h).map((root) => (existsSync(root) ? readdirSync(root).sort() : []))
 const count = (h: AgentHarness, table: string) => h.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()!.n
 
-/** Publishes `files` as the session's next memory generation, as a context turn's passed validation does. */
+/** Publishes `files` as the session's next memory generation, as a workflow's passed validation does. */
 const publishMemory = (h: AgentHarness, id: string, files: Record<string, string>) => {
   const state = h.hub.store.files
   const stored = Object.entries(files).map(([name, text]) => {
@@ -381,7 +381,7 @@ describe("snapshots and restores", () => {
       const repair = breakMemoryDir(h, restoring)
       h.hub.rewind(restoring, runIds(h, restoring)[1]!, undefined, h.sender)
       repair()
-      // A context turn whose draft holds a new secondary timeline is left running.
+      // A ContextManagement workflow whose draft holds a new secondary timeline is left running.
       const draft = join(h.sessionDir(running), "memory-draft", "notes.md")
       h.model.next(blob(5_000), hold(new Promise(() => {})))
       h.input(running, "long")
@@ -394,7 +394,7 @@ describe("snapshots and restores", () => {
       writeFileSync(join(generation, "stray.md"), "stray")
       chmodSync(generation, 0o555)
 
-      // The interrupted turn pauses automatic draining; sendNow runs the queued input as a context turn and continuation.
+      // The interrupted turn pauses automatic draining; sendNow runs the queued input through ContextManagement and continuation.
       h.model.next(say("rerun"), say("restored"), say("after"), say("continued"))
       await h.restart()
       expect(readFileSync(join(h.sessionDir(running), "memory", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
@@ -419,7 +419,7 @@ describe("snapshots and restores", () => {
 })
 
 describe("memory generations", () => {
-  test("a context turn whose validation passes publishes its draft as the next read-only generation", async () => {
+  test("a ContextManagement workflow whose validation passes publishes its draft as the next read-only generation", async () => {
     await withHarness(async (h) => {
       const id = h.create()
       publishMemory(h, id, { "old.md": "---\ndescription: Old\n---\n" })

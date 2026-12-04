@@ -152,7 +152,7 @@ When a selected `temperature`, `reasoningEffort`, or
 `maxCheckpointWindowSize` is `null`, the turn falls back to the active
 model entry's setting and default. A running AgentTurn keeps the selection
 and title policy it started with.
-[Titles and skills](agents-and-skills.md#titles) owns title selection and
+[Titles and skills](titles-and-skills.md#titles) owns title selection and
 [model context](model-context.md) explains what each call sends.
 
 The server loads titles, model entries, and permission policy once at
@@ -202,7 +202,7 @@ The server reads its inputs once, at start. Changing the providers, the
 titles, `defaultTitle`, or any other input takes a server restart.
 Title files, the global instructions file, and the skills are read when a
 session is created and again with each delivery into a turn, as
-[titles and skills](agents-and-skills.md#title-files-and-user-instructions)
+[titles and skills](titles-and-skills.md#title-files-and-user-instructions)
 explains. Their changes reach a running session only at a UserTurn
 boundary; they do not replace the active AgentTurn's profile.
 
@@ -227,7 +227,7 @@ owns its call and output limits.
 The schema names every input; these docs explain what each group does:
 
 - [Permissions](permissions.md): the permission rules.
-- [Titles and skills](agents-and-skills.md): the titles, `defaultTitle`,
+- [Titles and skills](titles-and-skills.md): the titles, `defaultTitle`,
   the titles directory, the global instructions file, and the skill roots.
 - [Tools](tools.md): the shell defaults, such as each command's yield
   time, output budget, and environment file, and the processes a session

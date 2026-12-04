@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { displayTitle, parseTitleFile } from "../src/agents/titles.ts"
+import { displayTitle, parseTitleFile } from "../src/titles/titles.ts"
 import { WORKING_MARGIN } from "../src/context/constants.ts"
 import { resolveInputs, type FileRead, type Sources } from "../src/inputs/resolve.ts"
 import { isTitle, type Providers } from "../src/inputs/shapes.ts"

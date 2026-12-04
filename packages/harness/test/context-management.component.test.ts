@@ -7,17 +7,17 @@ import { ModelCallError } from "../src/agent/model.ts"
 import type { Component } from "../src/context/components.ts"
 import { waitFor } from "./support/cli.ts"
 import { AgentHarness, callTools, configuredModel, failWith, gate, hold, messageText, say, sayWithoutUsage, type Reply } from "./support/agent.ts"
-import { untitledTitle } from "../src/agents/agents.ts"
-import { InstructionsUnreadable } from "../src/agents/setup.ts"
+import { untitledTitle } from "../src/titles/registry.ts"
+import { InstructionsUnreadable } from "../src/titles/setup.ts"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
 import { entryRenderer, openItems } from "../src/context/entries.ts"
 import { noTitles } from "../src/sessions/setup.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { blobTool, contextHarness, filler, publishMemory, windowModel, type RoutedModel } from "./support/context.ts"
 
-/** A checkpoint window of 120,000 tokens: a context turn starts past 80,000. */
+/** A checkpoint window of 120,000 tokens: ContextManagement starts past 80,000. */
 const mid = windowModel("test/mid", 120_000)
-/** A checkpoint window of 200,000 tokens: a context turn starts past 160,000. */
+/** A checkpoint window of 200,000 tokens: ContextManagement starts past 160,000. */
 const large = windowModel("test/large", 200_000)
 
 const bodies = (events: ReadonlyArray<SessionEvent>) => events.map((event) => event.event) as Array<any>
@@ -87,7 +87,7 @@ const withContext = async (body: (h: AgentHarness, aux: RoutedModel) => Promise<
   }
 }
 
-describe("context turns", () => {
+describe("ContextManagement workflows", () => {
   test("a final model-readiness failure runs no boundary auxiliary work", async () => {
     const { h, aux } = contextHarness({ auxiliaryModels: { compaction: mid.id } })
     try {
@@ -103,7 +103,7 @@ describe("context turns", () => {
     }
   })
 
-  test("a post-admission failure in a context turn ends its workflow", async () => {
+  test("a post-admission failure in a ContextManagement workflow turn ends its workflow", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       await turn(h, id, "first", blob(76_000), say("first done"))
@@ -127,7 +127,7 @@ describe("context turns", () => {
     })
   })
 
-  test("a context turn with less than the reserve left holds input, waits for a slow open-boundary compaction, and continues in a checkpoint window", async () => {
+  test("a ContextManagement workflow with less than the reserve left holds input, waits for a slow open-boundary compaction, and continues in a checkpoint window", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       // A closed boundary fills most of the checkpoint window.
@@ -213,7 +213,7 @@ describe("context turns", () => {
       aux.next("compaction", say("Requests:\n- the first request"), say("Requests:\n- the second request"), say(replaced), say(`Requests:\n- ${filler(31_000, "s")}`))
       await turn(h, id, "first", append({ kind: "open", Text: "Finish the parser" }), blob(61_000), blob(50_000), say("a done"))
       await eventually(h, id, "TIMELINE_ENTRY", 2)
-      // A context turn in the first window gives the lone second message its entry; the continuation turn follows.
+      // ContextManagement in the first window gives the lone second message its entry; the continuation turn follows.
       await turn(h, id, "second", blob(50_000), say("in order"), say("continuing"))
       await h.turnsEnded(id, 3)
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
@@ -228,7 +228,7 @@ describe("context turns", () => {
         const draft = join(h.sessionDir(id), "memory-draft")
         writeFileSync(join(draft, "work.md"), `---\ndescription: Parser work\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
       }
-      // State the context turn records before its first idle survives the trim at that idle.
+      // State the workflow records before its first idle survives the trim at that idle.
       await turn(h, id, "fifth", blob(80_000), append({ kind: "open", Text: "Recorded before the trim" }), say("in order"), doing(file, say("filed")), say("on"))
       await h.turnsEnded(id, 7)
 
@@ -252,7 +252,7 @@ describe("context turns", () => {
     })
   }, 60_000)
 
-  test("held input starts a turn in the same checkpoint window after a context turn fails on compaction, research, or construction", async () => {
+  test("held input starts a turn in the same checkpoint window after ContextManagement fails on compaction, research, or construction", async () => {
     const catalogs = { skills: null as string | null, codeMode: null as string | null }
     const cases = [
       { code: "compaction_failed", arrange: (aux: RoutedModel) => aux.next("compaction", failWith(new Error("down")), failWith(new Error("down"))), during: () => {} },
@@ -275,12 +275,12 @@ describe("context turns", () => {
               heldId = h.hub.input(id, "held", "steer", h.sender).inputId
               failure.during()
             }, say("in order")),
-            // The window is still full, so the held input's turn is a context turn too.
+            // The window is still full, so the held input's turn triggers ContextManagement too.
             doing(() => (catalogs.skills = null), say("in order again")),
             say("continued"),
           )
           h.input(id, "second")
-          await waitFor("context turn error", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
+          await waitFor("workflow error", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
           expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
           h.hub.sendNowWaitingInput(id, heldId)
           await h.turnsEnded(id, 4)
@@ -289,7 +289,7 @@ describe("context turns", () => {
           expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
           expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["first", "second", "held"])
           expect(callText(h.model.calls[4]!.call)).toContain("<user>\nheld\n</user>")
-          // The failed context turn added no checkpoint window; the held input's context turn added the second.
+          // The failed workflow added no checkpoint window; the held input's workflow added the second.
           expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)[0]).toBeNull()
           expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
           expect(windows(h, id)).toBe(2)
@@ -309,7 +309,7 @@ describe("context turns", () => {
             expect(outcomes.filter((outcome) => outcome === "failed")).toHaveLength(2)
             expect(outcomes.filter((outcome) => outcome === "success").length).toBeGreaterThan(0)
           }
-          // Two failed calls in the failed context turn, then one in the held input's.
+          // Two failed calls in the failed workflow, then one in the held input's.
           if (failure.code === "research_failed") expect(aux.calls("research")).toHaveLength(3)
           if (failure.code === "checkpoint_window_failed") {
             expect(ofType(h, id, "CHECKPOINT_WINDOW_FAILED")).toHaveLength(1)
@@ -322,7 +322,7 @@ describe("context turns", () => {
     }
   })
 
-  test("a restart during a context turn settles its draft and starts its held input once recovery ends", async () => {
+  test("a restart during ContextManagement settles its draft and starts its held input once recovery ends", async () => {
     await withContext(async (h) => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
@@ -337,7 +337,7 @@ describe("context turns", () => {
       )
       h.input(id, "second")
       await h.calls(4)
-      // The window is still full, so the held input's turn is a context turn too.
+      // The window is still full, so the held input's turn triggers ContextManagement too.
       h.model.next(say("in order"), say("continued"))
       await h.restart()
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
@@ -399,7 +399,7 @@ describe("context turns", () => {
 })
 
 describe("validation", () => {
-  test("failed checks continue the context turn, and the third falls back to the earlier memory with the trimmed entries unsorted", async () => {
+  test("failed checks continue ContextManagement, and the third falls back to the earlier memory with the trimmed entries unsorted", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       publishMemory(h, id, { "keep.md": KEEP })
@@ -491,7 +491,7 @@ describe("validation", () => {
     })
   })
 
-  test("a canceled context turn publishes a valid draft and falls back with an invalid one", async () => {
+  test("a canceled ContextManagement workflow publishes a valid draft and falls back with an invalid one", async () => {
     for (const valid of [true, false]) {
       await withContext(async (h) => {
         const id = h.create({ model: mid.id })
@@ -502,7 +502,7 @@ describe("validation", () => {
         h.input(id, "second")
         await h.calls(4)
         const heldInput = h.hub.input(id, "held", "steer", h.sender)
-        // After cancel pauses waiting inputs, sendNow starts the held message; the window is still full, so it is a context turn too.
+        // After cancel pauses waiting inputs, sendNow starts the held message; the window is still full, so it triggers ContextManagement too.
         h.model.next(say("in order"), say("continued"))
         h.hub.cancel(id)
         await waitFor("context cancel", () =>
@@ -522,7 +522,7 @@ describe("validation", () => {
     }
   })
 
-  test("a cancel while an idle waits for a slow compaction call ends the context turn at once, without a checkpoint window", async () => {
+  test("a cancel while an idle waits for a slow compaction call ends ContextManagement at once, without a checkpoint window", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
@@ -535,7 +535,7 @@ describe("validation", () => {
       await waitFor("the idle", () => (ofType(h, id, "TEXT_MESSAGE_END").length >= 2 ? true : undefined))
       const heldInput = h.hub.input(id, "held", "steer", h.sender)
       h.model.next(say("in order"), say("continued"))
-      await waitFor("the context turn", () => (h.hub.isRunning(id) ? true : undefined))
+      await waitFor("the workflow", () => (h.hub.isRunning(id) ? true : undefined))
       h.hub.cancel(id)
       await waitFor("the cancel", () =>
         ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
@@ -607,7 +607,7 @@ describe("the context limit", () => {
     }
   })
 
-  test("a context turn offers and invokes only its six tools before any clearing", async () => {
+  test("ContextManagement offers and invokes only its six tools before any clearing", async () => {
     const invoked: Array<string> = []
     const dummy = (name: string) => ({
       namespace: null,
@@ -723,7 +723,7 @@ describe("the context limit", () => {
     })
   })
 
-  test("a provider context error makes a normal turn a context turn", async () => {
+  test("a provider context error starts ContextManagement on a normal turn", async () => {
     await withContext(async (h) => {
       const id = h.create({ model: mid.id })
       h.model.next(say("small"))
@@ -1064,7 +1064,7 @@ describe("developer messages", () => {
     )
   })
 
-  test("a context turn's own notifications carry no state components, and a held notification starts a turn after a cancel", async () => {
+  test("ContextManagement's own notifications carry no state components, and a held notification starts a turn after a cancel", async () => {
     sources.instructions = "V1"
     sources.mtimeMs = 0
     await withContext(
@@ -1155,7 +1155,7 @@ describe("questions", () => {
     })
   })
 
-  test("a context turn refuses questions, and an answer entry outlives the clearing of tool results", async () => {
+  test("ContextManagement refuses questions, and an answer entry outlives the clearing of tool results", async () => {
     await withContext(async (h) => {
       const id = h.create({ model: mid.id })
       h.model.next(ask("answered"))
@@ -1174,7 +1174,7 @@ describe("questions", () => {
       ])
       expect(callText(h.model.last())).toContain("[ANSWER #1]\nQuestion: What is it called?\nUserNote: Call it Ashe.")
 
-      // A threshold context turn withholds the tool from its first model call.
+      // A threshold ContextManagement workflow withholds the tool from its first model call.
       await fill(h, id)
       h.model.next(blob(5_000), ask("refused"), say("in order"), say("continued"))
       h.input(id, "again")
@@ -1318,7 +1318,7 @@ describe("research entries", () => {
   const notes = (description: string, body: string) => `---\ndescription: ${description}\n---\n${body}\n`
   const LONG = `${"The file now explains the parser's table layout in detail ".repeat(6)}end`
 
-  test("research calls start with the context turn, and idles append one entry per created or changed file in name order", async () => {
+  test("research calls start with ContextManagement, and idles append one entry per created or changed file in name order", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       const research = (name: string) => join(h.sessionDir(id), "research", name)

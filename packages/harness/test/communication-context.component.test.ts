@@ -78,7 +78,7 @@ describe("cross-session input through context workflows", () => {
     }
   }, 30_000)
 
-  test("context-turn output is absent from ordinary agent publications", async () => {
+  test("ContextManagement workflow output is absent from ordinary agent publications", async () => {
     const { h } = contextHarness({ models: [mid] })
     try {
       const source = h.create({ model: mid.id })

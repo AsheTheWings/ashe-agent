@@ -1,4 +1,4 @@
-import { parseFrontmatter } from "../agents/frontmatter.ts"
+import { parseFrontmatter } from "../titles/frontmatter.ts"
 import { APPEND_MAX_ENTRIES, ENTRY_FIELD_MAX_LENGTH, RESEARCH_SUMMARY_MAX_LENGTH, RESOLVES_MAX_ENTRIES } from "./constants.ts"
 
 /** What an entry records. The agent appends the first four kinds; the harness writes the rest. */

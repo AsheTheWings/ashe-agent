@@ -77,7 +77,7 @@ import type { ActionBroker } from "./actions.ts"
 
 type Append = (body: SessionEventBody) => SessionEvent
 
-/** What the context turns need of the session hub. */
+/** What ContextManagement workflows need of the session hub. */
 export interface ContextHost {
   readonly store: SessionStore
   readonly files: SessionFiles
@@ -87,7 +87,7 @@ export interface ContextHost {
   /** Publishes `files`, whose bytes are stored, as the session's next memory generation. */
   readonly publish: (sessionId: string, files: ReadonlyArray<StoredFile>) => void
   /**
-   * The seed sources of a construction after a context turn in the
+   * The seed sources of a construction after a ContextManagement workflow in the
    * checkpoint window `window`, the session checkpoint aside, and the
    * errors of sources it could not read, which keep what `window` knows.
    */
@@ -136,15 +136,15 @@ interface ContextManagementWorkflow {
   freed: number
   validations: number
   compactionWaited: boolean
-  /** Whether the context turn constructed the next checkpoint window. */
+  /** Whether the workflow constructed the next checkpoint window. */
   constructed: boolean
   /** The research calls since the last idle, by file name. */
   readonly research: Map<string, ResearchCall>
-  /** Aborted when the context turn ends, discarding its research calls. */
+  /** Aborted when the workflow ends, discarding its research calls. */
   readonly controller: AbortController
-  /** The context turn's span, ended with its turn. */
+  /** The workflow's span, ended when it settles. */
   readonly span: Span
-  /** The trace context holding the context turn's span, the parent of the spans of its work. */
+  /** The trace context holding the workflow's span, the parent of the spans of its work. */
   readonly trace: TraceContext
   readonly createdAt: number
 }
@@ -289,7 +289,7 @@ export class ContextManagement {
 
   /**
    * Stops the compaction calls that run outside turns and ends the span of
-   * each context turn the stop interrupts; a server start settles their
+   * each ContextManagement workflow the stop interrupts; a server start settles their
    * drafts.
    */
   stop() {
@@ -443,7 +443,7 @@ export class ContextManagement {
     if (this.timeline.openBoundary(sessionId) === null) this.timeline.openAt(sessionId, position, runId)
   }
 
-  /** Whether an item counts in chat boundaries: neither a seed component nor an item of a context turn. */
+  /** Whether an item counts in chat boundaries: neither a seed component nor an item of a ContextManagement workflow. */
   private counted(item: Item, turns: ReadonlyMap<string, TurnRecord>) {
     return countsInBoundary(item, (runId) => turns.get(runId)?.contextStartItem ?? null)
   }
@@ -460,7 +460,7 @@ export class ContextManagement {
   /**
    * After items of the turn `turn` were recorded: closes the open chat
    * boundary once its size reaches 60,000 tokens, owned by the turn, and
-   * starts its compaction call. A context turn's items count in no
+   * starts its compaction call. A ContextManagement workflow's items count in no
    * boundary.
    */
   afterItems(sessionId: string, turn: TurnRecord) {
@@ -479,8 +479,8 @@ export class ContextManagement {
   /**
    * The messages of a chat boundary in order: its user messages and the
    * final agent message of each turn, or a marker for a turn that ended
-   * without one, through the boundary's last item. A turn that became a
-   * context turn has neither.
+   * without one, through the boundary's last item. A turn that started a
+   * ContextManagement workflow has neither.
    */
   private boundaryMessages(sessionId: string, boundary: Boundary): { readonly messages: ReadonlyArray<BoundaryMessage>; readonly covers: ReadonlyArray<number> } {
     const turns = this.turnMap(sessionId)
@@ -714,7 +714,7 @@ export class ContextManagement {
   }
 
   /**
-   * Before a context turn's first trim or validation: waits for the
+   * Before a workflow's first trim or validation: waits for the
    * session's running compaction calls, then runs each call still due
    * once more; a call that fails again ends the turn. A cancel ends the
    * wait at once, leaving the calls to finish in the background.
@@ -733,7 +733,7 @@ export class ContextManagement {
     }
   }
 
-  // Context turns.
+  // ContextManagement workflows.
 
   /** The entries directly inside an area as validation reads them. */
   private area(sessionId: string, area: "research" | "memory-draft"): ReadonlyArray<AreaEntry> {
@@ -751,7 +751,7 @@ export class ContextManagement {
     return validateFiles(this.area(sessionId, "research"), this.area(sessionId, "memory-draft"), entries, this.render(entries))
   }
 
-  /** The context turn's validation `attempt`, traced, counting a failure. */
+  /** The workflow's validation `attempt`, traced, counting a failure. */
   private validation(sessionId: string, state: ContextManagementWorkflow, attempt: number) {
     const attributes = { "ashe_agent.validation.attempt": attempt }
     return traced("ashe_agent.validation", attributes, state.trace, "internal", (notes) => {
@@ -781,7 +781,7 @@ export class ContextManagement {
   private workflow(runId: string) {
     const id = this.byTurn.get(runId)
     const state = id === undefined ? undefined : this.turns.get(id)
-    if (state === undefined) throw new Error(`the turn ${runId} is no context turn`)
+    if (state === undefined) throw new Error(`the turn ${runId} is not in a ContextManagement workflow`)
     return state
   }
 
@@ -809,7 +809,7 @@ export class ContextManagement {
     this.store.saveContextWorkflow(this.recordOf(state))
   }
 
-  /** Binds a newly admitted context turn to its workflow. */
+  /** Binds a newly admitted workflow turn to its workflow. */
   turnStarted(turn: TurnRecord) {
     if (turn.contextWorkflowId === null) return
     const state = this.turns.get(turn.contextWorkflowId)
@@ -822,7 +822,7 @@ export class ContextManagement {
 
   /**
    * Starts a context workflow from a complete step of `turn`: writes the
-   * memory draft, records the turn's association, queues the context turn
+   * memory draft, records the turn's association, queues the ContextManagement
    * component for the next turn, and starts research and compaction work.
    * A turn at the context limit is cleared first.
    */
@@ -883,7 +883,7 @@ export class ContextManagement {
   }
 
   /**
-   * The context turn's next clearing: replaces the oldest tool results of
+   * The workflow's next clearing: replaces the oldest tool results of
    * the current checkpoint window other than `context` results with a
    * placeholder until 25%, 50%, or all of the clearable results' tokens
    * before the first clearing are freed.
@@ -918,8 +918,8 @@ export class ContextManagement {
   }
 
   /**
-   * A model call of the turn reached the context limit: a turn that is no
-   * context turn becomes one after its first clearing, a context turn is
+   * A model call of the turn reached the context limit: an ordinary turn
+   * starts a ContextManagement workflow, a workflow turn is
    * cleared again, and after its third clearing it hands off and ends.
    */
   async limitReached(session: SessionRecord, turn: TurnRecord, signal: AbortSignal): Promise<"retry" | "handoff" | "ended"> {
@@ -1069,9 +1069,9 @@ export class ContextManagement {
   }
 
   /**
-   * The idle of a context turn: research entries first, then, once, the
+   * The idle of a ContextManagement workflow turn: research entries first, then, once, the
    * compaction calls; a trim delivers a timelines trimmed component and
-   * the context turn goes on; otherwise validation passing publishes the
+   * the workflow goes on; otherwise validation passing publishes the
    * draft and constructs the next checkpoint window, and failing delivers
    * a failed validation component, or after the third failure falls back.
    */
@@ -1118,7 +1118,7 @@ export class ContextManagement {
 
   /**
    * The handoff after a third clearing: a handoff call over the checkpoint
-   * window's transcript stores a handoff entry, then the context turn ends
+   * window's transcript stores a handoff entry, then the workflow ends
    * as an idle does, without a timelines trimmed component, validates once,
    * and falls back when that fails.
    */
@@ -1191,12 +1191,12 @@ export class ContextManagement {
   }
 
   /**
-   * Settles the memory draft of a context turn that did not pass
+   * Settles the memory draft of a ContextManagement workflow that did not pass
    * validation: a draft passing the secondary timeline checks is
-   * published; otherwise, when the context turn trimmed entries, the
+   * published; otherwise, when the workflow trimmed entries, the
    * current memory generation is published with them added as
    * `unsorted-<first>-<last>.md`; otherwise the draft is discarded.
-   * With `fit`, for a checkpoint window built next, the context turn
+   * With `fit`, for a checkpoint window built next, the workflow
    * first trims further until the primary timeline fits its allowance
    * beside the secondary timelines that memory will hold. Returns the
    * unsorted file when there is one.
@@ -1250,8 +1250,8 @@ export class ContextManagement {
   }
 
   /**
-   * Constructs the next checkpoint window after the context turn: a fresh
-   * seed ending with the session checkpoint, owned by the context turn,
+   * Constructs the next checkpoint window after the ContextManagement workflow: a fresh
+   * seed ending with the session checkpoint, owned by the workflow turn,
    * with its research baseline, and the continuation component waiting to
    * start the continuation turn. A component over its allowance fails the
    * construction, which leaves the current checkpoint window and ends the

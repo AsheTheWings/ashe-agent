@@ -335,12 +335,12 @@ describe("sizes", () => {
     expect(toolDefinitionsIssue(specs(TOOL_DEFINITIONS_ALLOWANCE * 4 - overhead + 1))).toMatchObject({ tokens: TOOL_DEFINITIONS_ALLOWANCE + 1 })
   })
 
-  test("chat boundary sizes leave out seed components and context turn items from the context turn component on", () => {
+  test("chat boundary sizes leave out seed components and ContextManagement items from the workflow start on", () => {
     const seed = item({ kind: "component", component: { type: "seed", name: "session_facts", heading: "Session Facts", text: "s".repeat(4_000), sources: {} } }, null)
     const ask = user("question")
     const normal = result("c1", "x".repeat(400))
     const before = result("c2", "y".repeat(400), "r2")
-    const marker = item({ kind: "component", component: { type: "notification", name: "context_turn", heading: "Context Turn", text: "t".repeat(400), sources: {} } }, "r2")
+    const marker = item({ kind: "component", component: { type: "notification", name: "context_management", heading: "ContextManagement", text: "t".repeat(400), sources: {} } }, "r2")
     const after = result("c3", "z".repeat(4_000), "r2")
     const contextItem = (runId: string) => (runId === "r2" ? marker.position : null)
     expect(boundarySize([seed, ask, normal, before, marker, after], contextItem)).toBe(itemTokens(ask) + itemTokens(normal) + itemTokens(before))

@@ -8,7 +8,7 @@ import { waitFor } from "./support/cli.ts"
 import { callTools, messageText, say, type AgentHarness, type Reply } from "./support/agent.ts"
 import { contextHarness, filler, windowModel } from "./support/context.ts"
 
-/** A checkpoint window of 120,000 tokens: a context turn starts past 80,000, and the limit is at 120,000. */
+/** A checkpoint window of 120,000 tokens: ContextManagement starts past 80,000, and the limit is at 120,000. */
 const mid = windowModel("test/mid", 120_000)
 
 const bodies = (events: ReadonlyArray<SessionEvent>) => events.map((event) => event.event) as Array<any>
@@ -44,7 +44,7 @@ const withHarness = async (body: (h: AgentHarness, aux: ReturnType<typeof contex
 }
 
 describe("conversation state rows on a real SQLite database", () => {
-  test("a rewind past a context turn deletes its window, clearing, trim, and replaced text rows; a fork copies rows through its point", async () => {
+  test("a rewind past a ContextManagement workflow deletes its window, clearing, trim, and replaced text rows; a fork copies rows through its point", async () => {
     await withHarness(async (h, aux) => {
       const id = h.create({ model: mid.id })
       aux.next("compaction", say("Requests:\n- one and two"), say("Requests:\n- three"), say("Requests:\n- three to six"))

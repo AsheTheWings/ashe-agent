@@ -41,7 +41,7 @@ export const WORKING_MARGIN = 100_000
 /** The characters of a new session id. */
 export const SESSION_ID_LENGTH = 12
 
-/** The characters of an agent title, the key of its `agents` entry. */
+/** The characters of a title key, the key of its `titles` entry. */
 export const TITLE_MAX_LENGTH = 64
 /** The characters of a title file's `description:`. */
 export const TITLE_DESCRIPTION_MAX_LENGTH = 1_024
