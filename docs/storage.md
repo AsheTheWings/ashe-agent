@@ -202,14 +202,6 @@ Reading the status opens the database read-only and writes nothing.
 An applied migration is never edited, renamed, or deleted; a change to the
 schema is a new migration.
 
-The semantic-history migration translates recoverable native entries,
-settings, grants, and retained content into the current tables. Historical
-model calls and request boundaries that were never recorded remain absent;
-the migration does not invent them. The following tool-ownership migration
-rebuilds tool lifecycle rows with explicit unavailable call markers and
-session-scoped foreign keys, and replaces the compatibility views with the
-declared text, numeric-position, and settled-result shapes.
-
 The web backend has its own ordered migration directory and
 `web_schema_migrations` ledger. Its runner refuses drift, gaps, duplicates
 and unknown recorded migrations, applies each pending file in one

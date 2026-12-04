@@ -7,8 +7,8 @@ import { Schema } from "effect"
 import { ModelCallError } from "../src/agent/model.ts"
 import { IntegrityFailure } from "../src/agent/failure.ts"
 import { builtinTool, toolPolicy, type Tool } from "../src/agent/tools.ts"
-import { TitleRegistry } from "../src/agents/agents.ts"
-import { fileSetup, InstructionsUnreadable } from "../src/agents/setup.ts"
+import { TitleRegistry } from "../src/titles/registry.ts"
+import { fileSetup, InstructionsUnreadable } from "../src/titles/setup.ts"
 import type { UserInstructions } from "../src/sessions/hub.ts"
 import { noTitles } from "../src/sessions/setup.ts"
 import { mcpLogEvents } from "../src/telemetry/mcp-events.ts"
@@ -415,7 +415,7 @@ describe("telemetry", () => {
         return then(call, signal)
       }
     try {
-      // A session with questions, an entry, memory, research, a compaction call, and a context turn whose second validation passes.
+      // A session with questions, an entry, memory, research, a compaction call, and a ContextManagement workflow whose second validation passes.
       const id = h.create({ title: "helper" })
       publishMemory(h, id, { "notes.md": `---\ndescription: Notes ${marker.memory}\n---\n` })
       const research = join(h.sessionDir(id), "research", "topic.md")
@@ -511,7 +511,7 @@ describe("telemetry", () => {
     for (const value of Object.values(marker)) expect(exported).not.toContain(value)
   }, 60_000)
 
-  test("a research call with no text is marked failed, and a context turn a restart interrupts still exports its span", async () => {
+  test("a research call with no text is marked failed, and a ContextManagement workflow a restart interrupts still exports its span", async () => {
     const before = new Set(telemetry.spans())
     const fresh = () => telemetry.spans().filter((span) => !before.has(span))
     const mid = windowModel("test/mid", 120_000)
@@ -525,7 +525,7 @@ describe("telemetry", () => {
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       await waitFor("the compaction entry", () => (h.types(id).includes("TIMELINE_ENTRY") ? true : undefined), 10_000)
-      // The second turn's tool result passes the reserve, so its next model call is in a context turn.
+      // The second turn's tool result passes the reserve, starting a ContextManagement workflow.
       h.model.next(blob(5_000), hold(new Promise(() => {})))
       h.input(id, "second")
       const research = await waitFor("a research call span", () => fresh().find((span) => span.name === "ashe_agent.research_call"), 10_000)

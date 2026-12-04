@@ -1,5 +1,5 @@
 import { ErrorCode } from "@ashe-agent/protocol"
-import { untitledTitle } from "../agents/agents.ts"
+import { untitledTitle } from "../titles/registry.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import type { SessionSetup } from "./hub.ts"
 

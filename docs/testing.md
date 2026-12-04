@@ -18,7 +18,7 @@ A test's class is the suffix of its file name.
 | Class | File suffix | Command | Boundary |
 | --- | --- | --- | --- |
 | unit | `.unit.test.ts` | `bun run test:unit` | pure functions: no filesystem, sockets, processes, process configuration, or waits |
-| component | `.component.test.ts` | `bun run test:component` | the session hub and turn loop in the test's process, with a fake model port and fake tools, on a SQLite file in the test's own temporary directory; code mode programs in the interpreter, in the test's process; Chat, Session, and Checkpoint rendering through fake client ports |
+| component | `.component.test.ts` | `bun run test:component` | the session hub and turn loop in the test's process, with a fake model port and fake tools, on a SQLite file in the test's own temporary directory; code mode programs in the interpreter, in the test's process; Chat, Session, and Window snapshots rendering through fake client ports |
 | integration | `.integration.test.ts` | `bun run test:integration` | real SQLite files, `ashe-agent`, web backend, shared-state synchronization, bash processes, WebSocket connections, and fake upstream APIs on loopback ports the test creates, with files in its own temporary directory |
 | conformance | `.conformance.test.ts` | `bun run test:conformance` | read-only checks that generated files, pins, and versions match their sources |
 | qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the harness binary, web backend, and browser build of a built bundle, extracted into the test's own directory; the binaries run against run-owned state and fake loopback services |
@@ -39,7 +39,7 @@ provider `input_image` and `input_file` shapes, current and historical result
 media measurement, and final fork reclamation. Semantic integration tests
 cover request-boundary selection through successful, failed, canceled,
 restarted, forked, and rewound history.
-Context-turn component tests match committed calls with the manifests produced
+ContextManagement component tests match committed calls with the snapshots produced
 through clearing and inclusion changes, while context integration repeats that
 selection through real-persistence clearings, forks, and rewinds. Worker
 integration tests prove queued loads wait for an active slot, a deferred load's

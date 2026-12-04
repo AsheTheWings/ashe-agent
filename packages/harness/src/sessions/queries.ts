@@ -6,9 +6,9 @@ import {
   type Title,
   type TitleInstructions,
 } from "@ashe-agent/protocol"
-import type { SessionTitle } from "../agents/agents.ts"
-import { InstructionsUnreadable } from "../agents/setup.ts"
-import { displayTitle } from "../agents/titles.ts"
+import type { SessionTitle } from "../titles/registry.ts"
+import { InstructionsUnreadable } from "../titles/setup.ts"
+import { displayTitle } from "../titles/titles.ts"
 import type { ContentReferences } from "../content/retention.ts"
 import type { Permission } from "../inputs/shapes.ts"
 import { compileRules, resolveEffectiveRules } from "../permissions/rules.ts"

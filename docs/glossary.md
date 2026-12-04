@@ -141,7 +141,7 @@ The terms these docs use, with the meaning they have in AsheAgent.
   keyed by 1 to 64 characters of `a-z` and `0-9` words joined by single
   dashes (displayed as capitalized words, e.g. `Code Reviewer`), with
   optional `preferredSettings` and `permission` rules; see
-  [titles and skills](agents-and-skills.md).
+  [titles and skills](titles-and-skills.md).
 - **Title file**: `<title>.md` in the titles directory, holding a title's
   description and user instructions.
 - **Provider**: one OpenAI Responses endpoint with its API key file and

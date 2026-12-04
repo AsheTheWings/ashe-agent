@@ -78,9 +78,9 @@ const isSeed = (item: Item) => item.kind === "component" && item.component.type 
 
 /**
  * Whether an item counts in a chat boundary's size: neither a seed
- * component nor an item of a context turn from its context turn component
- * on. `contextItem` gives a turn's context turn component position, or
- * null for a turn that is no context turn.
+ * component nor an item of a ContextManagement workflow from its
+ * start position on. `contextItem` gives a turn's workflow start position, or
+ * null for an ordinary turn.
  */
 export const countsInBoundary = (item: Item, contextItem: (runId: string) => number | null) => {
   if (isSeed(item)) return false
@@ -105,7 +105,7 @@ export const boundaryCloses = (
 ) => boundarySize(items, contextItem, options, projected) >= CHAT_BOUNDARY_CLOSE
 
 /**
- * The results a context turn's clearing `attempt` clears, oldest first,
+ * The results a ContextManagement workflow's clearing `attempt` clears, oldest first,
  * and the tokens they free: results until the tokens freed by every
  * clearing so far, `freedBefore`, reach the attempt's share of
  * `clearable`, the clearable results' tokens before the first clearing.

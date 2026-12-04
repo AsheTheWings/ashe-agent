@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { TitleRegistry } from "../src/agents/agents.ts"
-import type { ConfigFiles } from "../src/agents/files.ts"
-import { fileSetup } from "../src/agents/setup.ts"
-import { discoverSkills, parseSkill, skillCatalog } from "../src/agents/skills.ts"
+import { TitleRegistry } from "../src/titles/registry.ts"
+import type { ConfigFiles } from "../src/titles/files.ts"
+import { fileSetup } from "../src/titles/setup.ts"
+import { discoverSkills, parseSkill, skillCatalog } from "../src/titles/skills.ts"
 import { compileRules } from "../src/permissions/rules.ts"
 
 /** Files held in memory: a path maps to its text, and a directory exists when a path lies under it. */

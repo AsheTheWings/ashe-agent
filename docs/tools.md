@@ -15,7 +15,7 @@ without running.
 | `shell_write_stdin` | none | covered by the check of the command that started the process |
 | `web_search` | `web` | the query |
 | `web_fetch` | `web` | each URL |
-| `skill` | `skill` | the skill's name; [titles and skills](agents-and-skills.md) describes it |
+| `skill` | `skill` | the skill's name; [titles and skills](titles-and-skills.md) describes it |
 | `execute` | `execute` | `*`; [code mode](code-mode.md) describes the calls a program makes |
 | `session_message` | `session` | the target session id, or `new`, and a requested title |
 | `session_fork` | `session` | the calling session id |

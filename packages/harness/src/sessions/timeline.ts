@@ -100,7 +100,7 @@ export class Timeline {
     }
   }
 
-  /** Trims `numbers` from the primary timeline, owned by the context turn `runId`. */
+  /** Trims `numbers` from the primary timeline, owned by the workflow turn `runId`. */
   trim(sessionId: string, runId: string, numbers: ReadonlyArray<number>) {
     const insert = this.db.query("INSERT INTO timeline_trims (session_id, number, run_id) VALUES (?, ?, ?)")
     for (const number of numbers) insert.run(sessionId, number, runId)

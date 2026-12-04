@@ -225,7 +225,7 @@ A subscription delivers durable developer notifications. Assistant text is
 published after its model call commits: text committed with tool calls is
 an intermediate message, and text from a reply with no tool calls is final
 only when no eligible input continues the turn. Silent successful
-completion publishes nothing. Context-turn output is excluded. When a
+completion publishes nothing. ContextManagement workflow output is excluded. When a
 subscribed source publishes an agent message or an abnormal idle notice,
 any user-role messages admitted in that source since that subscriber's
 last bundled cursor are bundled into the same delivery in arrival order,

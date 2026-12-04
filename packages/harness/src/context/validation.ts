@@ -21,7 +21,7 @@ export const violationCount = (violations: Violations) => violations.research.le
 const notMarkdown = (path: string) => `\`${path}\` is not a Markdown file directly inside \`research/\` or \`memory-draft/\`.`
 const noDescription = (path: string) => `\`${path}\` has no \`description:\` frontmatter of 1 to ${ENTRY_FIELD_MAX_LENGTH} characters.`
 
-/** The over-count violation, which a context turn component states on its own line. */
+/** The over-count violation, which a ContextManagement component states on its own line. */
 export const overCount = (count: number) => `\`memory-draft/\` holds ${count} files; at most ${MEMORY_FILES_MAX} are allowed.`
 
 const describedProblem = (path: string, text: string): string | null => {

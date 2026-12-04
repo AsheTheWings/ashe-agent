@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
-import { TitleRegistry } from "../src/agents/agents.ts"
-import { fileSetup } from "../src/agents/setup.ts"
+import { TitleRegistry } from "../src/titles/registry.ts"
+import { fileSetup } from "../src/titles/setup.ts"
 
 const title = (description: string, body: string) => `---\ndescription: ${description}\n---\n${body}`
 

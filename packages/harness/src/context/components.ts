@@ -1,4 +1,4 @@
-import type { FileMetadata } from "../agents/titles.ts"
+import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
 import harness from "./harness.md" with { type: "text" }

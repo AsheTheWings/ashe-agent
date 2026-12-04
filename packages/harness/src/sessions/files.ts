@@ -19,7 +19,7 @@ import {
   type Stats,
 } from "node:fs"
 import { join } from "node:path"
-import type { FileMetadata } from "../agents/titles.ts"
+import type { FileMetadata } from "../titles/titles.ts"
 
 /** A research or memory file: its name in its directory, its bytes, and their SHA-256. */
 export interface StoredFile {
@@ -301,7 +301,7 @@ export class SessionFiles {
     }
   }
 
-  /** The session's memory draft directory, which a context turn edits. */
+  /** The session's memory draft directory, which a ContextManagement workflow edits. */
   draftDir(id: string) {
     return join(this.sessionDir(id), "memory-draft")
   }

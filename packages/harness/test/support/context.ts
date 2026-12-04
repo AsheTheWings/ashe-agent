@@ -82,7 +82,7 @@ export const contextHarness = (options: ConstructorParameters<typeof AgentHarnes
   return { h, aux: routed }
 }
 
-/** Publishes `files` as the session's next memory generation, as a context turn's passed validation does. */
+/** Publishes `files` as the session's next memory generation, as a workflow's passed validation does. */
 export const publishMemory = (h: AgentHarness, id: string, files: Record<string, string>) => {
   const state = h.hub.store.files
   const stored = Object.entries(files).map(([name, text]) => {
