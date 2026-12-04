@@ -18,7 +18,8 @@ export interface PdfPageWindow {
 export interface ConvertedPdfPage {
   readonly page: number
   readonly total: number
-  readonly png: Uint8Array
+  readonly bytes: Uint8Array
+  readonly mediaType: string
   readonly width: number
   readonly height: number
 }
@@ -37,6 +38,7 @@ export interface PdfConversionJob {
   readonly mode: PdfConversionMode
   readonly window: PdfPageWindow
   readonly geometry?: PdfGeometry
+  readonly imagePolicy?: ImagePolicy
   readonly signal: AbortSignal
 }
 
@@ -98,7 +100,8 @@ export interface WorkerCommand {
 interface WorkerPage {
   readonly page: number
   readonly total: number
-  readonly png: string
+  readonly data: string
+  readonly mediaType: string
   readonly width: number
   readonly height: number
 }
@@ -232,6 +235,7 @@ export class BoundedMediaConverter implements ConversionPort {
       if (job.mode === "images") {
         if (job.geometry === undefined) throw new ConversionError("invalid", "PDF image rendering requires geometry limits")
         validateGeometry(job.geometry)
+        if (job.imagePolicy !== undefined) validateImagePolicy(job.imagePolicy)
       }
       if (this.limits.activeWorkers < 1 || this.limits.queuedJobs < 0) throw new ConversionError("invalid", "conversion worker limits are invalid")
       job.signal.throwIfAborted()
@@ -410,6 +414,7 @@ export class BoundedMediaConverter implements ConversionPort {
       mode: job.mode,
       window: job.window,
       ...(job.geometry === undefined ? {} : { geometry: job.geometry }),
+      ...(job.imagePolicy === undefined ? {} : { imagePolicy: job.imagePolicy }),
     })
     const output = await this.spawnWorker(request, job.signal, "PDF conversion")
     let result: PdfWorkerResult
@@ -433,17 +438,24 @@ export class BoundedMediaConverter implements ConversionPort {
         pdf: sliced,
       }
     }
+    const pages = (result.pages ?? []).map((page) => {
+      if (typeof page.data !== "string" || typeof page.mediaType !== "string" || page.mediaType === "") {
+        throw new ConversionError("failed", "PDF conversion worker returned malformed page image payload")
+      }
+      return {
+        page: page.page,
+        total: page.total,
+        bytes: new Uint8Array(Buffer.from(page.data, "base64")),
+        mediaType: page.mediaType,
+        width: page.width,
+        height: page.height,
+      }
+    })
     return {
       total: result.total,
       firstPage: result.firstPage,
       lastPage: result.lastPage,
-      pages: (result.pages ?? []).map((page) => ({
-        page: page.page,
-        total: page.total,
-        png: Buffer.from(page.png, "base64"),
-        width: page.width,
-        height: page.height,
-      })),
+      pages,
     }
   }
 

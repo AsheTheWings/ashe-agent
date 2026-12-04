@@ -53,7 +53,8 @@ class FakeConverter implements ConversionPort {
       pages: Array.from({ length: Math.max(0, lastPage - firstPage + 1) }, (_, index) => ({
         page: firstPage + index,
         total: this.pages,
-        png: readFileSync("packages/harness/test/fixtures/documents/red.png"),
+        bytes: readFileSync("packages/harness/test/fixtures/documents/red.png"),
+        mediaType: "image/png",
         width: 1,
         height: 1,
       })),
@@ -689,7 +690,7 @@ describe("content measurement and retention", () => {
       expect(content.filter((part) => typeof part === "object" && part.type === "input_image")).toHaveLength(8)
       const renderedText = JSON.stringify(h.model.last().messages)
       expect(renderedText).toContain("# User Attachments")
-      expect(renderedText).toContain("pages 1-8 of 9 loaded as PNG images")
+      expect(renderedText).toContain("pages 1-8 of 9 loaded as page images")
       expect(renderedText).toContain(`attachmentId=\\"${ref.attachmentId}\\"`)
       expect(renderedText).not.toContain("Continue with")
       const transformations = h.db.query<{ transformation: string }, [string]>(
@@ -858,7 +859,7 @@ describe("content measurement and retention", () => {
       expect(secondMessages).toContain("# Retained Attachments")
       expect(secondMessages).toContain("pages 1-8 of 12 loaded as a PDF")
       expect(secondMessages).toContain(`attachmentId=\\"${ref.attachmentId}\\"`)
-      expect(secondMessages).not.toContain("pages 1-8 of 12 loaded as PNG images")
+      expect(secondMessages).not.toContain("pages 1-8 of 12 loaded as page images")
       expect(secondMessages).toContain('"type":"file"')
     } finally {
       await h.cleanup()
@@ -996,7 +997,7 @@ describe("content measurement and retention", () => {
         metadata: { firstPage: 9, lastPage: 12, total: 20, sliced: true },
       }, { text: true, image: true, pdf: false }, new AbortController().signal)
       const heading = parts.find((part) => part.type === "text")
-      expect(heading?.type === "text" ? heading.text : "").toContain("PDF pages 9-12 of 20 loaded as PNG images.")
+      expect(heading?.type === "text" ? heading.text : "").toContain("PDF pages 9-12 of 20 loaded as page images.")
       expect(heading?.type === "text" ? heading.text : "").toContain("Other pages of this 20-page PDF are not loaded.")
       const images = parts.filter((part) => part.type === "image")
       expect(images.map((part) => part.metadata?.page)).toEqual([9, 10, 11, 12])
@@ -1308,6 +1309,201 @@ describe("content measurement and retention", () => {
       await h.turnsEnded(session, 4)
       const errorEvent = h.events(session).find(({ event }) => event.type === "RUN_ERROR")?.event as { message: string } | undefined
       expect(errorEvent?.message).toContain("request media limit")
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("request media budget tightening re-compresses, caches, and exposes retained metadata for PDF page images", async () => {
+    let optimizeCalls = 0
+    const conversion: ConversionPort = {
+      async convert(job) {
+        await job.load()
+        return {
+          total: 2,
+          firstPage: 1,
+          lastPage: 2,
+          pages: [
+            { page: 1, total: 2, bytes: new Uint8Array(70 * 1024).fill(0x41), mediaType: "image/png", width: 1200, height: 900 },
+            { page: 2, total: 2, bytes: new Uint8Array(70 * 1024).fill(0x42), mediaType: "image/png", width: 1200, height: 900 },
+          ],
+        }
+      },
+      async optimizeImage(job) {
+        optimizeCalls += 1
+        const bytes = await job.load()
+        const target = Math.min(bytes.byteLength, job.policy.maxBytes)
+        return {
+          bytes: new Uint8Array(target).fill(0x77 + optimizeCalls),
+          mediaType: "image/webp",
+          width: 600,
+          height: 450,
+          originalWidth: 1200,
+          originalHeight: 900,
+          quality: 68,
+          transformed: true,
+        }
+      },
+    }
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      conversion,
+      maxRequestMediaBytes: 100 * 1024,
+      contentMediaOptions: {
+        dpi: 144,
+        maxLongEdge: 2048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 1568, maxPixels: 4_194_304, maxBytes: 80 * 1024 },
+      },
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const pdfRef = upload(h, "illustrated", "illustrated.pdf", "application/pdf", Buffer.from("%PDF-1.4\n%%EOF\n"))
+      h.model.next(say("read tightened pdf pages"))
+      h.hub.input(session, "inspect pages", "steer", h.sender, { attachments: [pdfRef] })
+      await h.turnsEnded(session, 1)
+      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(1)
+      expect(optimizeCalls).toBe(2)
+      const payload = JSON.stringify(h.model.last().messages)
+      expect(payload).toContain("image/webp")
+
+      const tightenedRows = h.db.query<{
+        representation_id: string
+        content_sha256: string
+        media_type: string
+        transformation: string
+        metadata: string
+      }, [string]>(
+        `SELECT representation_id, content_sha256, media_type, transformation, metadata
+          FROM attachment_representations
+          WHERE attachment_id = ? AND transformation = 'pdf-page-image-bounded'
+          ORDER BY representation_id`,
+      ).all(pdfRef.attachmentId)
+      expect(tightenedRows).toHaveLength(2)
+      const firstTightened = tightenedRows[0]!
+      const firstMeta = JSON.parse(firstTightened.metadata) as Record<string, unknown>
+      expect(firstMeta.renderer).toBe("bun-image")
+      expect(firstMeta.rendererVersion).toBeUndefined()
+
+      const inputId = (h.events(session).find(({ event }) => event.type === "INPUT_RECEIVED")!.event as { inputId: string }).inputId
+      const retained = h.hub.store.conversation.retainedContent(session, firstTightened.content_sha256, inputId)!
+      expect(retained.representations[0]).toMatchObject({
+        representationId: firstTightened.representation_id,
+        kind: "pdf-page",
+        mediaType: "image/webp",
+        filename: "illustrated.pdf",
+        page: firstMeta.page,
+        transformation: "pdf-page-image-bounded",
+        metadata: { renderer: "bun-image" },
+      })
+      expect((retained.representations[0]!.metadata as Record<string, unknown>).rendererVersion).toBeUndefined()
+
+      // Second turn with the same PDF in history reuses cached tightened PDF page rows without calling optimizeImage again.
+      h.model.next(say("still tightened"))
+      h.hub.input(session, "follow up", "steer", h.sender)
+      await h.turnsEnded(session, 2)
+      expect(optimizeCalls).toBe(2)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("PDF page tightening falls back on non-abort optimizeImage failure and propagates cancellation", async () => {
+    let failMode: "error" | "abort" = "error"
+    const controller = new AbortController()
+    const conversion: ConversionPort = {
+      async convert(job) {
+        await job.load()
+        return {
+          total: 1,
+          firstPage: 1,
+          lastPage: 1,
+          pages: [
+            { page: 1, total: 1, bytes: new Uint8Array(70 * 1024).fill(0x55), mediaType: "image/png", width: 1200, height: 900 },
+          ],
+        }
+      },
+      async optimizeImage(job) {
+        if (failMode === "abort") {
+          controller.abort(new DOMException("aborted", "AbortError"))
+          throw job.signal.reason
+        }
+        throw new Error("cannot compress below policy")
+      },
+    }
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      conversion,
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const pdfRef = upload(h, "fallback", "fallback.pdf", "application/pdf", Buffer.from("%PDF-1.4\n%%EOF\n"))
+      h.model.next(say("initial"))
+      h.hub.input(session, "inspect", "steer", h.sender, { attachments: [pdfRef] })
+      await h.turnsEnded(session, 1)
+      const userItem = h.hub.store.conversation.items(session, 1).find(
+        (item): item is Extract<Item, { kind: "user" }> => item.kind === "user",
+      )!
+      const media = new AttachmentMedia(h.db, conversion, {
+        dpi: 144,
+        maxLongEdge: 2048,
+        maxPixelsPerPage: 4_194_304,
+        pagesPerWindow: 8,
+        previewLines: 20,
+        previewBytes: 50 * 1024,
+        imagePolicy: { maxLongEdge: 1568, maxPixels: 4_194_304, maxBytes: 80 * 1024 },
+        now: () => Date.now(),
+      })
+
+      // Narrower policy triggers tightening; non-abort error falls back to the cached page image.
+      const narrow = { maxLongEdge: 800, maxPixels: 640_000, maxBytes: 40 * 1024 }
+      const fallback = await media.project(userItem, { text: true, image: true, pdf: false }, true, new AbortController().signal, narrow)
+      expect(fallback.parts[0]).toMatchObject({ type: "image", mimeType: "image/png" })
+      expect(fallback.contributions[0]?.transformation).toBe("pdf-page-image")
+
+      // Abort during tightening must re-throw instead of falling back.
+      failMode = "abort"
+      await expect(media.project(userItem, { text: true, image: true, pdf: false }, true, controller.signal, narrow)).rejects.toThrow("aborted")
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test("file_read forwards configured imagePolicy to PDF page rendering for paths and retained attachments", async () => {
+    const converter = new FakeConverter(2)
+    const customPolicy = { maxLongEdge: 1024, maxPixels: 1_000_000, maxBytes: 256 * 1024 }
+    const read = fileReadTool({
+      conversion: converter,
+      pdfGeometry: { dpi: 144, maxLongEdge: 2048, maxPixelsPerPage: 4_194_304 },
+      pdfPagesPerWindow: 2,
+      imagePolicy: customPolicy,
+    })
+    const h = new AgentHarness({
+      models: [configuredModel("test/vision", { imageInput: true })],
+      conversion: converter,
+      tools: [read],
+    })
+    try {
+      const session = h.create({ model: "test/vision" })
+      const pdfBytes = Buffer.from("%PDF-1.4\n%%EOF\n")
+      const pdfPath = join(h.sessionDir(session), "sample.pdf")
+      await Bun.write(pdfPath, pdfBytes)
+      const pdfRef = upload(h, "attached", "attached.pdf", "application/pdf", pdfBytes)
+      h.model.next(
+        callTools([
+          { name: "file_read", args: { path: "sample.pdf", pageOffset: 1, pageLimit: 1 } },
+          { name: "file_read", args: { attachmentId: pdfRef.attachmentId, pageOffset: 1, pageLimit: 1 } },
+        ]),
+        say("done"),
+      )
+      h.hub.input(session, "read both pdfs", "steer", h.sender, { attachments: [pdfRef] })
+      await h.turnsEnded(session, 1)
+      const fileReadCalls = converter.calls.filter((call) => call.mode === "images" && call.window.limit === 1)
+      expect(fileReadCalls).toHaveLength(2)
+      expect(fileReadCalls[0]!.imagePolicy).toEqual(customPolicy)
+      expect(fileReadCalls[1]!.imagePolicy).toEqual(customPolicy)
     } finally {
       await h.cleanup()
     }

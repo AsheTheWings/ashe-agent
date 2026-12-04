@@ -11,7 +11,7 @@ states how far that reach goes and what limits it.
   again; the check of the command that started the process covers it.
 - `web_search` sends its queries, and `web_fetch` the URLs it fetches, to
   Exa.
-- PDF page slicing, PNG page rendering, and bounded image optimization run
+- PDF page slicing, fallback PDF page rendering, and bounded image optimization run
   locally in a separate worker under data, stack, CPU, wall, input, and
   output limits. The server passes it only the bytes selected for conversion;
   no PDF or image content is sent to a conversion service, and OCR is not

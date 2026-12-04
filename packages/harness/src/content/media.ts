@@ -122,6 +122,7 @@ export interface PdfWindowLoadOptions {
   readonly pageLimit?: number
   readonly pagesPerWindow: number
   readonly geometry: PdfGeometry
+  readonly imagePolicy?: ImagePolicy
   readonly signal: AbortSignal
   readonly accessHandle: string | null
   readonly mediaBytesLeft?: number
@@ -148,7 +149,7 @@ export type PdfWindowLoadResult =
  * Loads one bounded PDF page window for a model's capabilities:
  * - text-only models do not accept PDFs;
  * - native-PDF models receive a PDF sliced to at most `pagesPerWindow` pages;
- * - vision-only models receive PNG page images only (no extracted PDF text).
+ * - vision-only models receive bounded page images only (compact PNG or WebP, no extracted PDF text).
  */
 export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfWindowLoadResult> => {
   if (!options.capabilities.pdf && !options.capabilities.image) {
@@ -171,7 +172,7 @@ export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfW
       load: options.load,
       mode,
       window: { offset, limit },
-      ...(mode === "images" ? { geometry: options.geometry } : {}),
+      ...(mode === "images" ? { geometry: options.geometry, ...(options.imagePolicy === undefined ? {} : { imagePolicy: options.imagePolicy }) } : {}),
       signal: options.signal,
     })
     const originOffset = (options.pageOrigin?.firstPage ?? 1) - 1
@@ -230,7 +231,7 @@ export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfW
     let mediaBytes = 0
     const imageParts: Array<ProjectedPart> = []
     for (const page of converted.pages) {
-      mediaBytes += Math.ceil(page.png.byteLength / 3) * 4
+      mediaBytes += Math.ceil(page.bytes.byteLength / 3) * 4
       if (mediaBytes > (options.mediaBytesLeft ?? Number.POSITIVE_INFINITY)) {
         return {
           ok: false,
@@ -239,12 +240,12 @@ export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfW
         }
       }
       const pageNumber = originOffset + page.page
-      const pageId = sha256(page.png)
+      const pageId = sha256(page.bytes)
       imageParts.push({
         type: "image",
-        mimeType: "image/png",
-        data: Buffer.from(page.png).toString("base64"),
-        representation: reference(pageId, "image/png", "pdf-page-image", `pdf-page-image:${pageNumber}:${pageId}`),
+        mimeType: page.mediaType,
+        data: Buffer.from(page.bytes).toString("base64"),
+        representation: reference(pageId, page.mediaType, "pdf-page-image", `pdf-page-image:${pageNumber}:${pageId}`),
         metadata: {
           ...windowMetadata,
           page: pageNumber,
@@ -256,7 +257,7 @@ export const loadPdfWindow = async (options: PdfWindowLoadOptions): Promise<PdfW
         },
       })
     }
-    const heading = `${options.shown}: PDF pages ${firstPage}-${lastPage} of ${total} loaded as PNG images.${accessNote}`
+    const heading = `${options.shown}: PDF pages ${firstPage}-${lastPage} of ${total} loaded as page images.${accessNote}`
     return {
       ok: true,
       total,
@@ -351,10 +352,12 @@ export class AttachmentMedia {
       ? `${transformation}:${String(metadata.page ?? 1)}:${digest}`
       : transformation === "pdf-window"
         ? `${transformation}:${String(metadata.firstPage ?? 1)}-${String(metadata.lastPage ?? 1)}:${digest}`
-        : transformation === "image-bounded"
-          ? `${transformation}:${String(metadata.maxLongEdge ?? 0)}x${String(metadata.maxPixels ?? 0)}:${String(metadata.maxBytes ?? 0)}:${digest}`
-          : `${transformation}:${digest}`
-    const recorded = transformation.startsWith("pdf-")
+        : transformation === "pdf-page-image-bounded"
+          ? `${transformation}:page-${String(metadata.page ?? 1)}:${String(metadata.maxLongEdge ?? 0)}x${String(metadata.maxPixels ?? 0)}:${String(metadata.maxBytes ?? 0)}:${digest}`
+          : transformation === "image-bounded"
+            ? `${transformation}:${String(metadata.maxLongEdge ?? 0)}x${String(metadata.maxPixels ?? 0)}:${String(metadata.maxBytes ?? 0)}:${digest}`
+            : `${transformation}:${digest}`
+    const recorded = transformation === "pdf-page-image" || transformation === "pdf-window"
       ? { ...metadata, digest, renderer: "pdfium-wasm", rendererVersion: "3.0.0" }
       : { ...metadata, digest }
     this.db.query("INSERT INTO contents (sha256, data, format) VALUES (?, ?, ?) ON CONFLICT (sha256) DO NOTHING")
@@ -426,6 +429,15 @@ export class AttachmentMedia {
     }
   }
 
+  private cachedBoundedPdfPage(attachmentId: string, pageNumber: number, policy: ImagePolicy) {
+    return this.representations(attachmentId).find((row) =>
+      row.transformation === "pdf-page-image-bounded" &&
+      Number(row.metadata.page) === pageNumber &&
+      Number(row.metadata.maxLongEdge) === policy.maxLongEdge &&
+      Number(row.metadata.maxPixels) === policy.maxPixels &&
+      Number(row.metadata.maxBytes) === policy.maxBytes)
+  }
+
   private cachedPdfWindow(attachmentId: string) {
     return this.representations(attachmentId).find((row) =>
       row.transformation === "pdf-window" &&
@@ -474,7 +486,7 @@ export class AttachmentMedia {
       const routes = new Set(result.contributions.map((entry) => entry.transformation))
       const route = routes.has("attachment-native-pdf") || routes.has("pdf-window")
         ? "native-pdf"
-        : routes.has("pdf-page-image")
+        : routes.has("pdf-page-image") || routes.has("pdf-page-image-bounded")
           ? "pdf-pages"
           : routes.has("document-markdown")
             ? "document"
@@ -681,6 +693,7 @@ export class AttachmentMedia {
         maxLongEdge: this.options.maxLongEdge,
         maxPixelsPerPage: this.options.maxPixelsPerPage,
       },
+      imagePolicy: this.imagePolicy,
       signal,
       accessHandle,
       mediaBytesLeft: maxMediaBytes,
@@ -964,6 +977,7 @@ export class AttachmentMedia {
                 maxLongEdge: this.options.maxLongEdge,
                 maxPixelsPerPage: this.options.maxPixelsPerPage,
               },
+              imagePolicy,
               signal,
             })
           } catch (error) {
@@ -978,7 +992,7 @@ export class AttachmentMedia {
           }
           this.db.transaction(() => {
             for (const page of converted.pages) {
-              this.put(attachment.id, page.png, "image/png", "pdf-page-image", {
+              this.put(attachment.id, page.bytes, page.mediaType, "pdf-page-image", {
                 page: page.page,
                 total: page.total,
                 windowOffset: 1,
@@ -1001,11 +1015,57 @@ export class AttachmentMedia {
         const firstPage = Math.min(...imageRows.map((row) => Number(row.metadata.page)))
         const lastPage = Math.max(...imageRows.map((row) => Number(row.metadata.page)))
         for (const row of imageRows) {
-          const representation = reference(row.content_sha256, "image/png", "pdf-page-image", row.representation_id)
+          const rowBytes = this.content(row.content_sha256)
+          const pageNumber = Number(row.metadata.page)
+          if (rowBytes.byteLength > imagePolicy.maxBytes && this.conversion !== null) {
+            let tightened = this.cachedBoundedPdfPage(attachment.id, pageNumber, imagePolicy)
+            if (tightened === undefined) {
+              try {
+                const optimized = await this.conversion.optimizeImage({
+                  load: async () => rowBytes,
+                  mediaType: row.media_type,
+                  policy: imagePolicy,
+                  signal,
+                })
+                const { renderer: _baseRenderer, rendererVersion: _baseRendererVersion, ...pageMetadata } = row.metadata
+                this.put(attachment.id, optimized.bytes, optimized.mediaType, "pdf-page-image-bounded", {
+                  ...pageMetadata,
+                  width: optimized.width,
+                  height: optimized.height,
+                  originalWidth: optimized.originalWidth,
+                  originalHeight: optimized.originalHeight,
+                  byteLength: optimized.bytes.byteLength,
+                  maxLongEdge: imagePolicy.maxLongEdge,
+                  maxPixels: imagePolicy.maxPixels,
+                  maxBytes: imagePolicy.maxBytes,
+                  ...(optimized.quality === null ? {} : { quality: optimized.quality }),
+                  renderer: "bun-image",
+                  unchanged: !optimized.transformed,
+                })
+                tightened = this.cachedBoundedPdfPage(attachment.id, pageNumber, imagePolicy)
+              } catch (error) {
+                if (signal.aborted) throw error
+                // Keep the cached page image if tightening cannot satisfy the narrower policy.
+              }
+            }
+            if (tightened !== undefined) {
+              const representation = reference(tightened.content_sha256, tightened.media_type, "pdf-page-image-bounded", tightened.representation_id)
+              parts.push({
+                type: "image",
+                mimeType: tightened.media_type,
+                data: Buffer.from(this.content(tightened.content_sha256)).toString("base64"),
+                representation,
+                metadata: tightened.metadata,
+              })
+              contributions.push({ representation, transformation: "pdf-page-image-bounded" })
+              continue
+            }
+          }
+          const representation = reference(row.content_sha256, row.media_type, "pdf-page-image", row.representation_id)
           parts.push({
             type: "image",
-            mimeType: "image/png",
-            data: Buffer.from(this.content(row.content_sha256)).toString("base64"),
+            mimeType: row.media_type,
+            data: Buffer.from(rowBytes).toString("base64"),
             representation,
             metadata: row.metadata,
           })
@@ -1017,8 +1077,8 @@ export class AttachmentMedia {
           name: attachment.name,
           mediaType: "application/pdf",
           summary: lastPage < total
-            ? `pages ${firstPage}-${lastPage} of ${total} loaded as PNG images.${accessNote}`
-            : `all ${pageCountText(total)} loaded as PNG images.`,
+            ? `pages ${firstPage}-${lastPage} of ${total} loaded as page images.${accessNote}`
+            : `all ${pageCountText(total)} loaded as page images.`,
         })
         continue
       }

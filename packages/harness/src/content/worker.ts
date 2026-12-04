@@ -2,6 +2,7 @@ import { PDFiumLibrary } from "@hyzyla/pdfium/inline"
 import { PNG } from "pngjs"
 import {
   ConversionError,
+  defaultImagePolicy,
   readWorkerRequest,
   verifyWorkerLimits,
   type ImagePolicy,
@@ -14,6 +15,7 @@ interface PdfRequest {
   readonly mode: PdfConversionMode
   readonly window: { readonly offset: number; readonly limit: number }
   readonly geometry?: { readonly dpi: number; readonly maxLongEdge: number; readonly maxPixelsPerPage: number }
+  readonly imagePolicy?: ImagePolicy
 }
 
 interface ImageRequest {
@@ -126,8 +128,7 @@ const assertEncodedDimensions = (outMeta: BunImageMetadata, policy: ImagePolicy)
   }
 }
 
-const optimizeImageInWorker = async (request: ImageRequest) => {
-  const { policy } = request
+const validatePolicy = (policy: ImagePolicy | undefined): ImagePolicy => {
   if (
     policy === undefined ||
     !Number.isInteger(policy.maxLongEdge) ||
@@ -139,6 +140,68 @@ const optimizeImageInWorker = async (request: ImageRequest) => {
   ) {
     throw new ConversionError("invalid", "invalid image optimization policy")
   }
+  return policy
+}
+
+const encodeBoundedImageBytes = async (
+  bytes: Uint8Array,
+  meta: BunImageMetadata,
+  format: string,
+  policy: ImagePolicy,
+  ImageCtor: BunImageConstructor,
+): Promise<{
+  readonly bytes: Uint8Array
+  readonly mediaType: string
+  readonly width: number
+  readonly height: number
+  readonly quality: number | null
+}> => {
+  const fitted = fitDimensions(meta.width, meta.height, policy.maxLongEdge, policy.maxPixels)
+  const renderAt = (width: number, height: number, scaled: boolean) => {
+    const image = new ImageCtor(bytes)
+    return scaled ? image.resize(width, height, { fit: "inside" }) : image
+  }
+
+  if (format === "png") {
+    const pngBytes = fitted.scaled ? await renderAt(fitted.width, fitted.height, true).png().bytes() : bytes
+    if (pngBytes.byteLength <= Math.min(policy.maxBytes, LOSSLESS_PNG_FAST_CEILING)) {
+      const outMeta = fitted.scaled ? await new ImageCtor(pngBytes).metadata() : meta
+      assertEncodedDimensions(outMeta, policy)
+      return { bytes: pngBytes, mediaType: "image/png", width: outMeta.width, height: outMeta.height, quality: null }
+    }
+  }
+
+  for (const quality of WEBP_QUALITY_STEPS) {
+    const encoded = await renderAt(fitted.width, fitted.height, fitted.scaled).webp({ quality }).bytes()
+    if (encoded.byteLength <= policy.maxBytes) {
+      const outMeta = await new ImageCtor(encoded).metadata()
+      assertEncodedDimensions(outMeta, policy)
+      return { bytes: encoded, mediaType: "image/webp", width: outMeta.width, height: outMeta.height, quality }
+    }
+  }
+
+  const baseLongEdge = Math.max(fitted.width, fitted.height)
+  let previousLongEdge = baseLongEdge
+  for (const factor of FALLBACK_SCALE_STEPS) {
+    const stepLongEdge = Math.max(Math.min(MIN_FALLBACK_LONG_EDGE, baseLongEdge), Math.floor(baseLongEdge * factor))
+    if (stepLongEdge >= previousLongEdge) continue
+    previousLongEdge = stepLongEdge
+    const step = fitDimensions(meta.width, meta.height, stepLongEdge, policy.maxPixels)
+    for (const quality of FALLBACK_WEBP_QUALITIES) {
+      const encoded = await renderAt(step.width, step.height, step.scaled).webp({ quality }).bytes()
+      if (encoded.byteLength <= policy.maxBytes) {
+        const outMeta = await new ImageCtor(encoded).metadata()
+        assertEncodedDimensions(outMeta, policy)
+        return { bytes: encoded, mediaType: "image/webp", width: outMeta.width, height: outMeta.height, quality }
+      }
+    }
+  }
+
+  throw new ConversionError("invalid", `image could not be compressed within ${policy.maxBytes} bytes`)
+}
+
+const optimizeImageInWorker = async (request: ImageRequest) => {
+  const policy = validatePolicy(request.policy)
   const bytes = new Uint8Array(Buffer.from(request.image, "base64"))
   const ImageCtor = bunImageCtor()
   let meta: BunImageMetadata
@@ -169,74 +232,16 @@ const optimizeImageInWorker = async (request: ImageRequest) => {
     return
   }
 
-  const renderAt = (width: number, height: number, scaled: boolean) => {
-    const image = new ImageCtor(bytes)
-    return scaled ? image.resize(width, height, { fit: "inside" }) : image
-  }
-
-  if (format === "png") {
-    const pngBytes = await renderAt(fitted.width, fitted.height, fitted.scaled).png().bytes()
-    if (pngBytes.byteLength <= Math.min(policy.maxBytes, LOSSLESS_PNG_FAST_CEILING)) {
-      const outMeta = await new ImageCtor(pngBytes).metadata()
-      assertEncodedDimensions(outMeta, policy)
-      process.stdout.write(JSON.stringify({
-        mediaType: "image/png",
-        width: outMeta.width,
-        height: outMeta.height,
-        originalWidth: meta.width,
-        originalHeight: meta.height,
-        quality: null,
-        image: Buffer.from(pngBytes).toString("base64"),
-      }))
-      return
-    }
-  }
-
-  for (const quality of WEBP_QUALITY_STEPS) {
-    const encoded = await renderAt(fitted.width, fitted.height, fitted.scaled).webp({ quality }).bytes()
-    if (encoded.byteLength <= policy.maxBytes) {
-      const outMeta = await new ImageCtor(encoded).metadata()
-      assertEncodedDimensions(outMeta, policy)
-      process.stdout.write(JSON.stringify({
-        mediaType: "image/webp",
-        width: outMeta.width,
-        height: outMeta.height,
-        originalWidth: meta.width,
-        originalHeight: meta.height,
-        quality,
-        image: Buffer.from(encoded).toString("base64"),
-      }))
-      return
-    }
-  }
-
-  const baseLongEdge = Math.max(fitted.width, fitted.height)
-  let previousLongEdge = baseLongEdge
-  for (const factor of FALLBACK_SCALE_STEPS) {
-    const stepLongEdge = Math.max(Math.min(MIN_FALLBACK_LONG_EDGE, baseLongEdge), Math.floor(baseLongEdge * factor))
-    if (stepLongEdge >= previousLongEdge) continue
-    previousLongEdge = stepLongEdge
-    const step = fitDimensions(meta.width, meta.height, stepLongEdge, policy.maxPixels)
-    for (const quality of FALLBACK_WEBP_QUALITIES) {
-      const encoded = await renderAt(step.width, step.height, step.scaled).webp({ quality }).bytes()
-      if (encoded.byteLength <= policy.maxBytes) {
-        const outMeta = await new ImageCtor(encoded).metadata()
-        assertEncodedDimensions(outMeta, policy)
-        process.stdout.write(JSON.stringify({
-          mediaType: "image/webp",
-          width: outMeta.width,
-          height: outMeta.height,
-          originalWidth: meta.width,
-          originalHeight: meta.height,
-          quality,
-          image: Buffer.from(encoded).toString("base64"),
-        }))
-        return
-      }
-    }
-  }
-
-  throw new ConversionError("invalid", `image could not be compressed within ${policy.maxBytes} bytes`)
+  const encoded = await encodeBoundedImageBytes(bytes, meta, format, policy, ImageCtor)
+  process.stdout.write(JSON.stringify({
+    mediaType: encoded.mediaType,
+    width: encoded.width,
+    height: encoded.height,
+    originalWidth: meta.width,
+    originalHeight: meta.height,
+    quality: encoded.quality,
+    image: Buffer.from(encoded.bytes).toString("base64"),
+  }))
 }
 
 const slicePdfPages = (document: unknown, firstPage: number, lastPage: number): Uint8Array => {
@@ -313,6 +318,7 @@ export const runConversionWorker = async () => {
   if (!Number.isInteger(pdfRequest.window.offset) || pdfRequest.window.offset < 1 || !Number.isInteger(pdfRequest.window.limit) || pdfRequest.window.limit < 1) {
     throw new ConversionError("invalid", "invalid PDF page window")
   }
+  let pagePolicy: ImagePolicy | undefined
   if (pdfRequest.mode === "images") {
     const geometry = pdfRequest.geometry
     if (
@@ -324,6 +330,13 @@ export const runConversionWorker = async () => {
     ) {
       throw new ConversionError("invalid", "invalid PDF geometry limits")
     }
+    pagePolicy = pdfRequest.imagePolicy !== undefined
+      ? validatePolicy(pdfRequest.imagePolicy)
+      : {
+          maxLongEdge: geometry.maxLongEdge,
+          maxPixels: geometry.maxPixelsPerPage,
+          maxBytes: defaultImagePolicy().maxBytes,
+        }
   }
   const bytes = Buffer.from(pdfRequest.pdf, "base64")
   const library = await PDFiumLibrary.init({ disableBase64Warning: true })
@@ -352,7 +365,8 @@ export const runConversionWorker = async () => {
         return
       }
       const geometry = pdfRequest.geometry!
-      const pages: Array<{ page: number; total: number; png: string; width: number; height: number }> = []
+      const effectivePolicy = pagePolicy!
+      const pages: Array<{ page: number; total: number; data: string; mediaType: string; width: number; height: number }> = []
       for (let number = firstPage; number <= lastPage; number += 1) {
         const page = document.getPage(number - 1)
         try {
@@ -360,11 +374,13 @@ export const runConversionWorker = async () => {
           if (!finitePositive(original.originalWidth) || !finitePositive(original.originalHeight)) {
             throw new ConversionError("invalid", `PDF page ${number} has invalid geometry`)
           }
-          const pixelScale = Math.sqrt(geometry.maxPixelsPerPage / (original.originalWidth * original.originalHeight))
+          const effectiveMaxLongEdge = Math.min(geometry.maxLongEdge, effectivePolicy.maxLongEdge)
+          const effectiveMaxPixels = Math.min(geometry.maxPixelsPerPage, effectivePolicy.maxPixels)
+          const pixelScale = Math.sqrt(effectiveMaxPixels / (original.originalWidth * original.originalHeight))
           const scale = Math.min(
             geometry.dpi / 72,
-            geometry.maxLongEdge / original.originalWidth,
-            geometry.maxLongEdge / original.originalHeight,
+            effectiveMaxLongEdge / original.originalWidth,
+            effectiveMaxLongEdge / original.originalHeight,
             pixelScale,
           )
           if (!finitePositive(scale)) throw new ConversionError("invalid", `PDF page ${number} cannot fit its geometry limits`)
@@ -388,7 +404,38 @@ export const runConversionWorker = async () => {
               return PNG.sync.write({ width, height, data: Buffer.from(data) })
             },
           })
-          pages.push({ page: number, total, png: Buffer.from(image.data).toString("base64"), width: image.width, height: image.height })
+          const pngBytes = new Uint8Array(image.data)
+          const fitsCompactPng =
+            pngBytes.byteLength <= Math.min(effectivePolicy.maxBytes, LOSSLESS_PNG_FAST_CEILING) &&
+            image.width <= effectivePolicy.maxLongEdge &&
+            image.height <= effectivePolicy.maxLongEdge &&
+            image.width * image.height <= effectivePolicy.maxPixels
+          if (fitsCompactPng) {
+            pages.push({
+              page: number,
+              total,
+              data: Buffer.from(pngBytes).toString("base64"),
+              mediaType: "image/png",
+              width: image.width,
+              height: image.height,
+            })
+          } else {
+            const encoded = await encodeBoundedImageBytes(
+              pngBytes,
+              { width: image.width, height: image.height, format: "png" },
+              "png",
+              effectivePolicy,
+              bunImageCtor(),
+            )
+            pages.push({
+              page: number,
+              total,
+              data: Buffer.from(encoded.bytes).toString("base64"),
+              mediaType: encoded.mediaType,
+              width: encoded.width,
+              height: encoded.height,
+            })
+          }
         } finally {
           page.close()
         }

@@ -4,7 +4,7 @@ import { Glob } from "bun"
 import { Schema } from "effect"
 import { builtinTool, type Tool, type ToolResult } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
-import type { ConversionPort, PdfGeometry } from "../../content/conversion.ts"
+import type { ConversionPort, ImagePolicy, PdfGeometry } from "../../content/conversion.ts"
 import { loadPdfWindow, safePdfName } from "../../content/media.ts"
 import { permissionPath } from "../../permissions/paths.ts"
 import { convertDocument, documentFormat, MAX_DOCUMENT_BYTES } from "./documents.ts"
@@ -50,7 +50,7 @@ const Args = Schema.Struct({
   ),
 })
 
-const description = `Reads files with line numbers; cuts name their continuation. Documents become Markdown. PDF pageOffset/pageLimit select a bounded page window; native-PDF models get PDF pages, vision models get PNG page images, and text-only models do not accept PDFs. Images return as images. Read a retained attachment with attachmentId and no path.`
+const description = `Reads files with line numbers; cuts name their continuation. Documents become Markdown. PDF pageOffset/pageLimit select a bounded page window; native-PDF models get PDF pages, vision models get bounded page images, and text-only models do not accept PDFs. Images return as images. Read a retained attachment with attachmentId and no path.`
 
 const isGlob = (path: string) => /[*?[{]/.test(path)
 
@@ -116,6 +116,7 @@ const readPdf = async (options: {
   readonly conversion?: ConversionPort
   readonly pdfGeometry?: PdfGeometry
   readonly pdfPagesPerWindow?: number
+  readonly imagePolicy?: ImagePolicy
   readonly mediaBytesLeft?: number
   readonly signal: AbortSignal
   readonly extraMetadata?: Readonly<Record<string, unknown>>
@@ -130,6 +131,7 @@ const readPdf = async (options: {
     ...(options.pageLimit === undefined ? {} : { pageLimit: options.pageLimit }),
     pagesPerWindow: options.pdfPagesPerWindow ?? 8,
     geometry: options.pdfGeometry ?? { dpi: 144, maxLongEdge: 2_048, maxPixelsPerPage: 4_194_304 },
+    ...(options.imagePolicy === undefined ? {} : { imagePolicy: options.imagePolicy }),
     signal: options.signal,
     accessHandle: options.accessHandle,
     ...(options.mediaBytesLeft === undefined ? {} : { mediaBytesLeft: options.mediaBytesLeft }),
@@ -195,6 +197,7 @@ export interface FileReadOptions {
   readonly conversion?: ConversionPort
   readonly pdfGeometry?: PdfGeometry
   readonly pdfPagesPerWindow?: number
+  readonly imagePolicy?: ImagePolicy
 }
 
 /**
@@ -217,6 +220,7 @@ const readFileAt = async (
     conversion?: ConversionPort
     pdfGeometry?: PdfGeometry
     pdfPagesPerWindow?: number
+    imagePolicy?: ImagePolicy
     signal?: AbortSignal
     mediaBytesLeft?: number
   },
@@ -298,6 +302,7 @@ const readFileAt = async (
         ...(options.conversion === undefined ? {} : { conversion: options.conversion }),
         ...(options.pdfGeometry === undefined ? {} : { pdfGeometry: options.pdfGeometry }),
         ...(options.pdfPagesPerWindow === undefined ? {} : { pdfPagesPerWindow: options.pdfPagesPerWindow }),
+        ...(options.imagePolicy === undefined ? {} : { imagePolicy: options.imagePolicy }),
         ...(options.mediaBytesLeft === undefined ? {} : { mediaBytesLeft: options.mediaBytesLeft }),
         signal: options.signal ?? new AbortController().signal,
       })
@@ -383,6 +388,7 @@ const readAttachmentAt = async (
     readonly conversion?: ConversionPort
     readonly pdfGeometry?: PdfGeometry
     readonly pdfPagesPerWindow?: number
+    readonly imagePolicy?: ImagePolicy
     readonly signal: AbortSignal
   },
 ): Promise<FileRead> => {
@@ -430,6 +436,7 @@ const readAttachmentAt = async (
       ...(options.conversion === undefined ? {} : { conversion: options.conversion }),
       ...(options.pdfGeometry === undefined ? {} : { pdfGeometry: options.pdfGeometry }),
       ...(options.pdfPagesPerWindow === undefined ? {} : { pdfPagesPerWindow: options.pdfPagesPerWindow }),
+      ...(options.imagePolicy === undefined ? {} : { imagePolicy: options.imagePolicy }),
       mediaBytesLeft: MAX_TOTAL_MEDIA_BYTES,
       signal: options.signal,
       extraMetadata: { attachmentId },
@@ -502,6 +509,7 @@ export const fileReadTool = (options: FileReadOptions = {}): Tool =>
         ...(options.conversion === undefined ? {} : { conversion: options.conversion }),
         ...(options.pdfGeometry === undefined ? {} : { pdfGeometry: options.pdfGeometry }),
         ...(options.pdfPagesPerWindow === undefined ? {} : { pdfPagesPerWindow: options.pdfPagesPerWindow }),
+        ...(options.imagePolicy === undefined ? {} : { imagePolicy: options.imagePolicy }),
       }
       if ("attachmentId" in plan) {
         const attachment = run.readRetainedAttachment?.(plan.attachmentId) ?? null

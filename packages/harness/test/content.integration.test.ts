@@ -12,7 +12,7 @@ import { AgentHarness, callTools, configuredModel, responsesInput, say } from ".
 const main = join(import.meta.dir, "../src/main.ts")
 const limits = {
   prlimitPath: "/usr/bin/prlimit",
-  dataBytes: 512 * 1024 ** 2,
+  dataBytes: 4 * 1024 ** 3,
   stackBytes: 8 * 1024 ** 2,
   cpuSeconds: 20,
   wallMs: 30_000,
@@ -51,7 +51,7 @@ const imageOnly = () => {
         total: 1,
         firstPage: 1,
         lastPage: 1,
-        pages: [{ page: 1, total: 1, png: fixture("red.png"), width: 1, height: 1 }],
+        pages: [{ page: 1, total: 1, bytes: fixture("red.png"), mediaType: "image/png", width: 1, height: 1 }],
       }
     },
     async optimizeImage(job) {
@@ -295,7 +295,7 @@ describe("real PDF conversion and retained content", () => {
       expect(JSON.stringify(responsesInput(h.model.last()))).toContain('"type":"input_image"')
       const messages = JSON.stringify(h.model.last().messages)
       expect(messages).toContain("# User Attachments")
-      expect(messages).toContain("all 2 pages loaded as PNG images")
+      expect(messages).toContain("all 2 pages loaded as page images")
       expect(messages).not.toContain("Orchard report")
     } finally {
       await h.cleanup()
@@ -320,7 +320,7 @@ describe("real PDF conversion and retained content", () => {
       await h.turnsEnded(session, 1, 60_000)
       const results = resultEvents(h, session)
       expect(results.map((result) => result.outcome)).toEqual(["success", "failed"])
-      expect(String(results[0]!.content)).toContain("PDF pages 1-1 of 2 loaded as PNG images")
+      expect(String(results[0]!.content)).toContain("PDF pages 1-1 of 2 loaded as page images")
       expect(String(results[0]!.content)).not.toContain("Continue with")
       expect(String(results[1]!.content)).toContain("past the PDF's 2 pages")
       const turn = h.hub.store.conversation.turnItems(session, h.hub.store.turns(session)[0]!.runId)
@@ -703,6 +703,81 @@ describe("real PDF conversion and retained content", () => {
     } finally {
       worker.stop()
       await h.cleanup()
+    }
+  }, 60_000)
+
+  test("bounded conversion worker renders illustrated PDF pages within 4 GiB RLIMIT_DATA and compresses heavy pages to WebP", async () => {
+    const imgWidth = 700
+    const imgHeight = 500
+    const rgb = Buffer.alloc(imgWidth * imgHeight * 3)
+    let state = 0x51a7c3
+    for (let i = 0; i < rgb.length; i += 1) {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+      rgb[i] = (state >>> 24) & 0xff
+    }
+    const buildIllustratedPdf = () => {
+      const objects: Array<Buffer> = []
+      const add = (body: string | Buffer) => {
+        objects.push(typeof body === "string" ? Buffer.from(body, "latin1") : body)
+        return objects.length
+      }
+      const catalog = add("<< /Type /Catalog /Pages 2 0 R >>")
+      const pages = add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+      const page = add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${imgWidth} ${imgHeight}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`)
+      const imageObj = add(Buffer.concat([
+        Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${imgWidth} /Height ${imgHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${rgb.byteLength} >>\nstream\n`, "latin1"),
+        rgb,
+        Buffer.from("\nendstream", "latin1"),
+      ]))
+      const content = `q ${imgWidth} 0 0 ${imgHeight} 0 0 cm /Im0 Do Q`
+      const contentObj = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+      expect([catalog, pages, page, imageObj, contentObj]).toEqual([1, 2, 3, 4, 5])
+      const parts: Array<Buffer> = [Buffer.from("%PDF-1.4\n", "latin1")]
+      const offsets: Array<number> = [0]
+      let cursor = parts[0]!.byteLength
+      for (let i = 0; i < objects.length; i += 1) {
+        offsets.push(cursor)
+        const chunk = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`, "latin1"), objects[i]!, Buffer.from("\nendobj\n", "latin1")])
+        parts.push(chunk)
+        cursor += chunk.byteLength
+      }
+      const xrefOffset = cursor
+      const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`]
+      for (let i = 1; i <= objects.length; i += 1) {
+        xrefLines.push(`${String(offsets[i]!).padStart(10, "0")} 00000 n \n`)
+      }
+      xrefLines.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`)
+      parts.push(Buffer.from(xrefLines.join(""), "latin1"))
+      return new Uint8Array(Buffer.concat(parts))
+    }
+
+    const pdfBytes = buildIllustratedPdf()
+    const worker = converter()
+    try {
+      const heavy = await worker.convert({
+        load: async () => pdfBytes,
+        mode: "images",
+        window: { offset: 1, limit: 1 },
+        geometry,
+        imagePolicy: { maxLongEdge: 1568, maxPixels: 4_194_304, maxBytes: 512 * 1024 },
+        signal: new AbortController().signal,
+      })
+      expect(heavy.pages).toHaveLength(1)
+      expect(heavy.pages[0]!.mediaType).toBe("image/webp")
+      expect(heavy.pages[0]!.bytes.byteLength).toBeLessThanOrEqual(512 * 1024)
+
+      const compact = await worker.convert({
+        load: async () => fixture("orchard.pdf"),
+        mode: "images",
+        window: { offset: 1, limit: 1 },
+        geometry: { dpi: 72, maxLongEdge: 400, maxPixelsPerPage: 160_000 },
+        imagePolicy: { maxLongEdge: 1568, maxPixels: 4_194_304, maxBytes: 3 * 1024 ** 2 },
+        signal: new AbortController().signal,
+      })
+      expect(compact.pages).toHaveLength(1)
+      expect(compact.pages[0]!.mediaType).toBe("image/png")
+    } finally {
+      worker.stop()
     }
   }, 60_000)
 })
