@@ -71,7 +71,9 @@ is held and navigating to the sending session on `Ctrl+click`/`Cmd+click`,
 scrolled to the nearest upward user message in Chat or the exact tool block
 in Session and Window snapshots),
 and agent output inline with safe GitHub Flavored Markdown
-rendering, keeping thoughts, tools, developer blocks, continuation marks,
+rendering (including inline raster images snapshotted from local or workspace
+Markdown `![alt](path)` references with lightbox inspection, and an explicit
+unavailable badge when a local path was not snapshotted), keeping thoughts, tools, developer blocks, continuation marks,
 timeline entries, errors, and answered question cards out of the
 conversation stream.
 Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
@@ -228,14 +230,23 @@ configuration into tabs:
 ## Composer and recovery
 
 One sticky `InputComposer` overlays the bottom of every view over a soft top
-fade, keeping text, attachments (up to 20 per message, rendered as `120×120`
+fade, keeping text, attachments (up to 20 per message, added via the file
+picker, drag-and-drop, clipboard image/file paste, or pasting non-`@` valid
+host or session-workspace paths to supported non-text inputs—staged directly
+on the harness via `upload.stagePath`, consuming standalone pasted paths while
+leaving `@`-prefixed references and non-attachable paths as text—and rendered as `120×120`
 image, page-1 PDF thumbnail, and type-illustrated document cards in a horizontally scrollable
 strip with type-based fallback artwork, shimmer pending overlays, and click-to-preview image lightbox / PDF
 modal—hydrating the same previews and normal send button when editing a pending input; submitting an immediate idle message while uploads are in flight renders an optimistic user
 message in Chat with pulsing local image previews and pulsing or shimmering PDF
 tiles without an uploading banner above the composer, while queued or running-turn submissions stay out of Chat until admitted, and sent Chat attachments render
 right-aligned above and outside the text bubble in aspect-preserving image and
-PDF/file rows), title (rendered with its
+PDF/file rows), `@` host and workspace path autocomplete (triggered by typing
+`@` at input start or after whitespace, browsing absolute `/` and `~/` paths on
+any screen and fuzzy-searching the session workspace with basename priority in
+sessions, navigating with `↑`/`↓`, drilling into directories with `Tab`/click,
+accepting with `Enter` while keeping the leading `@` as text and quoting
+whitespace paths as `@"..."`, and dismissing with `Escape`), title (rendered with its
 configured display title, e.g. `Untitled`, without an icon), configured
 model (listing only configured models, tagging the title's preferred model
 or server default with `default`, and treating `No model` strictly as a

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -18,6 +18,7 @@ import {
   ErrorCode,
   type InputMode,
   type Model,
+  type PathCompletionItem,
   type RetainedAttachmentRef,
   type RetryReason,
   type SessionObservation,
@@ -57,6 +58,13 @@ import {
 import type { PendingUploadMessage } from "./ChatView.tsx"
 import type { Draft, DraftAttachment, DraftRecord, DraftStore, Submission } from "./drafts.ts"
 import { ClaudeArrowUpIcon, ClaudePlusIcon, ClaudeSendIcon, ClaudeStopIcon } from "./icons.tsx"
+import {
+  applyAtCompletion,
+  extractAtCompletionToken,
+  parsePastedHostPaths,
+  type AtCompletionToken,
+} from "./path-input.ts"
+import { PathAutocompletePopup } from "./PathAutocompletePopup.tsx"
 import {
   aliasCachedPdfDocument,
   getCachedPdfThumbnail,
@@ -152,7 +160,7 @@ const formatEffortLabel = (value: string | null): string | null => {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
-const isImageAttachment = (attachment: DraftAttachment): boolean =>
+const isImageAttachment = (attachment: Pick<DraftAttachment, "mediaType" | "name">): boolean =>
   /^image\/(png|jpe?g|webp|gif|avif|bmp|svg\+xml)$/i.test(attachment.mediaType) ||
   /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(attachment.name)
 
@@ -1450,6 +1458,13 @@ export const InputComposer = ({
   const inFlightUploadsRef = useRef<Map<string, Promise<RetainedAttachmentRef>>>(new Map())
   const localFilesRef = useRef<Map<string, File>>(new Map())
   const submitQueuesRef = useRef<Map<string, Promise<void>>>(new Map())
+  const [cursorPos, setCursorPos] = useState(0)
+  const [dismissedAtToken, setDismissedAtToken] = useState<AtCompletionToken | null>(null)
+  const [pathItems, setPathItems] = useState<ReadonlyArray<PathCompletionItem>>([])
+  const [pathLoading, setPathLoading] = useState(false)
+  const [pathSelectedIndex, setPathSelectedIndex] = useState(0)
+  const pathRequestSeqRef = useRef(0)
+  const pathPopupId = useId()
   const mountedRef = useRef(true)
   const sessionIdRef = useRef<string | null>(sessionId)
   sessionIdRef.current = sessionId
@@ -1816,6 +1831,239 @@ export const InputComposer = ({
       return
     }
     for (const file of list) void attach(file)
+  }
+
+  const hydrateStagedUploadPreview = (
+    stagingUploadId: string,
+    ref: RetainedAttachmentRef,
+    draftSessionId: string | null,
+  ) => {
+    const key = ref.attachmentId
+    const wantsImage = isImageAttachment({ mediaType: ref.mediaType, name: ref.name })
+    const wantsPdf = isPdfAttachment(ref.mediaType, ref.name)
+    if (!wantsImage && !wantsPdf) return
+    if (wantsPdf) {
+      preloadPdfJs()
+      setPreviews((current) => {
+        const next = new Map(current)
+        next.set(key, { ...(next.get(key) ?? {}), pdfThumbnailLoading: true })
+        return next
+      })
+    }
+    void client
+      .downloadUploadContent(stagingUploadId)
+      .then((blob) => {
+        if (!mountedRef.current) return
+        const typedBlob = blob.type === ref.mediaType ? blob : new Blob([blob], { type: ref.mediaType })
+        const file = new File([typedBlob], ref.name, { type: ref.mediaType })
+        localFilesRef.current.set(key, file)
+        if (draftSessionId !== null) {
+          client.seedMediaBlob(draftSessionId, ref.contentId, ref.attachmentId, file)
+        }
+        if (wantsImage && typeof URL.createObjectURL === "function") {
+          const objectUrl = URL.createObjectURL(typedBlob)
+          previewUrlsRef.current.add(objectUrl)
+          setPreviews((current) => {
+            const next = new Map(current)
+            next.set(key, { ...(next.get(key) ?? {}), objectUrl })
+            return next
+          })
+          if (typeof Image !== "undefined") {
+            const probe = new Image()
+            probe.onload = () => {
+              if (!mountedRef.current || probe.naturalWidth <= 0 || probe.naturalHeight <= 0) return
+              setPreviews((current) => {
+                const existing = current.get(key)
+                if (existing === undefined) return current
+                const next = new Map(current)
+                next.set(key, {
+                  ...existing,
+                  naturalWidth: probe.naturalWidth,
+                  naturalHeight: probe.naturalHeight,
+                })
+                return next
+              })
+            }
+            probe.src = objectUrl
+          }
+        } else if (wantsPdf) {
+          const draftPdfKey = `draft-pdf:${stagingUploadId}`
+          void renderPdfThumbnail(file, draftPdfKey)
+            .then((info) => {
+              if (!mountedRef.current) return
+              if (info !== null && draftSessionId !== null) {
+                const retainedKey = retainedPdfThumbnailCacheKey(draftSessionId, ref.contentId, ref.attachmentId)
+                seedPdfThumbnail(retainedKey, info)
+                aliasCachedPdfDocument(draftPdfKey, retainedKey)
+              }
+              setPreviews((current) => {
+                const next = new Map(current)
+                const patch: Partial<AttachmentPreviewMeta> =
+                  info === null
+                    ? { pdfThumbnailLoading: false }
+                    : {
+                        pdfThumbnailLoading: false,
+                        pdfThumbnailUrl: info.dataUrl,
+                        pdfPageCount: info.pageCount,
+                      }
+                next.set(key, { ...(next.get(key) ?? {}), ...patch })
+                return next
+              })
+            })
+            .catch(() => {
+              if (!mountedRef.current) return
+              setPreviews((current) => {
+                const next = new Map(current)
+                next.set(key, { ...(next.get(key) ?? {}), pdfThumbnailLoading: false })
+                return next
+              })
+            })
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || !wantsPdf) return
+        setPreviews((current) => {
+          const next = new Map(current)
+          next.set(key, { ...(next.get(key) ?? {}), pdfThumbnailLoading: false })
+          return next
+        })
+      })
+  }
+
+  const spliceTextIntoDraft = (
+    inserted: string,
+    draftId: string,
+    originalText: string,
+    selectionStart: number,
+    selectionEnd: number,
+  ) => {
+    const latest = draftRef.current
+    if (latest === null || latest.id !== draftId) return
+    let nextText: string
+    let nextCursor: number
+    if (latest.text === originalText) {
+      const start = Math.max(0, Math.min(selectionStart, latest.text.length))
+      const end = Math.max(start, Math.min(selectionEnd, latest.text.length))
+      nextText = `${latest.text.slice(0, start)}${inserted}${latest.text.slice(end)}`
+      nextCursor = start + inserted.length
+    } else {
+      const separator = latest.text === "" || /\s$/.test(latest.text) ? "" : " "
+      nextText = `${latest.text}${separator}${inserted}`
+      nextCursor = nextText.length
+    }
+    save({ text: nextText })
+    setCursorPos(nextCursor)
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const el = textarea.current
+        if (el !== null && document.activeElement === el) {
+          el.setSelectionRange(nextCursor, nextCursor)
+        }
+      })
+    }
+  }
+
+  const attachPastedHostPaths = async (
+    candidates: ReadonlyArray<string>,
+    context: {
+      readonly draftId: string
+      readonly draftSessionId: string | null
+      readonly originalText: string
+      readonly selectionStart: number
+      readonly selectionEnd: number
+      readonly rawPastedText: string
+    },
+  ) => {
+    const seen = new Set<string>()
+    const unique: Array<string> = []
+    for (const candidate of candidates) {
+      if (!seen.has(candidate)) {
+        seen.add(candidate)
+        unique.push(candidate)
+      }
+    }
+
+    let stagedCount = 0
+    const fallbackCandidates: Array<string> = []
+
+    for (const candidate of unique) {
+      const latestBefore = draftRef.current
+      if (latestBefore === null || latestBefore.id !== context.draftId) return
+      if (latestBefore.attachments.length >= MAX_MESSAGE_ATTACHMENTS) {
+        toast.error(
+          `You can add at most ${MAX_MESSAGE_ATTACHMENTS} attachments to a message. Please select fewer attachments.`,
+        )
+        fallbackCandidates.push(candidate)
+        continue
+      }
+      try {
+        const result = await client.stagePath(context.draftId, context.draftSessionId, candidate)
+        const latest = draftRef.current
+        if (latest === null || latest.id !== context.draftId) return
+        if (result.kind === "staged") {
+          stagedCount += 1
+          const alreadyAttached = latest.attachments.some(
+            (existing) => existing.uploadId === result.attachment.attachmentId,
+          )
+          if (!alreadyAttached) {
+            const staged: DraftAttachment = {
+              uploadId: result.attachment.attachmentId,
+              stagingUploadId: result.upload.uploadId,
+              name: result.attachment.name,
+              mediaType: result.attachment.mediaType,
+              size: result.upload.size ?? 0,
+              sha256: result.attachment.digest,
+              state: "ready",
+              attachment: result.attachment,
+            }
+            save({ attachments: [...latest.attachments, staged] })
+            hydrateStagedUploadPreview(result.upload.uploadId, result.attachment, context.draftSessionId)
+          }
+        } else if (result.kind === "rejected") {
+          toast.error(result.message)
+          fallbackCandidates.push(candidate)
+        } else {
+          fallbackCandidates.push(candidate)
+        }
+      } catch {
+        fallbackCandidates.push(candidate)
+      }
+    }
+
+    if (fallbackCandidates.length > 0) {
+      const inserted = stagedCount === 0 ? context.rawPastedText : fallbackCandidates.join("\n")
+      spliceTextIntoDraft(
+        inserted,
+        context.draftId,
+        context.originalText,
+        context.selectionStart,
+        context.selectionEnd,
+      )
+    }
+  }
+
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = event.clipboardData?.files
+    if (files !== undefined && files.length > 0) {
+      event.preventDefault()
+      preloadPdfJs()
+      attachMany(files)
+      return
+    }
+    const pastedText = event.clipboardData?.getData("text/plain") ?? ""
+    if (pastedText === "" || !connected || draftRef.current === null) return
+    const candidates = parsePastedHostPaths(pastedText, MAX_MESSAGE_ATTACHMENTS)
+    if (candidates === null) return
+    event.preventDefault()
+    const el = event.currentTarget
+    void attachPastedHostPaths(candidates, {
+      draftId: draftRef.current.id,
+      draftSessionId: sessionIdRef.current,
+      originalText: draftRef.current.text,
+      selectionStart: el.selectionStart ?? draftRef.current.text.length,
+      selectionEnd: el.selectionEnd ?? draftRef.current.text.length,
+      rawPastedText: pastedText,
+    })
   }
 
   const attach = async (file: File) => {
@@ -2322,10 +2570,154 @@ export const InputComposer = ({
     setStopping(null)
     setStatusText(null)
     setWrappedMultiline(false)
+    setDismissedAtToken(null)
+    setPathItems([])
+    setPathLoading(false)
+    setPathSelectedIndex(0)
     for (const url of previewUrlsRef.current) URL.revokeObjectURL(url)
     previewUrlsRef.current.clear()
     setPreviews(new Map())
   }, [sessionId, setStatusText])
+
+  const activeAtToken = useMemo(
+    () => (draft === null ? null : extractAtCompletionToken(draft.text, cursorPos)),
+    [cursorPos, draft],
+  )
+  const atTokenDismissed =
+    activeAtToken !== null &&
+    dismissedAtToken !== null &&
+    dismissedAtToken.start === activeAtToken.start &&
+    dismissedAtToken.end === activeAtToken.end &&
+    dismissedAtToken.query === activeAtToken.query
+  const atPopupOpen = activeAtToken !== null && !atTokenDismissed
+  const atPopupOpenRef = useRef(atPopupOpen)
+  atPopupOpenRef.current = atPopupOpen
+
+  useEffect(() => {
+    if (dismissedAtToken === null) return
+    if (
+      activeAtToken === null ||
+      activeAtToken.start !== dismissedAtToken.start ||
+      activeAtToken.end !== dismissedAtToken.end ||
+      activeAtToken.query !== dismissedAtToken.query
+    ) {
+      setDismissedAtToken(null)
+    }
+  }, [activeAtToken, dismissedAtToken])
+
+  useEffect(() => {
+    if (!atPopupOpen || activeAtToken === null) {
+      pathRequestSeqRef.current += 1
+      setPathItems([])
+      setPathLoading(false)
+      setPathSelectedIndex(0)
+      return
+    }
+    if (!connected) {
+      pathRequestSeqRef.current += 1
+      setPathItems([])
+      setPathLoading(false)
+      setPathSelectedIndex(0)
+      return
+    }
+    const query = activeAtToken.query
+    const seq = ++pathRequestSeqRef.current
+    setPathLoading(true)
+    const delayMs = query === "" || query.endsWith("/") ? 0 : 60
+    const timer = setTimeout(() => {
+      void client
+        .completePaths(sessionId, query, 15)
+        .then((result) => {
+          if (!mountedRef.current || pathRequestSeqRef.current !== seq) return
+          setPathItems(result.items)
+          setPathLoading(false)
+          setPathSelectedIndex(0)
+        })
+        .catch(() => {
+          if (!mountedRef.current || pathRequestSeqRef.current !== seq) return
+          setPathItems([])
+          setPathLoading(false)
+          setPathSelectedIndex(0)
+        })
+    }, delayMs)
+    return () => clearTimeout(timer)
+  }, [activeAtToken?.query, atPopupOpen, client, connected, sessionId])
+
+  const selectPathCompletion = (item: PathCompletionItem, requestedMode: "accept" | "drill") => {
+    const currentDraft = draftRef.current
+    if (currentDraft === null) return
+    const liveCursor = textarea.current?.selectionStart ?? cursorPos
+    const token = extractAtCompletionToken(currentDraft.text, liveCursor) ?? activeAtToken
+    if (token === null) return
+    const mode: "accept" | "drill" =
+      requestedMode === "drill" && item.kind === "directory" && !/\s/.test(item.path) ? "drill" : "accept"
+    const applied = applyAtCompletion(currentDraft.text, token, item, mode)
+    setDismissedAtToken(null)
+    save({ text: applied.text })
+    setCursorPos(applied.cursor)
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const el = textarea.current
+        if (el !== null) {
+          el.focus()
+          el.setSelectionRange(applied.cursor, applied.cursor)
+        }
+      })
+    }
+  }
+
+  const syncTextareaCursor = (target: HTMLTextAreaElement) => {
+    const next = target.selectionStart ?? target.value.length
+    setCursorPos((current) => (current === next ? current : next))
+  }
+
+  const handleAtAutocompleteKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!atPopupOpen) return false
+    if (event.key === "ArrowDown") {
+      event.preventDefault()
+      if (pathItems.length > 0) {
+        setPathSelectedIndex((current) => (current + 1) % pathItems.length)
+      }
+      return true
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault()
+      if (pathItems.length > 0) {
+        setPathSelectedIndex((current) => (current - 1 + pathItems.length) % pathItems.length)
+      }
+      return true
+    }
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissedAtToken(activeAtToken)
+      return true
+    }
+    if (event.key === "Tab" && pathItems.length > 0) {
+      const selected = pathItems[pathSelectedIndex] ?? pathItems[0]
+      if (selected !== undefined) {
+        event.preventDefault()
+        selectPathCompletion(selected, selected.kind === "directory" ? "drill" : "accept")
+        return true
+      }
+    }
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      pathItems.length > 0
+    ) {
+      const selected = pathItems[pathSelectedIndex] ?? pathItems[0]
+      if (selected !== undefined) {
+        event.preventDefault()
+        selectPathCompletion(selected, "accept")
+        return true
+      }
+    }
+    return false
+  }
 
   // Hydrate image and PDF previews for retained draft attachments (e.g. when editing a pending input or restoring a draft).
   const retainedAttachments = draft?.attachments
@@ -2569,6 +2961,7 @@ export const InputComposer = ({
   }
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (handleAtAutocompleteKeyDown(event)) return
     if (event.key === "Escape" && editingEntry !== null) {
       event.preventDefault()
       event.stopPropagation()
@@ -2586,7 +2979,7 @@ export const InputComposer = ({
 
   const globalKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
   globalKeyDownRef.current = (event: KeyboardEvent) => {
-    if (!canSend) return
+    if (!canSend || atPopupOpenRef.current) return
     const decision = shouldTriggerGlobalComposerSubmit(
       event,
       textarea.current,
@@ -2861,6 +3254,48 @@ export const InputComposer = ({
     />
   )
 
+  const pathPopupEmptyHint = !connected
+    ? "Reconnect to search paths"
+    : sessionId === null &&
+        activeAtToken !== null &&
+        !activeAtToken.query.startsWith("/") &&
+        !activeAtToken.query.startsWith("~")
+      ? "Type / or ~/ to browse host paths"
+      : "No matching files or directories"
+
+  const pathPopupEl = atPopupOpen ? (
+    <PathAutocompletePopup
+      id={pathPopupId}
+      items={pathItems}
+      selectedIndex={Math.min(pathSelectedIndex, Math.max(0, pathItems.length - 1))}
+      loading={pathLoading}
+      emptyHint={pathPopupEmptyHint}
+      placement={centered ? "below" : "above"}
+      onSelect={selectPathCompletion}
+      onHoverIndex={setPathSelectedIndex}
+    />
+  ) : null
+
+  const textareaAriaProps = atPopupOpen
+    ? {
+        "aria-autocomplete": "list" as const,
+        "aria-expanded": true,
+        "aria-controls": pathPopupId,
+        "aria-activedescendant":
+          pathItems.length > 0
+            ? `${pathPopupId}-option-${Math.min(pathSelectedIndex, pathItems.length - 1)}`
+            : undefined,
+      }
+    : {
+        "aria-autocomplete": "list" as const,
+        "aria-expanded": false,
+      }
+
+  const handleTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    save({ text: event.target.value })
+    syncTextareaCursor(event.target)
+  }
+
   if (centered) {
     return (
       <div data-slot="composer-centered-host" className="flex w-full max-w-[42rem] flex-col">
@@ -2876,17 +3311,24 @@ export const InputComposer = ({
             draggingFiles && "bg-accent/25",
           )}
         >
+          {pathPopupEl}
           {fileInputEl}
           {attachmentsEl}
           <textarea
             ref={textarea}
             aria-label="Message"
+            {...textareaAriaProps}
             rows={2}
             className="scrollbar-compact min-h-[56px] max-h-[min(24rem,40dvh)] w-full resize-none overflow-y-auto bg-transparent px-1 py-0.5 text-[15px] leading-[22px] text-foreground outline-none placeholder:text-muted-foreground"
             placeholder={connected ? "How can I help you today?" : "Draft saved here; reconnect to send"}
             value={draft.text}
-            onChange={(event) => save({ text: event.target.value })}
+            onChange={handleTextareaChange}
+            onSelect={(event) => syncTextareaCursor(event.currentTarget)}
+            onClick={(event) => syncTextareaCursor(event.currentTarget)}
+            onKeyUp={(event) => syncTextareaCursor(event.currentTarget)}
+            onPaste={handleComposerPaste}
             onKeyDown={(event) => {
+              if (handleAtAutocompleteKeyDown(event)) return
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault()
                 if (canSend) void send()
@@ -2925,6 +3367,7 @@ export const InputComposer = ({
               draggingFiles && "bg-accent/25",
             )}
           >
+            {pathPopupEl}
             {fileInputEl}
             {attachmentsEl}
 
@@ -2933,11 +3376,16 @@ export const InputComposer = ({
                 <textarea
                   ref={textarea}
                   aria-label="Message"
+                  {...textareaAriaProps}
                   rows={1}
                   className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] w-full resize-none overflow-y-auto bg-transparent px-2 py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
                   placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
                   value={draft.text}
-                  onChange={(event) => save({ text: event.target.value })}
+                  onChange={handleTextareaChange}
+                  onSelect={(event) => syncTextareaCursor(event.currentTarget)}
+                  onClick={(event) => syncTextareaCursor(event.currentTarget)}
+                  onKeyUp={(event) => syncTextareaCursor(event.currentTarget)}
+                  onPaste={handleComposerPaste}
                   onKeyDown={handleComposerKeyDown}
                 />
                 <div className="flex h-7 items-center justify-between gap-2">
@@ -2951,11 +3399,16 @@ export const InputComposer = ({
                 <textarea
                   ref={textarea}
                   aria-label="Message"
+                  {...textareaAriaProps}
                   rows={1}
                   className="scrollbar-compact min-h-[28px] max-h-[min(24rem,40dvh)] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[3.5px] text-[15px] leading-[21px] text-foreground outline-none placeholder:text-muted-foreground"
                   placeholder={connected ? "Write a message…" : "Draft saved here; reconnect to send"}
                   value={draft.text}
-                  onChange={(event) => save({ text: event.target.value })}
+                  onChange={handleTextareaChange}
+                  onSelect={(event) => syncTextareaCursor(event.currentTarget)}
+                  onClick={(event) => syncTextareaCursor(event.currentTarget)}
+                  onKeyUp={(event) => syncTextareaCursor(event.currentTarget)}
+                  onPaste={handleComposerPaste}
                   onKeyDown={handleComposerKeyDown}
                 />
                 {rightActions}

@@ -8,6 +8,41 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { highlightCode } from "./code-highlight.tsx"
 
 const SAFE_URL = /^https?:\/\//i
+const BLOCKED_SCHEME = /^(?:data:|javascript:|vbscript:|mailto:|tel:|blob:)/i
+
+export type EmbeddedMarkdownImage = {
+  readonly source: string
+  readonly name: string
+  readonly content: {
+    readonly contentId: string
+    readonly representationId: string
+    readonly mediaType: string
+  }
+  readonly referenceId: string
+}
+
+const safeDecodeUrl = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const isLocalPathCandidate = (src: string): boolean => {
+  const trimmed = src.trim()
+  if (trimmed === "" || trimmed.startsWith("#")) return false
+  if (/^file:\/\//i.test(trimmed)) return true
+  if (SAFE_URL.test(trimmed) || BLOCKED_SCHEME.test(trimmed)) return false
+  return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+}
+
+const safeMarkdownUrlTransform = (url: string, key: string): string => {
+  const trimmed = url.trim()
+  if (SAFE_URL.test(trimmed)) return trimmed
+  if (key === "src" && isLocalPathCandidate(trimmed)) return trimmed
+  return ""
+}
 
 /** External images stay inert until their own Load control is used. */
 export const ExternalImage = ({ alt, url }: { readonly alt: string; readonly url: string }) => {
@@ -151,7 +186,14 @@ const extractText = (node: ReactNode): string => {
   return ""
 }
 
-const createMarkdownComponents = (compact: boolean): Components => ({
+const createMarkdownComponents = (
+  compact: boolean,
+  options?: {
+    readonly embeddedBySource?: ReadonlyMap<string, EmbeddedMarkdownImage>
+    readonly renderEmbeddedImage?: ((image: EmbeddedMarkdownImage, alt: string) => ReactNode) | undefined
+    readonly streaming?: boolean
+  },
+): Components => ({
   p: ({ children }) => <p className={compact ? "mb-2 last:mb-0 leading-5" : "mb-2.5 last:mb-0 leading-6"}>{children}</p>,
   h1: ({ children }) => (
     <h1
@@ -246,12 +288,33 @@ const createMarkdownComponents = (compact: boolean): Components => ({
     ) : (
       <span>{children}</span>
     ),
-  img: ({ src, alt }) =>
-    src !== undefined && SAFE_URL.test(src) ? (
-      <ExternalImage alt={alt ?? ""} url={src} />
-    ) : (
-      <span className="text-muted-foreground text-xs">[image: {alt ?? "blocked"}]</span>
-    ),
+  img: ({ src, alt }) => {
+    if (src !== undefined) {
+      const embedded =
+        options?.embeddedBySource?.get(src) ??
+        options?.embeddedBySource?.get(safeDecodeUrl(src))
+      if (embedded !== undefined && options?.renderEmbeddedImage !== undefined) {
+        return <>{options.renderEmbeddedImage(embedded, alt ?? "")}</>
+      }
+      if (SAFE_URL.test(src)) {
+        return <ExternalImage alt={alt ?? ""} url={src} />
+      }
+      if (isLocalPathCandidate(src)) {
+        return (
+          <span
+            data-slot={options?.streaming ? "local-image-pending" : "local-image-unavailable"}
+            className="bg-muted/40 text-muted-foreground my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-xs"
+          >
+            <ImageIcon className="size-3.5 shrink-0" />
+            <span className="truncate">
+              {options?.streaming ? `Loading image: ${alt || safeDecodeUrl(src)}` : `Image unavailable: ${safeDecodeUrl(src)}`}
+            </span>
+          </span>
+        )
+      }
+    }
+    return <span className="text-muted-foreground text-xs">[image: {alt ?? "blocked"}]</span>
+  },
   pre: ({ children }) => {
     const child = Array.isArray(children) ? children[0] : children
     const props = (child !== null && typeof child === "object" && "props" in child
@@ -359,11 +422,26 @@ export const splitMarkdownBlocks = (text: string): ReadonlyArray<string> => {
   return blocks
 }
 
-const MarkdownBlock = memo(({ text, compact = false }: { readonly text: string; readonly compact?: boolean }) => (
-  <Markdown remarkPlugins={[remarkGfm]} skipHtml components={compact ? compactMarkdownComponents : markdownComponents}>
-    {text}
-  </Markdown>
-))
+const MarkdownBlock = memo(
+  ({
+    text,
+    compact = false,
+    components,
+  }: {
+    readonly text: string
+    readonly compact?: boolean
+    readonly components?: Components | undefined
+  }) => (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      skipHtml
+      urlTransform={safeMarkdownUrlTransform}
+      components={components ?? (compact ? compactMarkdownComponents : markdownComponents)}
+    >
+      {text}
+    </Markdown>
+  ),
+)
 
 const HARNESS_BLOCK_TAG_PATTERN = /<(\/?)(system|developer|user|agent|tool_call|tool_result)(?=[\s>])/g
 const CODE_MODE_TOOLS_HEADING = /^#{2,6}\s+Code Mode tools\b/i
@@ -520,12 +598,31 @@ export const MarkdownText = memo(
     text,
     className,
     compact = false,
+    embeddedImages,
+    renderEmbeddedImage,
+    streaming = false,
   }: {
     readonly text: string
     readonly className?: string
     readonly compact?: boolean
+    readonly embeddedImages?: ReadonlyArray<EmbeddedMarkdownImage> | undefined
+    readonly renderEmbeddedImage?: ((image: EmbeddedMarkdownImage, alt: string) => ReactNode) | undefined
+    readonly streaming?: boolean
   }) => {
     const blocks = useMemo(() => splitMarkdownBlocks(text), [text])
+    const customComponents = useMemo(() => {
+      if ((embeddedImages === undefined || embeddedImages.length === 0) && !streaming) return undefined
+      const bySource = new Map<string, EmbeddedMarkdownImage>()
+      for (const image of embeddedImages ?? []) {
+        bySource.set(image.source, image)
+        bySource.set(safeDecodeUrl(image.source), image)
+      }
+      return createMarkdownComponents(compact, {
+        embeddedBySource: bySource,
+        renderEmbeddedImage,
+        streaming,
+      })
+    }, [compact, embeddedImages, renderEmbeddedImage, streaming])
     return (
       <div
         className={cn(
@@ -535,7 +632,7 @@ export const MarkdownText = memo(
         )}
       >
         {blocks.map((block, index) => (
-          <MarkdownBlock key={index} text={block} compact={compact} />
+          <MarkdownBlock key={index} text={block} compact={compact} components={customComponents} />
         ))}
       </div>
     )

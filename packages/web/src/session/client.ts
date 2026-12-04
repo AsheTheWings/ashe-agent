@@ -12,13 +12,16 @@ import {
   QUESTIONS_ACTION,
   QuestionsActionArgs,
   PROTOCOL_VERSION,
+  STAGED_UPLOAD_CONTENT_PATH,
   type ApprovalGrant,
   type InputMode,
   type InputReceipt,
+  type PathCompletionResult,
   type SessionObservation,
   type SessionTitleView,
   type SemanticEntry,
   type SemanticPageEntry,
+  type StagePathResult,
   type Turn,
   type CheckpointWindowSnapshot,
   type CheckpointWindowSnapshotSummary,
@@ -1787,6 +1790,37 @@ export class SessionClient {
   /** Rechecks staging by upload identity; an expired upload needs explicit reselection. */
   async uploadStatus(uploadId: string) {
     return (await this.call("upload.status", { uploadId })).upload
+  }
+
+  /** Stages a supported non-text host or session-workspace file directly into draft uploads. */
+  async stagePath(draftId: string, sessionId: string | null, path: string): Promise<StagePathResult> {
+    return this.call("upload.stagePath", {
+      draftId,
+      ...(sessionId === null ? {} : { sessionId }),
+      path,
+    })
+  }
+
+  /** Lists and fuzzy-matches host or session-workspace paths for composer `@` completion. */
+  async completePaths(sessionId: string | null, query: string, limit = 15): Promise<PathCompletionResult> {
+    return this.call("fs.complete", {
+      ...(sessionId === null ? {} : { sessionId }),
+      query,
+      limit,
+    })
+  }
+
+  /** Fetches bytes of one owner-staged upload for composer previews. */
+  async downloadUploadContent(uploadId: string): Promise<Blob> {
+    const token = this.access?.token
+    if (token === undefined) throw new Error("not signed in")
+    const url = new URL(this.state.serverUrl)
+    url.protocol = url.protocol === "wss:" ? "https:" : "http:"
+    url.pathname = `${STAGED_UPLOAD_CONTENT_PATH}/${encodeURIComponent(uploadId)}/content`
+    url.search = ""
+    const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
+    if (!response.ok) throw new Error(response.status === 401 ? "sign in again" : `upload preview download failed (${response.status})`)
+    return (await response.blob()) as Blob
   }
 
   private putContentBlob(key: string, blob: Blob): Blob {
