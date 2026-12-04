@@ -75,6 +75,7 @@ const both = <A>(value: (dirs: Dirs) => A) => ({ development: value, production:
 const NullablePath = Schema.NullOr(AbsolutePath)
 const NullableHttpUrl = Schema.NullOr(HttpUrl)
 const MiB = 1024 ** 2
+const GiB = 1024 * MiB
 
 /**
  * Every input of every layer. The config file uses the keys; process input
@@ -538,12 +539,12 @@ export const catalog = {
     defaults: both(() => "/usr/bin/prlimit"),
   }),
   conversionDataLimitBytes: configuration({
-    description: "RLIMIT_DATA private-allocation ceiling for one conversion worker.",
+    description: "RLIMIT_DATA virtual private-data ceiling for one conversion worker.",
     env: "ASHE_AGENT_CONVERSION_DATA_LIMIT_BYTES",
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 512 * MiB),
+    defaults: both(() => 4 * GiB),
   }),
   conversionStackLimitBytes: configuration({
     description: "RLIMIT_STACK ceiling for one conversion worker.",

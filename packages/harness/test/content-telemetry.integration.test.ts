@@ -73,7 +73,7 @@ describe("content telemetry", () => {
   test("conversion and projection failures do not export PDF content or paths", async () => {
     const limits = {
       prlimitPath: "/definitely/missing/prlimit",
-      dataBytes: 512 * 1024 ** 2,
+      dataBytes: 4 * 1024 ** 3,
       stackBytes: 8 * 1024 ** 2,
       cpuSeconds: 20,
       wallMs: 1_000,
@@ -121,7 +121,7 @@ describe("content telemetry", () => {
   test("invalid image conversion emits catalogued outcome without exporting image payloads", async () => {
     const limits = {
       prlimitPath: "/usr/bin/prlimit",
-      dataBytes: 512 * 1024 ** 2,
+      dataBytes: 4 * 1024 ** 3,
       stackBytes: 8 * 1024 ** 2,
       cpuSeconds: 20,
       wallMs: 10_000,

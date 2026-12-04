@@ -124,8 +124,9 @@ removal deletes its retained file and removes the empty reference directory.
 
 PDF page slicing, PNG page rendering, and bounded image optimization run in a
 short-lived worker process. The server starts it through util-linux `prlimit`,
-which verifies the worker's `RLIMIT_DATA` before PDFium or `Bun.Image` parses
-the untrusted input. Direct unbounded worker starts fail closed.
+which verifies the worker's `RLIMIT_DATA` (bounding virtual
+private-data reservations including the runtime's JIT and WebAssembly pools)
+before PDFium or `Bun.Image` parses the untrusted input. Direct unbounded worker starts fail closed.
 
 Configuration bounds worker data, stack, CPU, wall time, stdin, stdout, and
 stderr. The configured active-worker count defaults to two and the queued-job
