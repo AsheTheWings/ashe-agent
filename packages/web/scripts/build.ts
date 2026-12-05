@@ -29,6 +29,8 @@ await build({ root, configFile: join(root, "vite.config.ts"), plugins: [revision
 mkdirSync(join(root, "dist/bin"), { recursive: true })
 cpSync(join(root, "migrations"), join(root, "dist/migrations"), { recursive: true })
 cpSync(join(root, "NOTICE-t3"), join(root, "dist/NOTICE-t3"))
+cpSync(join(root, "../harness/src/tools/shell/NOTICE"), join(root, "dist/NOTICE-codex"))
+cpSync(join(root, "../harness/src/tools/shell/LICENSE"), join(root, "dist/LICENSE-codex"))
 const compiled = Bun.spawnSync([
   process.execPath,
   "build",

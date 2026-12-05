@@ -7,6 +7,7 @@ import type {
 import type {
   AgentPart,
   AgentTurnItem,
+  EmbeddedImageRef,
   Item,
   ReasoningPart,
   SessionProjection,
@@ -166,7 +167,18 @@ export const buildChatProjection = (
     if (entry.kind === "agent-message") {
       if (entry.modelCallId !== null) committedModelCallIds.add(entry.modelCallId)
       const text = agentTextFromEntry(entry)
-      if (text.trim() === "" && pageItem.body === null) continue
+      const embeddedImages: Array<EmbeddedImageRef> = []
+      for (const mediaPart of entry.parts) {
+        if (mediaPart.kind === "media" && mediaPart.source !== undefined) {
+          embeddedImages.push({
+            source: mediaPart.source,
+            name: mediaPart.name,
+            content: mediaPart.content,
+            referenceId: entry.id,
+          })
+        }
+      }
+      if (text.trim() === "" && embeddedImages.length === 0 && pageItem.body === null) continue
       const part: TextPart = {
         type: "text",
         id: entry.id,
@@ -174,6 +186,7 @@ export const buildChatProjection = (
         text: pageItem.body !== null && text === ""
           ? `[Large response (${Math.round(pageItem.body.byteLength / 1024)} KB) — open Session view for full content]`
           : text,
+        ...(embeddedImages.length === 0 ? {} : { embeddedImages }),
       }
       const turnId = entry.turnId ?? entry.id
       const prev = items.at(-1)
