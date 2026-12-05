@@ -257,7 +257,7 @@ export interface TurnContext {
   readonly toolPolicy: ToolExecutionPolicy
   /** The maximum checkpoint window size of the turn's model for the session's agent. */
   readonly maxCheckpointWindowSize: number
-  /** Latest committed provider-usage anchor for `checkpointWindowPosition`, if any. */
+  /** Latest trusted committed provider-usage anchor for `checkpointWindowPosition`, if any. */
   readonly checkpointWindowAnchor: (
     checkpointWindowPosition: number,
   ) => {
@@ -267,6 +267,7 @@ export interface TurnContext {
     readonly providerOutputTokens: number
     readonly maxEntryPosition: number
     readonly clearedCount: number
+    readonly calibrationRatio: number
   } | null
   /** The next model-call ordinal of this turn. */
   readonly nextModelCallOrdinal: number
@@ -1512,11 +1513,20 @@ export class SessionHub {
               { image: model.imageInput, pdf: model.pdfInput },
               this.options.contentMediaOptions?.pagesPerWindow ?? 8,
             )
-    if (anchor !== null && (model === undefined || anchor.modelId === model.id) && anchor.clearedCount === currentClearedCount) {
-      const delta = items
-        .filter((item) => item.position > anchor.maxEntryPosition)
+    if (anchor !== null && (model === undefined || anchor.modelId === model.id)) {
+      if (anchor.clearedCount === currentClearedCount) {
+        const delta = items
+          .filter((item) => item.position > anchor.maxEntryPosition)
+          .reduce((sum, item) => sum + itemTokens(item, estimator, mediaFor), 0)
+        return anchor.providerInputTokens + anchor.providerOutputTokens + Math.round(delta * anchor.calibrationRatio)
+      }
+      const seedComponents = items.flatMap((item) =>
+        item.kind === "component" && item.component.type === "seed" ? [item.component] : [],
+      )
+      const nonSeedTokens = items
+        .filter((item) => !(item.kind === "component" && item.component.type === "seed"))
         .reduce((sum, item) => sum + itemTokens(item, estimator, mediaFor), 0)
-      return anchor.providerInputTokens + anchor.providerOutputTokens + delta
+      return Math.round((seedTokens(checkpointWindow.harnessInstructions, seedComponents) + nonSeedTokens) * anchor.calibrationRatio)
     }
     const seedComponents = items.flatMap((item) =>
       item.kind === "component" && item.component.type === "seed" ? [item.component] : [],
@@ -3289,7 +3299,7 @@ export class SessionHub {
       const trigger = base.length > 0 ? new Set(base) : new Set([continuation!])
       const taken = [
         ...(continuation === undefined ? [] : [continuation]),
-        ...waiting.filter((entry) => trigger.has(entry) || isForkAttach(entry)),
+        ...waiting.filter((entry) => entry !== continuation && (trigger.has(entry) || isForkAttach(entry))),
       ]
       this.startTurn(sessionId, taken, this.currentFiles(sessionId))
     } catch (error) {

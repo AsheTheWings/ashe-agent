@@ -1513,4 +1513,66 @@ describe("provider token usage and ContextManagement trigger", () => {
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
     })
   })
+
+  test("developer-only continuation turn emits exactly one Continuation component", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      await fill(h, id)
+      await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
+      await h.turnsEnded(id, 3)
+      const continuationRun = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
+      expect(continuationRun.userMessageIds).toEqual([])
+      const devComponents = ofType(h, id, "DEVELOPER_MESSAGE")
+        .filter((event) => event.runId === continuationRun.runId)
+        .flatMap((event) => event.components)
+      expect(devComponents.filter((component: any) => component.heading === "Continuation")).toHaveLength(1)
+      const continuationText = callText(h.model.last())
+      expect(continuationText.match(/# Continuation/g)).toHaveLength(1)
+    })
+  })
+
+  test("single-call provider input spike does not prematurely trigger ContextManagement, while a sustained jump does", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      // Call 1 establishes baseline (~10k). Call 2 spikes to 95k (> 80k threshold) with tiny delta -> ignored.
+      await turn(h, id, "one", say("r1", { inputTokens: 10_000, outputTokens: 200 }))
+      await turn(h, id, "two", say("r2", { inputTokens: 95_000, outputTokens: 200 }))
+      // Call 3 must run normally (no ContextManagement) and return to normal usage.
+      await turn(h, id, "three", say("r3", { inputTokens: 12_000, outputTokens: 200 }))
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([])
+
+      // Two consecutive elevated calls confirm the jump and trigger ContextManagement on the following call.
+      await turn(h, id, "four", say("r4", { inputTokens: 90_000, outputTokens: 200 }))
+      await turn(h, id, "five", say("r5", { inputTokens: 91_000, outputTokens: 200 }))
+      h.model.next(say("in order"), say("continued"))
+      h.input(id, "six")
+      await h.turnsEnded(id, 7)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "threshold" }])
+    })
+  })
+
+  test("post-clearing checkpointWindowSize preserves observed tokenizer calibration ratio and prevents overflow", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      // Establish a ~1.5x provider/local ratio across committed calls before clearing.
+      // mid maxCheckpointWindowSize = 120_000.
+      // Total clearable = 30k + 25k + 60k = 115k. Clearing #1 targets ceil(0.25 * 115k) = 28.75k,
+      // clearing only the first 30k blob and leaving ~86k local (< 120k raw, but ~86k * 1.5 = ~129k >= 120k).
+      // Calibrated post-clearing accounting therefore triggers clearing #2 automatically before sending the call!
+      h.model.next(
+        callTools([{ name: "blob", args: { tokens: 30_000, letter: "a" } }], { inputTokens: 3_000, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 25_000, letter: "b" } }], { inputTokens: 48_000, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 60_000, letter: "c" } }], { inputTokens: 86_000, outputTokens: 200 }),
+        say("in order", { inputTokens: 4_500, outputTokens: 100 }),
+        say("continued"),
+      )
+      h.input(id, "go")
+      await h.turnsEnded(id, 2)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "limit" }])
+      expect(ofType(h, id, "TOOL_RESULTS_CLEARED").map((event) => event.attempt)).toEqual([1, 2])
+      const anchor = h.hub.store.conversation.latestCommittedCallAnchor(id, 1)!
+      expect(anchor.calibrationRatio).toBeGreaterThan(1.4)
+      expect(anchor.calibrationRatio).toBeLessThanOrEqual(2)
+    })
+  })
 })

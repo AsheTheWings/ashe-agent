@@ -19,6 +19,7 @@ import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import type { ToolContent, ToolOutcome } from "../agent/window.ts"
 import { IntegrityFailure } from "../agent/failure.ts"
 import type { Component, SourceName, SourceStates } from "../context/components.ts"
+import { resolveWindowAnchor, type CommittedCallSample } from "../context/sizes.ts"
 import type { Reaction } from "./communication.ts"
 
 const contentDigest = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
@@ -1020,8 +1021,8 @@ export class Conversation {
   }
 
   /**
-   * Latest committed model call anchor in `checkpointWindowPosition` for
-   * provider-usage-based checkpoint window size calculation.
+   * Latest trusted committed model call anchor in `checkpointWindowPosition`
+   * for spike-resistant, calibrated checkpoint window size calculation.
    */
   latestCommittedCallAnchor(
     sessionId: string,
@@ -1033,13 +1034,14 @@ export class Conversation {
     readonly providerOutputTokens: number
     readonly maxEntryPosition: number
     readonly clearedCount: number
+    readonly calibrationRatio: number
   } | null {
-    const row = this.db
+    const rows = this.db
       .query<{
         model_call_id: string
         model_id: string | null
-        provider_input_tokens: number | null
-        provider_output_tokens: number | null
+        provider_input_tokens: number
+        provider_output_tokens: number
         body: Uint8Array
       }, [string, number]>(
         `SELECT m.model_call_id, s.model_id, m.provider_input_tokens, m.provider_output_tokens, c.data AS body
@@ -1049,18 +1051,51 @@ export class Conversation {
           JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
           JOIN contents c ON c.sha256 = r.body_ref
           WHERE m.session_id = ? AND m.window_position = ? AND m.outcome = 'success'
-          ORDER BY m.started_at DESC, m.rowid DESC LIMIT 1`,
+            AND m.provider_input_tokens IS NOT NULL AND m.provider_output_tokens IS NOT NULL
+          ORDER BY m.started_at ASC, m.rowid ASC`,
       )
-      .get(sessionId, checkpointWindowPosition)
-    if (row === null || row.provider_input_tokens === null || row.provider_output_tokens === null) return null
-    const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
-      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
+      .all(sessionId, checkpointWindowPosition)
+    if (rows.length === 0) return null
+    const parsedById = new Map<
+      string,
+      { readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>; readonly clearedCount: number }
+    >()
+    const samples: Array<CommittedCallSample> = []
+    for (const row of rows) {
+      const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
+        readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
+        readonly measurement?: {
+          readonly knownSubtotal?: number
+          readonly unavailable?: ReadonlyArray<unknown>
+        }
+      }
+      let clearedCount = 0
+      for (const item of request.items ?? []) {
+        if (item.kind === "agent-tool" && item.resultCleared) clearedCount += 1
+      }
+      parsedById.set(row.model_call_id, {
+        ...(request.items === undefined ? {} : { items: request.items }),
+        clearedCount,
+      })
+      samples.push({
+        modelCallId: row.model_call_id,
+        modelId: row.model_id,
+        providerInputTokens: row.provider_input_tokens,
+        providerOutputTokens: row.provider_output_tokens,
+        estimatedInputTokens:
+          typeof request.measurement?.knownSubtotal === "number" ? request.measurement.knownSubtotal : 0,
+        hasUnavailableCoverage:
+          Array.isArray(request.measurement?.unavailable) && request.measurement.unavailable.length > 0,
+        clearedCount,
+      })
     }
-    let clearedCount = 0
+    const resolved = resolveWindowAnchor(samples)
+    if (resolved === null) return null
+    const { sample, calibrationRatio } = resolved
+    const parsed = parsedById.get(sample.modelCallId)
     const entryIds = new Set<string>()
-    for (const item of request.items ?? []) {
+    for (const item of parsed?.items ?? []) {
       if (item.kind === "agent-tool") {
-        if (item.resultCleared) clearedCount += 1
         entryIds.add(item.sourceEntryId)
       } else if (item.kind === "developer-message") {
         for (const id of item.sourceEntryIds) entryIds.add(id)
@@ -1074,7 +1109,7 @@ export class Conversation {
           `SELECT max(position) AS p FROM session_entries
             WHERE session_id = ? AND model_call_id = ? AND kind IN ('agent-message', 'agent-thought')`,
         )
-        .get(sessionId, row.model_call_id)?.p ?? 0
+        .get(sessionId, sample.modelCallId)?.p ?? 0
     let inputMax = 0
     if (entryIds.size > 0) {
       inputMax =
@@ -1086,12 +1121,13 @@ export class Conversation {
           .get(sessionId, JSON.stringify([...entryIds]))?.p ?? 0
     }
     return {
-      modelCallId: row.model_call_id,
-      modelId: row.model_id,
-      providerInputTokens: row.provider_input_tokens,
-      providerOutputTokens: row.provider_output_tokens,
+      modelCallId: sample.modelCallId,
+      modelId: sample.modelId,
+      providerInputTokens: sample.providerInputTokens,
+      providerOutputTokens: sample.providerOutputTokens,
       maxEntryPosition: Math.max(outputMax, inputMax),
-      clearedCount,
+      clearedCount: sample.clearedCount,
+      calibrationRatio,
     }
   }
 

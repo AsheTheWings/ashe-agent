@@ -104,6 +104,78 @@ export const boundaryCloses = (
   projected?: ItemMediaFor,
 ) => boundarySize(items, contextItem, options, projected) >= CHAT_BOUNDARY_CLOSE
 
+export interface CommittedCallSample {
+  readonly modelCallId: string
+  readonly modelId: string | null
+  readonly providerInputTokens: number
+  readonly providerOutputTokens: number
+  readonly estimatedInputTokens: number
+  readonly hasUnavailableCoverage: boolean
+  readonly clearedCount: number
+}
+
+export interface ResolvedWindowAnchor {
+  readonly sample: CommittedCallSample
+  readonly calibrationRatio: number
+}
+
+const CALIBRATION_MIN = 1
+const CALIBRATION_MAX = 2
+const SPIKE_FLOOR_TOKENS = 10_000
+
+const withinStepCeiling = (base: CommittedCallSample, next: CommittedCallSample) => {
+  const stepDelta = Math.max(0, next.estimatedInputTokens - base.estimatedInputTokens)
+  return next.providerInputTokens <= base.providerInputTokens + base.providerOutputTokens + Math.max(stepDelta * 2, SPIKE_FLOOR_TOKENS)
+}
+
+/**
+ * Selects the trusted provider-usage anchor from a checkpoint window's
+ * committed calls (oldest first) and computes the median empirical
+ * `providerInput / estimatedInput` calibration ratio clamped to `1..2`.
+ * Isolated single-call provider input spikes that jump past the prior anchor's
+ * usage plus added estimated tokens are ignored unless confirmed by a second
+ * consecutive call at the higher level.
+ */
+export const resolveWindowAnchor = (samples: ReadonlyArray<CommittedCallSample>): ResolvedWindowAnchor | null => {
+  if (samples.length === 0) return null
+  const activeModel = samples.at(-1)!.modelId
+  let start = samples.length - 1
+  while (start > 0 && samples[start - 1]!.modelId === activeModel) start -= 1
+  const tail = samples.slice(start)
+  let trusted = tail[0]!
+  const trustedSamples: Array<CommittedCallSample> = [trusted]
+  let pendingSpike: CommittedCallSample | null = null
+  for (let index = 1; index < tail.length; index += 1) {
+    const sample = tail[index]!
+    if (sample.clearedCount !== trusted.clearedCount || sample.hasUnavailableCoverage) {
+      trusted = sample
+      trustedSamples.push(sample)
+      pendingSpike = null
+    } else if (withinStepCeiling(trusted, sample)) {
+      trusted = sample
+      trustedSamples.push(sample)
+      pendingSpike = null
+    } else if (pendingSpike !== null && withinStepCeiling(pendingSpike, sample)) {
+      trusted = sample
+      trustedSamples.push(sample)
+      pendingSpike = null
+    } else {
+      pendingSpike = sample
+    }
+  }
+  const ratios = trustedSamples
+    .filter((sample) => sample.estimatedInputTokens > 0 && !sample.hasUnavailableCoverage)
+    .map((sample) => sample.providerInputTokens / sample.estimatedInputTokens)
+    .sort((a, b) => a - b)
+  let calibrationRatio = 1
+  if (ratios.length > 0) {
+    const mid = Math.floor(ratios.length / 2)
+    const median = ratios.length % 2 === 1 ? ratios[mid]! : (ratios[mid - 1]! + ratios[mid]!) / 2
+    calibrationRatio = Math.min(CALIBRATION_MAX, Math.max(CALIBRATION_MIN, median))
+  }
+  return { sample: trusted, calibrationRatio }
+}
+
 /**
  * The results a ContextManagement workflow's clearing `attempt` clears, oldest first,
  * and the tokens they free: results until the tokens freed by every

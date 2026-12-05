@@ -250,10 +250,14 @@ a native PDF is estimated at 2,000 with provider page expansion recorded as
 unavailable coverage.
 
 Before each model call, the harness computes the current `checkpointWindowSize`
-by anchoring on the latest committed same-model call in the active checkpoint
-window when no clearing has occurred since (`providerInputTokens +
-providerOutputTokens + estimatedDeltaItems`), falling back to the call's
-estimated `knownSubtotal` when no eligible anchor exists.
+by anchoring on the latest trusted committed same-model call in the active
+checkpoint window (`providerInputTokens + providerOutputTokens +
+round(estimatedDeltaItems * calibrationRatio)`). Isolated single-call provider
+input spikes that jump past the prior anchor's usage plus added items are
+ignored until confirmed by a consecutive call. After clearing, the harness
+scales `knownSubtotal` by the window's median observed
+`providerInput / estimatedInput` calibration ratio (clamped to `1..2`), falling
+back to unscaled `knownSubtotal` when no same-model anchor exists.
 
 ## Timelines
 

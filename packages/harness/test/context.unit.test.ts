@@ -21,7 +21,7 @@ import {
   type Entry,
 } from "../src/context/entries.ts"
 import { answerEntries, questionProblems } from "../src/context/questions.ts"
-import { boundaryCloses, boundarySize, clearingPlan, itemTokens, projectedItemMedia, resultTokens } from "../src/context/sizes.ts"
+import { boundaryCloses, boundarySize, clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resultTokens, type CommittedCallSample } from "../src/context/sizes.ts"
 import { toolDefinitionsIssue } from "../src/context/seed.ts"
 import { memoryViolations, researchViolations } from "../src/context/validation.ts"
 import type { AskArgs } from "../src/context/tools.ts"
@@ -326,6 +326,68 @@ describe("sizes", () => {
     expect(boundarySize([attachment], () => null, options, raster)).toBe(itemTokens(attachment, options, raster))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, options, raster), 0, options, raster).freed)
       .toBe(resultTokens(resultItem, options, raster))
+  })
+
+  test("resolveWindowAnchor tracks median calibration ratio, rejects single-call provider spikes, and confirms sustained jumps", () => {
+    const sample = (
+      id: string,
+      input: number,
+      est: number,
+      extra: Partial<CommittedCallSample> = {},
+    ): CommittedCallSample => ({
+      modelCallId: id,
+      modelId: "test/m",
+      providerInputTokens: input,
+      providerOutputTokens: 500,
+      estimatedInputTokens: est,
+      hasUnavailableCoverage: false,
+      clearedCount: 0,
+      ...extra,
+    })
+
+    expect(resolveWindowAnchor([])).toBeNull()
+
+    const single = resolveWindowAnchor([sample("c1", 82_000, 1_000)])!
+    expect(single.sample.modelCallId).toBe("c1")
+    expect(single.calibrationRatio).toBe(2)
+
+    const low = resolveWindowAnchor([sample("c1", 8_000, 10_000)])!
+    expect(low.calibrationRatio).toBe(1)
+
+    const spiked = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 38_000, 30_000),
+      sample("c3-spike", 75_000, 32_000),
+    ])!
+    expect(spiked.sample.modelCallId).toBe("c2")
+    expect(spiked.calibrationRatio).toBeCloseTo((1.25 + 38 / 30) / 2, 5)
+
+    const confirmed = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 38_000, 30_000),
+      sample("c3-jump", 75_000, 32_000),
+      sample("c4-confirm", 77_000, 34_000),
+    ])!
+    expect(confirmed.sample.modelCallId).toBe("c4-confirm")
+
+    const cleared = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 90_000, 22_000, { clearedCount: 2 }),
+    ])!
+    expect(cleared.sample.modelCallId).toBe("c2")
+
+    const opaque = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 90_000, 22_000, { hasUnavailableCoverage: true }),
+    ])!
+    expect(opaque.sample.modelCallId).toBe("c2")
+
+    const switched = resolveWindowAnchor([
+      sample("c1", 50_000, 25_000, { modelId: "test/old" }),
+      sample("c2", 22_000, 20_000, { modelId: "test/new" }),
+    ])!
+    expect(switched.sample.modelCallId).toBe("c2")
+    expect(switched.calibrationRatio).toBeCloseTo(1.1, 5)
   })
 
   test("tool definitions are refused past 8,000 estimated tokens of names, descriptions, and schemas", () => {
