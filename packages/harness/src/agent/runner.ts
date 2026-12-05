@@ -304,7 +304,6 @@ class TurnEvents {
       }
       this.streamingCalls.clear()
       this.committed = true
-      this.context.afterCommit()
     }
   }
 

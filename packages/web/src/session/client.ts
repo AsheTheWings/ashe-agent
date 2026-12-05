@@ -944,7 +944,7 @@ export class SessionClient {
       this.scheduleSemanticRefresh(event.sessionId)
     }
     if (
-      ["TIMELINE_ENTRY", "TIMELINE_ENTRY_REPLACED", "CHECKPOINT_WINDOW_SEEDED", "RUN_FINISHED"].includes(
+      ["TIMELINE_ENTRY", "CHECKPOINT_WINDOW_SEEDED", "RUN_FINISHED"].includes(
         event.event.type,
       )
     ) {

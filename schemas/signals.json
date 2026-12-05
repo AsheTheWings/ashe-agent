@@ -444,7 +444,7 @@
       ]
     },
     "ashe_agent.compaction_call": {
-      "description": "One compaction call for a chat boundary.",
+      "description": "One compaction call for a checkpoint window.",
       "attributes": [
         "ashe_agent.model",
         "error.type"

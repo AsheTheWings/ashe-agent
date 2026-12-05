@@ -30,8 +30,9 @@ const primaryHeading = (trimmedOpen: number) =>
 
 const transcriptHeading = () => `## Recent Transcript\n\n${recentExplanation.trim()}\n\n`
 
-/** An entry as the checkpoint holds it, with the blank line after it. */
-const entryPart = (rendered: string) => `${escapeTags(rendered)}\n\n`
+/** An entry as the checkpoint holds it, with the blank line after it; compaction entries carry harness-owned blocks already escaped inside. */
+const entryPart = (entry: Pick<Entry, "kind">, rendered: string) =>
+  `${entry.kind === "compaction" ? rendered : escapeTags(rendered)}\n\n`
 
 /** An item as the recent transcript holds it, with the line break after it. */
 const itemPart = (item: Item) => `${renderTranscript([item])}\n`
@@ -39,9 +40,6 @@ const itemPart = (item: Item) => `${renderTranscript([item])}\n`
 /** The estimated tokens of the checkpoint text the timelines allowance covers, the entries excluded. */
 export const timelinesOverhead = (sessionId: string, timelines: ReadonlyArray<SecondaryTimeline>, trimmedOpen: number) =>
   estimateText(heading(sessionId)) + estimateText(secondarySection(timelines)) + estimateText(primaryHeading(trimmedOpen))
-
-/** The estimated tokens of the primary timeline's entries in the checkpoint. */
-export const entriesTokens = (rendered: ReadonlyArray<string>) => rendered.reduce((sum, text) => sum + estimateText(entryPart(text)), 0)
 
 /**
  * The oldest entries of the primary timeline to trim so that it, with the
@@ -57,7 +55,7 @@ export const trimPlan = (
   render: (entry: Entry) => string,
 ): ReadonlyArray<number> => {
   const primary = entries.filter((entry) => !entry.trimmed)
-  const tokens = primary.map((entry) => estimateText(entryPart(render(entry))))
+  const tokens = primary.map((entry) => estimateText(entryPart(entry, render(entry))))
   const open = new Set(openItems(entries).map((entry) => entry.number))
   let trimmedOpen = entries.filter((entry) => entry.trimmed && open.has(entry.number)).length
   let remaining = tokens.reduce((sum, value) => sum + value, 0)
@@ -114,7 +112,7 @@ export const checkpointComponent = (sources: CheckpointSources): Component => {
     heading(sources.sessionId),
     secondarySection(sources.timelines),
     primaryHeading(trimmedOpen),
-    ...sources.entries.filter((entry) => !entry.trimmed).map((entry) => entryPart(sources.render(entry))),
+    ...sources.entries.filter((entry) => !entry.trimmed).map((entry) => entryPart(entry, sources.render(entry))),
   ].join("")
   const transcript = sources.transcript.length === 0 ? "" : `${transcriptHeading()}${sources.transcript.map(itemPart).join("")}`
   return {

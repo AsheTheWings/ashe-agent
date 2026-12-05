@@ -1,6 +1,7 @@
 import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
+import type { EntryKind } from "./entries.ts"
 import harness from "./harness.md" with { type: "text" }
 
 /** How a developer component is injected: rendered at construction, riding on a delivery, or delivered into a UserTurn. */
@@ -471,7 +472,11 @@ Its body holds only entries copied exactly as recorded, in ascending number orde
  * the stored text of trimmed entries the checkpoint window cannot show,
  * and the secondary timeline format and its rules.
  */
-export const timelinesTrimmed = (first: number, last: number, entries: ReadonlyArray<string>): Component =>
+export const timelinesTrimmed = (
+  first: number,
+  last: number,
+  entries: ReadonlyArray<{ readonly kind: EntryKind; readonly text: string }>,
+): Component =>
   component(
     "notification",
     "timelines_trimmed",
@@ -479,7 +484,7 @@ export const timelinesTrimmed = (first: number, last: number, entries: ReadonlyA
     `The primary timeline is over its allowance, so the harness trimmed entries #${first} to #${last} from it. Copy each into exactly one secondary timeline in \`memory-draft/\`, then reply in one line without calling a tool.${
       entries.length === 0
         ? ""
-        : `\n\nThese trimmed entries were written after this checkpoint window began, so nothing above shows them as stored; copy them from here:\n\n${entries.map(escapeTags).join("\n\n")}`
+        : `\n\nThese trimmed entries were written after this checkpoint window began, so nothing above shows them as stored; copy them from here:\n\n${entries.map((entry) => (entry.kind === "compaction" ? entry.text : escapeTags(entry.text))).join("\n\n")}`
     }\n\n${SECONDARY_TIMELINE_FORMAT}`,
   )
 

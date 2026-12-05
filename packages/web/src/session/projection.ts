@@ -684,12 +684,6 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
       )
       return append(marked, { kind: "entry", id: `entry:${entry.number}`, seq, runId: event.runId, entry, resolvedBy: null })
     }
-    case "TIMELINE_ENTRY_REPLACED":
-      return withItems(
-        projection,
-        (item) => item.kind === "entry" && item.entry.number === event.number,
-        (item) => (item.kind === "entry" ? { ...item, entry: { ...item.entry, fields: { ...item.entry.fields, Text: event.text } } } : item),
-      )
     case "WORKFLOW_STARTED":
       return mark(projection, seq, event.runId, { mark: "workflow", workflow: event.workflow, trigger: event.trigger })
     case "TOOL_RESULTS_CLEARED":

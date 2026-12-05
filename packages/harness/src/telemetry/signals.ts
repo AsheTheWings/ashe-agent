@@ -250,7 +250,7 @@ export const SPANS = {
     attributes: ["ashe_agent.workflow.kind", "ashe_agent.workflow.trigger", "ashe_agent.workflow.constructed", "error.type"],
   },
   "ashe_agent.clearing": { description: "One tool result clearing during ContextManagement.", attributes: ["ashe_agent.clearing.attempt"] },
-  "ashe_agent.compaction_call": { description: "One compaction call for a chat boundary.", attributes: ["ashe_agent.model", "error.type"] },
+  "ashe_agent.compaction_call": { description: "One compaction call for a checkpoint window.", attributes: ["ashe_agent.model", "error.type"] },
   "ashe_agent.research_call": { description: "One research call for a research file.", attributes: ["ashe_agent.model", "error.type"] },
   "ashe_agent.handoff_call": { description: "One handoff call during ContextManagement.", attributes: ["ashe_agent.model", "error.type"] },
   "ashe_agent.question_wait": {

@@ -95,9 +95,8 @@ and reused.
 A rewind deletes the removed turns' rows, and the foreign keys delete
 every row they own with them, so the conversation is again what the kept
 turns and creation made: a removed context management workflow's checkpoint window,
-clearings, trims, compaction texts, model calls, and manifests go, so the
-kept results are uncleared and each compaction entry has its earlier text
-again. Original user attachments come from their retained identities, and
+clearings, trims, timeline entries, model calls, and manifests go, so the
+kept results are uncleared and the timelines reflect only kept turns. Original user attachments come from their retained identities, and
 the same transaction claims them for the reconstructed input before old
 references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.

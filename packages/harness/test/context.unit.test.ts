@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { AIMessage } from "@langchain/core/messages"
 import { ESTIMATOR_IMAGE_TOKENS, estimateStructured, estimateText } from "@ashe-agent/protocol"
 import { estimateCall } from "../src/agent/window.ts"
-import { handoffTranscript } from "../src/context/auxiliary.ts"
+import { handoffTranscript, parseCompactedTranscript, renderCompactedDialogue } from "../src/context/auxiliary.ts"
 import { checkpointComponent, recentTranscript, timelinesOverhead, trimPlan } from "../src/context/checkpoint.ts"
+import { timelinesTrimmed } from "../src/context/components.ts"
 import { componentIssue } from "../src/context/seed.ts"
 import {
   CHECKPOINT_ALLOWANCE,
+  COMPACTION_MAX_TEXT_CHARS,
   RECENT_TRANSCRIPT_ALLOWANCE,
   TIMELINES_ALLOWANCE,
   TOOL_DEFINITIONS_ALLOWANCE,
@@ -21,7 +23,8 @@ import {
   type Entry,
 } from "../src/context/entries.ts"
 import { answerEntries, questionProblems } from "../src/context/questions.ts"
-import { boundaryCloses, boundarySize, clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resultTokens, type CommittedCallSample } from "../src/context/sizes.ts"
+import { clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resultTokens, type CommittedCallSample } from "../src/context/sizes.ts"
+import { lowestAuxiliaryEffort } from "../src/models/registry.ts"
 import { toolDefinitionsIssue } from "../src/context/seed.ts"
 import { memoryViolations, researchViolations } from "../src/context/validation.ts"
 import type { AskArgs } from "../src/context/tools.ts"
@@ -259,12 +262,11 @@ describe("sizes", () => {
     expect(estimateCall("", [], [spec]) - estimateCall("", [], [])).toBe(estimateStructured(spec))
   })
 
-  test("configured media allowances flow through item, boundary, and clearing estimates", () => {
+  test("configured media allowances flow through item and clearing estimates", () => {
     const image = { type: "image" as const, path: "a.png", data: "AAAA", mimeType: "image/png" }
     const withImages = { ...result("c1", ""), content: [image, image] } as Item
     const resultItem = withImages as Extract<Item, { kind: "result" }>
     expect(itemTokens(withImages, { imageTokens: 4_000 })).toBeGreaterThanOrEqual(8_000)
-    expect(boundarySize([withImages], () => null, { imageTokens: 4_000 })).toBe(itemTokens(withImages, { imageTokens: 4_000 }))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, { imageTokens: 4_000 }), 0, { imageTokens: 4_000 }).freed)
       .toBe(resultTokens(resultItem, { imageTokens: 4_000 }))
     const attachment = item({
@@ -282,11 +284,9 @@ describe("sizes", () => {
       }],
     })
     expect(itemTokens(attachment, { imageTokens: 9_000 })).toBeGreaterThanOrEqual(9_000)
-    expect(boundarySize([attachment], () => null, { imageTokens: 9_000 })).toBeGreaterThanOrEqual(9_000)
     const pdf = { type: "pdf" as const, path: "a.pdf", mimeType: "application/pdf" as const, filename: "a.pdf", data: "AA==" }
     const withPdf = { ...result("c2", ""), content: [pdf] } as Item
     expect(itemTokens(withPdf, { pdfTokens: 7_000 })).toBeGreaterThanOrEqual(7_000)
-    expect(boundarySize([withPdf], () => null, { pdfTokens: 7_000 })).toBeGreaterThanOrEqual(7_000)
     const pdfResult = withPdf as Extract<Item, { kind: "result" }>
     expect(clearingPlan([pdfResult], 3, resultTokens(pdfResult, { pdfTokens: 7_000 }), 0, { pdfTokens: 7_000 }).freed)
       .toBe(resultTokens(pdfResult, { pdfTokens: 7_000 }))
@@ -323,7 +323,6 @@ describe("sizes", () => {
     expect(resultTokens(resultItem, options, native)).toBeGreaterThanOrEqual(1_000)
     expect(resultTokens(resultItem, options, raster)).toBeGreaterThanOrEqual(32_000)
     expect(resultTokens(resultItem, options, text)).toBeLessThan(1_000)
-    expect(boundarySize([attachment], () => null, options, raster)).toBe(itemTokens(attachment, options, raster))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, options, raster), 0, options, raster).freed)
       .toBe(resultTokens(resultItem, options, raster))
   })
@@ -397,28 +396,59 @@ describe("sizes", () => {
     expect(toolDefinitionsIssue(specs(TOOL_DEFINITIONS_ALLOWANCE * 4 - overhead + 1))).toMatchObject({ tokens: TOOL_DEFINITIONS_ALLOWANCE + 1 })
   })
 
-  test("chat boundary sizes leave out seed components and ContextManagement items from the workflow start on", () => {
-    const seed = item({ kind: "component", component: { type: "seed", name: "session_facts", heading: "Session Facts", text: "s".repeat(4_000), sources: {} } }, null)
-    const ask = user("question")
-    const normal = result("c1", "x".repeat(400))
-    const before = result("c2", "y".repeat(400), "r2")
-    const marker = item({ kind: "component", component: { type: "notification", name: "context_management", heading: "ContextManagement", text: "t".repeat(400), sources: {} } }, "r2")
-    const after = result("c3", "z".repeat(4_000), "r2")
-    const contextItem = (runId: string) => (runId === "r2" ? marker.position : null)
-    expect(boundarySize([seed, ask, normal, before, marker, after], contextItem)).toBe(itemTokens(ask) + itemTokens(normal) + itemTokens(before))
-    const cleared = { ...normal, cleared: true } as Item
-    expect(itemTokens(cleared)).toBe(itemTokens(normal))
+  test("compacted transcripts parse <none/> and valid dialogue blocks, normalize escaping, and reject malformed or oversized output", () => {
+    expect(parseCompactedTranscript("  <none/> \n")).toEqual({ ok: true, kind: "none" })
+    expect(parseCompactedTranscript("<none />")).toEqual({ ok: true, kind: "none" })
+    const raw = [
+      "<user>Fix `x < y` and keep `<agent>` tags escaped.</user>",
+      "<agent>Agreed: keep `<user>` tags escaped inside bodies.</agent>",
+      '<no_reply reason="canceled"/>',
+    ].join("\n")
+    expect(parseCompactedTranscript(raw)).toEqual({
+      ok: true,
+      kind: "blocks",
+      blocks: [
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
+        { kind: "no_reply", reason: "canceled" },
+      ],
+      rendered: renderCompactedDialogue([
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
+        { kind: "no_reply", reason: "canceled" },
+      ]),
+    })
+    expect(parseCompactedTranscript("")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("plain prose")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<user>unclosed")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<user>ok</user> trailing")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript('<no_reply reason="unknown"/>')).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript(`<user>${"x".repeat(COMPACTION_MAX_TEXT_CHARS)}</user>`)).toMatchObject({ ok: false })
   })
 
-  test("a chat boundary closes when its size reaches 60,000 tokens", () => {
-    const ask = user("q")
-    const sized = (tokens: number) => result("c9", "x".repeat(4 * (tokens - itemTokens(ask) - itemTokens(result("c9", "")))))
-    const below = [ask, sized(59_999)]
-    const at = [ask, sized(60_000)]
-    expect(boundarySize(below, () => null)).toBe(59_999)
-    expect(boundarySize(at, () => null)).toBe(60_000)
-    expect(boundaryCloses(below, () => null)).toBe(false)
-    expect(boundaryCloses(at, () => null)).toBe(true)
+  test("lowestAuxiliaryEffort prefers low, then lowest positive effort, then lowest listed effort", () => {
+    expect(lowestAuxiliaryEffort(["none", "minimal", "low", "medium", "high"])).toBe("low")
+    expect(lowestAuxiliaryEffort(["none", "minimal", "medium", "high"])).toBe("minimal")
+    expect(lowestAuxiliaryEffort(["none"])).toBe("none")
+    expect(lowestAuxiliaryEffort(["custom-first", "custom-second"])).toBe("custom-first")
+    expect(lowestAuxiliaryEffort([])).toBeUndefined()
+  })
+
+  test("compaction entries render unescaped XML in checkpoints and timelines trimmed and file verbatim", () => {
+    const compacted = renderCompactedDialogue([
+      { kind: "user", text: "Ship the fix." },
+      { kind: "agent", text: "Done." },
+    ])
+    const entries = [entry(1, "compaction", { Text: compacted }, { trimmed: true }), entry(2, "compaction", { Text: compacted })]
+    const render = entryRenderer(entries)
+    const checkpoint = checkpointComponent({ sessionId: "s1", timelines: [], entries, render, transcript: [] })
+    expect(checkpoint.text).toContain(`[COMPACTION #2]\n<user>\nShip the fix.\n</user>\n<agent>\nDone.\n</agent>`)
+    expect(checkpoint.text).not.toContain(`&lt;user>`)
+    const trimmed = timelinesTrimmed(1, 1, [{ kind: "compaction", text: render(entries[0]!) }])
+    expect(trimmed.text).toContain(`[COMPACTION #1]\n<user>\nShip the fix.\n</user>\n<agent>\nDone.\n</agent>`)
+    expect(trimmed.text).not.toContain(`&lt;user>`)
+    const draft = `---\ndescription: Compacted\n---\n\n${render(entries[0]!)}\n`
+    expect(memoryViolations([{ name: "compacted.md", text: draft }], entries, render)).toEqual([])
   })
 
   test("clearings free 25%, 50%, then all of the clearable tokens before the first, oldest results first", () => {

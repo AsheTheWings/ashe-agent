@@ -524,7 +524,6 @@ describe("telemetry", () => {
       h.model.next(blob(76_000), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
-      await waitFor("the compaction entry", () => (h.types(id).includes("TIMELINE_ENTRY") ? true : undefined), 10_000)
       // The second turn's tool result passes the reserve, starting a ContextManagement workflow.
       h.model.next(blob(5_000), hold(new Promise(() => {})))
       h.input(id, "second")

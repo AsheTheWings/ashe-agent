@@ -4,7 +4,7 @@ import {
 } from "@ashe-agent/protocol"
 import { renderTranscript, toolContentText } from "../agent/window.ts"
 import type { Item } from "../sessions/conversation.ts"
-import { CHAT_BOUNDARY_CLOSE, CLEARING_SHARES } from "./constants.ts"
+import { CLEARING_SHARES } from "./constants.ts"
 
 type Result = Extract<Item, { kind: "result" }>
 
@@ -73,36 +73,6 @@ export const resultTokens = (item: Result, options: EstimatorOptions = {}, proje
     ...(found.pdfs === 0 ? [] : [{ position: 2, kind: "native-pdf" as const, count: found.pdfs }]),
   ], options).knownSubtotal
 }
-
-const isSeed = (item: Item) => item.kind === "component" && item.component.type === "seed"
-
-/**
- * Whether an item counts in a chat boundary's size: neither a seed
- * component nor an item of a ContextManagement workflow from its
- * start position on. `contextItem` gives a turn's workflow start position, or
- * null for an ordinary turn.
- */
-export const countsInBoundary = (item: Item, contextItem: (runId: string) => number | null) => {
-  if (isSeed(item)) return false
-  const position = item.runId === null ? null : contextItem(item.runId)
-  return position === null || item.position < position
-}
-
-/** The size of a chat boundary's items: the estimated tokens of the items that count in it. */
-export const boundarySize = (
-  items: ReadonlyArray<Item>,
-  contextItem: (runId: string) => number | null,
-  options: EstimatorOptions = {},
-  projected?: ItemMediaFor,
-) => items.reduce((sum, item) => sum + (countsInBoundary(item, contextItem) ? itemTokens(item, options, projected) : 0), 0)
-
-/** Whether a chat boundary of these items closes: its size has reached 60,000 tokens. */
-export const boundaryCloses = (
-  items: ReadonlyArray<Item>,
-  contextItem: (runId: string) => number | null,
-  options: EstimatorOptions = {},
-  projected?: ItemMediaFor,
-) => boundarySize(items, contextItem, options, projected) >= CHAT_BOUNDARY_CLOSE
 
 export interface CommittedCallSample {
   readonly modelCallId: string

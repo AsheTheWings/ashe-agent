@@ -160,8 +160,6 @@ export interface TurnContext {
     events: ReadonlyArray<SessionEventBody>,
     modelCallId: string,
   ) => { readonly entryId: string; readonly invocationIds: ReadonlyArray<string> }
-  /** Runs post-commit context work after the assistant commit becomes durable. */
-  readonly afterCommit: () => void
   /** Publishes a completed non-context assistant message to matching agent subscriptions. */
   readonly publishAssistant: (
     entryId: string,
@@ -3239,13 +3237,12 @@ export class SessionHub {
           return
         }
         try {
-          this.context.afterItems(sessionId, turn)
+          this.launchTurn(sessionId, session, turn)
         } catch (error) {
-          const message = `the turn could not start its context work: ${error instanceof Error ? error.message : String(error)}`
+          const message = `the turn could not start: ${error instanceof Error ? error.message : String(error)}`
           this.failBeforeRun(sessionId, turn.runId, message, "turn_start_failed")
           return
         }
-        this.launchTurn(sessionId, session, turn)
       })
       started = true
     } finally {
@@ -3469,7 +3466,7 @@ export class SessionHub {
         continue
       }
       closeMessage()
-      const item = this.conversation.appendItem(sessionId, window.position, owner, {
+      this.conversation.appendItem(sessionId, window.position, owner, {
         kind: "user",
         inputId: entry.entry.inputId,
         ...(entry.entry.submissionId === undefined ? {} : { submissionId: entry.entry.submissionId }),
@@ -3477,7 +3474,6 @@ export class SessionHub {
         sender: entry.entry.sender,
         ...(entry.entry.attachments === undefined ? {} : { attachments: entry.entry.attachments }),
       })
-      this.context.userMessage(sessionId, item.position, turn.runId)
       append({
         type: "INPUT_RECEIVED",
         inputId: entry.entry.inputId,
@@ -3596,13 +3592,12 @@ export class SessionHub {
       return
     }
     try {
-      this.context.afterItems(sessionId, turn)
+      this.launchTurn(sessionId, session, turn)
     } catch (error) {
-      const message = `the turn could not start its context work: ${error instanceof Error ? error.message : String(error)}`
+      const message = `the turn could not start: ${error instanceof Error ? error.message : String(error)}`
       this.failBeforeRun(sessionId, turn.runId, message, "turn_start_failed")
       return
     }
-    this.launchTurn(sessionId, session, turn)
   }
 
   /** Starts the live runner for an admitted or copied AgentTurn. */
@@ -3748,7 +3743,6 @@ export class SessionHub {
           load: () => this.attachmentMedia.original(attachmentId).bytes,
         }
       },
-      afterCommit: () => this.context.afterItems(sessionId, turn),
       publishAssistant: (entryId, text, category) => {
         let published: ReadonlyArray<string> = []
         this.commit(sessionId, () => {
@@ -3786,7 +3780,6 @@ export class SessionHub {
           this.contentReferences.cleanup(sessionId)
           throw error
         }
-        this.context.afterItems(sessionId, turn)
       },
       deliver: () => {
         this.checkScratch(sessionId)

@@ -286,10 +286,9 @@ or `problem` entry no `done` entry resolves, so a rewind that removes a
 the open items oldest first, each marked as in the primary timeline or
 trimmed. Neither tool is permission-checked.
 
-Each entry emits a `TIMELINE_ENTRY` event, and each new text of a
-compaction entry a `TIMELINE_ENTRY_REPLACED` event. Entries reach the
-model in tool results, in a session checkpoint, and in a timelines
-trimmed component.
+Each entry emits a `TIMELINE_ENTRY` event. Entries reach the model in
+tool results, in a session checkpoint, and in a timelines trimmed
+component.
 
 ## Questions
 
@@ -322,46 +321,38 @@ action and ends the call without entries. Context management refuses the
 call. The broker itself does not validate question semantics; the tool
 validates the argument and answer domains before writing timeline state.
 
-## Chat boundaries and compaction entries
+## Compaction entries
 
-A chat boundary opens at a user message when none is open. Its size is
-the estimated tokens of the session's items from that message on, across
-checkpoint windows, leaving out seed components and the items of a
-context management workflow from its context management component on. It
-closes when its size reaches 60,000, and the next user message opens another.
+A compaction entry summarizes the dialogue of a checkpoint window: its user
+messages and final agent replies in order, leaving out seed components,
+developer components, tool calls and results, intermediate replies, and
+items of the window's context management workflow. A turn that ended by
+cancel, reject, failure, or server stop without a final reply carries a
+`<no_reply reason="..."/>` marker naming why.
 
-Media in a boundary is counted after the turn model's capability projection:
-a native PDF window counts as one PDF, a PDF lowered to page images counts the
-configured page-window images, and a compatible image counts as an image. The
-active turn model supplies these capabilities across a model switch. Clearing
-estimates use the same projected counts.
+When a context management workflow starts, the server inspects the current
+checkpoint window's dialogue:
 
-A closing starts a compaction call in the background, without delaying
-turns. It runs on the `compaction` auxiliary model with the versioned
-prompt `packages/harness/src/context/prompts/compaction.md`, asks for at
-most 8,000 output tokens, and receives the primary timeline and the
-boundary's user messages and final agent messages in order. A turn that
-ended by cancel, reject, failure, or server stop without a final message
-has a marker naming why; tool items, developer components, and
-intermediate replies are left out. The output becomes the boundary's
-compaction entry, recording the prompt's revision, the first 12 hex
-digits of its SHA-256.
-
-A compaction entry covers the messages its call summarized. When a
-context management workflow starts, a call runs for the open boundary unless
-its entry covers all its messages, so a lone user message gets an entry too; a
-later call for a boundary that gained messages replaces its entry's text
-in place. Trimming a compaction entry closes its boundary, so a trimmed
-entry keeps its latest text. A rewind or fork that commits while a
-session's compaction call runs discards the call's output, and a rewind
-that removes part of a boundary reopens it with its entry's text as it
-stood before the removed turns.
+- A window with no dialogue writes no compaction entry and makes no
+  compaction model call.
+- A window whose only dialogue item is one user message of at most 6,000
+  Unicode code points writes `<user>...</user>` directly as a compaction
+  entry with no model call and no prompt revision.
+- Any other dialogue runs one compaction call in the background on the
+  `compaction` auxiliary model with the versioned prompt
+  `packages/harness/src/context/prompts/compaction.md`, asking for at most
+  32,000 output tokens. The call receives the primary timeline and the
+  window's dialogue, and returns either `<none/>` (writing no entry) or a
+  transcript of `<user>`, `<agent>`, and `<no_reply>` blocks totaling at
+  most 24,000 characters. The normalized blocks become one compaction entry
+  recording the prompt's revision, the first 12 hex digits of its SHA-256.
 
 The workflow's first trim, or its first validation when no trim comes
-first, waits for the session's running compaction calls and runs each
-call still due once more. When that call fails too, the turn ends with a
-`compaction_failed` error naming the boundary's first user message, and
-the session keeps its checkpoint window.
+first, waits for the window's compaction call and retries it once on error,
+truncation, malformed XML, or oversized output. When the retry fails too,
+the turn ends with a `compaction_failed` error, and the session keeps its
+checkpoint window. A rewind or fork that commits while a compaction call
+runs discards its output.
 
 ## Research entries
 
@@ -410,8 +401,8 @@ introduction, the secondary timelines section, the primary timeline
 section's heading and explanation, the line counting trimmed open items
 when the trim leaves any, and the remaining entries. A trim delivers a
 timelines trimmed component naming the trimmed range, with the stored
-text of each trimmed compaction or research entry written or replaced in
-the current checkpoint window, and the workflow continues.
+text of each trimmed compaction or research entry written in the current
+checkpoint window, and the workflow continues.
 
 An idle that trims nothing validates `research/` and `memory-draft/`:
 
@@ -454,8 +445,12 @@ A clearing replaces the oldest tool results of the checkpoint window,
 other than `context` tool results, with
 `[Result cleared to free context. Run the call again if you need it.]`,
 keeping their calls, until 25%, then 50%, then all of the clearable
-results' tokens before the first clearing are freed. Each emits
-`TOOL_RESULTS_CLEARED`, and the model call is retried. From its first
+results' tokens before the first clearing are freed. Each clearing emits
+`TOOL_RESULTS_CLEARED`, and the model call is retried. Clearing and item
+estimates count media after the active turn model's capability projection:
+a native PDF window counts as one PDF, a PDF lowered to page images counts
+the configured page-window images, and a compatible image counts as an
+image. From its first
 model call, the context management workflow offers only `context_append`,
 `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`,
 `file_read`, and `file_patch`, as far as the session offers them. All
@@ -469,18 +464,23 @@ Reaching the limit after the third clearing runs a handoff call on the
 primary timeline and a transcript of the checkpoint window without its
 seed, rendered as a transcript component renders it. A transcript over
 its budget, the handoff model's `maxCheckpointWindowSize` less the prompt,
-the primary timeline, and 8,000 output tokens, is shortened oldest
+the primary timeline, and 32,000 output tokens, is shortened oldest
 exchange first: tool outputs cut to 2,000 characters from each end, then
-left out, then user text only. Its output, at most 8,000 tokens, becomes
-a `handoff` entry. The workflow then ends as an idle does, without a
-timelines trimmed component: research entries, a trim, one validation,
-and the fallback when it fails. A handoff call that fails, stops at its
-output limit, or has no transcript that fits ends the turn with a
-`handoff_failed` error, and the session keeps its checkpoint window.
+left out, then user text only. Its output, requested at up to 32,000
+output tokens and capped at 24,000 visible characters, becomes a `handoff`
+entry. The workflow then ends as an idle does, without a timelines trimmed
+component: research entries, a trim, one validation, and the fallback when
+it fails. A handoff call that fails, stops at its output limit, exceeds
+the visible character cap, or has no transcript that fits ends the turn
+with a `handoff_failed` error, and the session keeps its checkpoint window.
 
 Each auxiliary model is the configured one for its task, else the model
-of the session's latest turn, with that model's own settings: the turn's
-effort selection only when it is the turn's model.
+of the session's latest turn. A dedicated auxiliary model uses its own
+configured reasoning effort when set; otherwise an auxiliary call uses the
+model's lowest auxiliary reasoning effort (`low` when listed, else the
+lowest non-`none` effort) rather than inheriting the main turn's effort.
+When no dedicated auxiliary model is configured, the call keeps the latest
+turn's temperature.
 
 ## Later checkpoint windows
 
