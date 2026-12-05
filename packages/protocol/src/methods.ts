@@ -22,8 +22,10 @@ import { ActionDeclaration } from "./actions.ts"
 import { SessionEvent } from "./events.ts"
 import {
   ApprovalGrant,
+  PathCompletionResult,
   RetainedAttachmentRef,
   RetainedContent,
+  StagePathResult,
   UploadStatus,
 } from "./owner.ts"
 import {
@@ -575,6 +577,24 @@ export const methods = {
   "upload.finalize": method(
     Schema.Struct({ uploadId: Id, size: Count, digest: Schema.String }),
     Schema.Struct({ upload: UploadStatus }),
+  ),
+  /** Stages a supported non-text host or session-workspace file directly into draft uploads. */
+  "upload.stagePath": method(
+    Schema.Struct({
+      draftId: Id,
+      sessionId: Schema.optionalKey(Schema.NullOr(Id)),
+      path: Schema.String,
+    }),
+    StagePathResult,
+  ),
+  /** Lists and fuzzy-matches host or session-workspace files and directories for `@` completion. */
+  "fs.complete": method(
+    Schema.Struct({
+      sessionId: Schema.optionalKey(Schema.NullOr(Id)),
+      query: Schema.String,
+      limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+    }),
+    PathCompletionResult,
   ),
 } as const
 

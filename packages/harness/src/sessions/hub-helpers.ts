@@ -47,6 +47,7 @@ export const submissionFingerprint = (input: {
                   name: attachment.name,
                   mediaType: attachment.mediaType,
                   digest: attachment.digest,
+                  ...(attachment.sourcePath === undefined ? {} : { sourcePath: attachment.sourcePath }),
                 })),
               },
         selection:

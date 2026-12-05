@@ -157,6 +157,73 @@ export class AttachmentStore {
     return this.observedUpload(() => this.finalizeInternal(ownerId, uploadId, size, digest, now))
   }
 
+  /** Stages already-loaded host bytes directly as a finalized owner upload. */
+  stageBytes(ownerId: string, draftId: string, name: string, mediaType: string, bytes: Uint8Array, now: number): UploadStatus {
+    return this.observedUpload(() => {
+      this.expire(now)
+      const size = bytes.byteLength
+      const image = mediaType.toLowerCase().startsWith("image/")
+      const limit = image ? this.limits.maxImageBytes : this.limits.maxFileBytes
+      if (size > limit) throw new AttachmentError("invalid", `the file is ${size} bytes, over its limit of ${limit} bytes`)
+      if (this.stagedBytes(ownerId) + size > this.limits.quotaBytes) {
+        throw new AttachmentError("quota", `the upload would exceed the owner's ${this.limits.quotaBytes}-byte staging quota`)
+      }
+      const uploadId = crypto.randomUUID()
+      const attachmentId = crypto.randomUUID()
+      const actual = sha256(bytes)
+      this.db.transaction(() => {
+        this.db
+          .query("INSERT INTO contents (sha256, data, format) VALUES (?, ?, ?) ON CONFLICT (sha256) DO NOTHING")
+          .run(actual, bytes, "application/octet-stream")
+        this.db
+          .query(
+            `INSERT INTO attachments (id, content_sha256, format, mime_type, size, owner_id, created_at)
+              VALUES (?, ?, 'original', ?, ?, ?, ?)`,
+          )
+          .run(attachmentId, actual, mediaType, size, ownerId, now)
+        this.db
+          .query(
+            `INSERT INTO uploads
+              (owner_id, upload_id, draft_id, name, media_type, expected_size, received_size, status,
+               digest, attachment_id, created_at, expires_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'finalized', ?, ?, ?, ?)`,
+          )
+          .run(ownerId, uploadId, draftId, name, mediaType, size, size, actual, attachmentId, now, now + this.limits.expiryMs)
+      })()
+      return this.status(this.upload(ownerId, uploadId), now)
+    })
+  }
+
+  /** Reads the bytes of one finalized upload owned by `ownerId` for composer preview. */
+  stagedUploadOriginal(
+    ownerId: string,
+    uploadId: string,
+    now: number,
+  ):
+    | { readonly status: "ok"; readonly bytes: Uint8Array; readonly mediaType: string; readonly filename: string }
+    | { readonly status: "missing"; readonly message: string }
+    | { readonly status: "unavailable"; readonly message: string } {
+    this.expire(now)
+    const row = this.db
+      .query<UploadRow, [string, string]>("SELECT * FROM uploads WHERE owner_id = ? AND upload_id = ?")
+      .get(ownerId, uploadId)
+    if (row === null || row.status !== "finalized" || row.digest === null) {
+      return { status: "missing", message: `no staged upload ${uploadId}` }
+    }
+    const content = this.db
+      .query<{ data: Uint8Array }, [string]>("SELECT data FROM contents WHERE sha256 = ?")
+      .get(row.digest)
+    if (content === null) {
+      return { status: "unavailable", message: `staged upload ${uploadId} has no bytes` }
+    }
+    return {
+      status: "ok",
+      bytes: new Uint8Array(content.data),
+      mediaType: row.media_type,
+      filename: row.name,
+    }
+  }
+
   statusOf(ownerId: string, uploadId: string, now: number): UploadStatus {
     this.expire(now)
     return this.status(this.upload(ownerId, uploadId), now)

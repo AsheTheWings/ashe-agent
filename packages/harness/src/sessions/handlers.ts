@@ -64,6 +64,10 @@ export const sessionHandlers = (hub: SessionHub) => {
         hub.attachments.finalize(ownerId(context.principal), params.uploadId, params.size, params.digest, Date.now()),
       ),
     }),
+    "upload.stagePath": async (params, context) =>
+      hub.stagePath(ownerId(context.principal), params.draftId, params.sessionId ?? null, params.path),
+    "fs.complete": async (params) =>
+      hub.completePaths(params.sessionId ?? null, params.query, params.limit),
     "session.list": async () => ({ sessions: [...hub.list()] }),
     "session.create": async (params) => ({
       session: hub.create({

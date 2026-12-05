@@ -723,6 +723,9 @@
                       },
                       "digest": {
                         "type": "string"
+                      },
+                      "sourcePath": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -939,6 +942,9 @@
                         "type": "string"
                       },
                       "digest": {
+                        "type": "string"
+                      },
+                      "sourcePath": {
                         "type": "string"
                       }
                     },
@@ -2878,6 +2884,134 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "upload.stagePath"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "draftId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sessionId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "draftId",
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "fs.complete"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "query": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 50
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -4148,6 +4282,9 @@
                               },
                               "digest": {
                                 "type": "string"
+                              },
+                              "sourcePath": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -4222,6 +4359,9 @@
                                 "type": "string"
                               },
                               "digest": {
+                                "type": "string"
+                              },
+                              "sourcePath": {
                                 "type": "string"
                               }
                             },
@@ -6716,6 +6856,9 @@
                   },
                   "digest": {
                     "type": "string"
+                  },
+                  "sourcePath": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -6790,6 +6933,9 @@
                     "type": "string"
                   },
                   "digest": {
+                    "type": "string"
+                  },
+                  "sourcePath": {
                     "type": "string"
                   }
                 },
@@ -11401,6 +11547,9 @@
                             },
                             "digest": {
                               "type": "string"
+                            },
+                            "sourcePath": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -11475,6 +11624,9 @@
                               "type": "string"
                             },
                             "digest": {
+                              "type": "string"
+                            },
+                            "sourcePath": {
                               "type": "string"
                             }
                           },
@@ -12786,6 +12938,9 @@
               },
               "digest": {
                 "type": "string"
+              },
+              "sourcePath": {
+                "type": "string"
               }
             },
             "required": [
@@ -13055,6 +13210,9 @@
                 "type": "string"
               },
               "digest": {
+                "type": "string"
+              },
+              "sourcePath": {
                 "type": "string"
               }
             },
@@ -13687,6 +13845,9 @@
                           "type": "string"
                         },
                         "digest": {
+                          "type": "string"
+                        },
+                        "sourcePath": {
                           "type": "string"
                         }
                       },
@@ -15397,6 +15558,9 @@
                                 "transformation"
                               ],
                               "additionalProperties": false
+                            },
+                            "source": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -18039,6 +18203,9 @@
                                         "transformation"
                                       ],
                                       "additionalProperties": false
+                                    },
+                                    "source": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -19784,6 +19951,9 @@
                               "transformation"
                             ],
                             "additionalProperties": false
+                          },
+                          "source": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -23525,6 +23695,299 @@
       },
       "required": [
         "upload"
+      ],
+      "additionalProperties": false
+    },
+    "upload.stagePath.params": {
+      "type": "object",
+      "properties": {
+        "draftId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draftId",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "upload.stagePath.result": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "staged"
+              ]
+            },
+            "upload": {
+              "type": "object",
+              "properties": {
+                "uploadId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "draftId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "mediaType": {
+                  "type": "string"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "size": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "digest": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "createdAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "expiresAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "claimed": {
+                  "type": "boolean"
+                },
+                "attachmentId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "contentId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "uploadId",
+                "draftId",
+                "filename",
+                "mediaType",
+                "offset",
+                "size",
+                "digest",
+                "createdAt",
+                "expiresAt",
+                "claimed"
+              ],
+              "additionalProperties": false
+            },
+            "attachment": {
+              "type": "object",
+              "properties": {
+                "attachmentId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "contentId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "representationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string"
+                },
+                "mediaType": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string"
+                },
+                "sourcePath": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "attachmentId",
+                "contentId",
+                "representationId",
+                "name",
+                "mediaType",
+                "digest"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "upload",
+            "attachment"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_attachable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "not_found",
+                "not_file",
+                "unsupported_type",
+                "no_session_workspace",
+                "refused"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "rejected"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "fs.complete.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "fs.complete.result": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory"
+                ]
+              },
+              "indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            "required": [
+              "path",
+              "name",
+              "kind",
+              "indices"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query",
+        "items",
+        "truncated"
       ],
       "additionalProperties": false
     }

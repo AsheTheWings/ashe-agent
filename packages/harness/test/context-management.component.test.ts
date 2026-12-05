@@ -61,7 +61,7 @@ const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array
 
 /** Fills most of a `mid` checkpoint window with a closed boundary and waits for its compaction entry. */
 const fill = async (h: AgentHarness, id: string) => {
-  await turn(h, id, "first", blob(76_000), say("first done"))
+  await turn(h, id, "first", blob(75_500), say("first done"))
   await eventually(h, id, "TIMELINE_ENTRY")
 }
 

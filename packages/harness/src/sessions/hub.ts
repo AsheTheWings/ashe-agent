@@ -13,6 +13,7 @@ import {
   type Model,
   type MutationScope,
   PERMISSION_ACTION,
+  type PathCompletionResult,
   type PermissionActionResult,
   type RepresentationRef,
   type RetainedAttachmentRef,
@@ -26,6 +27,7 @@ import {
   type SessionSummary,
   type SessionTitleSource,
   type SessionTitleView,
+  type StagePathResult,
   type Title,
   type TitleSettings,
   type TurnInput,
@@ -41,6 +43,8 @@ import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/sess
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
 import type { SessionTitle } from "../titles/registry.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
+import { readHostNonTextFile, snapshotMarkdownImagesSync } from "../content/local-files.ts"
+import { completeHostPaths } from "./path-completion.ts"
 import { InstructionsUnreadable, type KnownInstructions } from "../titles/setup.ts"
 import { displayTitle, type FileMetadata } from "../titles/titles.ts"
 import {
@@ -709,6 +713,79 @@ export class SessionHub {
     if (current === 0) return
     this.files.pointMemory(sessionId, current)
     this.files.removeOtherGenerations(sessionId, current)
+  }
+
+  /** Stages a supported non-text host or session-workspace file directly into draft uploads. */
+  async stagePath(
+    ownerId: string,
+    draftId: string,
+    sessionId: string | null,
+    rawPath: string,
+  ): Promise<StagePathResult> {
+    let sessionDir: string | null = null
+    if (sessionId !== null) {
+      const session = this.store.getSession(sessionId)
+      if (session === null) throw notFound(`session ${sessionId}`)
+      sessionDir = session.sessionDir
+    }
+    const home = this.options.home ?? "/"
+    const read = await readHostNonTextFile(rawPath, {
+      sessionDir,
+      home,
+      maxImageBytes: this.attachments.limits.maxImageBytes,
+      maxFileBytes: this.attachments.limits.maxFileBytes,
+    })
+    if (!read.ok) {
+      return read.kind === "rejected"
+        ? { kind: "rejected", message: read.message }
+        : { kind: "not_attachable", reason: read.reason }
+    }
+    try {
+      const upload = this.attachments.stageBytes(ownerId, draftId, read.name, read.mediaType, read.bytes, this.now())
+      if (upload.attachmentId === undefined || upload.contentId === undefined || upload.digest === null) {
+        return { kind: "rejected", message: "the staged upload did not produce an attachment identity" }
+      }
+      return {
+        kind: "staged",
+        upload,
+        attachment: {
+          attachmentId: upload.attachmentId,
+          contentId: upload.contentId,
+          representationId: upload.contentId,
+          name: upload.filename,
+          mediaType: upload.mediaType,
+          digest: upload.digest,
+          sourcePath: read.resolvedPath,
+        },
+      }
+    } catch (error) {
+      if (error instanceof AttachmentError) {
+        return { kind: "rejected", message: error.message }
+      }
+      throw error
+    }
+  }
+
+  /** Completes host or session-workspace files and directories for composer `@` autocomplete. */
+  async completePaths(
+    sessionId: string | null,
+    query: string,
+    limit?: number,
+  ): Promise<PathCompletionResult> {
+    let sessionDir: string | null = null
+    if (sessionId !== null) {
+      const session = this.store.getSession(sessionId)
+      if (session === null) throw notFound(`session ${sessionId}`)
+      sessionDir = session.sessionDir
+    }
+    const home = this.options.home ?? "/"
+    return completeHostPaths({
+      query,
+      sessionDir,
+      home,
+      ...(limit === undefined ? {} : { limit }),
+      now: this.now,
+    })
   }
 
   /** Stores a developer notification as waiting input, in a transaction the caller holds. */
@@ -3566,10 +3643,37 @@ export class SessionHub {
       },
       commitAssistant: (message, events, modelCallId) => {
         const published: Array<string> = []
+        const text = typeof message.content === "string"
+          ? message.content
+          : message.content.flatMap((part) => (typeof part === "object" && part.type === "text" ? [part.text] : [])).join("")
+        const activeRules = rules()
+        const embeddedSnapshots = text.includes("![")
+          ? snapshotMarkdownImagesSync(text, {
+              sessionDir: session.sessionDir,
+              home: this.options.home ?? "/",
+              maxImageBytes: this.attachments.limits.maxImageBytes,
+              isDenied: (resolvedPath) =>
+                decide(activeRules, { permission: "read", subjects: [resolvedPath] }).action === "deny",
+            })
+          : []
         const result = this.commit(sessionId, (append) => {
           const window = this.conversation.currentWindow(sessionId)!
           this.conversation.commitModelCall(sessionId, modelCallId, message, this.now())
-          const assistant = this.conversation.appendAssistant(sessionId, window.position, owner, message, modelCallId)
+          for (const snapshot of embeddedSnapshots) {
+            this.conversation.putContent(snapshot.content.contentId, snapshot.bytes, snapshot.content.mediaType)
+          }
+          const assistant = this.conversation.appendAssistant(
+            sessionId,
+            window.position,
+            owner,
+            message,
+            modelCallId,
+            embeddedSnapshots.map((snapshot) => ({
+              source: snapshot.source,
+              name: snapshot.name,
+              content: snapshot.content,
+            })),
+          )
           const occurrences = new Map<string, Array<string>>()
           for (const [index, call] of (message.tool_calls ?? []).entries()) {
             const ids = occurrences.get(call.id!) ?? []
@@ -3584,9 +3688,6 @@ export class SessionHub {
               append(body)
             }
           }
-          const text = typeof message.content === "string"
-            ? message.content
-            : message.content.flatMap((part) => (typeof part === "object" && part.type === "text" ? [part.text] : [])).join("")
           if ((message.tool_calls?.length ?? 0) > 0 && text !== "" && !this.context.isContextManagement(turn.runId)) {
             published.push(...this.publishAssistant(sessionId, turn, assistant.item.entryId, text, "agent_intermediate"))
           }
