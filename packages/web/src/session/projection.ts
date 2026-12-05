@@ -21,7 +21,24 @@ export type DeveloperComponent = Body<"DEVELOPER_MESSAGE">["components"][number]
 export type Question = Body<"QUESTIONS_ASKED">["questions"][number]
 export type QuestionAnswer = Body<"QUESTIONS_ANSWERED">["answers"][number]
 
-export type TextPart = { readonly type: "text"; readonly id: string; readonly modelCallId: string; readonly text: string }
+export type EmbeddedImageRef = {
+  readonly source: string
+  readonly name: string
+  readonly content: {
+    readonly contentId: string
+    readonly representationId: string
+    readonly mediaType: string
+  }
+  readonly referenceId: string
+}
+
+export type TextPart = {
+  readonly type: "text"
+  readonly id: string
+  readonly modelCallId: string
+  readonly text: string
+  readonly embeddedImages?: ReadonlyArray<EmbeddedImageRef>
+}
 
 export type ReasoningPart = {
   readonly type: "reasoning"

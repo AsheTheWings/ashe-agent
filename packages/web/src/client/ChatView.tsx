@@ -16,9 +16,9 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { useTailWindow } from "@/hooks/use-session-scroll.ts"
 import type { AgentTurnItem, Item, SessionProjection, UserItem } from "@/session/projection.ts"
 import type { ArtifactItem } from "./ArtifactsPanel.tsx"
-import { ChatAttachmentPreviews, type PendingChatAttachment } from "./blocks.tsx"
+import { ChatAttachmentPreviews, RetainedMedia, type PendingChatAttachment } from "./blocks.tsx"
 import { ClaudeCopyIcon } from "./icons.tsx"
-import { MarkdownText, PlainText } from "./markdown.tsx"
+import { MarkdownText, PlainText, type EmbeddedMarkdownImage } from "./markdown.tsx"
 import {
   formatTitleLabel,
   formatFriendlyRelativeTime,
@@ -75,6 +75,16 @@ const AgentBlock = memo(({
     onInspectModelCall(modelCallId)
   }
 
+  const renderEmbeddedImage = useCallback(
+    (image: EmbeddedMarkdownImage, alt: string) => (
+      <RetainedMedia
+        entry={{ content: image.content, name: alt || image.name }}
+        referenceId={image.referenceId}
+      />
+    ),
+    [],
+  )
+
   return (
     <div className="group flex flex-col gap-2" data-run-id={item.runId} data-item-id={item.id}>
       {visibleParts.map((part) => (
@@ -84,7 +94,13 @@ const AgentBlock = memo(({
           onClick={(event) => handlePartClick(event, part.modelCallId)}
           className={cn(onInspectModelCall !== undefined && modHeld && "cursor-pointer")}
         >
-          <MarkdownText text={part.text} className="font-serif text-[15px] leading-[1.55] text-foreground" />
+          <MarkdownText
+            text={part.text}
+            embeddedImages={part.embeddedImages}
+            renderEmbeddedImage={renderEmbeddedImage}
+            streaming={item.status === "running" && part === item.parts[item.parts.length - 1]}
+            className="font-serif text-[15px] leading-[1.55] text-foreground"
+          />
         </div>
       ))}
 
