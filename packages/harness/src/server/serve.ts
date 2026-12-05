@@ -2,6 +2,7 @@ import { Context, Effect, Layer } from "effect"
 import type { GithubSignInConfig } from "../auth/github.ts"
 import type { PasswordSignInConfig } from "../auth/password.ts"
 import { sessionHandlers } from "../sessions/handlers.ts"
+import { senderOwner } from "../sessions/hub-helpers.ts"
 import { Sessions } from "../sessions/hub.ts"
 import { Store } from "../store/database.ts"
 import { startWebSocketServer, type WebSocketServer } from "./websocket.ts"
@@ -56,6 +57,8 @@ export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketSer
                   filename: representation.filename ?? representation.representationId,
                 }
               },
+              stagedUploadOriginal: (principal, uploadId) =>
+                hub.attachments.stagedUploadOriginal(senderOwner(principal), uploadId, Date.now()),
             }),
           ),
           (server) => Effect.promise(() => server.stop()),

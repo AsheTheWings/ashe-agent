@@ -203,6 +203,10 @@ the next section explains, and then sends any of these:
   session across title scopes, `session.grants.revoke` removes one grant
   by `title` and `position`, and `session.grants.clear` removes all of one
   title's rules.
+- `fs.complete` returns host or workspace file and directory completions for a
+  query (`/` and `~/` list immediate directory children and work without a
+  `sessionId`; workspace-relative queries walk the session directory under
+  bounded entry/time limits with basename-priority fuzzy ranking).
 
 `GET /v1/auth/identity` accepts an access or API credential in an
 `Authorization: Bearer` header. It returns
@@ -220,6 +224,12 @@ originals always use `Content-Disposition: attachment`,
 `Content-Security-Policy: default-src 'none'; sandbox`, including unknown
 and active-looking MIME types. Browser access follows the configured
 origin policy and is never cached.
+
+`GET /v1/uploads/<uploadId>/content` returns one staged upload's original
+bytes for the authenticated owner that staged it, using the same bearer
+validation, origin policy, `Cache-Control: no-store`, `Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`, and sandbox CSP headers;
+unknown or foreign uploads return 404.
 
 [Sessions](sessions.md) explains turns, input, fork, and rewind in full.
 
@@ -255,11 +265,18 @@ refuses access without rewriting the store's binding.
 ## Uploads
 
 An authenticated owner stages an attachment with `upload.create`,
-`upload.status`, `upload.append`, and `upload.finalize`. Creation records
+`upload.status`, `upload.append`, and `upload.finalize`, or directly from a
+host or workspace file path with `upload.stagePath`. Creation records
 a draft id, filename, media type, and declared size. Appends carry standard
 base64 chunks at explicit offsets; repeating an already stored offset
 returns the same progress, while gaps and conflicting chunks fail.
-Finalization verifies the declared size and SHA-256 digest.
+Finalization verifies the declared size and SHA-256 digest. `upload.stagePath`
+accepts a `draftId`, optional `sessionId`, and host or workspace path, stages
+supported non-text files (raster images, PDFs, and non-text office/ebook
+documents) directly on the server with `sourcePath` recorded on the returned
+`RetainedAttachmentRef`, and reports `not_attachable` or `rejected` otherwise.
+An `agent-message` semantic entry may also carry `media` parts with a `source`
+string naming the local Markdown image destination snapshotted on commit.
 
 The upload id remains stable across disconnects. Unclaimed staging belongs
 to its draft and expires after its configured lifetime or owner quota.

@@ -133,7 +133,7 @@ const attachmentsBriefComponent = (
   if (entries.length === 0) return null
   const lines = entries.map(
     (entry) =>
-      `- \`${escapeTags(entry.name)}\` (\`${escapeTags(entry.mediaType)}\`, \`attachmentId="${escapeTags(entry.attachmentId)}"\`): ${escapeTags(entry.summary)}`,
+      `- \`${escapeTags(entry.name)}\` (\`${escapeTags(entry.mediaType)}\`, \`attachmentId="${escapeTags(entry.attachmentId)}"\`${entry.sourcePath === undefined ? "" : `, \`sourcePath="${escapeTags(entry.sourcePath)}"\``}): ${escapeTags(entry.summary)}`,
   )
   return {
     id: `attachments:${sourceEntryIds[0] ?? "none"}`,

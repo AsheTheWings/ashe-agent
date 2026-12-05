@@ -7,9 +7,13 @@ and files; this page owns the routing and limits between them.
 ## Attachments
 
 An owner upload is staged in fixed chunks and finalized only when its declared
-size and SHA-256 match. The original remains immutable. An input claim binds a
-retained attachment identity to a session and input; forks and request
-manifests can refer to the same original without copying its bytes.
+size and SHA-256 match, or staged directly from a host or session-workspace
+file path via `upload.stagePath` for supported non-text inputs (PNG, JPEG,
+GIF, WebP, PDF, and non-text office/ebook documents recognized by magic bytes).
+The original remains immutable. An input claim binds a retained attachment
+identity to a session and input; forks and request manifests can refer to the
+same original without copying its bytes. Host-path staged attachments carry
+their resolved `sourcePath` into the `# User Attachments` brief.
 
 Before each model call, the turn projects every current attachment for the
 selected model's declared capabilities:
@@ -72,6 +76,19 @@ PDF-derived page images record the renderer and version, page window, one-based
 page number, total, width, height, geometry, content digest, and a
 representation identity. Each page and page-window transformation gets a
 distinct identity even when two rendered pages have the same digest.
+
+## Agent-rendered local images
+
+When an assistant message commits, the harness scans its Markdown outside code
+spans and fenced code blocks for local or workspace image references
+(`![alt](path)` and `file://` paths). Each target that passes `/dev`/`/proc`
+stream refusals, static `read` `deny` permission rules, raster magic-byte
+inspection (PNG, JPEG, GIF, WebP), and `maxImageBytes` is snapshotted into
+`contents` and recorded on the committed `agent-message` entry as a `media`
+part carrying its original `source` destination. Snapshotted bytes are served
+through `GET /v1/content/<sessionId>/<contentId>/<entryId>`, survive later
+edits or deletion of the source file and `session.fork`, and are retained by
+content garbage collection until no kept `agent-message` references them.
 
 ## Measurements
 

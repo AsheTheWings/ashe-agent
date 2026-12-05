@@ -13,6 +13,7 @@ import {
   RETAINED_CONTENT_PATH,
   SIGN_IN_CALLBACK_PATH,
   SIGN_IN_START_PATH,
+  STAGED_UPLOAD_CONTENT_PATH,
   authMethods,
   methods,
   unsupportedVersionError,
@@ -112,6 +113,8 @@ export interface WebSocketServerOptions {
     contentId: string,
     referenceId: string,
   ) => RetainedOriginalResult
+  /** Reads one owner-scoped finalized upload original for composer previews. */
+  readonly stagedUploadOriginal?: (principal: Sender, uploadId: string) => RetainedOriginalResult
   readonly now?: () => number
   readonly onClose?: (connection: Connection) => void
   /** Receives a handler's unexpected failure, which the client sees only as an internal error. */
@@ -412,7 +415,11 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
             })
         }
       }
-      if (url.pathname === OWNER_IDENTITY_PATH || url.pathname.startsWith(`${RETAINED_CONTENT_PATH}/`)) {
+      if (
+        url.pathname === OWNER_IDENTITY_PATH ||
+        url.pathname.startsWith(`${RETAINED_CONTENT_PATH}/`) ||
+        url.pathname.startsWith(`${STAGED_UPLOAD_CONTENT_PATH}/`)
+      ) {
         const cors = originHeaders(request.headers.get("origin"))
         if (cors === null) return new Response("origin not allowed", { status: 403, headers: withNoStore() })
         if (request.method === "OPTIONS") {
@@ -448,6 +455,46 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
             cors,
           )
         }
+        const serveOriginal = (original: RetainedOriginalResult) => {
+          if (original.status === "missing") {
+            return json({ code: "not_found", message: original.message }, 404, cors)
+          }
+          if (original.status === "unavailable") {
+            return json({ code: "representation_unavailable", message: original.message }, 409, cors)
+          }
+          const filename = original.filename.replace(/[\r\n"\\]/g, "_").replace(/[^\x20-\x7e]/g, "_")
+          const mediaType =
+            original.mediaType.replace(/[^\x20-\x7e]/g, "").trim() || "application/octet-stream"
+          return new Response(original.bytes, {
+            status: 200,
+            headers: withNoStore({
+              ...cors,
+              "Content-Type": mediaType,
+              "Content-Disposition": `attachment; filename="${filename || "download"}"`,
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy": "default-src 'none'; sandbox",
+            }),
+          })
+        }
+        if (url.pathname.startsWith(`${STAGED_UPLOAD_CONTENT_PATH}/`)) {
+          const uploadParts = url.pathname
+            .slice(STAGED_UPLOAD_CONTENT_PATH.length + 1)
+            .split("/")
+            .map((part) => {
+              try {
+                return decodeURIComponent(part)
+              } catch {
+                return ""
+              }
+            })
+          if (uploadParts.length !== 2 || uploadParts[0] === "" || uploadParts[1] !== "content") {
+            return json({ code: "not_found", message: "no staged upload at this address" }, 404, cors)
+          }
+          if (options.stagedUploadOriginal === undefined) {
+            return json({ code: "not_found", message: "staged upload content is unavailable" }, 404, cors)
+          }
+          return serveOriginal(options.stagedUploadOriginal(auth.principal, uploadParts[0]!))
+        }
         const parts = url.pathname
           .slice(RETAINED_CONTENT_PATH.length + 1)
           .split("/")
@@ -464,26 +511,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
         if (options.retainedOriginal === undefined) {
           return json({ code: "not_found", message: "retained content is unavailable" }, 404, cors)
         }
-        const original = options.retainedOriginal(parts[0]!, parts[1]!, parts[2]!)
-        if (original.status === "missing") {
-          return json({ code: "not_found", message: original.message }, 404, cors)
-        }
-        if (original.status === "unavailable") {
-          return json({ code: "representation_unavailable", message: original.message }, 409, cors)
-        }
-        const filename = original.filename.replace(/[\r\n"\\]/g, "_").replace(/[^\x20-\x7e]/g, "_")
-        const mediaType =
-          original.mediaType.replace(/[^\x20-\x7e]/g, "").trim() || "application/octet-stream"
-        return new Response(original.bytes, {
-          status: 200,
-          headers: withNoStore({
-            ...cors,
-            "Content-Type": mediaType,
-            "Content-Disposition": `attachment; filename="${filename || "download"}"`,
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-          }),
-        })
+        return serveOriginal(options.retainedOriginal(parts[0]!, parts[1]!, parts[2]!))
       }
       if (url.pathname !== PROTOCOL_PATH) return new Response("not found", { status: 404 })
       const origin = request.headers.get("origin")

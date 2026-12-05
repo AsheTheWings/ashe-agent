@@ -158,6 +158,12 @@ export class FileState {
           FROM session_entries e JOIN contents c ON c.sha256 = e.content_sha256
           WHERE e.kind = 'developer-message'
             AND json_extract(c.data, '$.component.sources.userInstructions.sha256') IS NOT NULL
+        UNION SELECT json_extract(img.value, '$.content.contentId')
+          FROM session_entries e JOIN contents c ON c.sha256 = e.content_sha256,
+            json_each(json_extract(c.data, '$.embeddedImages')) img
+          WHERE e.kind = 'agent-message'
+            AND json_extract(c.data, '$.embeddedImages') IS NOT NULL
+            AND json_extract(img.value, '$.content.contentId') IS NOT NULL
         UNION SELECT replacement_ref FROM context_result_replacements
         UNION SELECT body_ref FROM request_manifests
         UNION SELECT content_ref FROM request_manifest_rendered
