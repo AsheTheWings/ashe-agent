@@ -86,6 +86,8 @@ export const RESEARCH_INPUT_CLIP = 16_000
 export const MEMORY_FILES_MAX = 64
 /** The validations ContextManagement fails before it falls back. */
 export const VALIDATION_ATTEMPTS = 3
+/** The attempts a handoff call makes before failing the turn. */
+export const HANDOFF_ATTEMPTS = 2
 /** The shares of the clearable results' tokens that ContextManagement's first, second, and third clearings free. */
 export const CLEARING_SHARES = [0.25, 0.5, 1] as const
 /** The characters a handoff transcript's tool output keeps from each end at its first shortening level. */

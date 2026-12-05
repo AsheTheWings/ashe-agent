@@ -773,7 +773,7 @@ describe("the context limit", () => {
     for (const handoff of [failWith(new Error("handoff model down")), truncated]) {
       await withContext(async (h, aux) => {
         const id = h.create({ model: mid.id })
-        aux.next("handoff", handoff)
+        aux.next("handoff", handoff, handoff)
         let heldId = ""
         h.model.next(
           blob(50_000),
@@ -801,6 +801,25 @@ describe("the context limit", () => {
         expect(
           h.hub.store.conversation.successfulManifests(id).some((entry) => (entry.manifest as any).purpose === "handoff"),
         ).toBe(false)
+      })
+    }
+  })
+
+  test("a failed or truncated handoff call retries once and builds the next checkpoint window when the retry succeeds", async () => {
+    const truncated: Reply = async function* () {
+      yield new AIMessageChunk({ content: [{ type: "text", text: "Task:\n- cut", index: 0 }], response_metadata: { model_provider: "openai", status: "incomplete" } })
+    }
+    for (const firstAttempt of [failWith(new Error("transient")), truncated]) {
+      await withContext(async (h, aux) => {
+        const id = h.create({ model: mid.id })
+        aux.next("handoff", firstAttempt, say("Task:\n- recovered handoff"))
+        h.model.next(blob(50_000), blob(70_000), overflow(), overflow(), overflow(), say("continued"))
+        h.input(id, "go")
+        await h.turnsEnded(id, 3)
+        expect(aux.calls("handoff")).toHaveLength(2)
+        expect(ofType(h, id, "RUN_ERROR")).toEqual([])
+        expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
+        expect(callText(h.model.last())).toContain("Task:\n- recovered handoff")
       })
     }
   })
@@ -1440,6 +1459,50 @@ describe("research entries", () => {
       await h.turnsEnded(id, 6)
       expect(windows(h, id)).toBe(2)
       expect(h.hub.store.conversation.baseline(id, 2)).toEqual(baseline)
+    })
+  })
+
+  test("invalid research files defer research calls until fixed and ContextManagement inlines unresolved open items", async () => {
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      const researchPath = join(h.sessionDir(id), "research", "audit.md")
+      const writeBroken = () => writeFileSync(researchPath, "---\ndescription: QuickJS: unquoted colon\n---\nFinding.\n")
+      const fixResearch = () => writeFileSync(researchPath, '---\ndescription: "QuickJS: quoted colon"\n---\nFinding.\n')
+      await turn(
+        h,
+        id,
+        "first",
+        doing(writeBroken, append({ kind: "open", Text: "Finish audit" }, { kind: "problem", Text: "Parser crash" })),
+        blob(76_000),
+        say("first done"),
+      )
+      let callsAtStart = -1
+      let callsAfterFirstFail = -1
+      h.model.next(
+        blob(5_000),
+        doing(() => (callsAtStart = aux.calls("research").length), say("checked")),
+        doing(() => {
+          callsAfterFirstFail = aux.calls("research").length
+          fixResearch()
+        }, say("fixed")),
+        say("continued"),
+      )
+      h.input(id, "second")
+      await waitFor("window 2 idle", () => (windows(h, id) === 2 && !h.hub.isRunning(id) ? true : undefined), 10_000)
+
+      const cmComponent = components(h, id, "Context Management")[0]!.text as string
+      expect(cmComponent).toContain("`[OPEN #1]` Finish audit")
+      expect(cmComponent).toContain("`[PROBLEM #2]` Parser crash")
+      expect(cmComponent).toContain("Stop working on the user's task until the next checkpoint window begins")
+      expect(cmComponent).toContain("wrap values containing `: ` or `#` in double quotes")
+      expect(callsAtStart).toBe(0)
+      expect(callsAfterFirstFail).toBe(0)
+      expect(aux.calls("research")).toHaveLength(1)
+      expect(ofType(h, id, "VALIDATION_FAILED")).toHaveLength(1)
+      expect(ofType(h, id, "VALIDATION_FAILED")[0].violations[0]).toContain("its frontmatter is not valid YAML:")
+      const researchEntries = ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "research")
+      expect(researchEntries).toHaveLength(1)
+      expect(researchEntries[0].entry.fields.FileName).toBe("audit.md")
     })
   })
 })

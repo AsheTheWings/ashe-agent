@@ -1,3 +1,4 @@
+import { parseFrontmatter } from "../titles/frontmatter.ts"
 import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
 import { codePoints, frontmatterDescription, parseHeader, type Entry } from "./entries.ts"
 
@@ -25,10 +26,21 @@ const noDescription = (path: string) => `\`${path}\` has no \`description:\` fro
 export const overCount = (count: number) => `\`memory-draft/\` holds ${count} files; at most ${MEMORY_FILES_MAX} are allowed.`
 
 const describedProblem = (path: string, text: string): string | null => {
-  const description = frontmatterDescription(text)?.description ?? null
-  if (description === null || /[\r\n]/.test(description)) return noDescription(path)
+  const parsed = parseFrontmatter(text)
+  if (!parsed.ok) {
+    const hint = parsed.reason.startsWith("its frontmatter is not valid YAML")
+      ? " (wrap values containing `: ` or `#` in double quotes)"
+      : ""
+    return `\`${path}\`: ${parsed.reason}${hint}.`
+  }
+  const description = parsed.data.description
+  if (typeof description !== "string") return noDescription(path)
+  if (/[\r\n]/.test(description)) return `\`${path}\`'s \`description:\` frontmatter holds a line break; keep it on one line.`
   const length = codePoints(description)
-  return length < 1 || length > ENTRY_FIELD_MAX_LENGTH ? noDescription(path) : null
+  if (length < 1 || length > ENTRY_FIELD_MAX_LENGTH) {
+    return `\`${path}\`'s \`description:\` frontmatter holds ${length} characters, not 1 to ${ENTRY_FIELD_MAX_LENGTH}.`
+  }
+  return null
 }
 
 /** The research violations: entries other than regular Markdown files, and files without a description. */

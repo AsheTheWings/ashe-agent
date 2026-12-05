@@ -39,6 +39,7 @@ import {
 import {
   CLEARING_SHARES,
   COMPACTION_PASSTHROUGH_MAX_CHARS,
+  HANDOFF_ATTEMPTS,
   HANDOFF_MAX_TEXT_CHARS,
   MEMORY_FILES_MAX,
   RESERVE,
@@ -62,7 +63,7 @@ import { allowanceMessage, renderSeed, seedTokens, unifiedDiff, type SeedSources
 import { clearingPlan, resultTokens, type ItemMediaFor } from "../context/sizes.ts"
 import { answerEntries, questionProblems } from "../context/questions.ts"
 import { CONTEXT_TOOLS, contextTools, type AskArgs } from "../context/tools.ts"
-import { memoryViolations, overCount, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
+import { memoryViolations, overCount, researchViolations, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
 import type { AuxiliaryModels, AuxiliaryTask } from "../inputs/shapes.ts"
 import {
   callSettings,
@@ -860,9 +861,16 @@ export class ContextManagement {
     const fileState = this.store.files
     this.host.files.writeDraft(sessionId, fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)))
     const violations = this.validate(sessionId)
+    const unresolved = openItems(this.timeline.entries(sessionId)).map((entry) => ({
+      number: entry.number,
+      kind: entry.kind as "open" | "problem",
+      text: entry.fields.Text ?? "",
+      trimmed: entry.trimmed,
+    }))
     const component = contextManagementComponent({
       trigger,
       reserve: RESERVE,
+      openItems: unresolved,
       violations: [...violations.research, ...violations.memory.filter((line) => line !== overCount(violations.count))],
       count: violations.count,
       maxFiles: MEMORY_FILES_MAX,
@@ -934,17 +942,26 @@ export class ContextManagement {
     return "ended"
   }
 
+  /** The valid regular Markdown research files whose frontmatter passes validation. */
+  private validResearchFiles(files: ReadonlyArray<StoredFile>): ReadonlyArray<StoredFile> {
+    return files.filter((file) => {
+      const text = Buffer.from(file.data).toString("utf8")
+      return researchViolations([{ name: file.name, text }]).length === 0
+    })
+  }
+
   /**
-   * Starts a research call for each of the research `files` created or
+   * Starts a research call for each valid research file in `files` created or
    * changed against the baseline whose current digest no call covers.
    */
   private startResearch(session: SessionRecord, state: ContextManagementWorkflow, files: ReadonlyArray<StoredFile> = this.host.files.readResearch(session.id)) {
+    const valid = this.validResearchFiles(files)
     const sessionId = session.id
     const baseline = new Map(this.conversation.baseline(sessionId, this.conversation.currentWindow(sessionId)!.position).map((file) => [file.name, file.sha256]))
-    const names = new Set(files.map((file) => file.name))
-    const created = files.filter((file) => !baseline.has(file.name)).map((file) => file.name)
+    const names = new Set(valid.map((file) => file.name))
+    const created = valid.filter((file) => !baseline.has(file.name)).map((file) => file.name)
     const deleted = [...baseline.keys()].filter((name) => !names.has(name))
-    for (const file of files) {
+    for (const file of valid) {
       const before = baseline.get(file.name)
       if (before === file.sha256 || state.research.get(file.name)?.sha256 === file.sha256) continue
       const text = Buffer.from(file.data).toString("utf8")
@@ -1000,7 +1017,7 @@ export class ContextManagement {
    */
   private async researchStep(session: SessionRecord, turn: TurnRecord, state: ContextManagementWorkflow) {
     const sessionId = session.id
-    const files = this.host.files.readResearch(sessionId)
+    const files = this.validResearchFiles(this.host.files.readResearch(sessionId))
     this.startResearch(session, state, files)
     const window = this.conversation.currentWindow(sessionId)!.position
     const baseline = this.conversation.baseline(sessionId, window)
@@ -1068,7 +1085,10 @@ export class ContextManagement {
   async idle(session: SessionRecord, turn: TurnRecord, turnSignal: AbortSignal): Promise<"handoff" | "ended"> {
     const state = this.workflow(turn.runId)
     const sessionId = session.id
-    await this.researchStep(session, turn, state)
+    const researchProblems = researchViolations(this.area(sessionId, "research"))
+    if (researchProblems.length === 0 || state.validations + 1 >= VALIDATION_ATTEMPTS) {
+      await this.researchStep(session, turn, state)
+    }
     await this.compactionStep(session, turn, state, turnSignal)
     // Trimming, validation, publishing, and construction run without a
     // further wait, so no cancel can land between them.
@@ -1134,33 +1154,44 @@ export class ContextManagement {
     const transcript = handoffTranscript(this.conversation.items(sessionId, window).filter((item) => !seedComponent(item)), budget)
     if (transcript === null) throw new TurnFailure("the handoff transcript does not fit the handoff model even with user text only", "handoff_failed")
     const signal = state.controller.signal
-    const output = await tracedAsync(
-      "ashe_agent.handoff_call",
-      { "ashe_agent.model": model.id },
-      state.trace,
-      "handoff_failed",
-      async () => {
-        let output: { readonly text: string; readonly truncated: boolean }
-        try {
-          output = await this.requestAuxiliary(
-            sessionId,
-            turn.runId,
-            "handoff",
-            { model: model.id, settings, prompt: HANDOFF_PROMPT, input: handoffInput(timeline, transcript), maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS },
-            signal,
-            (output) => !output.truncated && output.text !== "" && output.text.length <= HANDOFF_MAX_TEXT_CHARS,
-          )
-        } catch (error) {
-          signal.throwIfAborted()
-          throw new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
-        }
-        if (output.truncated) throw new TurnFailure("the handoff call stopped at its output limit", "handoff_failed")
-        if (output.text === "") throw new TurnFailure("the handoff call returned no text", "handoff_failed")
-        if (output.text.length > HANDOFF_MAX_TEXT_CHARS) throw new TurnFailure("the handoff call exceeded its visible length limit", "handoff_failed")
-        return output
-      },
-      signal,
-    )
+    let output: { readonly text: string; readonly truncated: boolean } | null = null
+    let failure: TurnFailure | null = null
+    for (let attempt = 1; attempt <= HANDOFF_ATTEMPTS; attempt += 1) {
+      try {
+        output = await tracedAsync(
+          "ashe_agent.handoff_call",
+          { "ashe_agent.model": model.id },
+          state.trace,
+          "handoff_failed",
+          async () => {
+            let reply: { readonly text: string; readonly truncated: boolean }
+            try {
+              reply = await this.requestAuxiliary(
+                sessionId,
+                turn.runId,
+                "handoff",
+                { model: model.id, settings, prompt: HANDOFF_PROMPT, input: handoffInput(timeline, transcript), maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS },
+                signal,
+                (candidate) => !candidate.truncated && candidate.text !== "" && candidate.text.length <= HANDOFF_MAX_TEXT_CHARS,
+              )
+            } catch (error) {
+              signal.throwIfAborted()
+              throw new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
+            }
+            if (reply.truncated) throw new TurnFailure("the handoff call stopped at its output limit", "handoff_failed")
+            if (reply.text === "") throw new TurnFailure("the handoff call returned no text", "handoff_failed")
+            if (reply.text.length > HANDOFF_MAX_TEXT_CHARS) throw new TurnFailure("the handoff call exceeded its visible length limit", "handoff_failed")
+            return reply
+          },
+          signal,
+        )
+        break
+      } catch (error) {
+        signal.throwIfAborted()
+        failure = error instanceof TurnFailure ? error : new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
+      }
+    }
+    if (output === null) throw failure!
     const [handoff] = this.host.commit(sessionId, (append) =>
       this.record(sessionId, turn.runId, [{ kind: "handoff", fields: { Text: output.text } }], HANDOFF_PROMPT.revision, append),
     )

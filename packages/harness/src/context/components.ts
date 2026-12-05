@@ -425,16 +425,32 @@ const subList = (lines: ReadonlyArray<string>) => lines.map((line) => `  - ${lin
 export const contextManagementComponent = (options: {
   readonly trigger: ContextTrigger
   readonly reserve: number
+  readonly openItems?: ReadonlyArray<{
+    readonly number: number
+    readonly kind: "open" | "problem"
+    readonly text: string
+    readonly trimmed: boolean
+  }>
   readonly violations: ReadonlyArray<string>
   readonly count: number
   readonly maxFiles: number
 }): Component => {
   const opening =
     options.trigger === "threshold"
-      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Leave the task until the next checkpoint window and put your context in order:`
-      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Only `context_append`, `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
+      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins, and put your context in order:`
+      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins. Only `context_append`, `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain; use shell and file tools only to organize `research/` and `memory-draft/`. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
+  const unresolved = options.openItems ?? []
   const steps = [
-    "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for what remains, and what the checkpoint will not show.",
+    "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for remaining work, and `decision` or `problem` entries the checkpoint will not show.",
+    ...(unresolved.length === 0
+      ? []
+      : [
+          `- Unresolved open and problem items (resolve completed ones with \`done\`):\n${subList(
+            unresolved.map(
+              (item) => `\`[${item.kind.toUpperCase()} #${item.number}]\` ${escapeTags(item.text)}${item.trimmed ? " (trimmed)" : ""}`,
+            ),
+          )}`,
+        ]),
     "- Make any change to the secondary timelines in `memory-draft/`, a writable copy of `memory/` that replaces it once the check passes.",
     ...(options.violations.length === 0 ? [] : [`- Fix these problems in \`research/\` and \`memory-draft/\`:\n${subList(options.violations.map(escapeTags))}`]),
     ...(options.count > options.maxFiles ? [`- \`memory-draft/\` holds ${options.count} files; merge them into at most ${options.maxFiles}.`] : []),
@@ -443,7 +459,7 @@ export const contextManagementComponent = (options: {
     "notification",
     "context_management",
     "Context Management",
-    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nWhen the work is done, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
+    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nOnce your context updates are recorded, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
   )
 }
 

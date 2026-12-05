@@ -360,15 +360,16 @@ Each checkpoint window has a research baseline: the research files when
 context management built it, empty for the first window, and after each idle
 that appends research entries, the files those entries saw. When a
 context management workflow starts, the server starts
-a research call for each file created or changed against the baseline,
+a research call for each valid file created or changed against the baseline,
 on the `research` auxiliary model with the versioned prompt
 `packages/harness/src/context/prompts/research.md`. A call receives the
 file's name, change, and description, its diff from the baseline or its
 content when created, each cut to 16,000 characters from each end, and
-the names of the other files created and deleted. A deleted file gets no
-call.
+the names of the other files created and deleted. A deleted or invalid file
+gets no call.
 
-At each idle, the server starts calls for files changed since, waits for
+At each idle with no `research/` violations (or on fallback and handoff for
+valid files), the server starts calls for valid files changed since, waits for
 them, and retries each failed call once; when the retry fails, the turn
 ends with a `research_failed` error. It then appends one `research` entry
 per file, in file name order, holding `FileName`, `Change` as `created`
@@ -383,9 +384,12 @@ within `maxCheckpointWindowSize` while `activeWorkflow` is `"none"`, the server
 ends the current AgentTurn and admits the context management component as a new
 UserTurn, starting the multi-turn `context_management` workflow and emitting
 `WORKFLOW_STARTED`. The server writes `memory-draft/` as a copy of the current
-memory generation, and the component asks the agent to record its state with
-`context_append`, to file entries in `memory-draft/`, and to fix the research
-and memory problems it lists. Research and compaction calls start with it.
+memory generation, and the component tells the agent to stop working on the
+user's task until the next checkpoint window begins, lists unresolved open
+and problem items, asks the agent to record its state with `context_append`
+and file entries in `memory-draft/`, and lists any research and memory
+problems found at start. Research (for valid files) and compaction calls
+start with it.
 
 User messages and unrelated notification components that arrive while
 `activeWorkflow` is `"context_management"` wait for its continuation turn,
@@ -393,8 +397,11 @@ except the workflow's own components and memory restored components. The
 continuation joins held steering input before held queued input, or becomes a
 developer-only turn.
 
-A reply without tool calls is an idle. Each idle appends research
-entries first. Then, when the primary timeline is over its allowance,
+A reply without tool calls is an idle. When `research/` has no violations
+(or on the third check fallback), the idle appends research entries for valid
+files first, then settles compaction. Otherwise it defers research entries so
+invalid research files fail validation without writing partial entries. Then,
+when the primary timeline is over its allowance,
 the server trims its oldest entries until the timelines part of a
 session checkpoint fits 60,000 tokens: the checkpoint's heading and
 introduction, the secondary timelines section, the primary timeline
@@ -468,11 +475,13 @@ the primary timeline, and 32,000 output tokens, is shortened oldest
 exchange first: tool outputs cut to 2,000 characters from each end, then
 left out, then user text only. Its output, requested at up to 32,000
 output tokens and capped at 24,000 visible characters, becomes a `handoff`
-entry. The workflow then ends as an idle does, without a timelines trimmed
-component: research entries, a trim, one validation, and the fallback when
-it fails. A handoff call that fails, stops at its output limit, exceeds
-the visible character cap, or has no transcript that fits ends the turn
-with a `handoff_failed` error, and the session keeps its checkpoint window.
+entry; a failed, truncated, empty, or over-length handoff call is retried
+once. The workflow then ends as an idle does, without a timelines trimmed
+component: research entries for valid files, a trim, one validation, and the
+fallback when it fails. A handoff call whose retry also fails, stops at its
+output limit, exceeds the visible character cap, or has no transcript that
+fits ends the turn with a `handoff_failed` error, and the session keeps its
+checkpoint window.
 
 Each auxiliary model is the configured one for its task, else the model
 of the session's latest turn. A dedicated auxiliary model uses its own

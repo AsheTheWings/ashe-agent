@@ -4,7 +4,7 @@ import { ESTIMATOR_IMAGE_TOKENS, estimateStructured, estimateText } from "@ashe-
 import { estimateCall } from "../src/agent/window.ts"
 import { handoffTranscript, parseCompactedTranscript, renderCompactedDialogue } from "../src/context/auxiliary.ts"
 import { checkpointComponent, recentTranscript, timelinesOverhead, trimPlan } from "../src/context/checkpoint.ts"
-import { timelinesTrimmed } from "../src/context/components.ts"
+import { contextManagementComponent, timelinesTrimmed } from "../src/context/components.ts"
 import { componentIssue } from "../src/context/seed.ts"
 import {
   CHECKPOINT_ALLOWANCE,
@@ -191,19 +191,58 @@ describe("secondary timeline validation", () => {
     expect(researchViolations([{ name: "notes.md", text: "---\ndescription: Notes\n---\nbody" }])).toEqual([])
   })
 
-  test("a description is the frontmatter's YAML string on one line", () => {
+  test("a description is the frontmatter's YAML string on one line with distinct errors for syntax, fence, missing, multiline, and length", () => {
     const problems = (text: string) => researchViolations([{ name: "notes.md", text }])
     expect(problems("\uFEFF---\r\ndescription: Notes # a comment\r\n---\r\nbody")).toEqual([])
     expect(problems('---\ndescription: "Quoted: notes"\n---\n')).toEqual([])
     expect(problems("---\ndescription: >-\n  Folded\n  notes\n---\n")).toEqual([])
-    const none = ["`research/notes.md` has no `description:` frontmatter of 1 to 120 characters."]
-    expect(problems("---\ndescription: |\n  Two\n  lines\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: [unclosed\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: 5\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: Notes\n")).toEqual(none)
+    expect(problems("---\ndescription: |\n  Two\n  lines\n---\n")).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds a line break; keep it on one line.",
+    ])
+    const malformed = problems("---\ndescription: [unclosed\n---\n")
+    expect(malformed).toHaveLength(1)
+    expect(malformed[0]).toContain("`research/notes.md`: its frontmatter is not valid YAML:")
+    expect(malformed[0]).toContain("wrap values containing `: ` or `#` in double quotes")
+    const unquotedColon = problems("---\ndescription: QuickJS: audit notes\n---\n")
+    expect(unquotedColon).toHaveLength(1)
+    expect(unquotedColon[0]).toContain("its frontmatter is not valid YAML:")
+    expect(unquotedColon[0]).toContain("wrap values containing `: ` or `#` in double quotes")
+    expect(problems("---\ndescription: 5\n---\n")).toEqual([
+      "`research/notes.md` has no `description:` frontmatter of 1 to 120 characters.",
+    ])
+    expect(problems("---\ndescription: Notes\n")).toEqual([
+      "`research/notes.md`: its frontmatter has no closing ---.",
+    ])
+    expect(problems('---\ndescription: ""\n---\n')).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 120.",
+    ])
+    expect(problems(`---\ndescription: ${"x".repeat(121)}\n---\n`)).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 121 characters, not 1 to 120.",
+    ])
     // The body starts after the closing fence, with or without a line break after it.
     expect(check([{ name: "work.md", text: `---\ndescription: The work\n---\n${render(stored[0]!)}\n\n${render(stored[1]!)}` }])).toEqual([])
     expect(check([{ name: "empty.md", text: "---\ndescription: Empty\n---" }, { name: "work.md", text: file("The work", 1, 2) }])).toEqual([])
+  })
+
+  test("contextManagementComponent stops task work on both triggers and inlines unresolved open and problem items", () => {
+    for (const trigger of ["threshold", "limit"] as const) {
+      const built = contextManagementComponent({
+        trigger,
+        reserve: 40_000,
+        openItems: [
+          { number: 2, kind: "open", text: "Finish parser", trimmed: false },
+          { number: 4, kind: "problem", text: "Flaky test", trimmed: true },
+        ],
+        violations: [],
+        count: 0,
+        maxFiles: 64,
+      })
+      expect(built.text).toContain("Stop working on the user's task until the next checkpoint window begins")
+      expect(built.text).toContain("Once your context updates are recorded, reply in one line without calling a tool.")
+      expect(built.text).not.toContain("When the work is done")
+      expect(built.text).toContain("`[OPEN #2]` Finish parser")
+      expect(built.text).toContain("`[PROBLEM #4]` Flaky test (trimmed)")
+    }
   })
 
   test("an answer whose question and multi-line note end in line breaks files verbatim", () => {
