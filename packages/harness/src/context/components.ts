@@ -1,6 +1,7 @@
 import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
+import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
 import type { EntryKind } from "./entries.ts"
 import harness from "./harness.md" with { type: "text" }
 
@@ -481,7 +482,7 @@ Text: Lexer passes the fixture suite
 Resolves: #15 [OPEN] Make the lexer pass the fixture suite
 \`\`\`
 
-Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most 120 characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most 64 files. \`research/\` and \`memory-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most 120 characters too.`
+Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most ${ENTRY_FIELD_MAX_LENGTH} characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most ${MEMORY_FILES_MAX} files. \`research/\` and \`memory-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most ${ENTRY_FIELD_MAX_LENGTH} characters too.`
 
 /**
  * The timelines trimmed notification component: the range an idle trimmed,

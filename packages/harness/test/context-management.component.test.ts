@@ -61,7 +61,7 @@ const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array
 
 /** Fills most of a `mid` checkpoint window. */
 const fill = async (h: AgentHarness, id: string) => {
-  await turn(h, id, "first", blob(75_500), say("first done"))
+  await turn(h, id, "first", blob(74_000), say("first done"))
 }
 
 const NO_DESCRIPTION = "---\ntitle: Notes\n---\n"
@@ -105,7 +105,7 @@ describe("ContextManagement workflows", () => {
   test("a post-admission failure in a ContextManagement workflow turn ends its workflow", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(76_000), say("first done"))
+      await turn(h, id, "first", blob(74_000), say("first done"))
       const hub = h.hub as unknown as {
         launchTurn: (sessionId: string, session: unknown, turn: any) => void
       }
@@ -114,7 +114,7 @@ describe("ContextManagement workflows", () => {
         if (turn.contextWorkflowId !== null) throw new Error("context launch hook failed")
         launchTurn(sessionId, session, turn)
       }
-      h.model.next(blob(5_000), say("must not run"))
+      h.model.next(blob(7_000), say("must not run"))
       h.input(id, "second")
       await h.turnsEnded(id, 3)
       expect((h.hub as unknown as { context: { activeWorkflow: (sessionId: string) => unknown } }).context.activeWorkflow(id)).toBeNull()
@@ -129,13 +129,13 @@ describe("ContextManagement workflows", () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       // Fill most of the checkpoint window.
-      h.model.next(blob(76_000), say("first done"))
+      h.model.next(blob(74_000), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       const slow = gate()
       aux.next("compaction", hold(slow.promise, say("<user>first</user>\n<agent>first done</agent>\n<user>second</user>")))
       h.model.next(
-        blob(5_000),
+        blob(7_000),
         doing(() => {
           h.input(id, "held message")
           h.hub.store.conversation.addWaiting(
@@ -205,7 +205,7 @@ describe("ContextManagement workflows", () => {
       const id = h.create({ model: mid.id })
       const summary = `Summary: ${filler(4_000, "t")}`
       aux.next("compaction", say(`<user>${summary}</user>`))
-      await turn(h, id, "first", append({ kind: "open", Text: "Finish the parser" }), blob(76_000), say("first done"))
+      await turn(h, id, "first", append({ kind: "open", Text: "Finish the parser" }), blob(74_000), say("first done"))
       const spoil = () => writeFileSync(draftPath(h, id, "bad.md"), NO_DESCRIPTION)
       const grow = () => {
         rmSync(draftPath(h, id, "bad.md"))
@@ -228,7 +228,7 @@ describe("ContextManagement workflows", () => {
         h,
         id,
         "second",
-        blob(5_000),
+        blob(7_000),
         doing(spoil, say("in order")),
         doing(grow, append({ kind: "open", Text: "Recorded before the trim" })),
         say("fixed"),
@@ -434,7 +434,7 @@ describe("validation", () => {
       const failures = ofType(h, id, "VALIDATION_FAILED")
       expect(failures.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(failures[0].violations).toEqual([
-        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 120 characters.",
+        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 180 characters.",
         "Entry #1 is in no secondary timeline.",
       ])
       const checks = components(h, id, "Context Check Failed")
@@ -467,8 +467,8 @@ describe("validation", () => {
         expect(ofType(h, id, "VALIDATION_FAILED").map((event) => event.violations)).toEqual(
           Array(3).fill([
             broken === "research"
-              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 120 characters."
-              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 120 characters.",
+              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 180 characters."
+              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 180 characters.",
           ]),
         )
         expect(memoryFiles(h, id)).toEqual(broken === "research" ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
@@ -842,8 +842,8 @@ describe("compaction entries", () => {
         h.input(id, "five")
         await h.calls(6)
         await h.restart()
-        await turn(h, id, "six", blob(76_000), say("six done"))
-        await turn(h, id, "seven", blob(5_000), say("in order"), say("continued"))
+        await turn(h, id, "six", blob(74_000), say("six done"))
+        await turn(h, id, "seven", blob(7_000), say("in order"), say("continued"))
         await h.turnsEnded(id, 8)
         const calls = aux.calls("compaction")
         expect(calls).toHaveLength(1)
@@ -1307,7 +1307,7 @@ describe("open items", () => {
         ),
         say("one done"),
       )
-      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 120.")
+      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 180.")
       expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => event.entry.number)).toEqual([1, 2, 3, 4])
       await fill(h, id)
       const held = gate()
@@ -1473,13 +1473,13 @@ describe("research entries", () => {
         id,
         "first",
         doing(writeBroken, append({ kind: "open", Text: "Finish audit" }, { kind: "problem", Text: "Parser crash" })),
-        blob(76_000),
+        blob(74_000),
         say("first done"),
       )
       let callsAtStart = -1
       let callsAfterFirstFail = -1
       h.model.next(
-        blob(5_000),
+        blob(7_000),
         doing(() => (callsAtStart = aux.calls("research").length), say("checked")),
         doing(() => {
           callsAfterFirstFail = aux.calls("research").length
@@ -1521,8 +1521,8 @@ describe("auxiliary models", () => {
       await withContext(
         async (h, aux) => {
           const id = h.create({ model: thinker.id, reasoningEffort: "high" })
-          await turn(h, id, "first", blob(76_000), say("first done"))
-          await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
+          await turn(h, id, "first", blob(74_000), say("first done"))
+          await turn(h, id, "second", blob(7_000), say("in order"), say("continued"))
           await h.turnsEnded(id, 4)
           expect(h.model.last().reasoning).toEqual({ effort: "high", summary: "auto" })
           const [compaction] = aux.calls("compaction")

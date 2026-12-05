@@ -27,7 +27,7 @@ import { clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resu
 import { lowestAuxiliaryEffort } from "../src/models/registry.ts"
 import { toolDefinitionsIssue } from "../src/context/seed.ts"
 import { memoryViolations, researchViolations } from "../src/context/validation.ts"
-import type { AskArgs } from "../src/context/tools.ts"
+import { contextTools, type AskArgs } from "../src/context/tools.ts"
 import type { Item, ItemBody } from "../src/sessions/conversation.ts"
 import { randomSessionId } from "../src/sessions/hub.ts"
 
@@ -52,11 +52,11 @@ const reply = (text: string, calls: Array<string> = []) =>
 const result = (callId: string, content: string, runId = "r1") => item({ kind: "result", callId, name: "echo", content, outcome: "success" }, runId)
 
 describe("entries", () => {
-  test("fields hold 1 to 120 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
+  test("fields hold 1 to 180 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
     const open = (Text: string): AppendInput => ({ kind: "open", Text })
-    expect(validateAppend([open("é".repeat(120))], nothing, never)).toMatchObject({ ok: true })
-    expect(validateAppend([open("x".repeat(121))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 121 characters, not 1 to 120"] })
-    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 120"] })
+    expect(validateAppend([open("é".repeat(180))], nothing, never)).toMatchObject({ ok: true })
+    expect(validateAppend([open("x".repeat(181))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 181 characters, not 1 to 180"] })
+    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 180"] })
     expect(validateAppend([open("a"), open("two\nlines")], nothing, never)).toEqual({ ok: false, problems: ["entry 2: Text holds a line break"] })
     expect(validateAppend([{ kind: "decision", Decision: "d", Rationale: "" }], nothing, never)).toMatchObject({ ok: false })
     expect(validateAppend(Array.from({ length: 16 }, () => open("a")), nothing, never)).toMatchObject({ ok: true })
@@ -140,19 +140,46 @@ describe("questions and answers", () => {
     ...overrides,
   })
 
+  test("context tool schemas advertise minLength, maxLength, minItems, and maxItems while delegating batch validation", () => {
+    const tools = contextTools({
+      append: () => ({ outcome: "success", content: "" }),
+      openItems: () => ({ outcome: "success", content: "" }),
+      refuseAsk: () => null,
+      ask: async () => ({ outcome: "success", content: "" }),
+    })
+    const appendSchema = tools.find((tool) => tool.spec.name === "context_append")!.spec.parameters as any
+    expect(appendSchema.properties.entries.minItems).toBe(1)
+    expect(appendSchema.properties.entries.maxItems).toBe(16)
+    const openBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("open"))
+    expect(openBranch.properties.Text).toMatchObject({ type: "string", minLength: 1, maxLength: 180 })
+    const doneBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("done"))
+    expect(doneBranch.properties.resolves).toMatchObject({ type: "array", minItems: 1, maxItems: 16 })
+
+    const askSchema = tools.find((tool) => tool.spec.name === "context_ask_question")!.spec.parameters as any
+    expect(askSchema.properties.feedback).toMatchObject({ type: "string", minLength: 1, maxLength: 2_000 })
+    expect(askSchema.properties.questions).toMatchObject({ type: "array", minItems: 1, maxItems: 3 })
+    const questionProps = askSchema.properties.questions.items.properties
+    expect(questionProps.header).toMatchObject({ type: "string", minLength: 1, maxLength: 20 })
+    expect(questionProps.question).toMatchObject({ type: "string", minLength: 1, maxLength: 240 })
+    expect(questionProps.options).toMatchObject({ type: "array", minItems: 2, maxItems: 3 })
+    expect(questionProps.options.items.properties.label).toMatchObject({ type: "string", minLength: 1, maxLength: 60 })
+    expect(questionProps.options.items.properties.description).toMatchObject({ type: "string", minLength: 1, maxLength: 120 })
+  })
+
   test("a call asks 1 to 3 questions of unique ids, with headers, questions, options, and feedback within their limits", () => {
     expect(questionProblems({ questions: [question("a")] })).toEqual([])
+    expect(questionProblems({ questions: [question("a", { header: "h".repeat(20), options: [option("l".repeat(60)), option("B")] })] })).toEqual([])
     expect(questionProblems({ questions: [question("a"), question("b"), question("c")], feedback: "f".repeat(2_000) })).toEqual([])
     expect(questionProblems({ questions: [] })).toEqual(["a call asks 1 to 3 questions, not 0"])
     expect(questionProblems({ questions: [question("a"), question("b"), question("c"), question("d")] })).toEqual(["a call asks 1 to 3 questions, not 4"])
     expect(questionProblems({ questions: [question("a"), question("a")] })).toEqual(["question 2 repeats the id a"])
-    expect(questionProblems({ questions: [question("a", { header: "x".repeat(13) })] })).toEqual(["question 1's header holds 13 characters, not 1 to 12"])
+    expect(questionProblems({ questions: [question("a", { header: "x".repeat(21) })] })).toEqual(["question 1's header holds 21 characters, not 1 to 20"])
     expect(questionProblems({ questions: [question("a", { question: "x".repeat(241) })] })).toEqual(["question 1's question holds 241 characters, not 1 to 240"])
     expect(questionProblems({ questions: [question("a", { options: [option("A")] })] })).toEqual(["question 1 has 1 options, not 2 to 3"])
     expect(questionProblems({ questions: [question("a", { options: [option("A"), option("B"), option("C"), option("D")] })] })).toEqual([
       "question 1 has 4 options, not 2 to 3",
     ])
-    expect(questionProblems({ questions: [question("a", { options: [option("x".repeat(41)), option("B")] })] })[0]).toContain("label holds 41")
+    expect(questionProblems({ questions: [question("a", { options: [option("x".repeat(61)), option("B")] })] })[0]).toContain("label holds 61")
     expect(questionProblems({ questions: [question("a", { options: [{ label: "A", description: "d".repeat(121) }, option("B")] })] })[0]).toContain(
       "description holds 121",
     )
@@ -208,16 +235,16 @@ describe("secondary timeline validation", () => {
     expect(unquotedColon[0]).toContain("its frontmatter is not valid YAML:")
     expect(unquotedColon[0]).toContain("wrap values containing `: ` or `#` in double quotes")
     expect(problems("---\ndescription: 5\n---\n")).toEqual([
-      "`research/notes.md` has no `description:` frontmatter of 1 to 120 characters.",
+      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
     ])
     expect(problems("---\ndescription: Notes\n")).toEqual([
       "`research/notes.md`: its frontmatter has no closing ---.",
     ])
     expect(problems('---\ndescription: ""\n---\n')).toEqual([
-      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 120.",
+      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 180.",
     ])
-    expect(problems(`---\ndescription: ${"x".repeat(121)}\n---\n`)).toEqual([
-      "`research/notes.md`'s `description:` frontmatter holds 121 characters, not 1 to 120.",
+    expect(problems(`---\ndescription: ${"x".repeat(181)}\n---\n`)).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 181 characters, not 1 to 180.",
     ])
     // The body starts after the closing fence, with or without a line break after it.
     expect(check([{ name: "work.md", text: `---\ndescription: The work\n---\n${render(stored[0]!)}\n\n${render(stored[1]!)}` }])).toEqual([])
@@ -260,7 +287,7 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "dir", text: null }, { name: "work.md", text: file("W", 1, 2) }])).toEqual([
       "`memory-draft/dir` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
-    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 120 characters."])
+    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 180 characters."])
     expect(check([{ name: "work.md", text: file("W", 1, 2).replace("---\n\n", "---\nstray\n\n") }])).toEqual([
       "`memory-draft/work.md` holds text other than entries, at line 4.",
     ])
@@ -275,11 +302,11 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "a.md", text: file("A", 1, 2) }, { name: "b.md", text: file("B", 2) }])).toEqual([
       "Entry #2 is in `memory-draft/a.md` and `memory-draft/b.md`.",
     ])
-    expect(check([{ name: `${"p".repeat(118)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(118)}.md\`: the path is over 120 characters.`])
+    expect(check([{ name: `${"p".repeat(178)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(178)}.md\`: the path is over 180 characters.`])
     const many = Array.from({ length: 65 }, (_, index) => ({ name: `f${index}.md`, text: index === 0 ? file("W", 1, 2) : file("F") }))
     expect(check(many)).toEqual(["`memory-draft/` holds 65 files; at most 64 are allowed."])
     expect(researchViolations([{ name: "notes.md", text: "no frontmatter" }, { name: "image.png", text: null }])).toEqual([
-      "`research/notes.md` has no `description:` frontmatter of 1 to 120 characters.",
+      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
       "`research/image.png` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
   })

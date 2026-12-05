@@ -47,7 +47,7 @@ export const TITLE_MAX_LENGTH = 64
 export const TITLE_DESCRIPTION_MAX_LENGTH = 1_024
 
 /** The Unicode code points of an entry field, a secondary timeline's description and path, and a research file's description. */
-export const ENTRY_FIELD_MAX_LENGTH = 120
+export const ENTRY_FIELD_MAX_LENGTH = 180
 /** The entries one `context_append` call appends at most. */
 export const APPEND_MAX_ENTRIES = 16
 /** The entries one done entry resolves at most. */
@@ -56,14 +56,14 @@ export const RESOLVES_MAX_ENTRIES = 16
 /** The questions one `context_ask_question` call asks at most. */
 export const QUESTIONS_MAX = 3
 /** The characters of a question's header. */
-export const QUESTION_HEADER_MAX_LENGTH = 12
+export const QUESTION_HEADER_MAX_LENGTH = 20
 /** The characters of a question. */
 export const QUESTION_MAX_LENGTH = 240
 /** The fewest and most options of a question. */
 export const QUESTION_OPTIONS_MIN = 2
 export const QUESTION_OPTIONS_MAX = 3
 /** The characters of an option's label. */
-export const OPTION_LABEL_MAX_LENGTH = 40
+export const OPTION_LABEL_MAX_LENGTH = 60
 /** The characters of an option's description. */
 export const OPTION_DESCRIPTION_MAX_LENGTH = 120
 /** The characters of a user note and of a call's feedback. */

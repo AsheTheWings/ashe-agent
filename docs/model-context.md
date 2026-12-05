@@ -275,7 +275,7 @@ reads as a header gets a leading backslash, so only header lines start
 entries. A `done` entry restates each entry it resolves on a line such
 as `Resolves: #3 [OPEN] Write the parser`.
 
-`context_append` appends 1 to 16 entries. Each text field holds 1 to 120
+`context_append` appends 1 to 16 entries. Each text field holds 1 to 180
 Unicode code points on one line, and a `done` entry's optional
 `resolves` lists 1 to 16 open or problem entries of the session that no
 kept `done` entry resolves and no other `resolves` of the call names. A
@@ -293,8 +293,8 @@ component.
 ## Questions
 
 `context_ask_question` shows the user 1 to 3 questions, each with an
-`id`, a `header` of at most 12 characters, a `question` of at most 240,
-and 2 or 3 options of a `label` of 1 to 40 characters and a
+`id`, a `header` of at most 20 characters, a `question` of at most 240,
+and 2 or 3 options of a `label` of 1 to 60 characters and a
 `description` of 1 to 120. A call may carry `feedback` of 1 to 2,000
 characters, the agent's response to the answers of its previous call;
 a session that has asked no questions refuses it. The call is decided
@@ -415,9 +415,9 @@ An idle that trims nothing validates `research/` and `memory-draft/`:
 
 - Both hold only regular Markdown files directly inside them.
 - Each research file's YAML frontmatter has a `description` string of 1
-  to 120 characters on one line.
+  to 180 characters on one line.
 - Each secondary timeline has such a description and a path of at most
-  120 characters, holds only entries identical to their stored rendering
+  180 characters, holds only entries identical to their stored rendering
   in number order, separated by blank lines, and every trimmed entry is
   in exactly one of them.
 - `memory-draft/` holds at most 64 files.

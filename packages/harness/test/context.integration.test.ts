@@ -49,8 +49,8 @@ describe("conversation state rows on a real SQLite database", () => {
       const id = h.create({ model: mid.id })
       aux.next("compaction", say("<user>one, two, and three</user>"), say("<user>five and six</user>"))
       await turn(h, id, "one", say("one done"))
-      await turn(h, id, "two", blob(76_000), say("two done"))
-      await turn(h, id, "three", blob(5_000), say("in order"), say("continuing"))
+      await turn(h, id, "two", blob(74_000), say("two done"))
+      await turn(h, id, "three", blob(7_000), say("in order"), say("continuing"))
       await h.turnsEnded(id, 5)
       // A model step adds only its own items' rows, leaving every earlier row as it was.
       const snapshots: Array<Array<unknown>> = []
@@ -139,12 +139,12 @@ describe("conversation state rows on a real SQLite database", () => {
   test("a rewind at a continuation turn holding two held messages replaces their waiting events", async () => {
     await withHarness(async (h) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(76_000), say("first done"))
+      await turn(h, id, "first", blob(74_000), say("first done"))
       const hold2 = () => {
         h.input(id, "held one")
         h.input(id, "held two")
       }
-      await turn(h, id, "second", blob(5_000), doing(hold2, say("in order")), say("continuation reply"))
+      await turn(h, id, "second", blob(7_000), doing(hold2, say("in order")), say("continuation reply"))
       await h.turnsEnded(id, 3)
       const waitingTexts = () => ofType(h, id, "INPUT_WAITING").map((event) => event.text)
       const held = ofType(h, id, "INPUT_WAITING").filter((event) => event.text.startsWith("held"))

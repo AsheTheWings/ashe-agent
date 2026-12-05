@@ -88,7 +88,7 @@ const parseTimeline = (text: string, first: number) => {
 
 /**
  * The secondary timeline violations of a memory draft: entries other than
- * regular Markdown files, paths over 120 code points, missing
+ * regular Markdown files, paths over 180 code points, missing
  * descriptions, text other than entries identical to the stored ones,
  * entries no blank line separates, entries out of number order, trimmed
  * entries missing or repeated, and more than 64 files. `entries` are all

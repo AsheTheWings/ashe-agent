@@ -16,12 +16,9 @@ const doing = (act: () => void, then: ReturnType<typeof hold>) =>
   }
 
 const fill = async (h: AgentHarness, id: string) => {
-  h.model.next(blob(76_000), say("first done"))
+  h.model.next(blob(74_000), say("first done"))
   h.input(id, "first")
   await h.turnsEnded(id, 1)
-  await waitFor("the compaction entry", () =>
-    ofType(h, id, "TIMELINE_ENTRY").length >= 1 ? true : undefined,
-  )
 }
 
 describe("cross-session input through context workflows", () => {
@@ -45,7 +42,7 @@ describe("cross-session input through context workflows", () => {
         maxCheckpointWindowSize: null,
       } as any
       h.model.next(
-        blob(5_000),
+        blob(7_000),
         doing(() => {
           h.hub.message(peerRun, { sessionId: id, text: "peer held" })
           writeFileSync(join(draft, "notes.md"), "---\ndescription: Notes\n---\n")
@@ -95,7 +92,7 @@ describe("cross-session input through context workflows", () => {
         Date.now(),
       )
       await fill(h, source)
-      h.model.next(blob(5_000), say("context-only output"))
+      h.model.next(blob(7_000), say("context-only output"))
       h.input(source, "second")
       await h.turnsEnded(source, 2)
       const published = h.hub.store.db.query<{ text: string }, [string]>(
