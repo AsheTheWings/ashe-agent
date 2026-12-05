@@ -2240,16 +2240,18 @@ export class Conversation {
       .query(
         `INSERT INTO context_result_replacements (session_id, entry_id, run_id, attempt, replacement_ref)
           SELECT ?, entry_id, run_id, attempt, replacement_ref FROM context_result_replacements
-          WHERE session_id = ? AND entry_id IN (SELECT entry_id FROM session_entries WHERE session_id = ?)`,
+          WHERE session_id = ? AND entry_id IN (SELECT entry_id FROM session_entries WHERE session_id = ?)
+            AND run_id IN (SELECT value FROM json_each(?))`,
       )
-      .run(target, source, target)
+      .run(target, source, target, kept)
     this.db
       .query(
         `INSERT INTO research_baselines (session_id, position, window_position, run_id, files)
           SELECT ?, position, window_position, run_id, files FROM research_baselines
-          WHERE session_id = ? AND window_position IN (SELECT position FROM checkpoint_windows WHERE session_id = ?)`,
+          WHERE session_id = ? AND window_position IN (SELECT position FROM checkpoint_windows WHERE session_id = ?)
+            AND (run_id IS NULL OR run_id IN (SELECT value FROM json_each(?)))`,
       )
-      .run(target, source, target)
+      .run(target, source, target, kept)
     this.db
       .query(
         `INSERT INTO snapshot_files (session_id, run_id, area, name, sha256)
