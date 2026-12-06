@@ -46,3 +46,53 @@ Media conversion (`conversion-worker`) and custom app compilation
 by the server under its configured limits. Neither is an operator subcommand
 or a general-purpose execution interface; see [artifacts](artifacts.md) and
 [content](content.md).
+
+## `aa`
+
+`aa` is the stateless CLI client for AsheAgent. It resolves its inputs
+through the shared schema described in [configuration](configuration.md)
+(without requiring a server profile), honors `ASHE_AGENT_HOME` via the
+environment or `--home <dir>`, and uses the same exit codes as
+`ashe-agent`: `0` on success, `1` on runtime or RPC failure, `2` on
+invalid inputs, and `64` on usage errors.
+
+Global options accepted before or after the subcommand (until `--`):
+
+- `--home <dir>`: scope config and state under `<dir>` (`ASHE_AGENT_HOME`).
+- `--config <path>`: explicit config file path.
+- `--server <url>`: server WebSocket or HTTP URL (HTTP/HTTPS URLs normalize to `/v1/ws`).
+- `--origin <url>`: `Origin` header for development-password sign-in.
+- `--token-file <path>`: owner-only (`0600`) file holding an API token.
+- `--json`: emit machine-readable JSON (or NDJSON for streaming commands).
+- `--version`, `-h`/`--help`: print `aa <revision>` or usage help.
+
+| Command | What it does |
+| --- | --- |
+| `exec [opts] [prompt...]` | Creates a session, submits a prompt (positional, `--file`, `--stdin`, and repeatable `--attach`), handles live actions (`--auto-approve once\|always\|reject`, defaulting to `reject`; `--on-question skip\|fail`, defaulting to `skip`), streams output until idle, and optionally writes session artifacts to `--out <dir>`. Passing `--local` (with optional `--harness-bin <abs-path>`) migrates, mints an ephemeral API token, starts a loopback API-token-only `ashe-agent serve` on port `0` scoped to the active home and config, runs the turn, stops the server, and revokes the token. |
+| `login --password-file <path>` | Exchanges a development password from an owner-only file over PKCE and saves `0600` credentials under the CLI state directory. |
+| `logout` | Deletes stored development sign-in credentials from the CLI state directory. |
+| `check` | Validates CLI inputs and prints the resolved config path, state directory, and server URL. |
+| `models` | Lists configured models and the default model. |
+| `titles` | Lists configured titles and the default title. |
+| `sessions` | Lists sessions with activity, sequence number, model, and title. |
+| `create [opts]` | Creates a session with optional `--title`, `--model`, `--effort`, `--temperature`, `--max-window`, and `--name`. |
+| `observe <sessionId>` | Prints session activity, checkpoint window size, provider usage, pending inputs, and pending actions. |
+| `set-title <sessionId> <title\|--clear>` | Sets or clears a session's user title. |
+| `send <sessionId> [opts] [text...]` | Sends text and/or `--attach <path>` files (`--mode steer\|queue`), returning immediately or streaming to idle with `--wait`. |
+| `watch <sessionId> [opts]` | Streams live events and handles live actions via flags or interactive TTY prompts. |
+| `wait <sessionId> [--until list] [--timeout s]` | Blocks until a condition (`idle`, `action`, `workflow`, `window_seeded`, `error`, `any`) or timeout. |
+| `actions <sessionId>` | Lists live session-owned pending actions (`permission.decide`, `questions.answer`). |
+| `decide <sessionId> <actionId> once\|always\|reject` | Completes a pending `permission.decide` action statelessly (optional `--message <text>`). |
+| `answer <sessionId> <actionId> [opts]` | Completes a pending `questions.answer` action statelessly (`--answer <id>=<choice>`, `--note <id>=<text>`, `--skip <id>`, `--answers-json <json>`, or `--reply-by-message`). |
+| `fork <sessionId> [--turn <runId>]` | Forks a session through `<runId>` or its latest settled point. |
+| `rewind <sessionId> --turn <runId> [text...]` | Rewinds a session to `<runId>` and reruns its user input or replacement text. |
+| `cancel <sessionId> [--turn <runId>]` | Cancels the active or specified turn. |
+| `retry <sessionId> [opts]` | Retries the latest abnormally ended turn on an idle session. |
+| `history <sessionId> [--turns\|--entries] [--revision <rev> --cursor <id>]` | Pages immutable turns or typed semantic entries (`--cursor` requires `--revision`). |
+| `timelines <sessionId>` | Shows the primary and secondary timelines visible to the agent. |
+| `windows <sessionId>` | Lists checkpoint windows and snapshot summaries. |
+| `snapshot <sessionId> <snapshotId>` | Prints one full immutable checkpoint window snapshot as JSON. |
+| `usage <sessionId>` | Prints per-model-call token usage across snapshots. |
+| `log <sessionId> [--replay compact\|tail\|events] [--follow]` | Replays and optionally follows session events. |
+| `grants <sessionId> [list\|revoke <title> <pos>\|clear <title>]` | Inspects, revokes, or clears persisted session permission grants. |
+| `rpc <method> [jsonParams]` | Invokes any declared JSON-RPC v1 protocol method directly and prints the JSON result. |
