@@ -11,8 +11,7 @@ import type { ConfiguredModel } from "../../src/models/registry.ts"
 import { Sessions, type SessionSetup, type TurnRunner } from "../../src/sessions/hub.ts"
 import { noTitles } from "../../src/sessions/setup.ts"
 import { openDatabase, Store } from "../../src/store/database.ts"
-import { migrationFiles } from "../../src/store/migration-files.ts"
-import { applyMigrations, discoverMigrations } from "../../src/store/migrations.ts"
+import { openMigratedTestDatabase } from "./database.ts"
 import { removeTree } from "../../src/sessions/files.ts"
 import { configuredModel } from "./agent.ts"
 import { Client, waitFor } from "./cli.ts"
@@ -143,9 +142,7 @@ export class TestServer {
     this.sessionsDir = join(this.dir, "sessions")
     this.memoryDir = join(this.dir, "memory")
     this.scratchRoot = join(this.dir, "scratch")
-    const db = openDatabase(this.databasePath)
-    applyMigrations(db, discoverMigrations(migrationFiles))
-    db.close()
+    openMigratedTestDatabase(this.databasePath).close()
   }
 
   /** Creates an API token named `name` and returns it. */
