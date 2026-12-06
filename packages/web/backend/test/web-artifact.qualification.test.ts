@@ -230,18 +230,7 @@ beforeAll(async () => {
   auto_https off
 }
 http://127.0.0.1:${publicPort} {
-  handle /v1/web/* {
-    reverse_proxy 127.0.0.1:${webPort}
-  }
-  handle /v1/web-state* {
-    reverse_proxy 127.0.0.1:${webPort}
-  }
-  handle /v1/* {
-    reverse_proxy 127.0.0.1:${harness.port}
-  }
-  handle {
-    reverse_proxy 127.0.0.1:${webPort}
-  }
+  reverse_proxy 127.0.0.1:${webPort}
 }
 `)
   edge = Bun.spawn(["caddy", "run", "--config", caddyfile, "--adapter", "caddyfile"], { stdout: "ignore", stderr: "pipe" })

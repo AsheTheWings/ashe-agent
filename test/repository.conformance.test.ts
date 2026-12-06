@@ -70,7 +70,7 @@ describe("package boundaries", () => {
   test("package source and scripts do not import across packages by relative path", async () => {
     const violations: Array<string> = []
     for (const pkg of await workspacePackages()) {
-      for (const pattern of [`${pkg}/src/**/*.{ts,tsx}`, `${pkg}/scripts/**/*.ts`]) {
+      for (const pattern of [`${pkg}/src/**/*.{ts,tsx}`, `${pkg}/scripts/**/*.ts`, `${pkg}/vite*.config.ts`]) {
         for await (const path of new Glob(pattern).scan(root)) {
           const text = await read(path)
           for (const match of text.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
@@ -114,6 +114,13 @@ describe("package boundaries", () => {
       }
     }
     expect(clientForbiddenImports).toEqual([])
+
+    const sharedForbiddenImports: Array<string> = []
+    for await (const path of new Glob("packages/web/shared/src/**/*.ts").scan(root)) {
+      const text = await read(path)
+      if (/["']bun:[^"']+["']/.test(text)) sharedForbiddenImports.push(path)
+    }
+    expect(sharedForbiddenImports).toEqual([])
   })
 })
 
