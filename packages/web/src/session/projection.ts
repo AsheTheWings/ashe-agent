@@ -739,6 +739,11 @@ const reduce = (projection: SessionProjection, { seq, timestamp, event }: Sessio
     case "ACTION_ATTENTION":
     case "OBSERVATION_CHANGED":
     case "SESSION_TITLE_UPDATED":
+    case "ARTIFACT_LINKED":
+    case "ARTIFACT_UNLINKED":
+    case "ARTIFACT_UPDATED":
+    case "ARTIFACT_STATE_UPDATED":
+    case "SESSION_WINDOW_UPDATED":
       return projection
   }
 }

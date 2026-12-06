@@ -14,6 +14,7 @@ export type ActionDeclaration = typeof ActionDeclaration.Type
 
 export const QUESTIONS_ACTION = "questions.answer" as const
 export const PERMISSION_ACTION = "permission.decide" as const
+export const ARTIFACT_INTERACT_ACTION = "artifact.interact" as const
 
 export const QuestionsActionArgs = Schema.Struct({
   questionSetId: Id,
@@ -46,6 +47,28 @@ export const PermissionActionResult = Schema.Struct({
 
 export type PermissionActionResult = typeof PermissionActionResult.Type
 
+export const ArtifactInteractActionArgs = Schema.Struct({
+  artifactId: Id,
+  command: Id,
+  args: Schema.Unknown,
+})
+
+export type ArtifactInteractActionArgs = typeof ArtifactInteractActionArgs.Type
+
+export const ArtifactInteractActionResult = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    value: Schema.Unknown,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    code: Schema.Literals(["not_mounted", "unknown_command", "command_failed", "timeout"]),
+    message: Schema.String,
+  }),
+])
+
+export type ArtifactInteractActionResult = typeof ArtifactInteractActionResult.Type
+
 /** The actions the server registers by default, with the schemas its callers validate against. */
 export const builtinActions = {
   [QUESTIONS_ACTION]: {
@@ -57,5 +80,10 @@ export const builtinActions = {
     description: "Collect one permission decision for the request this execution names.",
     args: PermissionActionArgs,
     result: PermissionActionResult,
+  },
+  [ARTIFACT_INTERACT_ACTION]: {
+    description: "Invoke one declared interactive command on a mounted artifact instance.",
+    args: ArtifactInteractActionArgs,
+    result: ArtifactInteractActionResult,
   },
 } as const
