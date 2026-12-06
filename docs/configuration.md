@@ -247,6 +247,9 @@ The schema names every input; these docs explain what each group does:
 - [Artifacts](artifacts.md): bounded custom app compilation wall-time, source,
   bundle, and durable state ceilings (sharing the bounded-worker `prlimit`
   and rlimit configuration).
+- [Storage](storage.md#agent-databases): bounded agent SQLite database count,
+  per-database byte cap (at least one 4096-byte page), query row and result
+  byte limits, and SQLite busy timeout.
 - [Code mode](code-mode.md): the limits on each program's tool calls
   and output.
 - [Telemetry](telemetry.md): the exporter for each signal, the OTLP

@@ -138,6 +138,34 @@ retained content was removed by the rewind. Deleting an artifact cascades
 its revisions and links and clears `active_target_json` for every session
 displaying it. See [artifacts](artifacts.md).
 
+## Agent databases
+
+Named owner-scoped SQLite databases for long-horizon cross-session state live
+under `<state-dir>/agent-dbs/<name>.db` (mode `0700` directory, mode `0600`
+database files), completely separate from `<state-dir>/database/ashe-agent.db`.
+Database names are 1 to 64 lowercase ASCII letters, digits, or internal hyphens
+starting and ending with a letter or digit; symlinks, traversal, and non-regular
+files are refused at `<state-dir>/agent-dbs`, `<name>.db`, and `-wal`/`-shm`
+sidecars.
+
+Read-write connections configure `PRAGMA journal_mode = WAL`,
+`PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout`, and `PRAGMA max_page_count`
+(at least 1 page, derived from the configured per-database byte cap of at least
+4096 bytes). Read-only connections open `{ readonly: true }` with read-safe
+pragmas (`PRAGMA busy_timeout` and `PRAGMA query_only = ON`) without writing
+WAL mode, so restored `delete`-mode dumps open cleanly. Every SQL string is
+validated by a comment- and literal-aware tokenizer requiring one statement per
+string, refusing leading `ATTACH`, `DETACH`, `VACUUM`, `PRAGMA`, `BEGIN`,
+`COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, and `EXPLAIN`, and refusing
+`load_extension` outside comments and string literals.
+
+`db_execute` runs one statement or an ordered array atomically inside
+`BEGIN IMMEDIATE ... COMMIT` (rolling back on any failure and removing a newly
+created file if initial creation fails). `session.fork` and `session.rewind`
+never copy, delete, or roll back `<state-dir>/agent-dbs/*.db`. An internal
+`AgentDbStore` service held on `SessionHub` exposes the same boundary to both
+the `db_*` tools and harness-owned consumers.
+
 ## Session files
 
 A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
@@ -250,6 +278,18 @@ destination unchanged. Only flushing the directory after the rename can
 still fail; its error says the complete copy is in place but the rename
 may not survive a crash. The copy is an ordinary SQLite file that opens
 without the server.
+
+`ashe-agent db dump-agent-dbs <dest-dir>` applies staged `VACUUM INTO` copies
+to every regular valid-named `*.db` file under `<state-dir>/agent-dbs/`. It
+validates every source entry upfront, refuses symlinks at either directory or
+any entry, creates `<dest-dir>` with mode `0700` when absent, and succeeds as a
+clean no-op when `<state-dir>/agent-dbs/` is absent or empty. For non-empty
+sets, every database is dumped to a `0600` sibling temporary file and flushed
+before all staged files rename into place and `<dest-dir>` is flushed; any
+validation or dump failure removes every staged temporary without replacing
+existing valid dumps or pruning. Only after all staged dumps rename cleanly are
+stale regular `*.db` files in `<dest-dir>` without a matching live source
+database removed.
 
 `ashe-agent-web db dump <path>` applies the same temporary-name and rename
 contract to `web.sqlite`. Its temporary file is in the destination's

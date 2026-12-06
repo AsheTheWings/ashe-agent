@@ -30,6 +30,11 @@ without running.
 | `artifact_window` | `artifact` | `window` |
 | `artifact_interact` | `artifact` | `interact:<artifactId>` |
 | `artifact_delete` | `artifact` | `delete:<artifactId>` |
+| `db_list` | `db` | `list` |
+| `db_schema` | `db` | `read:<name>` |
+| `db_query` | `db` | `read:<name>` |
+| `db_execute` | `db` | `write:<name>` |
+| `db_delete` | `db` | `delete:<name>` |
 | `context_append` | none, never checked | none |
 | `context_get_open_items` | none, never checked | none |
 | `context_ask_question` | `context_ask_question` | `*` |
@@ -46,14 +51,18 @@ receipts, and lifecycle. The `artifact` tools create, update definitions of
 close in the synced Secondary Window, interact with (headlessly via
 `mode: "state"` or on a mounted client via `mode: "client"`), and delete
 owner-scoped interactive artifacts; [artifacts](artifacts.md) explains their
-lifecycle, compiler limits, and sandbox boundaries. Session, artifact, and
-context tools are offered only directly to the model. They are omitted from
-code mode discovery, search, and program execution even though a program can
-call MCP tools.
+lifecycle, compiler limits, and sandbox boundaries. The `db` tools list,
+inspect schema of, run bounded parameterized read queries against, execute
+atomic single or batched parameterized statements on, and delete named
+owner-scoped SQLite databases under `<state-dir>/agent-dbs/`;
+[storage](storage.md#agent-databases) explains their isolation, SQL
+containment, and dump contract. Session, artifact, db, and context tools are
+offered only directly to the model. They are omitted from code mode discovery,
+search, and program execution even though a program can call MCP tools.
 
-The namespaces `web`, `file`, `shell`, `session`, `context`, and `artifact`
-are reserved for built-in tools. Configuration refuses an MCP server with one
-of these names, so an MCP tool cannot shadow a built-in or bypass the
+The namespaces `web`, `file`, `shell`, `session`, `context`, `artifact`, and
+`db` are reserved for built-in tools. Configuration refuses an MCP server with
+one of these names, so an MCP tool cannot shadow a built-in or bypass the
 direct-only inventory boundary.
 
 [Permissions](permissions.md) explains how subjects are resolved and
