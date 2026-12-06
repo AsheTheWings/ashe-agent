@@ -15,8 +15,8 @@ export interface ServeOptions {
   readonly github: GithubSignInConfig | null
   /** The development password the owner signs in with; null removes the password route. */
   readonly password: PasswordSignInConfig | null
-  /** The owner's user ID, carried by every login either sign-in creates. */
-  readonly ownerId: number
+  /** The owner's user ID, carried by every login either sign-in creates; null in API-token-only mode. */
+  readonly ownerId: number | null
 }
 
 /** The listening protocol server over the session hub, stopped when its layer is released. */

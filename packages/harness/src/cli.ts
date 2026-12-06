@@ -211,27 +211,33 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
     const toolTimePolicy = toolPolicy(inputs.toolTimeoutMs, inputs.toolTimeoutOverrides)
     const execute = executeTool(() => mcp.tools(false), inputs.codeModeLimits, toolTimePolicy)
     const tools = () => [...builtin, ...mcp.tools(true), ...(mcp.tools(false).length === 0 ? [] : [execute])]
+    const tokenOnly = profile === "development" && inputs.apiTokenOnly
+    const ownerId = tokenOnly ? null : inputs.githubOwnerId
     const layer = ProtocolServer.layer({
       hostname: inputs.listenHost,
       port: inputs.listenPort,
       origins: inputs.origins,
       github:
-        inputs.githubClientId !== null && inputs.githubClientSecret !== null && inputs.githubCallbackUrl !== null
+        !tokenOnly &&
+        ownerId !== null &&
+        inputs.githubClientId !== null &&
+        inputs.githubClientSecret !== null &&
+        inputs.githubCallbackUrl !== null
           ? {
               clientId: inputs.githubClientId,
               clientSecret: inputs.githubClientSecret,
               callbackUrl: inputs.githubCallbackUrl,
-              ownerId: inputs.githubOwnerId,
+              ownerId,
               githubUrl: inputs.githubUrl,
               githubApiUrl: inputs.githubApiUrl,
             }
           : null,
       // Resolve refuses a password file in any other profile, so development holds the only one.
       password:
-        profile === "development" && inputs.devPassword !== null
-          ? { ownerId: inputs.githubOwnerId, secret: inputs.devPassword }
+        !tokenOnly && profile === "development" && ownerId !== null && inputs.devPassword !== null
+          ? { ownerId, secret: inputs.devPassword }
           : null,
-      ownerId: inputs.githubOwnerId,
+      ownerId,
     }).pipe(
       Layer.provideMerge(
         Sessions.layer({

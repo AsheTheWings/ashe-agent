@@ -195,10 +195,21 @@
       "description": "The server's sign-in callback URL, <server origin>/v1/auth/github/callback, as the OAuth app registers it."
     },
     "githubOwnerId": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "Numeric GitHub user ID of the owner, the only account that signs in."
+    },
+    "apiTokenOnly": {
+      "type": "boolean",
+      "description": "Development-only loopback mode authenticating clients by API tokens only, with browser sign-in routes disabled."
     },
     "devPasswordFile": {
       "anyOf": [
@@ -863,6 +874,93 @@
       "minimum": 0,
       "maximum": 3650,
       "description": "Days without observed work before the web inbox files an unpinned session; 0 disables filing."
+    },
+    "cliServerUrl": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "WebSocket URL of the harness server the aa CLI connects to."
+    },
+    "cliOrigin": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional HTTP origin header sent by the aa CLI during development-password sign-in."
+    },
+    "cliTokenFile": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\/"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional path of the protected file holding the API token the aa CLI authenticates with."
+    },
+    "cliStateDir": {
+      "type": "string",
+      "pattern": "^\\/",
+      "description": "Directory holding the aa CLI's local client state such as development login credentials."
+    },
+    "cliHarnessBin": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\/"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional path of the ashe-agent executable spawned by `aa exec --local`."
+    },
+    "cliDefaultModel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional default <provider>/<model> id selected by the aa CLI when creating sessions."
+    },
+    "cliDefaultTitle": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional default title key selected by the aa CLI when creating sessions."
+    },
+    "cliMaxCheckpointWindowSize": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional default maxCheckpointWindowSize selected by the aa CLI when creating sessions."
     }
   },
   "additionalProperties": false

@@ -66,8 +66,8 @@ export const createLogin = (db: Database, githubUserId: number, now: number): To
  * retired refresh token, even an expired one, revokes its whole login. A
  * login issued for a GitHub user other than `ownerId` refreshes nothing.
  */
-export const refresh = (db: Database, refreshToken: string, ownerId: number, now: number): RefreshResult => {
-  if (tokenKind(refreshToken) !== "refresh") return { ok: false }
+export const refresh = (db: Database, refreshToken: string, ownerId: number | null, now: number): RefreshResult => {
+  if (ownerId === null || tokenKind(refreshToken) !== "refresh") return { ok: false }
   return db.transaction((): RefreshResult => {
     const row = db
       .query<
@@ -94,9 +94,10 @@ export const refresh = (db: Database, refreshToken: string, ownerId: number, now
  * access token of a login issued for a GitHub user other than `ownerId`
  * authenticates nothing.
  */
-export const authenticate = (db: Database, token: string, ownerId: number, now: number): AuthenticateResult => {
+export const authenticate = (db: Database, token: string, ownerId: number | null, now: number): AuthenticateResult => {
   const kind = tokenKind(token)
   if (kind === "access") {
+    if (ownerId === null) return { ok: false }
     const row = db
       .query<{ login_id: string; expires_at: number }, [string, number, number]>(
         `SELECT a.login_id, a.expires_at FROM access_tokens AS a JOIN logins AS l ON l.id = a.login_id
@@ -157,9 +158,10 @@ export const revokeApiToken = (db: Database, name: string, now: number): boolean
  * Whether a connection's principal still holds: its API token is not
  * revoked, or its login is not revoked and was issued for `ownerId`.
  */
-export const principalActive = (db: Database, principal: Sender, ownerId: number): boolean =>
+export const principalActive = (db: Database, principal: Sender, ownerId: number | null): boolean =>
   principal.kind === "login"
-    ? db
+    ? ownerId !== null &&
+      db
         .query("SELECT 1 FROM logins WHERE id = ? AND revoked_at IS NULL AND github_user_id = ?")
         .get(principal.loginId, ownerId) !== null
     : db.query("SELECT 1 FROM api_tokens WHERE id = ? AND revoked_at IS NULL").get(principal.tokenId) !== null

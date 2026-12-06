@@ -105,8 +105,8 @@ export interface WebSocketServerOptions {
   readonly github: GithubSignInConfig | null
   /** The development password the owner signs in with; null removes the password route. */
   readonly password: PasswordSignInConfig | null
-  /** The owner's user ID, carried by every login either sign-in creates. */
-  readonly ownerId: number
+  /** The owner's user ID, carried by every login either sign-in creates; null in API-token-only mode. */
+  readonly ownerId: number | null
   readonly handlers: Handlers
   /** Reads one authenticated retained original for the content download endpoint. */
   readonly retainedOriginal?: (
@@ -255,7 +255,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
     let result: { principal: Sender } & Record<string, unknown>
     if (method === "auth.exchange") {
       const githubUserId = exchangeUserId
-      if (githubUserId === null || githubUserId !== ownerId) {
+      if (ownerId === null || githubUserId === null || githubUserId !== ownerId) {
         return refusing(error(ErrorCode.authenticationFailed, "invalid sign-in code"))
       }
       result = { ...createLogin(options.db, githubUserId, now()) }

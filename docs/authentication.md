@@ -79,6 +79,16 @@ identity. Revocation closes its connections within about a second and
 refuses all further authentication. API tokens are independent of logins
 and the configured GitHub owner.
 
+The `aa` CLI authenticates with an owner-only (`0600`) API token file
+(delivered byte-for-byte), or in development via `aa login --password-file
+<path>`, which runs the PKCE password exchange and stores tokens in an
+owner-only state file under its CLI state directory. In the development
+profile only, setting the `apiTokenOnly` loopback server input disables
+browser sign-in routes (`GET /v1/auth/methods` reports both false) and
+authenticates clients solely by API tokens without requiring a GitHub owner
+ID or password file; `aa exec --local` enables this loopback mode, mints an
+ephemeral API token, and revokes it on exit.
+
 ## Connections and storage
 
 A connection authenticates with its first message within ten seconds, by
