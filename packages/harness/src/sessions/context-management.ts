@@ -509,10 +509,9 @@ export class ContextManagement {
 
   /**
    * The model and settings of an auxiliary task: its configured model, else
-   * the model of the session's latest turn. Uses the dedicated auxiliary
-   * model's configured reasoning effort when explicitly set; otherwise
-   * defaults to the model's lowest supported auxiliary effort rather than
-   * inheriting the main turn's effort.
+   * the model of the session's latest turn. Always uses the model's lowest
+   * supported auxiliary reasoning effort rather than inheriting the model
+   * entry's or main turn's effort.
    */
   private auxiliary(task: AuxiliaryTask, session: SessionRecord): { readonly model: ConfiguredModel; readonly settings: CallSettings } {
     const latest = this.store.turns(session.id).at(-1)
@@ -520,11 +519,7 @@ export class ContextManagement {
     const id = configuredId ?? latest?.model ?? session.model
     const model = this.options.models.find((candidate) => candidate.id === id)
     if (model === undefined) throw new Error(`the ${task} model ${id} is not configured`)
-    const explicitEffort =
-      configuredId !== undefined && model.settings.reasoningEffort !== undefined && model.efforts.includes(model.settings.reasoningEffort)
-        ? model.settings.reasoningEffort
-        : null
-    const effort = explicitEffort ?? lowestAuxiliaryEffort(model.efforts) ?? null
+    const effort = lowestAuxiliaryEffort(model.efforts) ?? null
     const temperature = configuredId === undefined && latest !== undefined && latest.model === model.id ? latest.temperature : null
     return { model, settings: callSettings(model, { temperature, reasoningEffort: effort }) }
   }

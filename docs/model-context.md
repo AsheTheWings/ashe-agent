@@ -488,12 +488,11 @@ fits ends the turn with a `handoff_failed` error, and the session keeps its
 checkpoint window.
 
 Each auxiliary model is the configured one for its task, else the model
-of the session's latest turn. A dedicated auxiliary model uses its own
-configured reasoning effort when set; otherwise an auxiliary call uses the
-model's lowest auxiliary reasoning effort (`low` when listed, else the
-lowest non-`none` effort) rather than inheriting the main turn's effort.
-When no dedicated auxiliary model is configured, the call keeps the latest
-turn's temperature.
+of the session's latest turn. An auxiliary call always uses the model's
+lowest auxiliary reasoning effort (`low` when listed, else the lowest
+non-`none` effort) rather than inheriting the model entry's or main
+turn's effort. When no dedicated auxiliary model is configured, the call
+keeps the latest turn's temperature.
 
 ## Later checkpoint windows
 

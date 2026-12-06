@@ -1613,12 +1613,17 @@ describe("research entries", () => {
 })
 
 describe("auxiliary models", () => {
-  test("an auxiliary call uses a dedicated model's configured effort, else defaults to the model's lowest auxiliary effort", async () => {
-    const thinker = configuredModel("test/thinker", { contextLimit: 400_000, efforts: ["low", "high"], settings: { maxCheckpointWindowSize: 120_000 } })
+  test("auxiliary calls always use the model's lowest auxiliary effort rather than the main turn's or model entry's effort", async () => {
+    const thinker = configuredModel("test/thinker", {
+      contextLimit: 400_000,
+      efforts: ["low", "high", "max"],
+      settings: { maxCheckpointWindowSize: 120_000, reasoningEffort: "max" },
+    })
     const helper = configuredModel("test/helper", { contextLimit: 400_000, efforts: ["minimal", "medium"], settings: { reasoningEffort: "medium" } })
     const helperDefault = configuredModel("test/helper-default", { contextLimit: 400_000, efforts: ["none", "minimal", "high"] })
     const cases = [
-      { auxiliaryModels: { compaction: helper.id }, expected: { model: helper.id, reasoning: { effort: "medium", summary: "auto" } } },
+      { auxiliaryModels: { compaction: thinker.id }, expected: { model: thinker.id, reasoning: { effort: "low", summary: "auto" } } },
+      { auxiliaryModels: { compaction: helper.id }, expected: { model: helper.id, reasoning: { effort: "minimal", summary: "auto" } } },
       { auxiliaryModels: { compaction: helperDefault.id }, expected: { model: helperDefault.id, reasoning: { effort: "minimal", summary: "auto" } } },
       { auxiliaryModels: {}, expected: { model: thinker.id, reasoning: { effort: "low", summary: "auto" } } },
     ]
