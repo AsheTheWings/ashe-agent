@@ -184,17 +184,19 @@ only when it runs on that turn's model.
 The model and graph libraries' own process variables configure nothing:
 `serve` removes them, as [model context](model-context.md) explains.
 
-### Content conversion
+### Content conversion and artifact compilation
 
-PDF page slicing, fallback PDF page rendering, and bounded image optimization run in
-short-lived child processes launched through util-linux `prlimit`, never in
-the server process. The worker receives only the selected bytes, verifies its
-own data, stack, and CPU limits before opening them, and runs under a
-parent-enforced wall deadline and output ceiling. Active and queued work are
-bounded separately, and cancellation, failure, or overflow reaps the worker
-without an unrestricted fallback. [Content](content.md#media-conversion) owns
-the representation routes and [trust model](trust-model.md) states the limits
-of this isolation.
+PDF page slicing, fallback PDF page rendering, bounded image optimization,
+and custom React/TSX artifact compilation run in short-lived child processes
+launched through util-linux `prlimit`, never in the server process. Each
+worker receives only the selected input bytes, verifies its own data, stack,
+and CPU limits before processing, and runs under parent-enforced wall
+deadlines and byte ceilings. Active and queued work are bounded separately,
+and cancellation, failure, or overflow reaps the worker without an
+unrestricted fallback. [Content](content.md#media-conversion) owns media
+representation routes, [artifacts](artifacts.md#bounded-custom-tsx-compilation)
+owns custom app compilation and state ceilings, and
+[trust model](trust-model.md) states the limits of this isolation.
 
 ## Changing configuration
 
@@ -233,6 +235,9 @@ The schema names every input; these docs explain what each group does:
   time, output budget, and environment file, and the processes a session
   may hold; the Exa API key file, whose presence offers the web tools; and
   the MCP servers, each reached over stdio or Streamable HTTP.
+- [Artifacts](artifacts.md): bounded custom app compilation wall-time, source,
+  bundle, and durable state ceilings (sharing the bounded-worker `prlimit`
+  and rlimit configuration).
 - [Code mode](code-mode.md): the limits on each program's tool calls
   and output.
 - [Telemetry](telemetry.md): the exporter for each signal, the OTLP

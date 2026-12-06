@@ -30,10 +30,14 @@ action is that action for the pattern `*`.
 A call is checked against the global rules, then the rules of the active
 AgentTurn's title, then that session/title's grants, all in the order they
 are written, and the last rule matching both its permission name and its
-subject decides. A call that no rule matches is allowed, so nothing asks
-or is refused until the rules say so. Configuration is loaded at startup;
-the next UserTurn uses the loaded title policy, while a running AgentTurn
-keeps the policy and grants it started with.
+subject decides. A call that no rule matches is allowed by default, except
+for explicit-ask permissions such as `artifact_network`: `artifact_network`
+defaults to `ask` and ignores catch-all wildcard permission names (such as
+`"*"`), matching only explicit `artifact_network` rules or persisted exact-origin
+grants. `session.title.get` and the Title tab surface this effective
+`artifact_network` default alongside configured rules. Configuration is
+loaded at startup; the next UserTurn uses the loaded title policy, while a
+running AgentTurn keeps the policy and grants it started with.
 
 ## Withheld tools
 
@@ -80,7 +84,14 @@ so a symlink is decided as the link itself.
 
 A denied call never runs; the model gets a result saying it was denied by
 configuration, and the turn goes on. A call starts, with
-`TOOL_EXECUTION_STARTED`, only once the rules or an answer allow it.
+`TOOL_EXECUTION_STARTED`, only once every prepared permission check (such
+as both `artifact` and each origin's `artifact_network` check on
+`artifact_create` or `artifact_update`) has been allowed by the rules or
+approved by a client. For `artifact_network`, each requested origin must be
+a canonical public `https://<host>[:<port>]` origin (refusing `localhost`,
+trailing-dot/empty-label hostnames, loopback, private, link-local,
+unspecified, and IPv4-mapped IPv6 literals) and its `always` grant pattern
+is always that exact canonical origin, never `*`.
 
 A call that asks emits `PERMISSION_REQUESTED` to every subscriber and
 waits inside the running turn. Like questions, the decision is a declared

@@ -11,14 +11,17 @@ states how far that reach goes and what limits it.
   again; the check of the command that started the process covers it.
 - `web_search` sends its queries, and `web_fetch` the URLs it fetches, to
   Exa.
-- PDF page slicing, fallback PDF page rendering, and bounded image optimization run
-  locally in a separate worker under data, stack, CPU, wall, input, and
-  output limits. The server passes it only the bytes selected for conversion;
-  no PDF or image content is sent to a conversion service, and OCR is not
-  performed. A worker failure fails the current projection without an
-  in-process fallback. These are allocation and resource limits, not a
-  security sandbox and not a full resident-memory ceiling: code running as
-  the server user remains reachable within that user's OS permissions.
+- PDF page slicing, fallback PDF page rendering, bounded image optimization,
+  and custom React/TSX artifact compilation (`artifact-bundle-worker`) run
+  locally in separate short-lived workers under util-linux `prlimit` data,
+  stack, CPU, wall, input, and output limits. Each worker verifies its own
+  resource limits before reading input and fails closed without an
+  in-process fallback. Custom artifact compilation additionally blocks
+  compile-time macros and refuses every import outside the five curated
+  browser runtime modules ([artifacts](artifacts.md)). These are allocation,
+  import, and resource limits, not a security sandbox and not a full
+  resident-memory ceiling: code running as the server user remains reachable
+  within that user's OS permissions.
 - Upload staging and attachment originals stay on this host. A model call
   sends only the representation selected for that model: a bounded native
   PDF window, rendered page images, or a bounded image representation.
@@ -26,12 +29,14 @@ states how far that reach goes and what limits it.
   the server's user and by processes with that user's rights; their modes do
   not protect them from those processes.
 - Owner-original downloads use authenticated, session-scoped references
-  (`/v1/content/<sessionId>/<contentId>/<referenceId>`) or owner-scoped staged
-  upload references (`/v1/uploads/<uploadId>/content`). Every response is an
-  attachment with `nosniff`, `Cache-Control: no-store`, and a sandbox CSP, so
-  even active-looking or unknown content is not served as a privileged inline
-  application document. Downloading the bytes grants the same reach the owner
-  credential has over them.
+  (`/v1/content/<sessionId>/<contentId>/<referenceId>`), owner-scoped staged
+  upload references (`/v1/uploads/<uploadId>/content`), or owner-scoped
+  compiled artifact revision bundles
+  (`/v1/artifacts/<artifactId>/revisions/<revision>/bundle`). Every response
+  is an attachment with `nosniff`, `Cache-Control: no-store`, and a sandbox
+  CSP, so even active-looking or unknown content is not served as a
+  privileged inline application document. Downloading the bytes grants the
+  same reach the owner credential has over them.
 - `upload.stagePath` and `fs.complete` run under the authenticated owner's
   reach on the server's machine: `upload.stagePath` reads only supported
   non-text regular files (refusing device streams and directories) and
@@ -74,6 +79,21 @@ states how far that reach goes and what limits it.
   executes them with application privileges. External images require an
   explicit Load and then use no application credentials or referrer;
   refusal shows an error or link rather than a backend proxy.
+- Custom app artifacts execute exclusively inside an opaque-origin
+  `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">` loaded from
+  the same-origin `/v1/web/artifact-sandbox` shell route with a per-request
+  random HTTP CSP nonce (`frame-ancestors 'self'`, `connect-src 'none'` by
+  default), base64-decoded in-iframe `Blob` module loading over a
+  `channelId`-authenticated `postMessage` bridge (preventing `</script` and
+  `<!--` breakout), while the parent web shell keeps `script-src 'self'
+  'wasm-unsafe-eval'`, `frame-src 'self'`, and `frame-ancestors 'none'`.
+  Network access to external public `https://` origins
+  requires explicit wildcard-immune `artifact_network` approval (default
+  `ask`, exact canonical origin grants only, refusing `localhost`,
+  trailing-dot/empty-label, loopback, private, link-local, unspecified, and
+  IPv4-mapped IPv6 addresses). Wake-up events are rate-limited on both
+  client and server and submit attributed user-originated turn input without
+  bypassing permissions or answering open permission requests.
 - Browser diagnostics contain only catalogued bounded attributes. The
   authenticated intake rejects bodies, unknown names and fields,
   oversized records, excess rates and disallowed origins; the backend

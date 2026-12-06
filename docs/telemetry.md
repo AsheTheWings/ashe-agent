@@ -36,6 +36,15 @@ classes, under a version that changes with any of them.
   classes are bounded attributes. Upload status is represented by success,
   invalid, or quota outcome and never by bytes, filenames, or digests. A
   failed retention also emits a warning log.
+- Artifact work has spans for bounded custom TSX compilation
+  (`ashe_agent.artifact.bundle`, with duration histogram
+  `ashe_agent.artifact.bundle.duration`) and artifact operations
+  (`ashe_agent.artifact.operation`), recording bounded operation, kind,
+  source, outcome, and stable error classes (`artifact_bundle_failed`,
+  `artifact_bundle_timeout`, `artifact_bundle_limit`,
+  `artifact_state_conflict`, `artifact_network_denied`,
+  `artifact_rate_limited`) without ever exporting source code, durable state
+  payloads, network origins, or response bodies.
 - Session communication spans record the operation and error class for
   message, fork, subscribe, unsubscribe, list, and set_title calls.
 - `ashe_agent.title_generation` covers each background automatic session title
