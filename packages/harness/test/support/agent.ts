@@ -20,9 +20,7 @@ import { SessionHub, type SessionSetup } from "../../src/sessions/hub.ts"
 import { noTitles } from "../../src/sessions/setup.ts"
 import { removeTree, SessionFiles } from "../../src/sessions/files.ts"
 import { SessionStore } from "../../src/sessions/store.ts"
-import { openDatabase } from "../../src/store/database.ts"
-import { migrationFiles } from "../../src/store/migration-files.ts"
-import { applyMigrations, discoverMigrations } from "../../src/store/migrations.ts"
+import { openMigratedTestDatabase } from "./database.ts"
 import { waitFor } from "./cli.ts"
 import type { Connection } from "../../src/server/websocket.ts"
 
@@ -343,8 +341,7 @@ export class AgentHarness {
       readonly maxRequestMediaBytes?: number
     } = {},
   ) {
-    this.db = openDatabase(join(this.dir, "ashe-agent.db"))
-    applyMigrations(this.db, discoverMigrations(migrationFiles))
+    this.db = openMigratedTestDatabase(join(this.dir, "ashe-agent.db"))
     this.hub = this.makeHub()
   }
 
