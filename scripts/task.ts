@@ -49,7 +49,7 @@ const testSeed = (): string => {
 }
 
 /** Suites a test class leaves out because a task of their own runs them over what it fetches or builds. */
-const ownTaskSuites = ["packages/web/test/image.qualification.test.ts"]
+const ownTaskSuites = ["packages/web/backend/test/image.qualification.test.ts"]
 
 const test = async (testClass: TestClass, inputs: Record<string, string> = {}, only?: string) => {
   const seed = testSeed()
@@ -83,9 +83,10 @@ const typecheck = async () => {
   const tsc = join(root, "node_modules/.bin/tsc")
   const codes = await Promise.all([
     run([tsc, "-p", "tsconfig.json"]),
-    run([tsc, "-p", "packages/web/tsconfig.client.json"]),
-    run([tsc, "-p", "packages/web/tsconfig.backend.json"]),
-    run([tsc, "-p", "packages/web/tsconfig.test.json"]),
+    run([tsc, "-p", "packages/web/shared/tsconfig.json"]),
+    run([tsc, "-p", "packages/web/backend/tsconfig.json"]),
+    run([tsc, "-p", "packages/web/client/tsconfig.json"]),
+    run([tsc, "-p", "packages/web/client/tsconfig.test.json"]),
   ])
   return codes.find((code) => code !== 0) ?? 0
 }
@@ -111,19 +112,39 @@ const bundleName = "ashe-agent-linux-x64.tar"
 /** Builds the browser client assets into `packages/web/dist` without compiling the backend. */
 const buildWebClient = async () => {
   process.stdout.write("\n== web client build ==\n")
-  return await run([process.execPath, join(root, "packages/web/scripts/build-client.ts")])
+  return await run([process.execPath, join(root, "packages/web/client/scripts/build-client.ts")])
 }
 
-/** Builds the web client into `packages/web/dist`, stamping its revision. */
+/** Builds the web client and compiled backend into `packages/web/dist`, stamping its revision. */
 const buildWeb = async () => {
   process.stdout.write("\n== web build ==\n")
   const revision = cleanRevision()
   if (revision === null) return 1
-  return await run([process.execPath, join(root, "packages/web/scripts/build.ts"), revision])
+  const clientCode = await run([process.execPath, join(root, "packages/web/client/scripts/build-client.ts"), revision])
+  if (clientCode !== 0) return clientCode
+  const webDist = join(root, "packages/web/dist")
+  mkdirSync(join(webDist, "bin"), { recursive: true })
+  cpSync(join(root, "packages/web/backend/migrations"), join(webDist, "migrations"), { recursive: true })
+  cpSync(join(root, "packages/web/client/NOTICE-t3"), join(webDist, "NOTICE-t3"))
+  cpSync(join(root, "packages/harness/src/tools/shell/NOTICE"), join(webDist, "NOTICE-codex"))
+  cpSync(join(root, "packages/harness/src/tools/shell/LICENSE"), join(webDist, "LICENSE-codex"))
+  const compiled = await run([
+    process.execPath,
+    "build",
+    "--compile",
+    "--target=bun-linux-x64",
+    "--define",
+    `ASHE_AGENT_REVISION=${JSON.stringify(revision)}`,
+    join(root, "packages/web/backend/src/main.ts"),
+    "--outfile",
+    join(webDist, "bin/ashe-agent-web"),
+  ])
+  if (compiled !== 0) rmSync(webDist, { recursive: true, force: true })
+  return compiled
 }
 
-/** Serves the web client for development on 127.0.0.1, on Vite's port. */
-const devWeb = () => run([process.execPath, join(root, "packages/web/scripts/dev.ts")])
+/** Serves the web client for development on 127.0.0.1, proxying `/v1` to `web/backend`. */
+const devWeb = () => run([process.execPath, join(root, "scripts/dev-web.ts")])
 
 /** Compiles the server and its commands into one linux-x64 executable at `dist/bundle/bin/ashe-agent`. */
 const buildBinary = async () => {
@@ -216,7 +237,7 @@ const qualification = async () => {
 
 /** The repository's container images and the qualification suite of each. */
 const images = {
-  web: "packages/web/test/image.qualification.test.ts",
+  web: "packages/web/backend/test/image.qualification.test.ts",
 } as const
 type Image = keyof typeof images
 

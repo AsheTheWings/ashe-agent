@@ -6,7 +6,7 @@
 #
 # build writes the image to an OCI layout directory with podman: web
 # packages the client's production build in packages/web/dist, which must
-# hold the revision's revision.txt, with packages/web/image. It refuses a
+# hold the revision's revision.txt, with packages/web/backend/image. It refuses a
 # worktree with changes or one not checked out at the revision.
 # push writes that image's config and layers, annotated with the revision,
 # source, run URL, creation time, and version, as one manifest: to another
@@ -62,7 +62,7 @@ build)
 			echo "packages/web/dist is not the web build of $revision; run bun run build:web" >&2
 			exit 1
 		fi
-		cp packages/web/image/Containerfile "$context/"
+		cp packages/web/backend/image/Containerfile "$context/"
 		cp -R packages/web/dist "$context/site"
 		;;
 	*)

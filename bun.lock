@@ -67,17 +67,27 @@
         "effect": "4.1.0",
       },
     },
-    "packages/web": {
-      "name": "@ashe-agent/web",
+    "packages/web/backend": {
+      "name": "@ashe-agent/web-backend",
       "version": "0.0.0",
       "dependencies": {
         "@ashe-agent/harness": "workspace:*",
         "@ashe-agent/protocol": "workspace:*",
+        "@ashe-agent/web-shared": "workspace:*",
+        "@opentelemetry/api-logs": "0.223.0",
+        "effect": "4.1.0",
+      },
+    },
+    "packages/web/client": {
+      "name": "@ashe-agent/web-client",
+      "version": "0.0.0",
+      "dependencies": {
+        "@ashe-agent/protocol": "workspace:*",
+        "@ashe-agent/web-shared": "workspace:*",
         "@base-ui/react": "1.9.0",
         "@fontsource-variable/geist": "5.3.0",
         "@fontsource/asimovian": "5.3.0",
         "@noble/hashes": "2.4.0",
-        "@opentelemetry/api-logs": "0.223.0",
         "class-variance-authority": "0.7.1",
         "cn": "0.5.1",
         "effect": "4.1.0",
@@ -103,6 +113,13 @@
         "vite": "8.3.5",
       },
     },
+    "packages/web/shared": {
+      "name": "@ashe-agent/web-shared",
+      "version": "0.0.0",
+      "dependencies": {
+        "@ashe-agent/protocol": "workspace:*",
+      },
+    },
   },
   "packages": {
     "@ashe-agent/cli": ["@ashe-agent/cli@workspace:packages/cli"],
@@ -113,7 +130,11 @@
 
     "@ashe-agent/protocol": ["@ashe-agent/protocol@workspace:packages/protocol"],
 
-    "@ashe-agent/web": ["@ashe-agent/web@workspace:packages/web"],
+    "@ashe-agent/web-backend": ["@ashe-agent/web-backend@workspace:packages/web/backend"],
+
+    "@ashe-agent/web-client": ["@ashe-agent/web-client@workspace:packages/web/client"],
+
+    "@ashe-agent/web-shared": ["@ashe-agent/web-shared@workspace:packages/web/shared"],
 
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
 

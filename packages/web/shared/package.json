@@ -1,0 +1,23 @@
+{
+  "name": "@ashe-agent/web-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./routes": {
+      "types": "./src/routes.ts",
+      "default": "./src/routes.ts"
+    },
+    "./web-state": {
+      "types": "./src/web-state.ts",
+      "default": "./src/web-state.ts"
+    },
+    "./artifact-sandbox-shell": {
+      "types": "./src/artifact-sandbox-shell.ts",
+      "default": "./src/artifact-sandbox-shell.ts"
+    }
+  },
+  "dependencies": {
+    "@ashe-agent/protocol": "workspace:*"
+  }
+}
