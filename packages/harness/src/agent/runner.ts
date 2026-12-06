@@ -304,7 +304,6 @@ class TurnEvents {
       }
       this.streamingCalls.clear()
       this.committed = true
-      this.context.afterCommit()
     }
   }
 
@@ -807,23 +806,27 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     const currentClearedCount = window.items.filter((item) => item.kind === "result" && item.cleared === true).length
     const anchor = context.checkpointWindowAnchor(window.position)
     const checkpointWindowSize =
-      anchor !== null && anchor.modelId === turn.model && anchor.clearedCount === currentClearedCount
-        ? anchor.providerInputTokens +
-          anchor.providerOutputTokens +
-          window.items
-            .filter((item) => item.position > anchor.maxEntryPosition)
-            .reduce(
-              (sum, item) =>
-                sum +
-                itemTokens(item, estimatorOptions, (candidate) =>
-                  projectedItemMedia(
-                    candidate,
-                    { image: model.imageInput, pdf: model.pdfInput },
-                    options.pagesPerWindow,
-                  ),
-                ),
-              0,
+      anchor !== null && anchor.modelId === turn.model
+        ? anchor.clearedCount === currentClearedCount
+          ? anchor.providerInputTokens +
+            anchor.providerOutputTokens +
+            Math.round(
+              window.items
+                .filter((item) => item.position > anchor.maxEntryPosition)
+                .reduce(
+                  (sum, item) =>
+                    sum +
+                    itemTokens(item, estimatorOptions, (candidate) =>
+                      projectedItemMedia(
+                        candidate,
+                        { image: model.imageInput, pdf: model.pdfInput },
+                        options.pagesPerWindow,
+                      ),
+                    ),
+                  0,
+                ) * anchor.calibrationRatio,
             )
+          : Math.round(measurement.knownSubtotal * anchor.calibrationRatio)
         : measurement.knownSubtotal
     if (checkpointWindowSize >= context.maxCheckpointWindowSize) {
       if ((await context.limitReached(signal)) !== "retry") return { status: "finished" }

@@ -374,6 +374,91 @@ describe("migrations on a real SQLite file", () => {
     }
   })
 
+  test("migration 0047 copies latest compaction texts onto timeline_entries, removes TIMELINE_ENTRY_REPLACED events, drops chat boundary tables, and reruns as a no-op", () => {
+    const path = freshPath("remove-chat-boundaries.db")
+    const db = openDatabase(path)
+    try {
+      const before = migrations.filter((migration) => migration.position < 47)
+      applyMigrations(db, before)
+      const store = new SessionStore(db, join(runDir, "sessions"))
+      store.createSession(
+        {
+          id: "s1",
+          titleKey: "untitled",
+          model: "test/alpha",
+          temperature: null,
+          reasoningEffort: null,
+          maxCheckpointWindowSize: null,
+          permission: null,
+          createdAt: 1,
+        },
+        null,
+      )
+      const session = store.getSession("s1")!
+      store.conversation.insertWindow("s1", null, "H", 1)
+      store.insertTurn(
+        "s1",
+        {
+          runId: "r1",
+          cause: "user",
+          selectionRevision: session.selectionRevision,
+          membership: [{ kind: "user", inputId: "i1" }],
+          userMessageIds: ["i1"],
+          firstSeq: 2,
+          contextWorkflowId: null,
+          contextStartItem: null,
+        },
+        1,
+      )
+      const item = store.conversation.appendItem(
+        "s1",
+        1,
+        { runId: "r1", title: "untitled", model: "test/alpha", temperature: null, reasoningEffort: null },
+        { kind: "user", inputId: "i1", text: "hi", sender: { kind: "login", loginId: "u" } },
+      )
+      db.run(`INSERT INTO chat_boundaries (session_id, position, run_id) VALUES ('s1', ?, 'r1')`, [item.position])
+      db.run(`INSERT INTO chat_boundary_closings (session_id, boundary, run_id, through_item) VALUES ('s1', ?, 'r1', ?)`, [item.position, item.position])
+      db.run(
+        `INSERT INTO timeline_entries (session_id, number, run_id, kind, fields, resolves, prompt_revision, window_position, created_at)
+          VALUES ('s1', 1, 'r1', 'compaction', '{}', '[]', NULL, 1, 1)`,
+      )
+      db.run(
+        `INSERT INTO compaction_texts (session_id, position, number, boundary, run_id, window_position, text, covers, prompt_revision, created_at)
+          VALUES ('s1', 1, 1, ?, 'r1', 1, '<user>old</user>', ?, 'rev-old', 1),
+                 ('s1', 2, 1, ?, 'r1', 2, '<user>latest</user>', ?, 'rev-new', 2)`,
+        [item.position, JSON.stringify([item.position]), item.position, JSON.stringify([item.position])],
+      )
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body)
+          VALUES ('s1', 10, 1, '{"type":"TIMELINE_ENTRY","entry":{"number":1,"kind":"compaction","fields":{"Text":"<user>old</user>"},"resolves":[]}}'),
+                 ('s1', 11, 2, '{"type":"TIMELINE_ENTRY_REPLACED","number":1,"text":"<user>latest</user>"}')`,
+      )
+      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0047_remove_chat_boundaries.sql"])
+      expect(
+        db
+          .query<{ fields: string; window_position: number; prompt_revision: string | null }, []>(
+            "SELECT fields, window_position, prompt_revision FROM timeline_entries WHERE session_id = 's1' AND number = 1",
+          )
+          .get(),
+      ).toEqual({
+        fields: JSON.stringify({ Text: "<user>latest</user>" }),
+        window_position: 2,
+        prompt_revision: "rev-new",
+      })
+      expect(db.query<{ seq: number; type: string }, []>("SELECT seq, json_extract(body, '$.type') AS type FROM events WHERE session_id = 's1' AND seq >= 10 ORDER BY seq").all()).toEqual([
+        { seq: 10, type: "TIMELINE_ENTRY" },
+      ])
+      const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
+      expect(tables).not.toContain("compaction_texts")
+      expect(tables).not.toContain("chat_boundary_closings")
+      expect(tables).not.toContain("chat_boundaries")
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
+      expect(applyMigrations(db, migrations)).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
   test("status reads without writing and reports pending migrations", () => {
     const absent = freshPath("absent.db")
     expect(readMigrationStatus(openDatabaseReadonly(absent), migrations).pending).toHaveLength(migrations.length)

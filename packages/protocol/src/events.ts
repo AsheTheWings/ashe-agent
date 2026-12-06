@@ -298,13 +298,6 @@ export const TimelineEntryRecorded = event("TIMELINE_ENTRY", {
   entry: TimelineEntry,
 })
 
-/** A compaction call replaced the text of the compaction entry `number`, keeping its number and place. */
-export const TimelineEntryReplaced = event("TIMELINE_ENTRY_REPLACED", {
-  runId: Id,
-  number: Seq,
-  text: Schema.String,
-})
-
 /** A multi-turn workflow started on the session, triggered by the reserve running short or by the checkpoint window limit. */
 export const WorkflowStarted = event("WORKFLOW_STARTED", {
   runId: Id,
@@ -454,7 +447,6 @@ export const SessionEventBody = Schema.Union([
   CheckpointWindowSeeded,
   SessionError,
   TimelineEntryRecorded,
-  TimelineEntryReplaced,
   WorkflowStarted,
   ToolResultsCleared,
   CheckpointWindowFailed,

@@ -335,6 +335,12 @@ export const BlockKindIcon = ({
   }
 }
 
+const isExternalAgentEntry = (entry: SemanticEntry): boolean =>
+  entry.kind === "user-message" && entry.sender?.kind === "session"
+
+const displayBlockKind = (entry: SemanticEntry): SemanticEntry["kind"] =>
+  isExternalAgentEntry(entry) ? "agent-message" : entry.kind
+
 const blockLabelClass = (kind: SemanticEntry["kind"]): string => {
   switch (kind) {
     case "user-message":
@@ -366,13 +372,14 @@ export const SemanticBlockHeader = ({
   readonly onHeaderClick?: ((event: React.MouseEvent<HTMLDivElement>) => void) | undefined
 }) => {
   const peerSender = entry.kind === "user-message" && entry.sender?.kind === "session" ? entry.sender : null
+  const effectiveKind = peerSender !== null ? "agent-message" : entry.kind
   const showAuthor = entry.kind === "agent-message" || entry.kind === "agent-thought" || entry.kind === "agent-tool"
 
   const kindBadge = (
     <>
       <BlockKindIcon kind={entry.kind} peerAgent={peerSender !== null} />
       <span className={cn("font-mono font-semibold tracking-wide", blockLabelClass(entry.kind))}>
-        {SEMANTIC_BLOCK_LABEL[entry.kind]}
+        {SEMANTIC_BLOCK_LABEL[effectiveKind]}
       </span>
     </>
   )
@@ -391,7 +398,7 @@ export const SemanticBlockHeader = ({
             <button
               type="button"
               data-slot="session-block-toggle"
-              aria-label={`${open ? "Collapse" : "Expand"} ${SEMANTIC_BLOCK_LABEL[entry.kind]}`}
+              aria-label={`${open ? "Collapse" : "Expand"} ${SEMANTIC_BLOCK_LABEL[effectiveKind]}`}
               onClick={(event) => event.stopPropagation()}
               className="focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm py-0.5 text-start outline-none transition-colors focus-visible:ring-2"
             />
@@ -838,7 +845,8 @@ const SessionBlock = memo(({
       )}
       data-entry-id={entry.id}
       data-content-id={entry.contentId}
-      data-kind={entry.kind}
+      data-kind={displayBlockKind(entry)}
+      data-sender-kind={isExternalAgentEntry(entry) ? "session" : undefined}
       data-collapsed={open ? undefined : "true"}
       data-live={live ? "true" : undefined}
       data-pin-anchor={pinAnchor ?? undefined}
@@ -1061,7 +1069,7 @@ export const SessionView = ({
 
   const blockModes = displayPreferences.blocks
   const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(
-    () => unfilteredEntries.filter(({ item }) => blockModes[item.entry.kind] !== "hide"),
+    () => unfilteredEntries.filter(({ item }) => blockModes[displayBlockKind(item.entry)] !== "hide"),
     [blockModes, unfilteredEntries],
   )
   const hiddenByDisplayCount = unfilteredEntries.length - visibleEntries.length
@@ -1183,7 +1191,7 @@ export const SessionView = ({
                 live={entry.live}
                 pinAnchor={entry.pinAnchor}
                 deferOffscreen={index < exactTailStart}
-                defaultCollapsed={blockModes[entry.item.entry.kind] === "collapse"}
+                defaultCollapsed={blockModes[displayBlockKind(entry.item.entry)] === "collapse"}
                 forceExpanded={ensureVisibleEntryId === entry.item.entry.id}
                 modHeld={modHeld}
                 onOpenSession={onOpenSession}

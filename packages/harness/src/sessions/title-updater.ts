@@ -2,7 +2,7 @@ import type { SessionEventBody } from "@ashe-agent/protocol"
 import type { ModelPort } from "../agent/model.ts"
 import { messageText } from "../agent/window.ts"
 import { auxiliaryCall as runAuxiliaryCall } from "../context/auxiliary.ts"
-import { callSettings, type ConfiguredModel } from "../models/registry.ts"
+import { callSettings, lowestAuxiliaryEffort, type ConfiguredModel } from "../models/registry.ts"
 import { endSpan, startSpan } from "../telemetry/signals.ts"
 import type { Conversation } from "./conversation.ts"
 import type { SessionStore } from "./store.ts"
@@ -108,7 +108,7 @@ export class SessionTitleUpdater {
         if (exchanges.length === 0) return
         const prompt = isInitial ? TITLE_INITIAL_PROMPT : TITLE_UPDATE_PROMPT
         const input = buildTitleInput(isInitial ? null : current.title, exchanges)
-        const settings = callSettings(model)
+        const settings = callSettings(model, { temperature: null, reasoningEffort: lowestAuxiliaryEffort(model.efforts) ?? null })
         const span = startSpan("ashe_agent.title_generation", { "ashe_agent.model": model.id })
         let output: Awaited<ReturnType<typeof runAuxiliaryCall>>
         try {

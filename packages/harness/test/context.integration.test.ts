@@ -44,15 +44,14 @@ const withHarness = async (body: (h: AgentHarness, aux: ReturnType<typeof contex
 }
 
 describe("conversation state rows on a real SQLite database", () => {
-  test("a rewind past a ContextManagement workflow deletes its window, clearing, trim, and replaced text rows; a fork copies rows through its point", async () => {
+  test("a rewind past a ContextManagement workflow deletes its window, clearing, trim, and compaction entry rows; a fork copies rows through its point", async () => {
     await withHarness(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      aux.next("compaction", say("Requests:\n- one and two"), say("Requests:\n- three"), say("Requests:\n- three to six"))
+      aux.next("compaction", say("<user>one, two, and three</user>"), say("<user>five and six</user>"))
       await turn(h, id, "one", say("one done"))
-      await turn(h, id, "two", blob(76_000), say("two done"))
-      await waitFor("the first entry", () => (ofType(h, id, "TIMELINE_ENTRY").length >= 1 ? true : undefined))
-      await turn(h, id, "three", blob(5_000), say("in order"), say("continuing"))
-      await h.turnsEnded(id, 4)
+      await turn(h, id, "two", blob(74_000), say("two done"))
+      await turn(h, id, "three", blob(7_000), say("in order"), say("continuing"))
+      await h.turnsEnded(id, 5)
       // A model step adds only its own items' rows, leaving every earlier row as it was.
       const snapshots: Array<Array<unknown>> = []
       const snapshot = () => snapshots.push(h.db.query("SELECT * FROM window_items WHERE session_id = ? ORDER BY position").all(id))
@@ -74,14 +73,13 @@ describe("conversation state rows on a real SQLite database", () => {
           h.hub.store.timeline.append(id, { runId: sixth, windowPosition: 2 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
         })()
       }
-      // The sixth turn reaches the limit: its clearing clears the fifth turn's result, and its trim and replacement are its own.
+      // The sixth turn reaches the limit: its clearing clears the fifth turn's result, and its trim and compaction entry are its own.
       await turn(h, id, "six", blob(85_000), doing(long, say("in order")), doing(file, say("filed")), say("continued"))
-      await h.turnsEnded(id, 7)
-      await waitFor("the replaced entry", () => (ofType(h, id, "TIMELINE_ENTRY_REPLACED").length >= 1 ? true : undefined))
+      await h.turnsEnded(id, 9)
       expect(rows(h, id, "checkpoint_windows")).toBe(3)
       expect(rows(h, id, "tool_result_clearings")).toBeGreaterThan(0)
       expect(rows(h, id, "timeline_trims")).toBeGreaterThan(0)
-      expect(rows(h, id, "compaction_texts")).toBe(3)
+      expect(rows(h, id, "timeline_entries")).toBe(3)
       const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.snapshotId)
       const manifests = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ?")
@@ -95,12 +93,12 @@ describe("conversation state rows on a real SQLite database", () => {
       }
       expect(successful.some((entry) => providerInput(entry).includes("[Result cleared to free context"))).toBe(true)
 
-      // A fork through the third turn copies its rows and none of the later turns'.
+      // A fork through the fifth turn copies its rows and none of the later turns'.
       const runOf = (text: string) => {
         const input = ofType(h, id, "INPUT_RECEIVED").find((event) => event.text === text)!
         return ofType(h, id, "RUN_STARTED").find((event) => event.userMessageIds.includes(input.inputId))!.runId
       }
-      const fork = h.hub.fork(id, runOf("three")).id
+      const fork = h.hub.fork(id, runOf("five")).id
       expect(h.hub.store.conversation.successfulManifests(fork).length).toBeGreaterThan(0)
       const forkManifests = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ?")
@@ -108,31 +106,31 @@ describe("conversation state rows on a real SQLite database", () => {
         .map((row) => row.manifest_id)
       expect(forkManifests.length).toBeGreaterThan(0)
       expect(forkManifests.every((manifest) => manifests.includes(manifest))).toBe(true)
-      expect(rows(h, fork, "checkpoint_windows")).toBe(1)
+      expect(rows(h, fork, "checkpoint_windows")).toBe(2)
       expect(rows(h, fork, "tool_result_clearings")).toBe(0)
       expect(rows(h, fork, "timeline_trims")).toBe(0)
-      expect(rows(h, fork, "compaction_texts")).toBe(1)
+      expect(rows(h, fork, "timeline_entries")).toBe(1)
       expect(h.hub.store.timeline.entries(fork).map((entry) => [entry.number, entry.fields.Text])).toEqual([
-        [1, "Requests:\n- one and two"],
+        [1, "<user>\none, two, and three\n</user>"],
       ])
 
-      // A rewind past the sixth turn deletes its rows, and the rerun sees the fifth turn's result uncleared and the earlier text.
+      // A rewind past the sixth turn deletes its rows, and the rerun sees the fifth turn's result uncleared and the earlier entry.
       const callsBefore = h.model.calls.length
       h.model.next(say("rerun"))
       h.hub.rewind(id, runOf("six"), undefined, h.sender)
-      await h.turnsEnded(id, 6)
+      await h.turnsEnded(id, 7)
       expect(rows(h, id, "checkpoint_windows")).toBe(2)
       expect(rows(h, id, "tool_result_clearings")).toBe(0)
       expect(rows(h, id, "timeline_trims")).toBe(0)
-      expect(rows(h, id, "compaction_texts")).toBe(2)
-      expect(h.hub.store.timeline.entries(id).map((entry) => entry.fields.Text)).toEqual(["Requests:\n- one and two", "Requests:\n- three"])
+      expect(rows(h, id, "timeline_entries")).toBe(1)
+      expect(h.hub.store.timeline.entries(id).map((entry) => entry.fields.Text)).toEqual(["<user>\none, two, and three\n</user>"])
       const rerun = h.model.calls
         .slice(callsBefore)
         .map(({ call }) => callText(call))
         .find((text) => text.includes("<user>\nsix\n</user>"))!
       expect(rerun).toContain(filler(40_000, "f"))
       expect(rerun).not.toContain("[Result cleared")
-      expect(rerun).toContain("Requests:\n- three")
+      expect(rerun).toContain("<user>\none, two, and three\n</user>")
       const rerunBoundary = h.hub.store.conversation.latestSuccessfulManifest(id)!
       expect(providerInput(rerunBoundary)).not.toContain("[Result cleared")
     })
@@ -141,12 +139,12 @@ describe("conversation state rows on a real SQLite database", () => {
   test("a rewind at a continuation turn holding two held messages replaces their waiting events", async () => {
     await withHarness(async (h) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(76_000), say("first done"))
+      await turn(h, id, "first", blob(74_000), say("first done"))
       const hold2 = () => {
         h.input(id, "held one")
         h.input(id, "held two")
       }
-      await turn(h, id, "second", blob(5_000), doing(hold2, say("in order")), say("continuation reply"))
+      await turn(h, id, "second", blob(7_000), doing(hold2, say("in order")), say("continuation reply"))
       await h.turnsEnded(id, 3)
       const waitingTexts = () => ofType(h, id, "INPUT_WAITING").map((event) => event.text)
       const held = ofType(h, id, "INPUT_WAITING").filter((event) => event.text.startsWith("held"))

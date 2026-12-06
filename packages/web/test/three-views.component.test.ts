@@ -378,6 +378,60 @@ describe("owned three-view rendering", () => {
     const humanUserOnly = render(createElement(SessionView, { entries: [sampleEntries[1]!] }))
     expect(humanUserOnly).not.toContain("untitled")
     expect(humanUserOnly).not.toContain("Untitled")
+    expect(humanUserOnly).toContain("USER-MESSAGE")
+    expect(humanUserOnly).not.toContain("AGENT-MESSAGE")
+
+    // External agent messages render as AGENT-MESSAGE blocks keeping user-block title color (text-brand),
+    // and follow agent-message Display rules rather than user-message Display rules.
+    const peerOnly = render(createElement(SessionView, { entries: [peerEntry] }))
+    expect(peerOnly).toContain('data-kind="agent-message"')
+    expect(peerOnly).toContain('data-sender-kind="session"')
+    expect(peerOnly).toContain('aria-label="Collapse AGENT-MESSAGE"')
+    expect(peerOnly).toContain("text-brand")
+    expect(peerOnly).toContain("AGENT-MESSAGE")
+    expect(peerOnly).not.toContain("USER-MESSAGE")
+    expect(peerOnly).toContain("from peer-1")
+
+    const peerHideUserHtml = render(
+      createElement(SessionView, {
+        entries: [sampleEntries[1]!, peerEntry],
+        displayPreferences: {
+          blocks: {
+            ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+            "user-message": "hide",
+          },
+        },
+      }),
+    )
+    expect(peerHideUserHtml).not.toContain("hello there")
+    expect(peerHideUserHtml).toContain("hi from peer")
+
+    const peerHideAgentHtml = render(
+      createElement(SessionView, {
+        entries: [sampleEntries[1]!, peerEntry],
+        displayPreferences: {
+          blocks: {
+            ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+            "agent-message": "hide",
+          },
+        },
+      }),
+    )
+    expect(peerHideAgentHtml).toContain("hello there")
+    expect(peerHideAgentHtml).not.toContain("hi from peer")
+
+    const peerCollapseAgentHtml = render(
+      createElement(SessionView, {
+        entries: [peerEntry],
+        displayPreferences: {
+          blocks: {
+            ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
+            "agent-message": "collapse",
+          },
+        },
+      }),
+    )
+    expect(peerCollapseAgentHtml).toContain('data-kind="agent-message" data-sender-kind="session" data-collapsed="true"')
 
     const insightsOneThought = render(createElement(SessionInsightsPanel, { entries: [...sampleEntries, thoughtEntry] }))
     expect(insightsOneThought).toContain("1 thought")

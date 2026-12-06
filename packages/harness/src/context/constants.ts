@@ -47,7 +47,7 @@ export const TITLE_MAX_LENGTH = 64
 export const TITLE_DESCRIPTION_MAX_LENGTH = 1_024
 
 /** The Unicode code points of an entry field, a secondary timeline's description and path, and a research file's description. */
-export const ENTRY_FIELD_MAX_LENGTH = 120
+export const ENTRY_FIELD_MAX_LENGTH = 180
 /** The entries one `context_append` call appends at most. */
 export const APPEND_MAX_ENTRIES = 16
 /** The entries one done entry resolves at most. */
@@ -56,23 +56,27 @@ export const RESOLVES_MAX_ENTRIES = 16
 /** The questions one `context_ask_question` call asks at most. */
 export const QUESTIONS_MAX = 3
 /** The characters of a question's header. */
-export const QUESTION_HEADER_MAX_LENGTH = 12
+export const QUESTION_HEADER_MAX_LENGTH = 20
 /** The characters of a question. */
 export const QUESTION_MAX_LENGTH = 240
 /** The fewest and most options of a question. */
 export const QUESTION_OPTIONS_MIN = 2
 export const QUESTION_OPTIONS_MAX = 3
 /** The characters of an option's label. */
-export const OPTION_LABEL_MAX_LENGTH = 40
+export const OPTION_LABEL_MAX_LENGTH = 60
 /** The characters of an option's description. */
 export const OPTION_DESCRIPTION_MAX_LENGTH = 120
 /** The characters of a user note and of a call's feedback. */
 export const NOTE_MAX_LENGTH = 2_000
 
-/** The size at which an open chat boundary closes. */
-export const CHAT_BOUNDARY_CLOSE = 60_000
-/** The output tokens a compaction or handoff call asks for at most. */
-export const SUMMARY_MAX_OUTPUT_TOKENS = 8_000
+/** The maximum code points of a single incoming message passed through verbatim as a compaction entry without calling the compaction model. */
+export const COMPACTION_PASSTHROUGH_MAX_CHARS = 6_000
+/** The output tokens a compaction or handoff call asks for at most, leaving room for reasoning tokens. */
+export const SUMMARY_MAX_OUTPUT_TOKENS = 32_000
+/** The visible characters a compaction entry may hold at most. */
+export const COMPACTION_MAX_TEXT_CHARS = 24_000
+/** The visible characters a handoff entry may hold at most. */
+export const HANDOFF_MAX_TEXT_CHARS = 24_000
 /** The Unicode code points of a research entry's summary. */
 export const RESEARCH_SUMMARY_MAX_LENGTH = 240
 /** The characters a research call's diff or content keeps from each end. */
@@ -82,6 +86,8 @@ export const RESEARCH_INPUT_CLIP = 16_000
 export const MEMORY_FILES_MAX = 64
 /** The validations ContextManagement fails before it falls back. */
 export const VALIDATION_ATTEMPTS = 3
+/** The attempts a handoff call makes before failing the turn. */
+export const HANDOFF_ATTEMPTS = 2
 /** The shares of the clearable results' tokens that ContextManagement's first, second, and third clearings free. */
 export const CLEARING_SHARES = [0.25, 0.5, 1] as const
 /** The characters a handoff transcript's tool output keeps from each end at its first shortening level. */

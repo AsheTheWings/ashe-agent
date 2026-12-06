@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { AIMessage } from "@langchain/core/messages"
 import { ESTIMATOR_IMAGE_TOKENS, estimateStructured, estimateText } from "@ashe-agent/protocol"
 import { estimateCall } from "../src/agent/window.ts"
-import { handoffTranscript } from "../src/context/auxiliary.ts"
+import { compactionInput, handoffTranscript, parseCompactedTranscript, renderCompactedDialogue } from "../src/context/auxiliary.ts"
 import { checkpointComponent, recentTranscript, timelinesOverhead, trimPlan } from "../src/context/checkpoint.ts"
+import { contextManagementComponent, timelinesTrimmed } from "../src/context/components.ts"
 import { componentIssue } from "../src/context/seed.ts"
 import {
   CHECKPOINT_ALLOWANCE,
+  COMPACTION_MAX_TEXT_CHARS,
   RECENT_TRANSCRIPT_ALLOWANCE,
   TIMELINES_ALLOWANCE,
   TOOL_DEFINITIONS_ALLOWANCE,
@@ -21,10 +23,11 @@ import {
   type Entry,
 } from "../src/context/entries.ts"
 import { answerEntries, questionProblems } from "../src/context/questions.ts"
-import { boundaryCloses, boundarySize, clearingPlan, itemTokens, projectedItemMedia, resultTokens } from "../src/context/sizes.ts"
+import { clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resultTokens, type CommittedCallSample } from "../src/context/sizes.ts"
+import { lowestAuxiliaryEffort } from "../src/models/registry.ts"
 import { toolDefinitionsIssue } from "../src/context/seed.ts"
 import { memoryViolations, researchViolations } from "../src/context/validation.ts"
-import type { AskArgs } from "../src/context/tools.ts"
+import { contextTools, type AskArgs } from "../src/context/tools.ts"
 import type { Item, ItemBody } from "../src/sessions/conversation.ts"
 import { randomSessionId } from "../src/sessions/hub.ts"
 
@@ -49,11 +52,11 @@ const reply = (text: string, calls: Array<string> = []) =>
 const result = (callId: string, content: string, runId = "r1") => item({ kind: "result", callId, name: "echo", content, outcome: "success" }, runId)
 
 describe("entries", () => {
-  test("fields hold 1 to 120 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
+  test("fields hold 1 to 180 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
     const open = (Text: string): AppendInput => ({ kind: "open", Text })
-    expect(validateAppend([open("é".repeat(120))], nothing, never)).toMatchObject({ ok: true })
-    expect(validateAppend([open("x".repeat(121))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 121 characters, not 1 to 120"] })
-    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 120"] })
+    expect(validateAppend([open("é".repeat(180))], nothing, never)).toMatchObject({ ok: true })
+    expect(validateAppend([open("x".repeat(181))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 181 characters, not 1 to 180"] })
+    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 180"] })
     expect(validateAppend([open("a"), open("two\nlines")], nothing, never)).toEqual({ ok: false, problems: ["entry 2: Text holds a line break"] })
     expect(validateAppend([{ kind: "decision", Decision: "d", Rationale: "" }], nothing, never)).toMatchObject({ ok: false })
     expect(validateAppend(Array.from({ length: 16 }, () => open("a")), nothing, never)).toMatchObject({ ok: true })
@@ -137,19 +140,46 @@ describe("questions and answers", () => {
     ...overrides,
   })
 
+  test("context tool schemas advertise minLength, maxLength, minItems, and maxItems while delegating batch validation", () => {
+    const tools = contextTools({
+      append: () => ({ outcome: "success", content: "" }),
+      openItems: () => ({ outcome: "success", content: "" }),
+      refuseAsk: () => null,
+      ask: async () => ({ outcome: "success", content: "" }),
+    })
+    const appendSchema = tools.find((tool) => tool.spec.name === "context_append")!.spec.parameters as any
+    expect(appendSchema.properties.entries.minItems).toBe(1)
+    expect(appendSchema.properties.entries.maxItems).toBe(16)
+    const openBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("open"))
+    expect(openBranch.properties.Text).toMatchObject({ type: "string", minLength: 1, maxLength: 180 })
+    const doneBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("done"))
+    expect(doneBranch.properties.resolves).toMatchObject({ type: "array", minItems: 1, maxItems: 16 })
+
+    const askSchema = tools.find((tool) => tool.spec.name === "context_ask_question")!.spec.parameters as any
+    expect(askSchema.properties.feedback).toMatchObject({ type: "string", minLength: 1, maxLength: 2_000 })
+    expect(askSchema.properties.questions).toMatchObject({ type: "array", minItems: 1, maxItems: 3 })
+    const questionProps = askSchema.properties.questions.items.properties
+    expect(questionProps.header).toMatchObject({ type: "string", minLength: 1, maxLength: 20 })
+    expect(questionProps.question).toMatchObject({ type: "string", minLength: 1, maxLength: 240 })
+    expect(questionProps.options).toMatchObject({ type: "array", minItems: 2, maxItems: 3 })
+    expect(questionProps.options.items.properties.label).toMatchObject({ type: "string", minLength: 1, maxLength: 60 })
+    expect(questionProps.options.items.properties.description).toMatchObject({ type: "string", minLength: 1, maxLength: 120 })
+  })
+
   test("a call asks 1 to 3 questions of unique ids, with headers, questions, options, and feedback within their limits", () => {
     expect(questionProblems({ questions: [question("a")] })).toEqual([])
+    expect(questionProblems({ questions: [question("a", { header: "h".repeat(20), options: [option("l".repeat(60)), option("B")] })] })).toEqual([])
     expect(questionProblems({ questions: [question("a"), question("b"), question("c")], feedback: "f".repeat(2_000) })).toEqual([])
     expect(questionProblems({ questions: [] })).toEqual(["a call asks 1 to 3 questions, not 0"])
     expect(questionProblems({ questions: [question("a"), question("b"), question("c"), question("d")] })).toEqual(["a call asks 1 to 3 questions, not 4"])
     expect(questionProblems({ questions: [question("a"), question("a")] })).toEqual(["question 2 repeats the id a"])
-    expect(questionProblems({ questions: [question("a", { header: "x".repeat(13) })] })).toEqual(["question 1's header holds 13 characters, not 1 to 12"])
+    expect(questionProblems({ questions: [question("a", { header: "x".repeat(21) })] })).toEqual(["question 1's header holds 21 characters, not 1 to 20"])
     expect(questionProblems({ questions: [question("a", { question: "x".repeat(241) })] })).toEqual(["question 1's question holds 241 characters, not 1 to 240"])
     expect(questionProblems({ questions: [question("a", { options: [option("A")] })] })).toEqual(["question 1 has 1 options, not 2 to 3"])
     expect(questionProblems({ questions: [question("a", { options: [option("A"), option("B"), option("C"), option("D")] })] })).toEqual([
       "question 1 has 4 options, not 2 to 3",
     ])
-    expect(questionProblems({ questions: [question("a", { options: [option("x".repeat(41)), option("B")] })] })[0]).toContain("label holds 41")
+    expect(questionProblems({ questions: [question("a", { options: [option("x".repeat(61)), option("B")] })] })[0]).toContain("label holds 61")
     expect(questionProblems({ questions: [question("a", { options: [{ label: "A", description: "d".repeat(121) }, option("B")] })] })[0]).toContain(
       "description holds 121",
     )
@@ -188,19 +218,58 @@ describe("secondary timeline validation", () => {
     expect(researchViolations([{ name: "notes.md", text: "---\ndescription: Notes\n---\nbody" }])).toEqual([])
   })
 
-  test("a description is the frontmatter's YAML string on one line", () => {
+  test("a description is the frontmatter's YAML string on one line with distinct errors for syntax, fence, missing, multiline, and length", () => {
     const problems = (text: string) => researchViolations([{ name: "notes.md", text }])
     expect(problems("\uFEFF---\r\ndescription: Notes # a comment\r\n---\r\nbody")).toEqual([])
     expect(problems('---\ndescription: "Quoted: notes"\n---\n')).toEqual([])
     expect(problems("---\ndescription: >-\n  Folded\n  notes\n---\n")).toEqual([])
-    const none = ["`research/notes.md` has no `description:` frontmatter of 1 to 120 characters."]
-    expect(problems("---\ndescription: |\n  Two\n  lines\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: [unclosed\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: 5\n---\n")).toEqual(none)
-    expect(problems("---\ndescription: Notes\n")).toEqual(none)
+    expect(problems("---\ndescription: |\n  Two\n  lines\n---\n")).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds a line break; keep it on one line.",
+    ])
+    const malformed = problems("---\ndescription: [unclosed\n---\n")
+    expect(malformed).toHaveLength(1)
+    expect(malformed[0]).toContain("`research/notes.md`: its frontmatter is not valid YAML:")
+    expect(malformed[0]).toContain("wrap values containing `: ` or `#` in double quotes")
+    const unquotedColon = problems("---\ndescription: QuickJS: audit notes\n---\n")
+    expect(unquotedColon).toHaveLength(1)
+    expect(unquotedColon[0]).toContain("its frontmatter is not valid YAML:")
+    expect(unquotedColon[0]).toContain("wrap values containing `: ` or `#` in double quotes")
+    expect(problems("---\ndescription: 5\n---\n")).toEqual([
+      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
+    ])
+    expect(problems("---\ndescription: Notes\n")).toEqual([
+      "`research/notes.md`: its frontmatter has no closing ---.",
+    ])
+    expect(problems('---\ndescription: ""\n---\n')).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 180.",
+    ])
+    expect(problems(`---\ndescription: ${"x".repeat(181)}\n---\n`)).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 181 characters, not 1 to 180.",
+    ])
     // The body starts after the closing fence, with or without a line break after it.
     expect(check([{ name: "work.md", text: `---\ndescription: The work\n---\n${render(stored[0]!)}\n\n${render(stored[1]!)}` }])).toEqual([])
     expect(check([{ name: "empty.md", text: "---\ndescription: Empty\n---" }, { name: "work.md", text: file("The work", 1, 2) }])).toEqual([])
+  })
+
+  test("contextManagementComponent stops task work on both triggers and inlines unresolved open and problem items", () => {
+    for (const trigger of ["threshold", "limit"] as const) {
+      const built = contextManagementComponent({
+        trigger,
+        reserve: 40_000,
+        openItems: [
+          { number: 2, kind: "open", text: "Finish parser", trimmed: false },
+          { number: 4, kind: "problem", text: "Flaky test", trimmed: true },
+        ],
+        violations: [],
+        count: 0,
+        maxFiles: 64,
+      })
+      expect(built.text).toContain("Stop working on the user's task until the next checkpoint window begins")
+      expect(built.text).toContain("Once your context updates are recorded, reply in one line without calling a tool.")
+      expect(built.text).not.toContain("When the work is done")
+      expect(built.text).toContain("`[OPEN #2]` Finish parser")
+      expect(built.text).toContain("`[PROBLEM #4]` Flaky test (trimmed)")
+    }
   })
 
   test("an answer whose question and multi-line note end in line breaks files verbatim", () => {
@@ -218,7 +287,7 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "dir", text: null }, { name: "work.md", text: file("W", 1, 2) }])).toEqual([
       "`memory-draft/dir` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
-    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 120 characters."])
+    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 180 characters."])
     expect(check([{ name: "work.md", text: file("W", 1, 2).replace("---\n\n", "---\nstray\n\n") }])).toEqual([
       "`memory-draft/work.md` holds text other than entries, at line 4.",
     ])
@@ -233,11 +302,11 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "a.md", text: file("A", 1, 2) }, { name: "b.md", text: file("B", 2) }])).toEqual([
       "Entry #2 is in `memory-draft/a.md` and `memory-draft/b.md`.",
     ])
-    expect(check([{ name: `${"p".repeat(118)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(118)}.md\`: the path is over 120 characters.`])
+    expect(check([{ name: `${"p".repeat(178)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(178)}.md\`: the path is over 180 characters.`])
     const many = Array.from({ length: 65 }, (_, index) => ({ name: `f${index}.md`, text: index === 0 ? file("W", 1, 2) : file("F") }))
     expect(check(many)).toEqual(["`memory-draft/` holds 65 files; at most 64 are allowed."])
     expect(researchViolations([{ name: "notes.md", text: "no frontmatter" }, { name: "image.png", text: null }])).toEqual([
-      "`research/notes.md` has no `description:` frontmatter of 1 to 120 characters.",
+      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
       "`research/image.png` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
   })
@@ -259,12 +328,11 @@ describe("sizes", () => {
     expect(estimateCall("", [], [spec]) - estimateCall("", [], [])).toBe(estimateStructured(spec))
   })
 
-  test("configured media allowances flow through item, boundary, and clearing estimates", () => {
+  test("configured media allowances flow through item and clearing estimates", () => {
     const image = { type: "image" as const, path: "a.png", data: "AAAA", mimeType: "image/png" }
     const withImages = { ...result("c1", ""), content: [image, image] } as Item
     const resultItem = withImages as Extract<Item, { kind: "result" }>
     expect(itemTokens(withImages, { imageTokens: 4_000 })).toBeGreaterThanOrEqual(8_000)
-    expect(boundarySize([withImages], () => null, { imageTokens: 4_000 })).toBe(itemTokens(withImages, { imageTokens: 4_000 }))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, { imageTokens: 4_000 }), 0, { imageTokens: 4_000 }).freed)
       .toBe(resultTokens(resultItem, { imageTokens: 4_000 }))
     const attachment = item({
@@ -282,11 +350,9 @@ describe("sizes", () => {
       }],
     })
     expect(itemTokens(attachment, { imageTokens: 9_000 })).toBeGreaterThanOrEqual(9_000)
-    expect(boundarySize([attachment], () => null, { imageTokens: 9_000 })).toBeGreaterThanOrEqual(9_000)
     const pdf = { type: "pdf" as const, path: "a.pdf", mimeType: "application/pdf" as const, filename: "a.pdf", data: "AA==" }
     const withPdf = { ...result("c2", ""), content: [pdf] } as Item
     expect(itemTokens(withPdf, { pdfTokens: 7_000 })).toBeGreaterThanOrEqual(7_000)
-    expect(boundarySize([withPdf], () => null, { pdfTokens: 7_000 })).toBeGreaterThanOrEqual(7_000)
     const pdfResult = withPdf as Extract<Item, { kind: "result" }>
     expect(clearingPlan([pdfResult], 3, resultTokens(pdfResult, { pdfTokens: 7_000 }), 0, { pdfTokens: 7_000 }).freed)
       .toBe(resultTokens(pdfResult, { pdfTokens: 7_000 }))
@@ -323,9 +389,70 @@ describe("sizes", () => {
     expect(resultTokens(resultItem, options, native)).toBeGreaterThanOrEqual(1_000)
     expect(resultTokens(resultItem, options, raster)).toBeGreaterThanOrEqual(32_000)
     expect(resultTokens(resultItem, options, text)).toBeLessThan(1_000)
-    expect(boundarySize([attachment], () => null, options, raster)).toBe(itemTokens(attachment, options, raster))
     expect(clearingPlan([resultItem], 3, resultTokens(resultItem, options, raster), 0, options, raster).freed)
       .toBe(resultTokens(resultItem, options, raster))
+  })
+
+  test("resolveWindowAnchor tracks median calibration ratio, rejects single-call provider spikes, and confirms sustained jumps", () => {
+    const sample = (
+      id: string,
+      input: number,
+      est: number,
+      extra: Partial<CommittedCallSample> = {},
+    ): CommittedCallSample => ({
+      modelCallId: id,
+      modelId: "test/m",
+      providerInputTokens: input,
+      providerOutputTokens: 500,
+      estimatedInputTokens: est,
+      hasUnavailableCoverage: false,
+      clearedCount: 0,
+      ...extra,
+    })
+
+    expect(resolveWindowAnchor([])).toBeNull()
+
+    const single = resolveWindowAnchor([sample("c1", 82_000, 1_000)])!
+    expect(single.sample.modelCallId).toBe("c1")
+    expect(single.calibrationRatio).toBe(2)
+
+    const low = resolveWindowAnchor([sample("c1", 8_000, 10_000)])!
+    expect(low.calibrationRatio).toBe(1)
+
+    const spiked = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 38_000, 30_000),
+      sample("c3-spike", 75_000, 32_000),
+    ])!
+    expect(spiked.sample.modelCallId).toBe("c2")
+    expect(spiked.calibrationRatio).toBeCloseTo((1.25 + 38 / 30) / 2, 5)
+
+    const confirmed = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 38_000, 30_000),
+      sample("c3-jump", 75_000, 32_000),
+      sample("c4-confirm", 77_000, 34_000),
+    ])!
+    expect(confirmed.sample.modelCallId).toBe("c4-confirm")
+
+    const cleared = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 90_000, 22_000, { clearedCount: 2 }),
+    ])!
+    expect(cleared.sample.modelCallId).toBe("c2")
+
+    const opaque = resolveWindowAnchor([
+      sample("c1", 25_000, 20_000),
+      sample("c2", 90_000, 22_000, { hasUnavailableCoverage: true }),
+    ])!
+    expect(opaque.sample.modelCallId).toBe("c2")
+
+    const switched = resolveWindowAnchor([
+      sample("c1", 50_000, 25_000, { modelId: "test/old" }),
+      sample("c2", 22_000, 20_000, { modelId: "test/new" }),
+    ])!
+    expect(switched.sample.modelCallId).toBe("c2")
+    expect(switched.calibrationRatio).toBeCloseTo(1.1, 5)
   })
 
   test("tool definitions are refused past 8,000 estimated tokens of names, descriptions, and schemas", () => {
@@ -335,28 +462,89 @@ describe("sizes", () => {
     expect(toolDefinitionsIssue(specs(TOOL_DEFINITIONS_ALLOWANCE * 4 - overhead + 1))).toMatchObject({ tokens: TOOL_DEFINITIONS_ALLOWANCE + 1 })
   })
 
-  test("chat boundary sizes leave out seed components and ContextManagement items from the workflow start on", () => {
-    const seed = item({ kind: "component", component: { type: "seed", name: "session_facts", heading: "Session Facts", text: "s".repeat(4_000), sources: {} } }, null)
-    const ask = user("question")
-    const normal = result("c1", "x".repeat(400))
-    const before = result("c2", "y".repeat(400), "r2")
-    const marker = item({ kind: "component", component: { type: "notification", name: "context_management", heading: "ContextManagement", text: "t".repeat(400), sources: {} } }, "r2")
-    const after = result("c3", "z".repeat(4_000), "r2")
-    const contextItem = (runId: string) => (runId === "r2" ? marker.position : null)
-    expect(boundarySize([seed, ask, normal, before, marker, after], contextItem)).toBe(itemTokens(ask) + itemTokens(normal) + itemTokens(before))
-    const cleared = { ...normal, cleared: true } as Item
-    expect(itemTokens(cleared)).toBe(itemTokens(normal))
+  test("compacted transcripts parse <none/> and valid user, agent, and known peer blocks, normalize peer tags, and reject malformed or unknown tags", () => {
+    expect(parseCompactedTranscript("  <none/> \n")).toEqual({ ok: true, kind: "none" })
+    expect(parseCompactedTranscript("<none />")).toEqual({ ok: true, kind: "none" })
+    const peerIds = new Set(["a1b2c3d4e5f6"])
+    const raw = [
+      "<user>Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped.</user>",
+      "<a1b2c3d4e5f6>Peer found bug in auth.</a1b2c3d4e5f6>",
+      "<agent>Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies.</agent>",
+    ].join("\n")
+    expect(parseCompactedTranscript(raw, { peerSessionIds: peerIds })).toEqual({
+      ok: true,
+      kind: "blocks",
+      blocks: [
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped." },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
+        { kind: "agent", text: "Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies." },
+      ],
+      rendered: renderCompactedDialogue([
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped." },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
+        { kind: "agent", text: "Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies." },
+      ]),
+    })
+    expect(renderCompactedDialogue([{ kind: "user", text: "Literal <agent> and </user> tags" }])).toBe(
+      "<user>\nLiteral &lt;agent> and &lt;/user> tags\n</user>",
+    )
+    expect(renderCompactedDialogue([{ kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer report" }])).toBe(
+      '<agent session_id="a1b2c3d4e5f6">\nPeer report\n</agent>',
+    )
+    expect(
+      compactionInput([], [
+        { kind: "user", text: "check <a1b2c3d4e5f6> tag" },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "ok </a1b2c3d4e5f6>" },
+      ]),
+    ).toBe(
+      [
+        "<primary_timeline>",
+        "",
+        "</primary_timeline>",
+        "<conversation>",
+        "<user>check &lt;a1b2c3d4e5f6> tag</user>",
+        "<a1b2c3d4e5f6>ok &lt;/a1b2c3d4e5f6></a1b2c3d4e5f6>",
+        "</conversation>",
+      ].join("\n"),
+    )
+    expect(parseCompactedTranscript("")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("plain prose")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<user>unclosed")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<user>ok</user> trailing")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<a1b2c3d4e5f6>unknown peer</a1b2c3d4e5f6>")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript('<no_reply reason="canceled"/>')).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<agent>missing close\n<user>next</user>\n<agent>tail</agent>")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<agent>wrong close\n</user>\n<agent>tail</agent>")).toMatchObject({ ok: false })
+    expect(
+      parseCompactedTranscript("<agent>nested peer\n<a1b2c3d4e5f6>hi</a1b2c3d4e5f6>\n<agent>tail</agent>", { peerSessionIds: peerIds }),
+    ).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript('<agent>nested attr\n<agent session_id="a1b2c3d4e5f6">hi</agent>')).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript(`<user>${"x".repeat(COMPACTION_MAX_TEXT_CHARS)}</user>`)).toMatchObject({ ok: false })
   })
 
-  test("a chat boundary closes when its size reaches 60,000 tokens", () => {
-    const ask = user("q")
-    const sized = (tokens: number) => result("c9", "x".repeat(4 * (tokens - itemTokens(ask) - itemTokens(result("c9", "")))))
-    const below = [ask, sized(59_999)]
-    const at = [ask, sized(60_000)]
-    expect(boundarySize(below, () => null)).toBe(59_999)
-    expect(boundarySize(at, () => null)).toBe(60_000)
-    expect(boundaryCloses(below, () => null)).toBe(false)
-    expect(boundaryCloses(at, () => null)).toBe(true)
+  test("lowestAuxiliaryEffort prefers low, then lowest positive effort, then lowest listed effort", () => {
+    expect(lowestAuxiliaryEffort(["none", "minimal", "low", "medium", "high"])).toBe("low")
+    expect(lowestAuxiliaryEffort(["none", "minimal", "medium", "high"])).toBe("minimal")
+    expect(lowestAuxiliaryEffort(["none"])).toBe("none")
+    expect(lowestAuxiliaryEffort(["custom-first", "custom-second"])).toBe("custom-first")
+    expect(lowestAuxiliaryEffort([])).toBeUndefined()
+  })
+
+  test("compaction entries render unescaped XML in checkpoints and timelines trimmed and file verbatim", () => {
+    const compacted = renderCompactedDialogue([
+      { kind: "user", text: "Ship the fix." },
+      { kind: "agent", text: "Done." },
+    ])
+    const entries = [entry(1, "compaction", { Text: compacted }, { trimmed: true }), entry(2, "compaction", { Text: compacted })]
+    const render = entryRenderer(entries)
+    const checkpoint = checkpointComponent({ sessionId: "s1", timelines: [], entries, render, transcript: [] })
+    expect(checkpoint.text).toContain(`[COMPACTION #2]\n<user>\nShip the fix.\n</user>\n<agent>\nDone.\n</agent>`)
+    expect(checkpoint.text).not.toContain(`&lt;user>`)
+    const trimmed = timelinesTrimmed(1, 1, [{ kind: "compaction", text: render(entries[0]!) }])
+    expect(trimmed.text).toContain(`[COMPACTION #1]\n<user>\nShip the fix.\n</user>\n<agent>\nDone.\n</agent>`)
+    expect(trimmed.text).not.toContain(`&lt;user>`)
+    const draft = `---\ndescription: Compacted\n---\n\n${render(entries[0]!)}\n`
+    expect(memoryViolations([{ name: "compacted.md", text: draft }], entries, render)).toEqual([])
   })
 
   test("clearings free 25%, 50%, then all of the clearable tokens before the first, oldest results first", () => {

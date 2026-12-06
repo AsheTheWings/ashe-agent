@@ -984,15 +984,14 @@ describe("session client", () => {
       { type: "INPUT_RECEIVED", inputId: "i1", text: "start", mode: "steer", sender },
       { type: "RUN_STARTED", threadId: SESSION, runId: "r1", selection, selectionRevision: "s1", cause: "user", userMessageIds: ["i1"], membership: [{ kind: "system", inputId: "system:1" }, { kind: "user", inputId: "i1" }] },
       entry(1, "open", { Text: "Write the parser" }),
-      entry(2, "compaction", { Text: "Requests:\n- old" }),
-      { type: "TIMELINE_ENTRY_REPLACED", runId: "r1", number: 2, text: "Requests:\n- new" },
+      entry(2, "compaction", { Text: "<user>\nstart\n</user>" }),
       { type: "TOOL_CALL_START", modelCallId: "mc1", toolCallId: "tq", toolCallName: "context_ask_question" },
       { type: "QUESTIONS_ASKED", runId: "r1", toolCallId: "tq", questionSetId: "qs1", feedback: "Noted.", questions: [question] },
     ]
     events.forEach((event, index) => socket.push(index + 1, event))
     socket.pushAction("a-q", SESSION, "questions.answer", { questionSetId: "qs1", feedback: "Noted.", questions: [question] })
     expect(texts(projection(client))).toEqual(["user:start", "entry:#1 open", "entry:#2 compaction", "agent:context_ask_question:running", "questions:open"])
-    expect(projection(client).items.find((item) => item.kind === "entry" && item.entry.number === 2)).toMatchObject({ entry: { fields: { Text: "Requests:\n- new" } } })
+    expect(projection(client).items.find((item) => item.kind === "entry" && item.entry.number === 2)).toMatchObject({ entry: { fields: { Text: "<user>\nstart\n</user>" } } })
     expect(projection(client).items.at(-1)).toMatchObject({ kind: "questions", feedback: "Noted.", questions: [question] })
 
     await client.answerQuestion("qs1", [{ id: "q1", selection: "SQLite", note: "Keep it local." }])

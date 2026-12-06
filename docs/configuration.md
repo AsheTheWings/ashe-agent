@@ -174,12 +174,12 @@ enforce the same bounds.
 
 The auxiliary models name the model of each auxiliary task: `compaction`
 and `research`, which summarize conversation and research files into
-timeline entries, and `handoff`, which summarizes a checkpoint window
-that filled up. Each is optional and must be registered; a task without
-one runs on the model of the session's latest turn. An auxiliary call
-uses its model's own settings, and the latest turn's effort selection
-only when it runs on that turn's model.
-[Model context](model-context.md) explains the tasks.
+timeline entries; `handoff`, which summarizes a checkpoint window that
+filled up; and `title`, which generates session titles. Each is optional
+and must be registered; a task without one runs on the model of the
+session's latest turn. Auxiliary calls use their model's lowest
+auxiliary reasoning effort rather than the main turn's or model entry's
+effort. [Model context](model-context.md) explains the tasks.
 
 The model and graph libraries' own process variables configure nothing:
 `serve` removes them, as [model context](model-context.md) explains.

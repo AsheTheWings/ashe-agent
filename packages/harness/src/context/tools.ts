@@ -1,6 +1,19 @@
 import { Schema } from "effect"
 import { QUESTIONS_ACTION } from "@ashe-agent/protocol"
 import { builtinTool, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
+import {
+  APPEND_MAX_ENTRIES,
+  ENTRY_FIELD_MAX_LENGTH,
+  NOTE_MAX_LENGTH,
+  OPTION_DESCRIPTION_MAX_LENGTH,
+  OPTION_LABEL_MAX_LENGTH,
+  QUESTION_HEADER_MAX_LENGTH,
+  QUESTION_MAX_LENGTH,
+  QUESTION_OPTIONS_MAX,
+  QUESTION_OPTIONS_MIN,
+  QUESTIONS_MAX,
+  RESOLVES_MAX_ENTRIES,
+} from "./constants.ts"
 import type { AppendInput } from "./entries.ts"
 
 /** The context tools that no permission rule applies to. */
@@ -22,14 +35,14 @@ export const ASK_PERMISSION = "context_ask_question"
 /** The names of the `context` tools, whose results no clearing replaces. */
 export const CONTEXT_TOOLS: ReadonlySet<string> = new Set(["context_append", "context_get_open_items", "context_ask_question"])
 
-const APPEND_DESCRIPTION = `Appends 1 to 16 entries to this session's primary timeline. The timelines carry your work into later checkpoint windows; most else in this checkpoint window will be gone from your context. Record entries as you work, without waiting to be asked.
+const APPEND_DESCRIPTION = `Appends 1 to ${APPEND_MAX_ENTRIES} entries to this session's primary timeline. The timelines carry your work into later checkpoint windows; most else in this checkpoint window will be gone from your context. Record entries incrementally as you work rather than waiting for ContextManagement.
 
-- \`open\` (\`Text\`): work that remains, such as a step you will take later or a follow-up a finding calls for.
-- \`done\` (\`Text\`, optional \`resolves\`): work you finished, such as a passing test run or a pushed branch, for any of the tasks at hand. \`resolves\` lists the numbers of the open and problem entries it settles; the harness restates each under the entry.
+- \`open\` (\`Text\`): strictly for remaining unfinished work or follow-up steps you will resolve later with \`done\`, never for completed findings or background facts.
+- \`done\` (\`Text\`, optional \`resolves\`): work you finished, such as a passing test run or a pushed branch, for any of the tasks at hand. \`resolves\` lists the numbers of the \`open\` and \`problem\` entries it settles; the harness restates each under the entry.
 - \`decision\` (\`Decision\`, \`Rationale\`): when you choose an approach, a value, or a scope that later work depends on.
-- \`problem\` (\`Text\`): when an obstacle blocks the task or puts it at risk. Resolve it with a \`done\` entry once it no longer does.
+- \`problem\` (\`Text\`): when an obstacle blocks the task or puts it at risk. Resolve it with a \`done\` entry once it clears.
 
-Each text field holds 1 to 120 characters. Write each entry so it makes sense without the rest of this checkpoint window: name files, commands, values, and identifiers exactly. Record each fact once. A call with an invalid entry appends none. The result is the entries as recorded, with their numbers. Changes to \`research/\` need no entry; the harness records them.`
+Each text field holds 1 to ${ENTRY_FIELD_MAX_LENGTH} characters on one line. Write each entry so it makes sense without the rest of this checkpoint window: name files, commands, values, and identifiers exactly. Record each fact once. A call with an invalid entry appends none. The result is the entries as recorded, with their numbers. Put detailed durable findings, schemas, line numbers, or analysis in Markdown files under \`research/\` with a one-line YAML frontmatter \`description:\` (wrap values containing \`: \` or \`#\` in double quotes); changes to \`research/\` need no entry because the harness records them automatically.`
 
 const OPEN_ITEMS_DESCRIPTION =
   "Lists this session's open and problem entries that no `done` entry has resolved, oldest first, wherever they are: those still in the primary timeline and those trimmed into secondary timelines."
@@ -42,11 +55,42 @@ When this call follows earlier questions, use \`feedback\` to respond to their a
 
 The result holds the answers as \`[ANSWER]\` entries with their numbers and names any skipped question. If the user sends a message instead of answering, the result says so and the message follows.`
 
-const Text = Schema.String
+/**
+ * Annotates a string schema with JSON Schema `minLength`/`maxLength` bounds
+ * while keeping decoding permissive so runtime validators report every Unicode
+ * code-point problem in one batch.
+ */
+const hintedString = (maxLength: number, description?: string) => {
+  const schema = Schema.String.check(
+    Schema.makeFilter(() => true, {
+      toJsonSchema: () => ({ minLength: 1, maxLength }),
+    }),
+  )
+  return description === undefined ? schema : schema.annotate({ description })
+}
+
+/**
+ * Annotates an array schema with JSON Schema `minItems`/`maxItems` bounds
+ * while keeping decoding permissive for runtime batch validation.
+ */
+const hintedArray = <S extends Schema.Top>(item: S, minItems: number, maxItems: number, description?: string) => {
+  const schema = Schema.Array(item).check(
+    Schema.makeFilter(() => true, {
+      toJsonSchema: () => ({ minItems, maxItems }),
+    }),
+  )
+  return description === undefined ? schema : schema.annotate({ description })
+}
+
+const Text = hintedString(ENTRY_FIELD_MAX_LENGTH)
 
 const AppendEntry = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("open"), Text }),
-  Schema.Struct({ kind: Schema.Literal("done"), Text, resolves: Schema.optionalKey(Schema.Array(Schema.Int)) }),
+  Schema.Struct({
+    kind: Schema.Literal("done"),
+    Text,
+    resolves: Schema.optionalKey(hintedArray(Schema.Int, 1, RESOLVES_MAX_ENTRIES)),
+  }),
   Schema.Struct({ kind: Schema.Literal("decision"), Decision: Text, Rationale: Text }),
   Schema.Struct({ kind: Schema.Literal("problem"), Text }),
 ])
@@ -55,25 +99,31 @@ const described = <S extends Schema.Top>(schema: S, description: string) => sche
 
 const AskArgs = Schema.Struct({
   feedback: Schema.optionalKey(
-    described(Schema.String, "Your response to the user's answers to your previous questions, shown before these. Leave it out on a first call."),
-  ),
-  questions: described(
-    Schema.Array(
-      Schema.Struct({
-        id: described(Schema.String, "A stable snake_case identifier for the question."),
-        header: described(Schema.String, "A label of at most 12 characters for the question."),
-        question: described(Schema.String, "One sentence of at most 240 characters."),
-        options: described(
-          Schema.Array(
-            Schema.Struct({
-              label: described(Schema.String, "One to five words, at most 40 characters."),
-              description: described(Schema.String, "One sentence on the choice's effect, at most 120 characters."),
-            }),
-          ),
-          "Two or three mutually exclusive choices, the recommended one first.",
-        ),
-      }),
+    hintedString(
+      NOTE_MAX_LENGTH,
+      "Your response to the user's answers to your previous questions, shown before these. Leave it out on a first call.",
     ),
+  ),
+  questions: hintedArray(
+    Schema.Struct({
+      id: described(Schema.String, "A stable snake_case identifier for the question."),
+      header: hintedString(QUESTION_HEADER_MAX_LENGTH, `A label of at most ${QUESTION_HEADER_MAX_LENGTH} characters for the question.`),
+      question: hintedString(QUESTION_MAX_LENGTH, `One sentence of at most ${QUESTION_MAX_LENGTH} characters.`),
+      options: hintedArray(
+        Schema.Struct({
+          label: hintedString(OPTION_LABEL_MAX_LENGTH, `One to five words, at most ${OPTION_LABEL_MAX_LENGTH} characters.`),
+          description: hintedString(
+            OPTION_DESCRIPTION_MAX_LENGTH,
+            `One sentence on the choice's effect, at most ${OPTION_DESCRIPTION_MAX_LENGTH} characters.`,
+          ),
+        }),
+        QUESTION_OPTIONS_MIN,
+        QUESTION_OPTIONS_MAX,
+        "Two or three mutually exclusive choices, the recommended one first.",
+      ),
+    }),
+    1,
+    QUESTIONS_MAX,
     "One to three questions; prefer one.",
   ),
 })
@@ -101,7 +151,7 @@ export const contextTools = (port: ContextToolPort): ReadonlyArray<Tool> => [
     name: "append",
     permission: null,
     description: APPEND_DESCRIPTION,
-    args: Schema.Struct({ entries: Schema.Array(AppendEntry) }),
+    args: Schema.Struct({ entries: hintedArray(AppendEntry, 1, APPEND_MAX_ENTRIES) }),
     run: async ({ entries }, run) => port.append(run, entries),
   }),
   builtinTool({

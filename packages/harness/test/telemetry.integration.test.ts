@@ -424,7 +424,7 @@ describe("telemetry", () => {
         callTools([{ name: "context_append", args: { entries: [{ kind: "open", Text: marker.entry }] } }]),
         ask(),
         ask({ feedback: marker.feedback }),
-        blob(76_000),
+        blob(74_000),
         say("first done"),
       )
       h.input(id, marker.compaction)
@@ -435,7 +435,7 @@ describe("telemetry", () => {
       await h.turnsEnded(id, 1)
       await ended(id, "TIMELINE_ENTRY", 2)
       const fix = () => writeFileSync(research, `---\ndescription: Topic\n---\n${marker.research}\n`)
-      h.model.next(blob(5_000), say("in order"), doing(fix, say("fixed")), say("continuing"))
+      h.model.next(blob(7_000), say("in order"), doing(fix, say("fixed")), say("continuing"))
       h.input(id, "second")
       await h.turnsEnded(id, 3)
       expect(h.types(id).filter((type) => type === "VALIDATION_FAILED")).toHaveLength(1)
@@ -521,12 +521,11 @@ describe("telemetry", () => {
       writeFileSync(join(h.sessionDir(id), "research", "topic.md"), "---\ndescription: Topic\n---\nA finding.\n")
       aux.next("research", say(""))
       const blob = (tokens: number) => callTools([{ name: "blob", args: { tokens } }])
-      h.model.next(blob(76_000), say("first done"))
+      h.model.next(blob(74_000), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
-      await waitFor("the compaction entry", () => (h.types(id).includes("TIMELINE_ENTRY") ? true : undefined), 10_000)
       // The second turn's tool result passes the reserve, starting a ContextManagement workflow.
-      h.model.next(blob(5_000), hold(new Promise(() => {})))
+      h.model.next(blob(7_000), hold(new Promise(() => {})))
       h.input(id, "second")
       const research = await waitFor("a research call span", () => fresh().find((span) => span.name === "ashe_agent.research_call"), 10_000)
       expect(research.attributes["error.type"]).toBe("research_failed")

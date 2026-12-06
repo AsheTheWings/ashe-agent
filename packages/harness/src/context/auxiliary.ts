@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto"
 import { HumanMessage } from "@langchain/core/messages"
 import { estimateText } from "@ashe-agent/protocol"
+import { block, escapeTags, userBlock } from "../agent/blocks.ts"
 import type { ModelPort } from "../agent/model.ts"
 import { renderTranscript, toolContentText } from "../agent/window.ts"
 import type { CallSettings } from "../models/registry.ts"
 import type { Item } from "../sessions/conversation.ts"
-import { HANDOFF_TOOL_OUTPUT_CLIP, RESEARCH_INPUT_CLIP } from "./constants.ts"
+import { COMPACTION_MAX_TEXT_CHARS, HANDOFF_TOOL_OUTPUT_CLIP, RESEARCH_INPUT_CLIP } from "./constants.ts"
 import { clipMiddle } from "./entries.ts"
 import compactionText from "./prompts/compaction.md" with { type: "text" }
 import handoffText from "./prompts/handoff.md" with { type: "text" }
@@ -24,9 +25,21 @@ export const RESEARCH_PROMPT = prompt(researchText)
 export const HANDOFF_PROMPT = prompt(handoffText)
 
 /** The tags an auxiliary call's input uses, escaped in the content placed in them. */
-const inputTag = /<(\/?)(user|agent|no_reply|primary_timeline|conversation|transcript|file|description|diff|content|created|deleted)\b/g
+const inputTag = /<(\/?)(user|agent|primary_timeline|conversation|transcript|file|description|diff|content|created|deleted)\b/g
 
 const escapeInput = (text: string) => text.replace(inputTag, "&lt;$1$2")
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+const peerTagPattern = (peerIds: ReadonlyArray<string>): RegExp | null => {
+  const unique = [...new Set(peerIds)].filter((id) => id !== "" && id !== "user" && id !== "agent" && id !== "none").sort((a, b) => b.length - a.length)
+  return unique.length === 0 ? null : new RegExp(`<(\\/?)(${unique.map(escapeRegExp).join("|")})(?=[\\s>])`, "g")
+}
+
+const escapeCompactionContent = (text: string, peerPattern: RegExp | null) => {
+  const base = escapeInput(text)
+  return peerPattern === null ? base : base.replace(peerPattern, "&lt;$1$2")
+}
 
 const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
 
@@ -67,23 +80,90 @@ export const auxiliaryCall = async (
   return { text: text.trim(), truncated }
 }
 
-/** One message a compaction call summarizes, or the marker of a turn that ended without a final message. */
-export type BoundaryMessage =
+/** One message a compaction call summarizes: human user, this session's agent, or a peer agent session. */
+export type DialogueMessage =
   | { readonly kind: "user" | "agent"; readonly text: string }
-  | { readonly kind: "no_reply"; readonly reason: "canceled" | "rejected" | "failed" | "restarted" }
+  | { readonly kind: "peer"; readonly sessionId: string; readonly text: string }
 
-/** A compaction call's input: the primary timeline, then the boundary's messages in order. */
-export const compactionInput = (timeline: ReadonlyArray<string>, messages: ReadonlyArray<BoundaryMessage>) =>
-  [
+/** A compaction call's input: the primary timeline, then the checkpoint window's dialogue messages in order. */
+export const compactionInput = (timeline: ReadonlyArray<string>, messages: ReadonlyArray<DialogueMessage>) => {
+  const peerPattern = peerTagPattern(messages.flatMap((message) => (message.kind === "peer" ? [message.sessionId] : [])))
+  return [
     "<primary_timeline>",
-    escapeInput(timeline.join("\n\n")),
+    escapeCompactionContent(timeline.join("\n\n"), peerPattern),
     "</primary_timeline>",
     "<conversation>",
-    ...messages.map((message) =>
-      message.kind === "no_reply" ? `<no_reply reason="${message.reason}"/>` : `<${message.kind}>${escapeInput(message.text)}</${message.kind}>`,
-    ),
+    ...messages.map((message) => {
+      const tag = message.kind === "peer" ? message.sessionId : message.kind
+      return `<${tag}>${escapeCompactionContent(message.text, peerPattern)}</${tag}>`
+    }),
     "</conversation>",
   ].join("\n")
+}
+
+/**
+ * Renders compacted dialogue blocks with harness-owned `<user>`, `<agent>`,
+ * and `<agent session_id="...">` framing matching `renderTranscript`, escaping
+ * reserved tags inside each block's inner content once.
+ */
+export const renderCompactedDialogue = (messages: ReadonlyArray<DialogueMessage>): string =>
+  messages
+    .map((message) => {
+      const text = message.text.trim()
+      if (message.kind === "user") return userBlock(text)
+      if (message.kind === "peer") return block("agent", escapeTags(text), ` session_id="${attribute(message.sessionId)}"`)
+      return block("agent", escapeTags(text))
+    })
+    .join("\n")
+
+/** Result of parsing a compaction model reply. */
+export type CompactedTranscriptResult =
+  | { readonly ok: true; readonly kind: "none" }
+  | { readonly ok: true; readonly kind: "blocks"; readonly blocks: ReadonlyArray<DialogueMessage>; readonly rendered: string }
+  | { readonly ok: false; readonly error: string }
+
+const stripMarkdownCode = (text: string) =>
+  text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm, "").replace(/`[^`\n]+`/g, "")
+
+/**
+ * Parses a compaction model's reply: either `<none/>`, or one or more `<user>`,
+ * `<agent>`, and known peer `<session-id>` blocks with no stray text outside
+ * blocks, normalized through `renderCompactedDialogue` within `maxChars`.
+ */
+export const parseCompactedTranscript = (
+  raw: string,
+  options?: { readonly peerSessionIds?: ReadonlySet<string>; readonly maxChars?: number },
+): CompactedTranscriptResult => {
+  const maxChars = options?.maxChars ?? COMPACTION_MAX_TEXT_CHARS
+  const trimmed = raw.trim()
+  if (trimmed === "") return { ok: false, error: "empty output" }
+  if (/^<none\s*\/>$/.test(trimmed)) return { ok: true, kind: "none" }
+  const peerIds = [...(options?.peerSessionIds ?? [])]
+    .filter((id) => id !== "" && id !== "user" && id !== "agent" && id !== "none")
+    .sort((a, b) => b.length - a.length)
+  const tagNames = ["user", "agent", ...peerIds].map(escapeRegExp).join("|")
+  const blockPattern = new RegExp(`<(${tagNames})>([\\s\\S]*?)<\\/\\1>`, "g")
+  const nestedTagPattern = new RegExp(`<\\/?(?:${tagNames})(?=[\\s>])`)
+  const blocks: Array<DialogueMessage> = []
+  let position = 0
+  let match: RegExpExecArray | null
+  while ((match = blockPattern.exec(trimmed)) !== null) {
+    const gap = trimmed.slice(position, match.index).trim()
+    if (gap !== "") return { ok: false, error: "stray text outside dialogue blocks" }
+    const tag = match[1]!
+    const text = (match[2] ?? "").trim()
+    if (text === "") return { ok: false, error: `empty <${tag}> block` }
+    if (nestedTagPattern.test(stripMarkdownCode(text))) return { ok: false, error: `unescaped dialogue tag inside <${tag}> block` }
+    if (tag === "user" || tag === "agent") blocks.push({ kind: tag, text })
+    else blocks.push({ kind: "peer", sessionId: tag, text })
+    position = blockPattern.lastIndex
+  }
+  if (trimmed.slice(position).trim() !== "") return { ok: false, error: "stray trailing text outside dialogue blocks" }
+  if (blocks.length === 0) return { ok: false, error: "no dialogue blocks matched" }
+  const rendered = renderCompactedDialogue(blocks)
+  if (rendered.length > maxChars) return { ok: false, error: `compacted transcript exceeds ${maxChars} characters` }
+  return { ok: true, kind: "blocks", blocks, rendered }
+}
 
 /**
  * A research call's input: the file's name, change, and description, its
