@@ -19,9 +19,9 @@ A test's class is the suffix of its file name.
 | --- | --- | --- | --- |
 | unit | `.unit.test.ts` | `bun run test:unit` | pure functions: no filesystem, sockets, processes, process configuration, or waits |
 | component | `.component.test.ts` | `bun run test:component` | the session hub and turn loop in the test's process, with a fake model port and fake tools, on a SQLite file in the test's own temporary directory; code mode programs in the interpreter, in the test's process; Chat, Session, and Window snapshots rendering through fake client ports |
-| integration | `.integration.test.ts` | `bun run test:integration` | real SQLite files, `ashe-agent`, web backend, shared-state synchronization, bash processes, WebSocket connections, and fake upstream APIs on loopback ports the test creates, with files in its own temporary directory |
+| integration | `.integration.test.ts` | `bun run test:integration` | real SQLite files, `ashe-agent`, `aa`, web backend, shared-state synchronization, bash processes, WebSocket connections, and fake upstream APIs on loopback ports the test creates, with files in its own temporary directory |
 | conformance | `.conformance.test.ts` | `bun run test:conformance` | read-only checks that generated files, pins, and versions match their sources |
-| qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the harness binary, web backend, and browser build of a built bundle, extracted into the test's own directory; the binaries run against run-owned state and fake loopback services |
+| qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the harness binary, `aa` CLI binary, web backend, and browser build of a built bundle, extracted into the test's own directory; the binaries run against run-owned state and fake loopback services |
 
 CI runs the integration tests after the fast gate. The GitHub sign-in
 suite uses a run-owned fake GitHub to exercise the owner, rejection,
@@ -92,20 +92,21 @@ environment.
 
 ## Bundle and release gate
 
-`bun run bundle` builds, from a worktree without changes, the server and
-web backend as `bun build --compile` executables for linux-x64, the web
-client's production build and migrations (see [web client](web-client.md)),
-all stamped with the commit, and packages them as `bin/ashe-agent`, `web/`,
-and the content
+`bun run bundle` builds, from a worktree without changes, the server, the
+`aa` CLI client, and the web backend as `bun build --compile` executables
+for linux-x64, the web client's production build and migrations (see
+[web client](web-client.md)), all stamped with the commit, and packages
+them as `bin/ashe-agent`, `bin/aa`, `web/`, and the content
 worker's `NOTICE-content`, `PDFIUM_LICENSE`, `PDFIUM_THIRD_PARTY_NOTICES`,
 `LICENSE-pngjs`, `LICENSE-pdfium-wrapper`, `NOTICE-shell`, `LICENSE-shell`,
 and `LICENSE-codemode` into
 `dist/ashe-agent-linux-x64.tar`. `bun run test:qualification` qualifies
-that file, or the bundle it is given: it checks that `web/` holds
-`index.html` and a `revision.txt` equal to the revision the binary's
-`--version` prints, then
+that file, or the bundle it is given: it checks that `bin/aa --version` and
+`web/revision.txt` match the revision `bin/ashe-agent --version` prints,
+checks `bin/aa` `ASHE_AGENT_HOME` config scoping and `aa exec --local`
+against the sibling `bin/ashe-agent` executable, then
 migrates, creates an API token, authenticates over WebSocket, and exercises a
-steering-created turn boundary, one exclusively assigned permission action, a
+steering-created turn boundary, one session-owned permission action, a
 shell timeout followed by model continuation, and a `file_read` of a docx. It
 runs the bundled conversion worker on a real PDF, checks its PNG output and
 geometry, proves that a direct unbounded launch and a constraining data limit

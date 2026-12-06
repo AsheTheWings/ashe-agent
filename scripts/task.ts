@@ -115,7 +115,7 @@ const buildWeb = async () => {
 /** Serves the web client for development on 127.0.0.1, on Vite's port. */
 const devWeb = () => run([process.execPath, join(root, "packages/web/scripts/dev.ts")])
 
-/** Compiles the server and its commands into one linux-x64 executable at `dist/bin/ashe-agent`. */
+/** Compiles the server and its commands into one linux-x64 executable at `dist/bundle/bin/ashe-agent`. */
 const buildBinary = async () => {
   process.stdout.write("\n== binary build ==\n")
   const revision = cleanRevision()
@@ -133,14 +133,33 @@ const buildBinary = async () => {
   ])
 }
 
+/** Compiles the stateless `aa` CLI client into one linux-x64 executable at `dist/bundle/bin/aa`. */
+const buildCli = async () => {
+  process.stdout.write("\n== cli build ==\n")
+  const revision = cleanRevision()
+  if (revision === null) return 1
+  return await run([
+    process.execPath,
+    "build",
+    "--compile",
+    "--target=bun-linux-x64",
+    "--define",
+    `ASHE_AGENT_REVISION=${JSON.stringify(revision)}`,
+    join(root, "packages/cli/src/main.ts"),
+    "--outfile",
+    join(dist, "bundle/bin/aa"),
+  ])
+}
+
 /**
- * Builds the binary and the web client and packages them, as `bin/ashe-agent`
- * and `web/`, into `dist/ashe-agent-linux-x64.tar`, with entries in name
- * order, owned by root, and dated at the commit.
+ * Builds the server binary, the `aa` CLI binary, and the web client and packages
+ * them, as `bin/ashe-agent`, `bin/aa`, and `web/`, into
+ * `dist/ashe-agent-linux-x64.tar`, with entries in name order, owned by root,
+ * and dated at the commit.
  */
 const bundle = async () => {
   rmSync(dist, { recursive: true, force: true })
-  const built = await steps([buildBinary, buildWeb])
+  const built = await steps([buildBinary, buildCli, buildWeb])
   if (built !== 0) return built
   process.stdout.write("\n== bundle ==\n")
   const staging = join(dist, "bundle")
@@ -263,6 +282,7 @@ const tasks: Record<string, () => Promise<number>> = {
   "build:web-client": buildWebClient,
   "build:web": buildWeb,
   "build:binary": buildBinary,
+  "build:cli": buildCli,
   bundle,
   "test:qualification": qualification,
   "test:web-image": imageQualification("web"),
