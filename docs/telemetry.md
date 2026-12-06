@@ -45,6 +45,13 @@ classes, under a version that changes with any of them.
   `artifact_state_conflict`, `artifact_network_denied`,
   `artifact_rate_limited`) without ever exporting source code, durable state
   payloads, network origins, or response bodies.
+- Named agent SQLite database operations emit spans
+  (`ashe_agent.agent_db.operation`) and duration histograms
+  (`ashe_agent.agent_db.duration`) covering `list`, `schema`, `query`,
+  `execute`, and `delete`, carrying only the bounded operation kind and stable
+  error class (`agent_db_invalid_name`, `agent_db_not_found`,
+  `agent_db_forbidden_sql`, `agent_db_limit_exceeded`, `agent_db_sql_failed`),
+  never dynamic database names, SQL text, parameter values, or query rows.
 - Session communication spans record the operation and error class for
   message, fork, subscribe, unsubscribe, list, and set_title calls.
 - `ashe_agent.title_generation` covers each background automatic session title

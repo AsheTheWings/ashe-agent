@@ -13,6 +13,7 @@ with status 1.
 | `migrate` | Creates the state directory and database when absent and applies pending migrations. |
 | `migrate status` | Lists applied and pending migrations without writing; drift fails it. |
 | `db dump <path>` | Writes a consistent copy of the live database to `<path>`. |
+| `db dump-agent-dbs <dir>` | Stages consistent copies of every named agent SQLite database into `<dir>` and prunes stale dumps after full success. |
 | `token create <name>` | Creates an API token and prints it once. |
 | `token list` | Lists active API tokens with their creation and last use. |
 | `token revoke <name>` | Revokes an API token and closes its connections. |
@@ -28,7 +29,9 @@ read-only and writes nothing. See [web client](web-client.md) and
 
 `serve`, `db dump`, and the `token` commands refuse
 to run until `migrate` has applied every migration, and `serve` also
-refuses a ledger that drifted from the migrations it carries. See
+refuses a ledger that drifted from the migrations it carries.
+`db dump-agent-dbs` reads `<state-dir>/agent-dbs/` directly and succeeds as a
+clean no-op when that directory is absent or empty. See
 [storage](storage.md).
 
 The owner signs in with GitHub through the [web client](web-client.md);

@@ -50,9 +50,17 @@ states how far that reach goes and what limits it.
   `memory/`.
 - Rewind and fork restore a session's research and memory files to the
   turn they return to, and change nothing else: other files the removed
-  turns wrote, `scratch/`, commands they ran, and every other effect stay
-  as they are. A forked session's history may still name its source's
-  paths.
+  turns wrote, `scratch/`, `<state-dir>/agent-dbs/`, commands they ran, and
+  every other effect stay as they are. A forked session's history may still
+  name its source's paths.
+- Named agent SQLite databases under `<state-dir>/agent-dbs/<name>.db` are
+  isolated from `<state-dir>/database/ashe-agent.db` through strict naming,
+  symlink refusal, single-statement SQL containment (blocking `ATTACH`,
+  `DETACH`, `VACUUM`, `PRAGMA`, transaction control, `EXPLAIN`, and
+  `load_extension`), read-only `{ readonly: true }` + `PRAGMA query_only = ON`
+  reads, per-database `PRAGMA max_page_count` ceilings, and per-database `"db"`
+  permission rules ([storage](storage.md#agent-databases)). Like other state
+  files, they remain readable by processes running as the server's OS user.
 - A memory generation is read-only by file mode alone, which processes
   of the server's user can change. The memory check at each turn start
   and step boundary republishes the generation when its symlink, a mode,
