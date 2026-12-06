@@ -371,7 +371,7 @@ describe("snapshots and restores", () => {
       await turn(h, restoring, "t1")
       await turn(h, restoring, "t2")
       const running = h.create()
-      h.model.next(blob(76_000), say("filled"))
+      h.model.next(blob(73_500), say("filled"))
       h.input(running, "fill")
       await h.turnsEnded(running, 1)
       const mismatched = h.create()
@@ -424,7 +424,7 @@ describe("memory generations", () => {
       const id = h.create()
       publishMemory(h, id, { "old.md": "---\ndescription: Old\n---\n" })
       const before = h.hub.store.files.generations(id).memory
-      h.model.next(blob(76_000), say("filled"))
+      h.model.next(blob(73_500), say("filled"))
       h.input(id, "fill")
       await h.turnsEnded(id, 1)
       const draft = join(h.sessionDir(id), "memory-draft")

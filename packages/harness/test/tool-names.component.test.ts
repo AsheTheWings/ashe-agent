@@ -9,6 +9,7 @@ import { sessionHandlers } from "../src/sessions/handlers.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { sessionTools } from "../src/tools/session/index.ts"
+import { artifactTools } from "../src/tools/artifact/index.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
 import { AgentHarness, configuredModel, say, testTools } from "./support/agent.ts"
 
@@ -58,6 +59,14 @@ const sampleArgs: Record<string, unknown> = {
   session_subscription: { sourceSessionId: "other", action: "subscribe" },
   session_list: {},
   session_set_title: { title: "Demo title" },
+  artifact_create: { title: "App", sourceCode: "export default () => null" },
+  artifact_update: { artifactId: "art_1", title: "App 2" },
+  artifact_get: { artifactId: "art_1" },
+  artifact_list: {},
+  artifact_link: { artifactId: "art_1", action: "link" },
+  artifact_window: { action: "close" },
+  artifact_interact: { artifactId: "art_1", mode: "state", state: { ok: true } },
+  artifact_delete: { artifactId: "art_1" },
 }
 
 const permissionOf = async (tool: Tool) => {
@@ -90,6 +99,14 @@ describe("tool names", () => {
         "session_subscription",
         "session_list",
         "session_set_title",
+        "artifact_create",
+        "artifact_update",
+        "artifact_get",
+        "artifact_list",
+        "artifact_link",
+        "artifact_window",
+        "artifact_interact",
+        "artifact_delete",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
@@ -103,7 +120,7 @@ describe("tool names", () => {
   test("each built-in tool is decided under its permission name", async () => {
     const shell = processes()
     try {
-      const tools = [...builtin(shell), executeTool(() => testTools(), {}), ...sessionTools({} as any)]
+      const tools = [...builtin(shell), executeTool(() => testTools(), {}), ...sessionTools({} as any), ...artifactTools({} as any)]
       const permissions: Record<string, string | null> = {}
       for (const tool of tools) permissions[tool.spec.name] = await permissionOf(tool)
       expect(permissions).toEqual({
@@ -120,6 +137,14 @@ describe("tool names", () => {
         session_subscription: "session",
         session_list: "session",
         session_set_title: "session",
+        artifact_create: "artifact",
+        artifact_update: "artifact",
+        artifact_get: "artifact",
+        artifact_list: "artifact",
+        artifact_link: "artifact",
+        artifact_window: "artifact",
+        artifact_interact: "artifact",
+        artifact_delete: "artifact",
       })
     } finally {
       shell.stopAll()
@@ -186,7 +211,7 @@ describe("tool names", () => {
 
   test("an MCP server named after a reserved namespace is refused", () => {
     const decode = Schema.decodeUnknownExit(McpServers)
-    for (const name of ["web", "file", "shell", "session", "context"]) {
+    for (const name of ["web", "file", "shell", "session", "context", "artifact"]) {
       expect(decode({ [name]: { type: "stdio", command: "server" } })._tag).toBe("Failure")
     }
     expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")

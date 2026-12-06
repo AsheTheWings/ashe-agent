@@ -424,7 +424,7 @@ describe("telemetry", () => {
         callTools([{ name: "context_append", args: { entries: [{ kind: "open", Text: marker.entry }] } }]),
         ask(),
         ask({ feedback: marker.feedback }),
-        blob(76_000),
+        blob(73_500),
         say("first done"),
       )
       h.input(id, marker.compaction)
@@ -521,7 +521,7 @@ describe("telemetry", () => {
       writeFileSync(join(h.sessionDir(id), "research", "topic.md"), "---\ndescription: Topic\n---\nA finding.\n")
       aux.next("research", say(""))
       const blob = (tokens: number) => callTools([{ name: "blob", args: { tokens } }])
-      h.model.next(blob(76_000), say("first done"))
+      h.model.next(blob(73_500), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       await waitFor("the compaction entry", () => (h.types(id).includes("TIMELINE_ENTRY") ? true : undefined), 10_000)

@@ -44,6 +44,7 @@ import m0043 from "../../migrations/0043_subscription_notification_timeout.sql" 
 import m0044 from "../../migrations/0044_workflow_started.sql" with { type: "text" }
 import m0045 from "../../migrations/0045_titles_and_model_selection.sql" with { type: "text" }
 import m0046 from "../../migrations/0046_event_field_names.sql" with { type: "text" }
+import m0047 from "../../migrations/0047_artifacts.sql" with { type: "text" }
 
 /**
  * The migration directory `packages/harness/migrations`, embedded so a
@@ -97,4 +98,5 @@ export const migrationFiles: ReadonlyArray<{ readonly file: string; readonly sql
   { file: "0044_workflow_started.sql", sql: m0044 },
   { file: "0045_titles_and_model_selection.sql", sql: m0045 },
   { file: "0046_event_field_names.sql", sql: m0046 },
+  { file: "0047_artifacts.sql", sql: m0047 },
 ]

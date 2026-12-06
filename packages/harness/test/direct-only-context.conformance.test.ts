@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import { builtinTool, toolPolicy, withholdingName } from "../src/agent/tools.ts"
 import { whollyDenied } from "../src/permissions/rules.ts"
 import { databaseGuide, sessionTools } from "../src/tools/session/index.ts"
+import { artifactTools } from "../src/tools/artifact/index.ts"
 import { codeModeInventory, executeTool, sessionCodeModeCatalog } from "../src/tools/codemode/execute.ts"
 import { AgentHarness, say } from "./support/agent.ts"
 
@@ -53,8 +54,9 @@ const run = () => ({
 })
 
 describe("direct-only session and context tool inventory", () => {
-  test("code mode discovery and executable inventory exclude session and context tools", async () => {
+  test("code mode discovery and executable inventory exclude session, context, and artifact tools", async () => {
     const direct = sessionTools({} as any)
+    const artifacts = artifactTools({} as any)
     expect(direct.map((tool) => tool.spec.name)).toEqual([
       "session_message",
       "session_fork",
@@ -62,12 +64,23 @@ describe("direct-only session and context tool inventory", () => {
       "session_list",
       "session_set_title",
     ])
-    const all = [...direct, context, normal]
+    expect(artifacts.map((tool) => tool.spec.name)).toEqual([
+      "artifact_create",
+      "artifact_update",
+      "artifact_get",
+      "artifact_list",
+      "artifact_link",
+      "artifact_window",
+      "artifact_interact",
+      "artifact_delete",
+    ])
+    const all = [...direct, ...artifacts, context, normal]
     expect(codeModeInventory(all).map((tool) => tool.spec.name)).toEqual(["docs_lookup"])
     const catalog = sessionCodeModeCatalog(() => all)([])!
     expect(catalog).toContain("docs")
     expect(catalog).not.toContain("session_")
     expect(catalog).not.toContain("context_")
+    expect(catalog).not.toContain("artifact_")
     expect(direct.map((tool) => tool.spec.name)).toContain("session_list")
     const offered = (rules: ReadonlyArray<{ permission: string; pattern: string; action: "deny" }>) =>
       [...direct, context].filter((tool) => !whollyDenied(rules, withholdingName(tool))).map((tool) => tool.spec.name)

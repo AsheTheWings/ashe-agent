@@ -49,7 +49,7 @@ describe("conversation state rows on a real SQLite database", () => {
       const id = h.create({ model: mid.id })
       aux.next("compaction", say("Requests:\n- one and two"), say("Requests:\n- three"), say("Requests:\n- three to six"))
       await turn(h, id, "one", say("one done"))
-      await turn(h, id, "two", blob(76_000), say("two done"))
+      await turn(h, id, "two", blob(73_500), say("two done"))
       await waitFor("the first entry", () => (ofType(h, id, "TIMELINE_ENTRY").length >= 1 ? true : undefined))
       await turn(h, id, "three", blob(5_000), say("in order"), say("continuing"))
       await h.turnsEnded(id, 4)
@@ -141,7 +141,7 @@ describe("conversation state rows on a real SQLite database", () => {
   test("a rewind at a continuation turn holding two held messages replaces their waiting events", async () => {
     await withHarness(async (h) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(76_000), say("first done"))
+      await turn(h, id, "first", blob(73_500), say("first done"))
       const hold2 = () => {
         h.input(id, "held one")
         h.input(id, "held two")

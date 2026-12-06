@@ -86,13 +86,20 @@ export const wildcardsIntersect = (left: string, right: string): boolean => {
   return next[0] === 1
 }
 
-/** The action the last rule matching the name and subject gives, or `allow` when none matches. */
+/** Permissions whose unmatched default is `ask` and that ignore catch-all wildcard permission names. */
+export const EXPLICIT_ASK_PERMISSIONS: ReadonlyArray<string> = ["artifact_network"]
+
+const isExplicitAskPermission = (permission: string): boolean => EXPLICIT_ASK_PERMISSIONS.includes(permission)
+
+/** The action the last rule matching the name and subject gives, or `ask` for explicit-ask permissions, else `allow`. */
 export const evaluate = (rules: ReadonlyArray<Rule>, permission: string, subject: string): Action => {
+  const explicitOnly = isExplicitAskPermission(permission)
   for (let index = rules.length - 1; index >= 0; index -= 1) {
     const rule = rules[index]!
-    if (wildcard(rule.permission, permission) && wildcard(rule.pattern, subject)) return rule.action
+    const permissionMatches = explicitOnly ? rule.permission === permission : wildcard(rule.permission, permission)
+    if (permissionMatches && wildcard(rule.pattern, subject)) return rule.action
   }
-  return "allow"
+  return explicitOnly ? "ask" : "allow"
 }
 
 /**
@@ -101,9 +108,11 @@ export const evaluate = (rules: ReadonlyArray<Rule>, permission: string, subject
  * A later narrower rule for the name keeps it allowed.
  */
 export const whollyDenied = (rules: ReadonlyArray<Rule>, permission: string): boolean => {
+  const explicitOnly = isExplicitAskPermission(permission)
   for (let index = rules.length - 1; index >= 0; index -= 1) {
     const rule = rules[index]!
-    if (wildcard(rule.permission, permission)) return rule.pattern === "*" && rule.action === "deny"
+    const permissionMatches = explicitOnly ? rule.permission === permission : wildcard(rule.permission, permission)
+    if (permissionMatches) return rule.pattern === "*" && rule.action === "deny"
   }
   return false
 }
@@ -182,7 +191,16 @@ export const resolveEffectiveRules = (
     effective.push({ permission: grant.permission, pattern: grant.pattern, action: "allow", granted: true })
   }
   if (effective.length === 0) {
-    return [{ permission: "*", pattern: "*", action: "allow", granted: false }]
+    effective.push({ permission: "*", pattern: "*", action: "allow", granted: false })
+  }
+  for (const permission of EXPLICIT_ASK_PERMISSIONS) {
+    const hasWildcardRule = effective.some((entry) => entry.permission === permission && entry.pattern === "*")
+    if (!hasWildcardRule) {
+      const firstSpecific = effective.findIndex((entry) => entry.permission === permission)
+      const defaultEntry: EffectiveRule = { permission, pattern: "*", action: "ask", granted: false }
+      if (firstSpecific === -1) effective.push(defaultEntry)
+      else effective.splice(firstSpecific, 0, defaultEntry)
+    }
   }
   return effective
 }

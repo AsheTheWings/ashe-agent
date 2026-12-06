@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -51,7 +51,13 @@
         "retention_failed",
         "upload_invalid",
         "upload_quota",
-        "title_generation_failed"
+        "title_generation_failed",
+        "artifact_bundle_failed",
+        "artifact_bundle_timeout",
+        "artifact_bundle_limit",
+        "artifact_state_conflict",
+        "artifact_network_denied",
+        "artifact_rate_limited"
       ],
       "description": "The error class of a failed operation."
     },
@@ -262,6 +268,55 @@
       ],
       "description": "The session communication operation."
     },
+    "ashe_agent.artifact.operation": {
+      "type": "string",
+      "values": [
+        "create",
+        "update",
+        "get",
+        "list",
+        "link",
+        "unlink",
+        "delete",
+        "window",
+        "state",
+        "interact",
+        "event",
+        "network_permission"
+      ],
+      "description": "The artifact lifecycle, state, window, or interaction operation."
+    },
+    "ashe_agent.artifact.bundle.outcome": {
+      "type": "string",
+      "values": [
+        "success",
+        "invalid",
+        "compile",
+        "limit",
+        "timeout",
+        "output",
+        "queue",
+        "canceled",
+        "unsupported",
+        "failed"
+      ],
+      "description": "How a bounded artifact compiler worker job ended."
+    },
+    "ashe_agent.artifact.kind": {
+      "type": "string",
+      "values": [
+        "app"
+      ],
+      "description": "The kind of interactive artifact operated on."
+    },
+    "ashe_agent.artifact.source": {
+      "type": "string",
+      "values": [
+        "custom",
+        "builtin"
+      ],
+      "description": "Whether the interactive artifact is custom TSX or built-in."
+    },
     "web.operation": {
       "type": "string",
       "values": [
@@ -377,7 +432,13 @@
     "retention_failed",
     "upload_invalid",
     "upload_quota",
-    "title_generation_failed"
+    "title_generation_failed",
+    "artifact_bundle_failed",
+    "artifact_bundle_timeout",
+    "artifact_bundle_limit",
+    "artifact_state_conflict",
+    "artifact_network_denied",
+    "artifact_rate_limited"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -574,6 +635,22 @@
         "ashe_agent.model",
         "error.type"
       ]
+    },
+    "ashe_agent.artifact.bundle": {
+      "description": "One bounded custom artifact TSX compilation worker job.",
+      "attributes": [
+        "ashe_agent.artifact.bundle.outcome",
+        "error.type"
+      ]
+    },
+    "ashe_agent.artifact.operation": {
+      "description": "One artifact lifecycle, state, window, or wake-up event operation.",
+      "attributes": [
+        "ashe_agent.artifact.operation",
+        "ashe_agent.artifact.kind",
+        "ashe_agent.artifact.source",
+        "error.type"
+      ]
     }
   },
   "metrics": {
@@ -645,6 +722,14 @@
       "description": "Duration of one bounded PDF or image conversion worker job.",
       "attributes": [
         "ashe_agent.conversion.outcome"
+      ]
+    },
+    "ashe_agent.artifact.bundle.duration": {
+      "kind": "histogram",
+      "unit": "s",
+      "description": "Duration of one bounded custom artifact TSX compilation worker job.",
+      "attributes": [
+        "ashe_agent.artifact.bundle.outcome"
       ]
     }
   },

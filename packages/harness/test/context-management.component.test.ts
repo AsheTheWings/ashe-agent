@@ -61,7 +61,7 @@ const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array
 
 /** Fills most of a `mid` checkpoint window with a closed boundary and waits for its compaction entry. */
 const fill = async (h: AgentHarness, id: string) => {
-  await turn(h, id, "first", blob(75_500), say("first done"))
+  await turn(h, id, "first", blob(73_500), say("first done"))
   await eventually(h, id, "TIMELINE_ENTRY")
 }
 
@@ -106,7 +106,7 @@ describe("ContextManagement workflows", () => {
   test("a post-admission failure in a ContextManagement workflow turn ends its workflow", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(76_000), say("first done"))
+      await turn(h, id, "first", blob(73_500), say("first done"))
       await eventually(h, id, "TIMELINE_ENTRY")
       const context = (h.hub as unknown as {
         context: { afterItems: (sessionId: string, turn: any) => void }
@@ -131,7 +131,7 @@ describe("ContextManagement workflows", () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       // A closed boundary fills most of the checkpoint window.
-      h.model.next(blob(76_000), say("first done"))
+      h.model.next(blob(73_500), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       await eventually(h, id, "TIMELINE_ENTRY")

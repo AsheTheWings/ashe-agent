@@ -693,6 +693,30 @@
       "maximum": 9007199254740991,
       "description": "Reference-only conversion jobs the harness queues."
     },
+    "artifactBundleWallMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Milliseconds after launch when the parent terminates an artifact compiler worker."
+    },
+    "artifactMaxSourceBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest UTF-8 source byte length accepted for a custom interactive artifact."
+    },
+    "artifactMaxBundleBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest compiled ES module byte length accepted for a custom interactive artifact."
+    },
+    "artifactMaxStateBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest UTF-8 JSON byte length accepted for an interactive artifact's durable state."
+    },
     "sqlite3Path": {
       "type": "string",
       "pattern": "^\\/",
