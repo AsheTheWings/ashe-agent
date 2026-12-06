@@ -72,15 +72,17 @@ states how far that reach goes and what limits it.
   new access token; the web client keeps its refresh token in the
   browser's `localStorage`.
 
-- The built-in web backend is trusted with its configured observer
-  credential (an owner API token) and never stores browser refresh tokens
-  or browser execution credentials. It validates access credentials online,
-  stores only the verified harness binding and shared organization, and
-  uses its observer credential only for read-only observation. Because
-  that observer credential is an owner API token and live session actions
-  can be settled by any authenticated owner connection, a compromised
-  backend holds the same reach as that API token, including completing
-  pending session actions.
+- The built-in web backend acts as a Full BFF between browsers and the
+  loopback harness. It is trusted with its configured observer credential
+  (an owner API token) and proxies browser `/v1/auth/*` exchanges, refresh
+  requests, and `/v1/ws` traffic to the harness in memory without
+  persisting browser refresh tokens, development passwords, or execution
+  credentials. It validates access credentials online for `/v1/web-state`
+  and `/v1/web/*`, stores only the verified harness binding and shared
+  organization, and uses its observer credential only for read-only
+  observation. Because both its observer credential and proxied browser
+  traffic carry owner reach, a compromised web backend holds full owner
+  reach over the harness.
 - Browser drafts are sensitive local data. They are partitioned by
   verified harness identity and principal, are never synchronized as
   shared authority, and are not silently deleted when a format is

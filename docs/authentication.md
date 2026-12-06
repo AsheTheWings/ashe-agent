@@ -127,12 +127,14 @@ revalidation. A replacement
 access token may arrive through `web.authenticate` on the same socket only
 when its principal and `harnessId` match. A different principal, a revoked
 credential, or a different harness binding closes shared access and
-requires a new authenticated snapshot. Refresh tokens never travel to the
-web backend.
+requires a new authenticated snapshot. The web backend proxies browser
+`/v1/auth/*` and `/v1/ws` requests to the harness in memory as a Full BFF
+without persisting refresh tokens, development passwords, or execution
+credentials.
 
-The browser keeps the existing cross-tab refresh coordinator and its
-separate refresh connection, so ordinary renewal preserves the direct
-execution socket. If Web Locks are unavailable or a bounded acquisition
+The browser keeps its cross-tab refresh coordinator and separate refresh
+connection over `/v1/ws`, so ordinary renewal preserves the active
+conversation socket. If Web Locks are unavailable or a bounded acquisition
 fails, the browser performs no unlocked exchange. An uncertain rotation is
 not treated as transparent success; recoverable work remains and the user
 is asked to sign in again in a secure context.

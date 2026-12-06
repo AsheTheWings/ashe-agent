@@ -19,12 +19,14 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of five packages. `packages/harness`
+The repository is a Bun workspace of seven packages. `packages/harness`
 holds the server's input layer, store, WebSocket server, turn loop, and
 the `ashe-agent` command; `packages/protocol` the protocol's message
 schemas; `packages/codemode` the interpreter that runs code mode
-programs; `packages/cli` the stateless `aa` CLI client; and `packages/web`
-the built-in browser client and its Bun web backend.
+programs; `packages/cli` the stateless `aa` CLI client; and nested
+`packages/web/shared`, `packages/web/backend`, and `packages/web/client`
+hold the web wire contracts, the Bun Full BFF web backend, and the
+built-in browser client.
 
 ## Set up
 
@@ -76,16 +78,18 @@ app: write a single line of 15 to 256 characters with no trailing newline
 into an owner-only file and configure it as the development password file
 instead of the app.
 
-For development, register the development server's HTTP callback, configure
-the development client's origin and browser-accessible WebSocket endpoint,
-and list the Vite host name when accessing it by a name. `bun run dev:web`
-selects development itself and uses the same config-file loader; it refuses
-an occupied port.
+For development, configure the web backend origin and start both the
+harness and the web backend; `bun run dev:web` selects the development
+profile itself, uses the same config-file loader, proxies `/v1` HTTP and
+WebSocket requests to the configured development web backend URL
+(defaulting to `http://127.0.0.1:7430`), and refuses an occupied port.
+List the Vite host name when accessing it by a name.
 
 `serve` also needs the providers, with each provider's API key file, and
 the default model; see [configuration](docs/configuration.md). The web
-backend serves the browser assets and its own authenticated state. Start
-it with the web inputs and observer credential, open the
+backend serves the browser assets, its own authenticated state, and the
+Full BFF proxy for harness HTTP and WebSocket endpoints. Start it with
+the web inputs and observer credential, open the
 [web client](docs/web-client.md), and sign in with the server's configured
 method (**Continue with GitHub** or, in development, the password form).
 [Authentication](docs/authentication.md) describes the flow and limits.
