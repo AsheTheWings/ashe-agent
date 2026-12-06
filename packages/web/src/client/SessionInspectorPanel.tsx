@@ -691,9 +691,13 @@ export const SessionInspectorBody = ({
   activeArtifact = null,
   sessionArtifacts = [],
   artifactZoomMode = "fit",
+  artifactReloadSeq = 0,
+  onReloadArtifact,
   onArtifactFitScaleChange,
   onArtifactMetaChange,
   onSelectArtifact,
+  onUnlinkArtifact,
+  onDeleteArtifact,
 }: {
   readonly sessionId: string
   readonly mode: "chat" | "session"
@@ -706,9 +710,13 @@ export const SessionInspectorBody = ({
   readonly activeArtifact?: ArtifactItem | null
   readonly sessionArtifacts?: ReadonlyArray<ArtifactItem>
   readonly artifactZoomMode?: PdfZoomMode
+  readonly artifactReloadSeq?: number
+  readonly onReloadArtifact?: (() => void) | undefined
   readonly onArtifactFitScaleChange?: ((scale: number) => void) | undefined
   readonly onArtifactMetaChange?: ((meta: ArtifactPdfMeta) => void) | undefined
   readonly onSelectArtifact?: ((artifact: ArtifactItem) => void) | undefined
+  readonly onUnlinkArtifact?: ((artifactId: string) => void) | undefined
+  readonly onDeleteArtifact?: ((artifactId: string) => void) | undefined
 }) => {
   const effectiveTab: InspectorTab = mode === "chat" && (tab === "insights" || tab === "display") ? "title" : tab
   const pendingPermissions = projection?.permissions.length ?? 0
@@ -716,12 +724,17 @@ export const SessionInspectorBody = ({
   if (effectiveTab === "artifacts") {
     return (
       <ArtifactsTab
+        sessionId={sessionId}
         activeArtifact={activeArtifact}
         sessionArtifacts={sessionArtifacts}
         zoomMode={artifactZoomMode}
+        reloadSeq={artifactReloadSeq}
+        onReloadArtifact={onReloadArtifact}
         onFitScaleChange={onArtifactFitScaleChange}
         onMetaChange={onArtifactMetaChange}
         onSelectArtifact={onSelectArtifact ?? (() => {})}
+        onUnlinkArtifact={onUnlinkArtifact}
+        onDeleteArtifact={onDeleteArtifact}
       />
     )
   }

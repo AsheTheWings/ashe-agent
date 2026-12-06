@@ -200,6 +200,23 @@ beforeAll(async () => {
             hasGrants: false,
           })
         }
+        else if (request.method === "artifact.list") {
+          respond({ artifacts: [] })
+        }
+        else if (request.method === "session.window.get") {
+          respond({ window: { sessionId: summary.id, isOpen: false, activeTarget: null, revision: 0, updatedAt: 1 } })
+        }
+        else if (request.method === "session.window.set") {
+          respond({
+            window: {
+              sessionId: summary.id,
+              isOpen: Boolean(request.params.isOpen),
+              activeTarget: (request.params.activeTarget as unknown) ?? null,
+              revision: 1,
+              updatedAt: Date.now(),
+            },
+          })
+        }
         else respond({})
       },
     },

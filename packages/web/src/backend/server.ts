@@ -8,6 +8,13 @@ import type { WebStore } from "./store.ts"
 import { WebStoreError } from "./store.ts"
 import { isSpaRoute } from "../shared/routes.ts"
 import {
+  WEB_ARTIFACT_SANDBOX_PATH,
+  buildArtifactSandboxCsp,
+  buildArtifactSandboxShellHtml,
+  randomSandboxNonce,
+  validateArtifactSandboxAllowlist,
+} from "../shared/artifact-sandbox-shell.ts"
+import {
   WEB_DIAGNOSTICS_PATH,
   WEB_HEALTH_PATH,
   WEB_IDENTITY_PATH,
@@ -86,7 +93,7 @@ const contentTypes: Readonly<Record<string, string>> = {
 
 const securityHeaders = {
   "content-security-policy":
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
@@ -140,6 +147,31 @@ export class WebServer {
         }
         if (url.pathname === WEB_IDENTITY_PATH) return this.identity(request)
         if (url.pathname === WEB_DIAGNOSTICS_PATH) return this.diagnostics(request)
+        if (url.pathname === WEB_ARTIFACT_SANDBOX_PATH) {
+          if (request.method !== "GET" && request.method !== "HEAD") {
+            return new Response("method not allowed", { status: 405 })
+          }
+          const validated = validateArtifactSandboxAllowlist(url.searchParams.getAll("allow"))
+          if (!validated.ok) {
+            return new Response(validated.reason, {
+              status: 400,
+              headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+            })
+          }
+          const nonce = randomSandboxNonce()
+          const html = buildArtifactSandboxShellHtml(nonce)
+          return new Response(request.method === "HEAD" ? null : html, {
+            status: 200,
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy": buildArtifactSandboxCsp(nonce, validated.origins),
+              "x-content-type-options": "nosniff",
+              "referrer-policy": "no-referrer",
+              "x-frame-options": "SAMEORIGIN",
+              "cache-control": "no-store",
+            },
+          })
+        }
         if (request.method !== "GET" && request.method !== "HEAD") return new Response("method not allowed", { status: 405 })
         return this.staticAsset(url.pathname, root)
       },

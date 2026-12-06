@@ -3169,7 +3169,7 @@ describe("owned three-view rendering", () => {
 
     const samplePdfArtifact: ArtifactItem = {
       id: "pdf:s1:sha-pdf:att-1",
-      kind: "pdf",
+      kind: "document",
       title: "short-stories-for-children-ingles-primaria-continuemos-estudiando.pdf",
       mediaType: "application/pdf",
       byteLength: 4096,

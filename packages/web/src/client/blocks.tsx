@@ -345,7 +345,7 @@ const RetainedDocumentTile = ({
   if (isPdf && sessionId !== null) {
     const artifact: ArtifactItem = {
       id: retainedPdfThumbnailCacheKey(sessionId, entry.content.contentId, referenceId),
-      kind: "pdf",
+      kind: "document",
       title: entry.name,
       mediaType: entry.content.mediaType,
       source: {
@@ -932,7 +932,7 @@ export const ChatAttachmentPreviews = ({
                     ? () => {
                         const artifact: ArtifactItem = {
                           id: `local-pdf:${item.id}`,
-                          kind: "pdf",
+                          kind: "document",
                           title: item.name,
                           mediaType: item.mediaType,
                           byteLength: item.file!.size,

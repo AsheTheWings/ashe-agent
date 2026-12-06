@@ -28,9 +28,12 @@ import { AgentQuestion, setDraftFailureReporter, setRenderFailureReporter } from
 import {
   ArtifactPreviewModal,
   ArtifactViewerHeader,
+  artifactItemFromSummary,
   useArtifactViewerState,
+  windowTargetFromArtifact,
   type ArtifactItem,
 } from "./ArtifactsPanel.tsx"
+import { useSyncedSessionWindow } from "./artifacts/window-sync.ts"
 import { ChatView, type ParentSessionNavigation, type PendingUploadMessage } from "./ChatView.tsx"
 import { WindowSnapshotsView } from "./WindowSnapshotsView.tsx"
 import { isPdfAttachment, retainedPdfThumbnailCacheKey } from "./pdf-preview.ts"
@@ -349,6 +352,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const observation = useClientState((state) => (state.activeSessionId === null ? undefined : state.observations[state.activeSessionId]))
   const observations = useClientState((state) => state.observations)
   const semantic = useClientState((state) => (state.activeSessionId === null ? undefined : state.semantic[state.activeSessionId]))
+  const artifactsBySession = useClientState((state) => state.artifactsBySession)
+  const artifactsById = useClientState((state) => state.artifactsById)
+  const windowStates = useClientState((state) => state.windowStates)
 
   const lastFinishedSeq =
     projection === undefined
@@ -440,6 +446,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("title")
   const [activeArtifactBySession, setActiveArtifactBySession] = useState<Readonly<Record<string, ArtifactItem | null>>>({})
   const [expandedArtifact, setExpandedArtifact] = useState<ArtifactItem | null>(null)
+  const [artifactReloadSeq, setArtifactReloadSeq] = useState(0)
+  const secondaryWindowOpenRef = useRef(secondaryWindowOpen)
+  secondaryWindowOpenRef.current = secondaryWindowOpen
   const [pendingUploads, setPendingUploads] = useState<ReadonlyArray<PendingUploadMessage>>([])
   const pendingUploadUrlsRef = useRef<Map<string, ReadonlyArray<string>>>(new Map())
   const scroller = useRef<HTMLDivElement>(null)
@@ -531,6 +540,31 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     }
   }, [])
 
+  const persistSessionWindow = useCallback(
+    (sessionId: string, isOpen: boolean, artifact: ArtifactItem | null) => {
+      const target = windowTargetFromArtifact(artifact)
+      if (artifact !== null && target === null) return
+      void client.setSessionWindow(sessionId, isOpen, target).catch(() => {})
+    },
+    [client],
+  )
+
+  const setSecondaryWindowOpenSynced = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) => {
+      const current = secondaryWindowOpenRef.current
+      const nextOpen = typeof next === "function" ? next(current) : next
+      if (nextOpen !== current) {
+        secondaryWindowOpenRef.current = nextOpen
+        setSecondaryWindowOpen(nextOpen)
+        if (active !== null) {
+          const currentArt = activeArtifactBySession[active] ?? null
+          persistSessionWindow(active, nextOpen, currentArt)
+        }
+      }
+    },
+    [active, activeArtifactBySession, persistSessionWindow],
+  )
+
   const openArtifact = useCallback(
     (artifact: ArtifactItem) => {
       if (active === null) {
@@ -539,10 +573,28 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
       }
       setActiveArtifactBySession((current) => ({ ...current, [active]: artifact }))
       setInspectorTab("artifacts")
+      secondaryWindowOpenRef.current = true
       setSecondaryWindowOpen(true)
+      persistSessionWindow(active, true, artifact)
     },
-    [active],
+    [active, persistSessionWindow],
   )
+
+  const syncedWindow = active === null ? undefined : windowStates[active]
+  useSyncedSessionWindow({
+    activeSessionId: active,
+    syncedWindow,
+    artifactsById,
+    client,
+    onSetWindowOpen: (open) => {
+      secondaryWindowOpenRef.current = open
+      setSecondaryWindowOpen(open)
+    },
+    onOpenArtifactsTab: () => setInspectorTab("artifacts"),
+    onSetActiveArtifact: (sessionId, artifact) => {
+      setActiveArtifactBySession((current) => (current[sessionId] === artifact ? current : { ...current, [sessionId]: artifact }))
+    },
+  })
 
   useEffect(() => {
     if (optimisticWorkingSessionId === null) return
@@ -1153,7 +1205,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             (currentView === "window-snapshots" && checkpointWindowSnapshotState !== null))
         if (hasSecondary) {
           event.preventDefault()
-          setSecondaryWindowOpen((open) => !open)
+          setSecondaryWindowOpenSynced((open) => !open)
         }
         return
       }
@@ -1168,7 +1220,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             (currentView === "window-snapshots" && checkpointWindowSnapshotState !== null))
         ) {
           event.preventDefault()
-          setSecondaryWindowOpen(false)
+          setSecondaryWindowOpenSynced(false)
           return
         }
         if (active !== null) switchView(active, "chat")
@@ -2111,7 +2163,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
   const sessionArtifacts = useMemo<ReadonlyArray<ArtifactItem>>(() => {
     if (active === null) return []
-    const byId = new Map<string, ArtifactItem>()
+    const appItems: Array<ArtifactItem> = (artifactsBySession[active] ?? []).map(artifactItemFromSummary)
+    const docById = new Map<string, ArtifactItem>()
     for (const pageItem of semantic?.entries ?? []) {
       const entry = pageItem.entry
       if (entry.kind === "user-message") {
@@ -2119,9 +2172,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           if (part.kind !== "attachment") continue
           if (!isPdfAttachment(part.content.mediaType, part.name)) continue
           const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, part.attachmentId)
-          byId.set(id, {
+          docById.set(id, {
             id,
-            kind: "pdf",
+            kind: "document",
             title: part.name,
             mediaType: part.content.mediaType,
             source: {
@@ -2137,9 +2190,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           if (part.kind === "text") continue
           if (!isPdfAttachment(part.content.mediaType, part.name)) continue
           const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, entry.id)
-          byId.set(id, {
+          docById.set(id, {
             id,
-            kind: "pdf",
+            kind: "document",
             title: part.name,
             mediaType: part.content.mediaType,
             source: {
@@ -2155,9 +2208,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           if (part.kind !== "media") continue
           if (!isPdfAttachment(part.content.mediaType, part.name)) continue
           const id = retainedPdfThumbnailCacheKey(active, part.content.contentId, entry.id)
-          byId.set(id, {
+          docById.set(id, {
             id,
-            kind: "pdf",
+            kind: "document",
             title: part.name,
             mediaType: part.content.mediaType,
             source: {
@@ -2176,10 +2229,10 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         for (const attachment of message.attachments ?? []) {
           if (!isPdfAttachment(attachment.mediaType, attachment.name)) continue
           const id = retainedPdfThumbnailCacheKey(active, attachment.contentId, attachment.attachmentId)
-          if (!byId.has(id)) {
-            byId.set(id, {
+          if (!docById.has(id)) {
+            docById.set(id, {
               id,
-              kind: "pdf",
+              kind: "document",
               title: attachment.name,
               mediaType: attachment.mediaType,
               source: {
@@ -2193,10 +2246,60 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
         }
       }
     }
-    return Array.from(byId.values()).reverse()
-  }, [active, chatProjection?.items, semantic?.entries])
+    return [...appItems, ...Array.from(docById.values()).reverse()]
+  }, [active, artifactsBySession, chatProjection?.items, semantic?.entries])
 
-  const activeArtifact = active === null ? null : (activeArtifactBySession[active] ?? null)
+  const rawActiveArtifact = active === null ? null : (activeArtifactBySession[active] ?? null)
+  const activeArtifact = useMemo<ArtifactItem | null>(() => {
+    if (rawActiveArtifact === null) return null
+    if (rawActiveArtifact.kind !== "app") return rawActiveArtifact
+    const live = artifactsById[rawActiveArtifact.id]
+    if (live !== undefined) return artifactItemFromSummary(live)
+    return rawActiveArtifact
+  }, [artifactsById, rawActiveArtifact])
+
+  const resolvedExpandedArtifact = useMemo<ArtifactItem | null>(() => {
+    if (expandedArtifact === null) return null
+    if (expandedArtifact.kind !== "app") return expandedArtifact
+    const live = artifactsById[expandedArtifact.id]
+    if (live !== undefined) return artifactItemFromSummary(live)
+    return null
+  }, [artifactsById, expandedArtifact])
+
+  useEffect(() => {
+    if (expandedArtifact !== null && expandedArtifact.kind === "app" && artifactsById[expandedArtifact.id] === undefined) {
+      setExpandedArtifact(null)
+    }
+  }, [artifactsById, expandedArtifact])
+
+  const handleCloseActiveArtifact = useCallback(() => {
+    if (active === null) return
+    setActiveArtifactBySession((current) => ({ ...current, [active]: null }))
+    persistSessionWindow(active, true, null)
+  }, [active, persistSessionWindow])
+
+  const handleUnlinkArtifact = useCallback(
+    (artifactId: string) => {
+      if (active === null) return
+      void client.unlinkArtifact(active, artifactId).catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Could not unlink artifact.")
+      })
+    },
+    [active, client],
+  )
+
+  const handleDeleteArtifact = useCallback(
+    (artifactId: string) => {
+      void client.deleteArtifact(artifactId).catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Could not delete artifact.")
+      })
+    },
+    [client],
+  )
+
+  const handleReloadArtifact = useCallback(() => {
+    setArtifactReloadSeq((n) => n + 1)
+  }, [])
 
   const effectiveInspectorTab: InspectorTab =
     currentView === "chat" && (inspectorTab === "insights" || inspectorTab === "display") ? "title" : inspectorTab
@@ -2229,9 +2332,8 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             onSelectZoom={artifactViewer.setZoomMode}
             downloading={artifactViewer.downloading}
             onDownload={() => void artifactViewer.download()}
-            onCloseArtifact={() =>
-              setActiveArtifactBySession((current) => ({ ...current, [active]: null }))
-            }
+            onReloadArtifact={handleReloadArtifact}
+            onCloseArtifact={handleCloseActiveArtifact}
             onExpandArtifact={(artifact) => setExpandedArtifact(artifact)}
           />
         ) : (
@@ -2256,11 +2358,16 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             activeArtifact={activeArtifact}
             sessionArtifacts={sessionArtifacts}
             artifactZoomMode={artifactViewer.zoomMode}
+            artifactReloadSeq={artifactReloadSeq}
+            onReloadArtifact={handleReloadArtifact}
             onArtifactFitScaleChange={artifactViewer.setFitScale}
             onArtifactMetaChange={artifactViewer.onMetaChange}
-            onSelectArtifact={(artifact) =>
+            onSelectArtifact={(artifact) => {
               setActiveArtifactBySession((current) => ({ ...current, [active]: artifact }))
-            }
+              persistSessionWindow(active, true, artifact)
+            }}
+            onUnlinkArtifact={handleUnlinkArtifact}
+            onDeleteArtifact={handleDeleteArtifact}
           />
         ),
       }
@@ -2287,6 +2394,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
   }, [
     active,
     activeArtifact,
+    artifactReloadSeq,
     artifactViewer.download,
     artifactViewer.downloading,
     artifactViewer.effectiveScale,
@@ -2298,10 +2406,15 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     currentView,
     draft?.selection.title,
     effectiveInspectorTab,
+    handleCloseActiveArtifact,
+    handleDeleteArtifact,
+    handleReloadArtifact,
     handleSelectCheckpointWindow,
     handleSelectSnapshot,
+    handleUnlinkArtifact,
     isHistoricalSnapshot,
     latestCheckpointWindowSnapshotId,
+    persistSessionWindow,
     projection,
     semantic?.checkpointWindowSnapshots,
     semantic?.checkpointWindows,
@@ -2591,14 +2704,14 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                 shortcuts={shortcuts}
                 hasSecondaryContent={hasSecondaryContent}
                 secondaryWindowOpen={showSecondaryWindow}
-                onToggleSecondaryWindow={() => setSecondaryWindowOpen((open) => !open)}
+                onToggleSecondaryWindow={() => setSecondaryWindowOpenSynced((open) => !open)}
                 sessionInsightsOpen={showSecondaryWindow && effectiveInspectorTab === "insights"}
                 onToggleSessionInsights={() => {
                   if (showSecondaryWindow && effectiveInspectorTab === "insights") {
-                    setSecondaryWindowOpen(false)
+                    setSecondaryWindowOpenSynced(false)
                   } else {
                     setInspectorTab("insights")
-                    setSecondaryWindowOpen(true)
+                    setSecondaryWindowOpenSynced(true)
                   }
                 }}
               />
@@ -2960,7 +3073,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                               aria-keyshortcuts="Alt+S"
                               data-slot="secondary-window-toggle"
                               className="aria-expanded:bg-transparent hover:bg-muted dark:hover:bg-muted/50"
-                              onClick={() => setSecondaryWindowOpen(false)}
+                              onClick={() => setSecondaryWindowOpenSynced(false)}
                             />
                           }
                         >
@@ -2985,7 +3098,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             {isMobileViewport && (
               <Sheet
                 open={showSecondaryWindow}
-                onOpenChange={(open) => setSecondaryWindowOpen(open)}
+                onOpenChange={(open) => setSecondaryWindowOpenSynced(open)}
               >
                 <SheetContent
                   side="right"
@@ -3017,7 +3130,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                             aria-label="Close secondary window"
                             aria-expanded={true}
                             className="aria-expanded:bg-transparent hover:bg-muted dark:hover:bg-muted/50"
-                            onClick={() => setSecondaryWindowOpen(false)}
+                            onClick={() => setSecondaryWindowOpenSynced(false)}
                           >
                             <SecondaryWindowIcon className="size-4" />
                           </Button>
@@ -3051,8 +3164,12 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           onOpenForkParent={openForkParent}
         />
 
-        {expandedArtifact !== null && (
-          <ArtifactPreviewModal artifact={expandedArtifact} onClose={() => setExpandedArtifact(null)} />
+        {resolvedExpandedArtifact !== null && (
+          <ArtifactPreviewModal
+            artifact={resolvedExpandedArtifact}
+            sessionId={active}
+            onClose={() => setExpandedArtifact(null)}
+          />
         )}
 
         <Toaster theme={theme.resolvedTheme} position="bottom-right" />
