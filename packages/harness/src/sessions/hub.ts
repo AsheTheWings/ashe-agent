@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path"
 import type { AIMessage } from "@langchain/core/messages"
 import { context as otelContext, ROOT_CONTEXT, type Context as TraceContext, type Span } from "@opentelemetry/api"
 import { Context, Effect, Exit, Fiber, Layer } from "effect"
@@ -49,6 +50,8 @@ import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { artifactTools, type ArtifactToolsHub } from "../tools/artifact/index.ts"
+import { dbTools } from "../tools/db/index.ts"
+import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
 import { ArtifactCompileError, type ArtifactCompilerPort } from "../artifacts/compiler.ts"
 import { ArtifactRateLimiter } from "../artifacts/rate-limit.ts"
 import { ArtifactStoreError } from "../artifacts/store.ts"
@@ -371,6 +374,9 @@ export interface HubOptions {
   readonly conversion?: ConversionPort | null
   readonly artifactCompiler?: ArtifactCompilerPort | null
   readonly artifactMaxStateBytes?: number
+  readonly agentDbs?: AgentDbStore
+  readonly agentDbsDir?: string
+  readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
   readonly artifactRateLimits?: {
     readonly eventMinIntervalMs?: number
     readonly eventWindowMs?: number
@@ -446,8 +452,10 @@ export class SessionHub {
   readonly communication: CommunicationStore
   readonly contentReferences: ContentReferences
   readonly attachmentMedia: AttachmentMedia
+  readonly agentDbs: AgentDbStore
   private readonly sessionTools: ReadonlyArray<Tool>
   private readonly artifactTools: ReadonlyArray<Tool>
+  private readonly dbTools: ReadonlyArray<Tool>
   private readonly artifactCompiler: ArtifactCompilerPort | null
   private readonly artifactMaxStateBytes: number
   private readonly artifactEventLimiter: ArtifactRateLimiter
@@ -493,6 +501,13 @@ export class SessionHub {
       now: () => this.now(),
     })
     this.artifactTools = artifactTools(this)
+    this.agentDbs =
+      options.agentDbs ??
+      new AgentDbStore({
+        dir: options.agentDbsDir ?? join(dirname(options.files.sessionsDir), "agent-dbs"),
+        ...options.agentDbOptions,
+      })
+    this.dbTools = dbTools(this.agentDbs)
     this.toolPolicy = options.toolPolicy ?? defaultToolPolicy()
     this.context = new ContextManagement(
       {
@@ -1679,7 +1694,13 @@ export class SessionHub {
    * `context_get_open_items` under any rules.
    */
   private offeredTools(rules: ReadonlyArray<Rule>, sessionId?: string): ReadonlyArray<Tool> {
-    return [...(this.options.tools?.() ?? []), ...this.sessionTools, ...this.artifactTools, ...this.context.tools].filter((tool) => {
+    return [
+      ...(this.options.tools?.() ?? []),
+      ...this.sessionTools,
+      ...this.artifactTools,
+      ...this.dbTools,
+      ...this.context.tools,
+    ].filter((tool) => {
       if (!UNCHECKED_CONTEXT_TOOLS.includes(tool.spec.name) && whollyDenied(rules, withholdingName(tool))) return false
       return tool.actions === undefined || (sessionId !== undefined && tool.actions.every((name) => this.actions.available(sessionId, name)))
     })

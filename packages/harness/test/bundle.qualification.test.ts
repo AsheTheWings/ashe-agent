@@ -663,4 +663,51 @@ describe("the bundle", () => {
       api.stop(true)
     }
   }, 120_000)
+
+  test("the exact standalone binary runs db dump-agent-dbs consistently and prunes stale dumps", () => {
+    const temp = mkdtempSync(join(tmpdir(), "ashe-agent-qual-agent-dbs-"))
+    try {
+      const stateDir = join(temp, "state")
+      const agentDbsDir = join(stateDir, "agent-dbs")
+      const dumpsDir = join(temp, "dumps/agent-dbs")
+      mkdirSync(agentDbsDir, { recursive: true, mode: 0o700 })
+
+      const db = new Database(join(agentDbsDir, "chess.db"), { create: true, readwrite: true })
+      try {
+        db.run("PRAGMA journal_mode = WAL")
+        db.run("CREATE TABLE games (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
+        db.run("INSERT INTO games (result) VALUES ('1-0')")
+      } finally {
+        db.close()
+      }
+
+      mkdirSync(dumpsDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(dumpsDir, "stale.db"), "stale")
+
+      const result = Bun.spawnSync([binary, "db", "dump-agent-dbs", dumpsDir], {
+        cwd: extracted,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          ASHE_AGENT_PROFILE: "development",
+          ASHE_AGENT_STATE_DIR: stateDir,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect(result.stderr.toString()).toBe("")
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.toString()).toContain("dumped 1 agent database(s)")
+      expect(existsSync(join(dumpsDir, "stale.db"))).toBe(false)
+      expect(existsSync(join(dumpsDir, "chess.db"))).toBe(true)
+
+      const dumped = new Database(join(dumpsDir, "chess.db"), { readonly: true })
+      try {
+        expect(dumped.query<{ result: string }, []>("SELECT result FROM games").all()).toEqual([{ result: "1-0" }])
+      } finally {
+        dumped.close()
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

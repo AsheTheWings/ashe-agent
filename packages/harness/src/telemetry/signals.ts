@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 15
+export const SIGNAL_CATALOG_VERSION = 16
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -62,6 +62,11 @@ export const ERROR_CLASSES = [
   "artifact_state_conflict",
   "artifact_network_denied",
   "artifact_rate_limited",
+  "agent_db_invalid_name",
+  "agent_db_not_found",
+  "agent_db_forbidden_sql",
+  "agent_db_limit_exceeded",
+  "agent_db_sql_failed",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -139,6 +144,7 @@ export const ARTIFACT_OPERATIONS = [
   "event",
   "network_permission",
 ] as const
+export const AGENT_DB_OPERATIONS = ["list", "schema", "query", "execute", "delete"] as const
 
 /** Every attribute a signal may carry, with its type and, when bounded by a list, its values. */
 export const ATTRIBUTES = {
@@ -246,6 +252,11 @@ export const ATTRIBUTES = {
     type: "string",
     values: ["custom", "builtin"] as const,
     description: "Whether the interactive artifact is custom TSX or built-in.",
+  },
+  "ashe_agent.agent_db.operation": {
+    type: "string",
+    values: AGENT_DB_OPERATIONS,
+    description: "The named agent SQLite database operation.",
   },
   "web.operation": {
     type: "string",
@@ -365,6 +376,10 @@ export const SPANS = {
     description: "One artifact lifecycle, state, window, or wake-up event operation.",
     attributes: ["ashe_agent.artifact.operation", "ashe_agent.artifact.kind", "ashe_agent.artifact.source", "error.type"],
   },
+  "ashe_agent.agent_db.operation": {
+    description: "One named agent SQLite database operation.",
+    attributes: ["ashe_agent.agent_db.operation", "error.type"],
+  },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const METRICS = {
@@ -411,6 +426,12 @@ export const METRICS = {
     unit: "s",
     description: "Duration of one bounded custom artifact TSX compilation worker job.",
     attributes: ["ashe_agent.artifact.bundle.outcome"],
+  },
+  "ashe_agent.agent_db.duration": {
+    kind: "histogram",
+    unit: "s",
+    description: "Duration of one named agent SQLite database operation.",
+    attributes: ["ashe_agent.agent_db.operation", "error.type"],
   },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>
 

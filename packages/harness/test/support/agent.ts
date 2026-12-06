@@ -9,6 +9,7 @@ import { Effect, Schema } from "effect"
 import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
 import type { ConversionPort, ImagePolicy } from "../../src/content/conversion.ts"
 import type { ArtifactCompilerPort } from "../../src/artifacts/compiler.ts"
+import type { AgentDbStoreOptions } from "../../src/agent-dbs/store.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
 import { measureCall } from "../../src/agent/measurement.ts"
@@ -315,6 +316,7 @@ export class AgentHarness {
       readonly conversion?: ConversionPort | null
       readonly artifactCompiler?: ArtifactCompilerPort | null
       readonly artifactMaxStateBytes?: number
+      readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
       readonly artifactRateLimits?: {
         readonly eventMinIntervalMs?: number
         readonly eventWindowMs?: number
@@ -375,6 +377,7 @@ export class AgentHarness {
       ...(this.options.conversion === undefined ? {} : { conversion: this.options.conversion }),
       ...(this.options.artifactCompiler === undefined ? {} : { artifactCompiler: this.options.artifactCompiler }),
       ...(this.options.artifactMaxStateBytes === undefined ? {} : { artifactMaxStateBytes: this.options.artifactMaxStateBytes }),
+      ...(this.options.agentDbOptions === undefined ? {} : { agentDbOptions: this.options.agentDbOptions }),
       ...(this.options.artifactRateLimits === undefined ? {} : { artifactRateLimits: this.options.artifactRateLimits }),
       ...(this.options.contentMediaOptions === undefined ? {} : { contentMediaOptions: this.options.contentMediaOptions }),
       ...(this.options.contentReferences === undefined ? {} : { contentReferences: this.options.contentReferences }),

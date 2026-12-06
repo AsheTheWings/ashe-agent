@@ -159,9 +159,11 @@ const runCall = (
 export const catalogTools = (inventory: ReadonlyArray<Tool>): ReadonlyArray<CatalogTool> =>
   CodeMode.make({ tools: programTools(inventory, true) }).catalog
 
-/** The tools code mode may discover and execute: direct-only session, context, and artifact tools are excluded. */
+/** The tools code mode may discover and execute: direct-only session, context, artifact, and db tools are excluded. */
 export const codeModeInventory = (inventory: ReadonlyArray<Tool>): ReadonlyArray<Tool> =>
-  inventory.filter((tool) => tool.namespace !== "session" && tool.namespace !== "context" && tool.namespace !== "artifact")
+  inventory.filter(
+    (tool) => tool.namespace !== "session" && tool.namespace !== "context" && tool.namespace !== "artifact" && tool.namespace !== "db",
+  )
 
 /**
  * The code mode catalog of a session with `rules`, over the tools

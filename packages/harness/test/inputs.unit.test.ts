@@ -225,12 +225,23 @@ describe("malformed values", () => {
     expect(issuesOf(resolveInputs("serve", sources(env, serveFiles)))).toEqual(["ASHE_AGENT_MCP_SERVERS"])
   })
 
-  test("an MCP server cannot claim the session namespace", () => {
-    const env = {
-      ...serveEnv,
-      ASHE_AGENT_MCP_SERVERS: JSON.stringify({ session: { type: "stdio", command: "server" } }),
+  test("an MCP server cannot claim the session or db namespace", () => {
+    for (const reserved of ["session", "artifact", "db"]) {
+      const env = {
+        ...serveEnv,
+        ASHE_AGENT_MCP_SERVERS: JSON.stringify({ [reserved]: { type: "stdio", command: "server" } }),
+      }
+      expect(issuesOf(resolveInputs("serve", sources(env, serveFiles)))).toEqual(["ASHE_AGENT_MCP_SERVERS"])
     }
-    expect(issuesOf(resolveInputs("serve", sources(env, serveFiles)))).toEqual(["ASHE_AGENT_MCP_SERVERS"])
+  })
+
+  test("agentDbMaxBytesPerDb enforces at least one 4096-byte SQLite page", () => {
+    for (const bad of ["0", "4095"]) {
+      const env = { ...serveEnv, ASHE_AGENT_AGENT_DB_MAX_BYTES_PER_DB: bad }
+      expect(issuesOf(resolveInputs("serve", sources(env, serveFiles)))).toEqual(["ASHE_AGENT_AGENT_DB_MAX_BYTES_PER_DB"])
+    }
+    const ok = resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_AGENT_DB_MAX_BYTES_PER_DB: "4096" }, serveFiles))
+    expect(ok.ok).toBe(true)
   })
 
   test("an MCP server accepts only codemode false", () => {

@@ -728,6 +728,36 @@
       "maximum": 9007199254740991,
       "description": "Largest UTF-8 JSON byte length accepted for an interactive artifact's durable state."
     },
+    "agentDbMaxDatabases": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum number of named agent SQLite databases allowed under <state-dir>/agent-dbs."
+    },
+    "agentDbMaxBytesPerDb": {
+      "type": "integer",
+      "minimum": 4096,
+      "maximum": 9007199254740991,
+      "description": "Maximum SQLite file size in bytes enforced per agent database via PRAGMA max_page_count (at least 4096)."
+    },
+    "agentDbMaxQueryRows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum number of rows returned by one db_query call before truncating."
+    },
+    "agentDbMaxResultBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum UTF-8 JSON byte length returned by one db_query call before truncating."
+    },
+    "agentDbBusyTimeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "SQLite busy timeout in milliseconds applied to every agent database connection."
+    },
     "sqlite3Path": {
       "type": "string",
       "pattern": "^\\/",

@@ -19,6 +19,7 @@ import { fileSetup } from "./titles/setup.ts"
 import { configuredModels } from "./models/registry.ts"
 import { databasePath, openDatabase, openDatabaseReadonly, Store } from "./store/database.ts"
 import { dumpDatabase } from "./store/dump.ts"
+import { dumpAgentDbs } from "./agent-dbs/store.ts"
 import { migrationFiles } from "./store/migration-files.ts"
 import { applyMigrations, discoverMigrations, MigrationError, readMigrationStatus } from "./store/migrations.ts"
 import { mcpLogEvents } from "./telemetry/mcp-events.ts"
@@ -37,6 +38,7 @@ commands:
   migrate                  apply pending database migrations
   migrate status           list applied and pending migrations without writing
   db dump <path>           write a consistent copy of the database to <path>
+  db dump-agent-dbs <dir>  write consistent copies of named agent databases into <dir>
   token create <name>      create an API token and print it once
   token list               list active API tokens
   token revoke <name>      revoke an API token
@@ -263,6 +265,14 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
           conversion,
           artifactCompiler,
           artifactMaxStateBytes: inputs.artifactMaxStateBytes,
+          agentDbsDir: join(inputs.stateDir, "agent-dbs"),
+          agentDbOptions: {
+            maxDatabases: inputs.agentDbMaxDatabases,
+            maxBytesPerDb: inputs.agentDbMaxBytesPerDb,
+            maxQueryRows: inputs.agentDbMaxQueryRows,
+            maxResultBytes: inputs.agentDbMaxResultBytes,
+            busyTimeoutMs: inputs.agentDbBusyTimeoutMs,
+          },
           contentMediaOptions: {
             ...pdfGeometry,
             pagesPerWindow: inputs.contentPdfPagesPerWindow,
@@ -355,13 +365,23 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
   },
 
   async db(args) {
-    if (args.length !== 2 || args[0] !== "dump") usageError("db dump takes one path")
-    const { inputs } = loadInputsOrExit("db")
-    const destination = resolve(args[1]!)
-    if (!existsSync(dirname(destination))) fail(`no directory ${dirname(destination)}`)
-    openCurrentDatabase(inputs.stateDir).close()
-    dumpDatabase(databasePath(inputs.stateDir), destination)
-    process.stdout.write(`dumped to ${destination}\n`)
+    if (args.length === 2 && args[0] === "dump") {
+      const { inputs } = loadInputsOrExit("db")
+      const destination = resolve(args[1]!)
+      if (!existsSync(dirname(destination))) fail(`no directory ${dirname(destination)}`)
+      openCurrentDatabase(inputs.stateDir).close()
+      dumpDatabase(databasePath(inputs.stateDir), destination)
+      process.stdout.write(`dumped to ${destination}\n`)
+      return
+    }
+    if (args.length === 2 && args[0] === "dump-agent-dbs") {
+      const { inputs } = loadInputsOrExit("db")
+      const destination = resolve(args[1]!)
+      const result = dumpAgentDbs(inputs.stateDir, destination)
+      process.stdout.write(`dumped ${result.dumped.length} agent database(s) to ${destination}\n`)
+      return
+    }
+    usageError("db takes dump <path> or dump-agent-dbs <dir>")
   },
 
   async token(args) {
