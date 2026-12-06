@@ -51,9 +51,11 @@ beforeAll(() => {
   mkdirSync(join(assets, "assets"), { recursive: true })
   mkdirSync(join(assets, "pdfjs", "wasm"), { recursive: true })
   mkdirSync(join(assets, "pdfjs", "standard_fonts"), { recursive: true })
+  mkdirSync(join(assets, "artifact-runtime"), { recursive: true })
   writeFileSync(join(assets, "index.html"), "<!doctype html><title>AsheAgent</title>")
   writeFileSync(join(assets, "assets", "app-abcdef12.js"), "console.log('web')")
   writeFileSync(join(assets, "assets", "pdf.worker.min-abcdef12.mjs"), "export default 1")
+  writeFileSync(join(assets, "artifact-runtime", "react.mjs"), "export default {}")
   writeFileSync(join(assets, "pdfjs", "wasm", "openjpeg.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
   writeFileSync(
     join(assets, "pdfjs", "standard_fonts", "LiberationSans-BoldItalic.ttf"),
@@ -124,6 +126,38 @@ describe("web server boundaries", () => {
     const shell = await fetch(base() + "/")
     expect(shell.status).toBe(200)
     expect(shell.headers.get("cache-control")).toBe("no-cache")
+    const csp = shell.headers.get("content-security-policy") ?? ""
+    expect(csp).toContain("frame-src 'self'")
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'")
+    expect(csp).toContain("frame-ancestors 'none'")
+    const runtimeAsset = await fetch(base() + "/artifact-runtime/react.mjs")
+    expect(runtimeAsset.status).toBe(200)
+    expect(runtimeAsset.headers.get("content-type")).toBe("text/javascript; charset=utf-8")
+    expect(runtimeAsset.headers.get("cache-control")).toBe("no-cache")
+
+    const sandboxDefault = await fetch(base() + "/v1/web/artifact-sandbox")
+    expect(sandboxDefault.status).toBe(200)
+    expect(sandboxDefault.headers.get("content-type")).toBe("text/html; charset=utf-8")
+    expect(sandboxDefault.headers.get("cache-control")).toBe("no-store")
+    expect(sandboxDefault.headers.get("x-frame-options")).toBe("SAMEORIGIN")
+    expect(sandboxDefault.headers.get("referrer-policy")).toBe("no-referrer")
+    const sandboxDefaultCsp = sandboxDefault.headers.get("content-security-policy") ?? ""
+    const nonceMatch = /script-src 'nonce-([0-9a-f]{32})' blob:/.exec(sandboxDefaultCsp)
+    expect(nonceMatch).not.toBeNull()
+    expect(sandboxDefaultCsp).toContain("connect-src 'none'")
+    expect(sandboxDefaultCsp).toContain("frame-ancestors 'self'")
+    const sandboxHtml = await sandboxDefault.text()
+    expect(sandboxHtml).toContain(`<script nonce="${nonceMatch![1]}">`)
+
+    const sandboxAllowed = await fetch(base() + "/v1/web/artifact-sandbox?allow=https%3A%2F%2Fapi.open-meteo.com")
+    expect(sandboxAllowed.status).toBe(200)
+    const allowedCsp = sandboxAllowed.headers.get("content-security-policy") ?? ""
+    expect(allowedCsp).toContain("connect-src https://api.open-meteo.com")
+    expect(allowedCsp).toContain("img-src data: blob: https://api.open-meteo.com")
+    expect(allowedCsp).not.toContain(`nonce-${nonceMatch![1]}`)
+
+    const sandboxRejected = await fetch(base() + "/v1/web/artifact-sandbox?allow=https%3A%2F%2F127.0.0.1")
+    expect(sandboxRejected.status).toBe(400)
     const sessionShell = await fetch(base() + "/sessions/s1")
     expect(sessionShell.status).toBe(200)
     expect(sessionShell.headers.get("cache-control")).toBe("no-cache")

@@ -4,6 +4,9 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js"
 import {
+  ARTIFACT_BUNDLE_PATH,
+  ARTIFACT_INTERACT_ACTION,
+  ArtifactInteractActionArgs,
   AUTH_METHODS_PATH,
   ErrorCode,
   PASSWORD_SIGN_IN_PATH,
@@ -14,11 +17,16 @@ import {
   PROTOCOL_VERSION,
   STAGED_UPLOAD_CONTENT_PATH,
   type ApprovalGrant,
+  type ArtifactDetail,
+  type ArtifactInteractActionResult,
+  type ArtifactSummary,
   type InputMode,
   type InputReceipt,
   type PathCompletionResult,
   type SessionObservation,
   type SessionTitleView,
+  type SessionWindowState,
+  type SessionWindowTarget,
   type SemanticEntry,
   type SemanticPageEntry,
   type StagePathResult,
@@ -60,6 +68,30 @@ export type SemanticSessionState = {
   readonly loadingOlderEntries: boolean
 }
 
+export type ArtifactRuntimeState = {
+  readonly state: unknown
+  readonly stateVersion: number
+  readonly updatedAt: number
+}
+
+export type MountedArtifactCommandHandler = (
+  command: string,
+  args: unknown,
+) => Promise<ArtifactInteractActionResult>
+
+/**
+ * Applies a `SessionWindowState` update only when its revision strictly exceeds
+ * the currently observed revision (preventing stale events or older RPC responses
+ * from reverting newer Secondary Window state).
+ */
+export const applySessionWindowUpdate = (
+  current: SessionWindowState | undefined,
+  incoming: SessionWindowState,
+): SessionWindowState => {
+  if (current !== undefined && incoming.revision <= current.revision) return current
+  return incoming
+}
+
 export type ClientState = {
   readonly status: ConnectionStatus
   /** True while resuming a stored session or completing a sign-in callback before authentication settles. */
@@ -83,6 +115,14 @@ export type ClientState = {
   readonly semantic: Readonly<Record<string, SemanticSessionState>>
   readonly timelines: Readonly<Record<string, SessionTimelines>>
   readonly titleViews: Readonly<Record<string, SessionTitleView>>
+  /** Linked interactive app artifacts per session, ordered newest updated first. */
+  readonly artifactsBySession: Readonly<Record<string, ReadonlyArray<ArtifactSummary>>>
+  /** Latest summary metadata for known interactive artifacts keyed by artifact id. */
+  readonly artifactsById: Readonly<Record<string, ArtifactSummary>>
+  /** Latest durable JSON state for hydrated or updated interactive artifacts. */
+  readonly artifactStatesById: Readonly<Record<string, ArtifactRuntimeState>>
+  /** Authoritative synced Secondary Window state per session. */
+  readonly windowStates: Readonly<Record<string, SessionWindowState>>
   /** Question set and permission request ids whose live action this connection owns. */
   readonly owned: { readonly questions: ReadonlyArray<string>; readonly permissions: ReadonlyArray<string> }
 }
@@ -217,6 +257,19 @@ export class SessionClient {
   private readonly titleViewPending = new Map<string, string | undefined>()
   private readonly titleViewScheduled = new Map<string, string | undefined>()
   private readonly titleViewSeq = new Map<string, number>()
+  private readonly artifactsSeq = new Map<string, number>()
+  private readonly windowSeq = new Map<string, number>()
+  private readonly canceledArtifactActions = new Set<string>()
+  private serverSupportedActions: ReadonlyArray<string> = []
+  private advertisedActionsKey: string | null = null
+  private mountedArtifactHosts: Array<{
+    readonly sessionId: string
+    readonly artifactId: string
+    readonly execute: MountedArtifactCommandHandler
+  }> = []
+  /** Bounded in-memory cache of compiled artifact module bytes keyed by `${artifactId}:${revision}`. */
+  private readonly artifactBundleCache = new Map<string, Uint8Array>()
+  private readonly artifactBundleInFlight = new Map<string, Promise<Uint8Array>>()
   private readonly pendingDeltas: Array<SessionEvent> = []
   private cancelDeltaFrame: (() => void) | null = null
   /** Session-scoped LRU object URL cache for retained media previews. */
@@ -251,6 +304,10 @@ export class SessionClient {
       semantic: {},
       timelines: {},
       titleViews: {},
+      artifactsBySession: {},
+      artifactsById: {},
+      artifactStatesById: {},
+      windowStates: {},
       owned: { questions: [], permissions: [] },
     }))
   }
@@ -420,6 +477,10 @@ export class SessionClient {
       semantic: {},
       timelines: {},
       titleViews: {},
+      artifactsBySession: {},
+      artifactsById: {},
+      artifactStatesById: {},
+      windowStates: {},
       sessions: [],
       sessionsLoaded: false,
       requestedSelections: {},
@@ -438,6 +499,9 @@ export class SessionClient {
     this.pendingDeltas.length = 0
     this.access = null
     this.pendingActions.clear()
+    this.canceledArtifactActions.clear()
+    this.serverSupportedActions = []
+    this.advertisedActionsKey = null
     this.set({ owned: { questions: [], permissions: [] } })
     const connection = this.connection
     this.connection = null
@@ -605,10 +669,9 @@ export class SessionClient {
       sessionsLoaded: true,
     })
     const { actions } = await connection.request("actions.list", {})
-    const supported = actions
-      .map((action) => action.name)
-      .filter((name) => name === QUESTIONS_ACTION || name === PERMISSION_ACTION)
-    await connection.request("client.setActions", { actions: supported })
+    this.serverSupportedActions = actions.map((action) => action.name)
+    this.advertisedActionsKey = null
+    await this.syncAdvertisedActions(connection)
     const active = this.state.activeSessionId
     if (active !== null) {
       try {
@@ -649,6 +712,9 @@ export class SessionClient {
         sessions,
         projections: { ...this.state.projections, [sessionId]: nextProjection },
       })
+      for (const event of events) {
+        this.applyArtifactOrWindowEvent(event)
+      }
     } else {
       this.set({ sessions })
     }
@@ -662,6 +728,8 @@ export class SessionClient {
       }
       this.scheduleTimelinesRefresh(sessionId)
       this.scheduleTitleViewRefresh(sessionId)
+      void this.refreshSessionArtifacts(sessionId).catch(() => {})
+      void this.refreshSessionWindow(sessionId).catch(() => {})
     }, 0)
   }
 
@@ -953,10 +1021,167 @@ export class SessionClient {
     if (["SELECTION_CHANGED", "PERMISSION_RESOLVED"].includes(event.event.type)) {
       this.scheduleTitleViewRefresh(event.sessionId)
     }
+    this.applyArtifactOrWindowEvent(event)
+  }
+
+  private applyArtifactOrWindowEvent(event: SessionEvent) {
+    const body = event.event
+    if (body.type === "SESSION_WINDOW_UPDATED") {
+      const current = this.state.windowStates[event.sessionId]
+      const incoming: SessionWindowState = {
+        sessionId: event.sessionId,
+        isOpen: body.isOpen,
+        activeTarget: body.activeTarget,
+        revision: body.revision,
+        updatedAt: body.updatedAt,
+      }
+      const next = applySessionWindowUpdate(current, incoming)
+      if (next !== current) {
+        this.set({ windowStates: { ...this.state.windowStates, [event.sessionId]: next } })
+      }
+      return
+    }
+    if (body.type === "ARTIFACT_LINKED") {
+      const artifact = body.artifact
+      const existingList = this.state.artifactsBySession[event.sessionId] ?? []
+      const nextList = [artifact, ...existingList.filter((item) => item.id !== artifact.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      )
+      this.set({
+        artifactsById: { ...this.state.artifactsById, [artifact.id]: artifact },
+        artifactsBySession: { ...this.state.artifactsBySession, [event.sessionId]: nextList },
+      })
+      return
+    }
+    if (body.type === "ARTIFACT_UNLINKED") {
+      const artifactId = body.artifactId
+      if (body.reason === "deleted") {
+        const nextById = { ...this.state.artifactsById }
+        delete nextById[artifactId]
+        const nextStates = { ...this.state.artifactStatesById }
+        delete nextStates[artifactId]
+        const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
+        for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
+          nextBySession[sid] = list.filter((item) => item.id !== artifactId)
+        }
+        this.set({
+          artifactsById: nextById,
+          artifactStatesById: nextStates,
+          artifactsBySession: nextBySession,
+        })
+      } else {
+        const existingList = this.state.artifactsBySession[event.sessionId] ?? []
+        this.set({
+          artifactsBySession: {
+            ...this.state.artifactsBySession,
+            [event.sessionId]: existingList.filter((item) => item.id !== artifactId),
+          },
+        })
+      }
+      return
+    }
+    if (body.type === "ARTIFACT_UPDATED") {
+      const artifact = body.artifact
+      const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
+      for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
+        nextBySession[sid] = list.some((item) => item.id === artifact.id)
+          ? list.map((item) => (item.id === artifact.id ? artifact : item)).sort((a, b) => b.updatedAt - a.updatedAt)
+          : list
+      }
+      this.set({
+        artifactsById: { ...this.state.artifactsById, [artifact.id]: artifact },
+        artifactsBySession: nextBySession,
+      })
+      return
+    }
+    if (body.type === "ARTIFACT_STATE_UPDATED") {
+      const existingState = this.state.artifactStatesById[body.artifactId]
+      if (existingState !== undefined && body.stateVersion < existingState.stateVersion) return
+      const nextStates: Record<string, ArtifactRuntimeState> = {
+        ...this.state.artifactStatesById,
+        [body.artifactId]: {
+          state: body.state,
+          stateVersion: body.stateVersion,
+          updatedAt: body.updatedAt,
+        },
+      }
+      const existingSummary = this.state.artifactsById[body.artifactId]
+      if (existingSummary === undefined) {
+        this.set({ artifactStatesById: nextStates })
+        return
+      }
+      const updatedSummary: ArtifactSummary = {
+        ...existingSummary,
+        stateVersion: Math.max(existingSummary.stateVersion, body.stateVersion),
+        updatedAt: Math.max(existingSummary.updatedAt, body.updatedAt),
+      }
+      const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
+      for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
+        nextBySession[sid] = list.some((item) => item.id === body.artifactId)
+          ? list.map((item) => (item.id === body.artifactId ? updatedSummary : item))
+          : list
+      }
+      this.set({
+        artifactStatesById: nextStates,
+        artifactsById: { ...this.state.artifactsById, [body.artifactId]: updatedSummary },
+        artifactsBySession: nextBySession,
+      })
+    }
+  }
+
+  private desiredActions(): ReadonlyArray<string> {
+    const base = this.serverSupportedActions.filter(
+      (name) => name === QUESTIONS_ACTION || name === PERMISSION_ACTION,
+    )
+    if (
+      this.mountedArtifactHosts.length > 0 &&
+      this.serverSupportedActions.includes(ARTIFACT_INTERACT_ACTION)
+    ) {
+      return [...base, ARTIFACT_INTERACT_ACTION]
+    }
+    return base
+  }
+
+  private async syncAdvertisedActions(connection: Connection | null = this.connection): Promise<void> {
+    if (connection === null || this.connection !== connection) return
+    const actions = this.desiredActions()
+    const key = actions.join(",")
+    if (key === this.advertisedActionsKey) return
+    this.advertisedActionsKey = key
+    try {
+      await connection.request("client.setActions", { actions })
+    } catch {
+      if (this.advertisedActionsKey === key) this.advertisedActionsKey = null
+    }
+  }
+
+  /**
+   * Registers the currently mounted, ready custom app iframe host so this connection
+   * dynamically advertises `artifact.interact` ONLY while an app iframe is mounted and ready.
+   */
+  registerMountedArtifactHost(
+    sessionId: string,
+    artifactId: string,
+    execute: MountedArtifactCommandHandler,
+  ): () => void {
+    const entry = { sessionId, artifactId, execute }
+    this.mountedArtifactHosts.push(entry)
+    if (this.state.status === "connected") void this.syncAdvertisedActions()
+    return () => {
+      const idx = this.mountedArtifactHosts.indexOf(entry)
+      if (idx >= 0) {
+        this.mountedArtifactHosts.splice(idx, 1)
+        if (this.state.status === "connected") void this.syncAdvertisedActions()
+      }
+    }
   }
 
   /** Records a declared action so the UI's answer can complete this exact assignment. */
   private receiveAction(action: { actionId: string; sessionId: string; name: string; arguments: unknown }) {
+    if (action.name === ARTIFACT_INTERACT_ACTION) {
+      void this.handleArtifactInteractAction(action)
+      return
+    }
     let subjectId: string
     if (action.name === QUESTIONS_ACTION) {
       const decoded = Schema.decodeUnknownResult(QuestionsActionArgs)(action.arguments)
@@ -979,7 +1204,56 @@ export class SessionClient {
     this.set({ owned: { questions, permissions } })
   }
 
+  private async handleArtifactInteractAction(action: {
+    readonly actionId: string
+    readonly sessionId: string
+    readonly name: string
+    readonly arguments: unknown
+  }) {
+    const decoded = Schema.decodeUnknownResult(ArtifactInteractActionArgs)(action.arguments)
+    const complete = async (result: ArtifactInteractActionResult) => {
+      if (this.canceledArtifactActions.delete(action.actionId)) return
+      await this.call("action.complete", {
+        sessionId: action.sessionId,
+        actionId: action.actionId,
+        result,
+      }).catch(() => {})
+    }
+    if (decoded._tag === "Failure") {
+      await complete({ ok: false, code: "command_failed", message: "invalid artifact.interact arguments" })
+      return
+    }
+    const { artifactId, command, args } = decoded.success
+    let host: { readonly execute: MountedArtifactCommandHandler } | null = null
+    for (let i = this.mountedArtifactHosts.length - 1; i >= 0; i -= 1) {
+      const candidate = this.mountedArtifactHosts[i]!
+      if (candidate.sessionId === action.sessionId && candidate.artifactId === artifactId) {
+        host = candidate
+        break
+      }
+    }
+    if (host === null) {
+      await complete({
+        ok: false,
+        code: "not_mounted",
+        message: `artifact ${artifactId} is not mounted in this tab`,
+      })
+      return
+    }
+    try {
+      const result = await host.execute(command, args)
+      await complete(result)
+    } catch (error) {
+      await complete({
+        ok: false,
+        code: "command_failed",
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
   private cancelAction(actionId: string) {
+    this.canceledArtifactActions.add(actionId)
     for (const [key, action] of this.pendingActions) {
       if (action.actionId !== actionId) continue
       this.pendingActions.delete(key)
@@ -1919,6 +2193,237 @@ export class SessionClient {
     this.contentBlobCache.clear()
     this.contentBlobInFlight.clear()
     this.contentBlobBytes = 0
+    this.artifactBundleCache.clear()
+    this.artifactBundleInFlight.clear()
+  }
+
+  async refreshSessionArtifacts(sessionId: string): Promise<ReadonlyArray<ArtifactSummary>> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return []
+    const seq = (this.artifactsSeq.get(sessionId) ?? 0) + 1
+    this.artifactsSeq.set(sessionId, seq)
+    try {
+      const { artifacts } = await connection.request("artifact.list", { sessionId, scope: "session" })
+      if (this.connection !== connection || this.state.status !== "connected" || this.artifactsSeq.get(sessionId) !== seq) {
+        return artifacts
+      }
+      const nextById = { ...this.state.artifactsById }
+      const staleHydratedIds: Array<string> = []
+      for (const item of artifacts) {
+        nextById[item.id] = item
+        const hydrated = this.state.artifactStatesById[item.id]
+        if (hydrated !== undefined && item.stateVersion > hydrated.stateVersion) {
+          staleHydratedIds.push(item.id)
+        }
+      }
+      const sorted = [...artifacts].sort((a, b) => b.updatedAt - a.updatedAt)
+      this.set({
+        artifactsById: nextById,
+        artifactsBySession: { ...this.state.artifactsBySession, [sessionId]: sorted },
+      })
+      for (const staleId of staleHydratedIds) {
+        void this.getArtifactDetail(staleId).catch(() => {})
+      }
+      return sorted
+    } catch (error) {
+      if (error instanceof ConnectionClosed) return []
+      throw error
+    }
+  }
+
+  async refreshSessionWindow(sessionId: string): Promise<SessionWindowState | null> {
+    const connection = this.connection
+    if (connection === null || this.state.status !== "connected") return null
+    const seq = (this.windowSeq.get(sessionId) ?? 0) + 1
+    this.windowSeq.set(sessionId, seq)
+    try {
+      const { window } = await connection.request("session.window.get", { sessionId })
+      if (this.connection !== connection || this.state.status !== "connected" || this.windowSeq.get(sessionId) !== seq) {
+        return window
+      }
+      const current = this.state.windowStates[sessionId]
+      const next = applySessionWindowUpdate(current, window)
+      if (next !== current) {
+        this.set({ windowStates: { ...this.state.windowStates, [sessionId]: next } })
+      }
+      return next
+    } catch (error) {
+      if (error instanceof ConnectionClosed) return null
+      throw error
+    }
+  }
+
+  async getArtifactDetail(artifactId: string, includeSource = false): Promise<ArtifactDetail> {
+    const { artifact } = await this.call("artifact.get", {
+      artifactId,
+      ...(includeSource ? { includeSource: true } : {}),
+    })
+    const { state, sourceCode: _source, ...summary } = artifact
+    const existingState = this.state.artifactStatesById[artifact.id]
+    const nextState: ArtifactRuntimeState =
+      existingState !== undefined && existingState.stateVersion > artifact.stateVersion
+        ? existingState
+        : { state, stateVersion: artifact.stateVersion, updatedAt: artifact.updatedAt }
+    this.set({
+      artifactsById: { ...this.state.artifactsById, [artifact.id]: summary },
+      artifactStatesById: { ...this.state.artifactStatesById, [artifact.id]: nextState },
+    })
+    return artifact
+  }
+
+  async setSessionWindow(
+    sessionId: string,
+    isOpen: boolean,
+    activeTarget: SessionWindowTarget | null,
+  ): Promise<SessionWindowState> {
+    const { window } = await this.call("session.window.set", { sessionId, isOpen, activeTarget })
+    const current = this.state.windowStates[sessionId]
+    const next = applySessionWindowUpdate(current, window)
+    if (next !== current) {
+      this.set({ windowStates: { ...this.state.windowStates, [sessionId]: next } })
+    }
+    return next
+  }
+
+  async setArtifactState(
+    artifactId: string,
+    mode: "replace" | "patch",
+    state: unknown,
+    expectedStateVersion?: number,
+  ): Promise<{ readonly artifactId: string; readonly state: unknown; readonly stateVersion: number; readonly updatedAt: number }> {
+    const updated = await this.call("artifact.state.set", {
+      artifactId,
+      mode,
+      state,
+      ...(expectedStateVersion === undefined ? {} : { expectedStateVersion }),
+    })
+    const existingState = this.state.artifactStatesById[artifactId]
+    if (existingState === undefined || updated.stateVersion >= existingState.stateVersion) {
+      this.set({
+        artifactStatesById: {
+          ...this.state.artifactStatesById,
+          [artifactId]: {
+            state: updated.state,
+            stateVersion: updated.stateVersion,
+            updatedAt: updated.updatedAt,
+          },
+        },
+      })
+    }
+    return updated
+  }
+
+  async emitArtifactEvent(input: {
+    readonly sessionId: string
+    readonly artifactId: string
+    readonly submissionId: string
+    readonly eventType: string
+    readonly summary: string
+    readonly payload: unknown
+    readonly delivery?: InputMode
+  }): Promise<InputReceipt> {
+    const { receipt } = await this.call("artifact.event.emit", {
+      sessionId: input.sessionId,
+      artifactId: input.artifactId,
+      submissionId: input.submissionId,
+      eventType: input.eventType,
+      summary: input.summary,
+      payload: input.payload,
+      ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+    })
+    return receipt
+  }
+
+  async linkArtifact(sessionId: string, artifactId: string): Promise<ArtifactSummary> {
+    const { artifact } = await this.call("artifact.link", { sessionId, artifactId })
+    const existingList = this.state.artifactsBySession[sessionId] ?? []
+    const nextList = [artifact, ...existingList.filter((item) => item.id !== artifact.id)].sort(
+      (a, b) => b.updatedAt - a.updatedAt,
+    )
+    this.set({
+      artifactsById: { ...this.state.artifactsById, [artifact.id]: artifact },
+      artifactsBySession: { ...this.state.artifactsBySession, [sessionId]: nextList },
+    })
+    return artifact
+  }
+
+  async unlinkArtifact(sessionId: string, artifactId: string): Promise<boolean> {
+    const { unlinked } = await this.call("artifact.unlink", { sessionId, artifactId })
+    const existingList = this.state.artifactsBySession[sessionId] ?? []
+    this.set({
+      artifactsBySession: {
+        ...this.state.artifactsBySession,
+        [sessionId]: existingList.filter((item) => item.id !== artifactId),
+      },
+    })
+    return unlinked
+  }
+
+  async deleteArtifact(artifactId: string): Promise<boolean> {
+    const { deleted } = await this.call("artifact.delete", { artifactId })
+    const nextById = { ...this.state.artifactsById }
+    delete nextById[artifactId]
+    const nextStates = { ...this.state.artifactStatesById }
+    delete nextStates[artifactId]
+    const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
+    for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
+      nextBySession[sid] = list.filter((item) => item.id !== artifactId)
+    }
+    this.set({
+      artifactsById: nextById,
+      artifactStatesById: nextStates,
+      artifactsBySession: nextBySession,
+    })
+    return deleted
+  }
+
+  /** Fetches compiled ESM bytes for one artifact revision with owner bearer auth, cached in memory. */
+  async downloadArtifactBundle(artifactId: string, revision: number): Promise<Uint8Array> {
+    const cacheKey = `${artifactId}:${revision}`
+    const cached = this.artifactBundleCache.get(cacheKey)
+    if (cached !== undefined) {
+      this.artifactBundleCache.delete(cacheKey)
+      this.artifactBundleCache.set(cacheKey, cached)
+      return cached
+    }
+    const inFlight = this.artifactBundleInFlight.get(cacheKey)
+    if (inFlight !== undefined) return await inFlight
+    const token = this.access?.token
+    if (token === undefined) throw new Error("not signed in")
+    const generation = this.generation
+    const url = new URL(this.state.serverUrl)
+    url.protocol = url.protocol === "wss:" ? "https:" : "http:"
+    url.pathname = `${ARTIFACT_BUNDLE_PATH}/${encodeURIComponent(artifactId)}/revisions/${encodeURIComponent(String(revision))}/bundle`
+    url.search = ""
+    const pending = fetch(url, { headers: { authorization: `Bearer ${token}` } })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(
+            response.status === 401
+              ? "sign in again"
+              : response.status === 404
+                ? "artifact bundle not found"
+                : `artifact bundle download failed (${response.status})`,
+          )
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (this.generation === generation) {
+          this.artifactBundleCache.set(cacheKey, bytes)
+          while (this.artifactBundleCache.size > 32) {
+            const oldest = this.artifactBundleCache.keys().next().value
+            if (oldest === undefined || oldest === cacheKey) break
+            this.artifactBundleCache.delete(oldest)
+          }
+        }
+        return bytes
+      })
+      .finally(() => {
+        if (this.artifactBundleInFlight.get(cacheKey) === pending) {
+          this.artifactBundleInFlight.delete(cacheKey)
+        }
+      })
+    this.artifactBundleInFlight.set(cacheKey, pending)
+    return await pending
   }
 
   private warmDecodedImage(url: string) {
@@ -2054,6 +2559,8 @@ export class SessionClient {
         void connection.request("session.unsubscribe", { sessionId }).catch(() => {})
         this.scheduleTimelinesRefresh(session.id)
         this.scheduleTitleViewRefresh(session.id)
+        void this.refreshSessionArtifacts(session.id).catch(() => {})
+        void this.refreshSessionWindow(session.id).catch(() => {})
       }
       return session
     }

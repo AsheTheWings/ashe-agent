@@ -5,6 +5,19 @@ import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Plugin } from "vite"
+import {
+  ARTIFACT_RUNTIME_FILES,
+  compileArtifactRuntimeModules,
+  writeArtifactRuntimeBundle,
+  type ArtifactRuntimeFile,
+} from "./scripts/artifact-runtime.ts"
+import {
+  WEB_ARTIFACT_SANDBOX_PATH,
+  buildArtifactSandboxCsp,
+  buildArtifactSandboxShellHtml,
+  randomSandboxNonce,
+  validateArtifactSandboxAllowlist,
+} from "./src/shared/artifact-sandbox-shell.ts"
 
 const require = createRequire(import.meta.url)
 const pdfJsPackageDir = dirname(require.resolve("pdfjs-dist/package.json"))
@@ -91,8 +104,76 @@ const pdfJsAssetsPlugin = (): Plugin => {
   }
 }
 
+/** Pre-bundles and dev-serves the curated browser runtime for sandboxed custom app artifacts. */
+const artifactRuntimePlugin = (): Plugin => {
+  let outDir = "dist"
+  let rootDir = fileURLToPath(new URL(".", import.meta.url))
+  let cachedDevModules: Promise<Readonly<Record<ArtifactRuntimeFile, string>>> | null = null
+  return {
+    name: "ashe-agent-artifact-runtime",
+    configResolved(config) {
+      rootDir = config.root
+      outDir = config.build.outDir
+    },
+    configureServer(server) {
+      server.middlewares.use(WEB_ARTIFACT_SANDBOX_PATH, (req, res, next) => {
+        const method = (req.method ?? "GET").toUpperCase()
+        if (method !== "GET" && method !== "HEAD") {
+          res.statusCode = 405
+          res.end("method not allowed")
+          return
+        }
+        const parsed = new URL(req.url ?? "/", "http://127.0.0.1")
+        if (parsed.pathname !== "/" && parsed.pathname !== "") {
+          next()
+          return
+        }
+        const validated = validateArtifactSandboxAllowlist(parsed.searchParams.getAll("allow"))
+        if (!validated.ok) {
+          res.statusCode = 400
+          res.setHeader("Content-Type", "text/plain; charset=utf-8")
+          res.setHeader("Cache-Control", "no-store")
+          res.end(validated.reason)
+          return
+        }
+        const nonce = randomSandboxNonce()
+        const html = buildArtifactSandboxShellHtml(nonce)
+        res.statusCode = 200
+        res.setHeader("Content-Type", "text/html; charset=utf-8")
+        res.setHeader("Content-Security-Policy", buildArtifactSandboxCsp(nonce, validated.origins))
+        res.setHeader("X-Content-Type-Options", "nosniff")
+        res.setHeader("Referrer-Policy", "no-referrer")
+        res.setHeader("X-Frame-Options", "SAMEORIGIN")
+        res.setHeader("Cache-Control", "no-store")
+        res.end(method === "HEAD" ? "" : html)
+      })
+      server.middlewares.use("/artifact-runtime/", (req, res, next) => {
+        const raw = (req.url?.split("?")[0] ?? "").replace(/^\/+/, "")
+        if (!(ARTIFACT_RUNTIME_FILES as ReadonlyArray<string>).includes(raw)) {
+          next()
+          return
+        }
+        cachedDevModules ??= compileArtifactRuntimeModules(rootDir)
+        void cachedDevModules
+          .then((modules) => {
+            res.setHeader("Content-Type", "text/javascript; charset=utf-8")
+            res.setHeader("Cache-Control", "no-cache")
+            res.end(modules[raw as ArtifactRuntimeFile])
+          })
+          .catch((error) => {
+            res.statusCode = 500
+            res.end(error instanceof Error ? error.message : String(error))
+          })
+      })
+    },
+    async closeBundle() {
+      await writeArtifactRuntimeBundle(rootDir, resolve(rootDir, outDir))
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfJsAssetsPlugin()],
+  plugins: [react(), tailwindcss(), pdfJsAssetsPlugin(), artifactRuntimePlugin()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // Production uses the page's origin; the development entry point supplies its endpoint.
   define: { __ASHE_AGENT_DEV_SERVER_URL__: "null" },

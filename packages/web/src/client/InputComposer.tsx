@@ -438,7 +438,7 @@ const AttachmentsStrip = ({
                 ? () =>
                     setPdfModalArtifact({
                       id: `draft-pdf:${attachment.stagingUploadId ?? attachment.uploadId}`,
-                      kind: "pdf",
+                      kind: "document",
                       title: attachment.name,
                       mediaType: attachment.mediaType || "application/pdf",
                       byteLength: localFile.size,
@@ -452,7 +452,7 @@ const AttachmentsStrip = ({
                           attachment.attachment!.contentId,
                           attachment.attachment!.attachmentId,
                         ),
-                        kind: "pdf",
+                        kind: "document",
                         title: attachment.name,
                         mediaType: attachment.mediaType || "application/pdf",
                         source: {

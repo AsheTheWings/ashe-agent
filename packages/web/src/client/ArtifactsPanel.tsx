@@ -1,20 +1,42 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import {
+  AppWindowIcon,
   CheckIcon,
   ChevronDownIcon,
   DownloadIcon,
   FileTextIcon,
+  GlobeIcon,
   Loader2Icon,
   Maximize2Icon,
+  MoreHorizontalIcon,
+  RotateCwIcon,
+  Trash2Icon,
+  UnlinkIcon,
   XIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react"
+import type {
+  ArtifactCommandDeclaration,
+  ArtifactSummary,
+  SessionWindowTarget,
+} from "@ashe-agent/protocol"
 import type { PDFDocumentProxy } from "pdfjs-dist"
 import { toast } from "sonner"
 import { cn } from "cn"
 import { useClient } from "@/app/client-context.tsx"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog.tsx"
+import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
   DropdownMenu,
@@ -24,6 +46,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
+import { ArtifactAppViewer } from "./artifacts/ArtifactAppViewer.tsx"
 import { AttachmentFallbackBody } from "./attachment-artwork.tsx"
 import {
   PDF_CSS_UNITS,
@@ -51,17 +74,60 @@ export type PdfArtifactSource =
       readonly blob: Blob
     }
 
-/**
- * Discriminated artifact descriptor rendered in the Secondary Window's Artifacts tab
- * and expandable into the full-viewport modal viewer.
- */
-export type ArtifactItem = {
+export type AppArtifactItem = {
   readonly id: string
-  readonly kind: "pdf"
+  readonly kind: "app"
+  readonly source: "custom" | "builtin"
+  readonly builtinType: string | null
+  readonly title: string
+  readonly description: string
+  readonly currentRevision: number
+  readonly stateVersion: number
+  readonly commands: ReadonlyArray<ArtifactCommandDeclaration>
+  readonly networkAllowlist: ReadonlyArray<string>
+  readonly updatedAt: number
+}
+
+export type DocumentArtifactItem = {
+  readonly id: string
+  readonly kind: "document"
   readonly title: string
   readonly mediaType: string
   readonly byteLength?: number | undefined
   readonly source: PdfArtifactSource
+}
+
+/**
+ * Discriminated artifact descriptor rendered in the Secondary Window's Artifacts tab
+ * and expandable into the full-viewport modal viewer.
+ */
+export type ArtifactItem = AppArtifactItem | DocumentArtifactItem
+
+export const artifactItemFromSummary = (summary: ArtifactSummary): AppArtifactItem => ({
+  id: summary.id,
+  kind: "app",
+  source: summary.source,
+  builtinType: summary.builtinType,
+  title: summary.title,
+  description: summary.description,
+  currentRevision: summary.currentRevision,
+  stateVersion: summary.stateVersion,
+  commands: summary.commands,
+  networkAllowlist: summary.networkAllowlist,
+  updatedAt: summary.updatedAt,
+})
+
+export const windowTargetFromArtifact = (artifact: ArtifactItem | null): SessionWindowTarget | null => {
+  if (artifact === null) return null
+  if (artifact.kind === "app") return { kind: "app", artifactId: artifact.id }
+  if (artifact.source.kind !== "retained") return null
+  return {
+    kind: "document",
+    contentId: artifact.source.contentId,
+    referenceId: artifact.source.referenceId,
+    title: artifact.title,
+    mediaType: artifact.mediaType,
+  }
 }
 
 export type PdfZoomMode = "fit" | number
@@ -89,7 +155,7 @@ const ZOOM_PRESETS: ReadonlyArray<number> = [0.25, 0.5, 0.75, 1, 1.5, 2]
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 4
 
-const artifactCacheKey = (artifact: ArtifactItem): string =>
+const artifactCacheKey = (artifact: DocumentArtifactItem): string =>
   artifact.source.kind === "retained"
     ? retainedPdfThumbnailCacheKey(artifact.source.sessionId, artifact.source.contentId, artifact.source.referenceId)
     : artifact.id
@@ -213,7 +279,7 @@ export const useArtifactViewerState = (artifact: ArtifactItem | null): ArtifactV
   }, [])
 
   const download = useCallback(async () => {
-    if (artifact === null || downloading) return
+    if (artifact === null || artifact.kind !== "document" || downloading) return
     setDownloading(true)
     try {
       const cachedBlob = meta !== null && meta.artifactId === artifact.id ? meta.blob : null
@@ -501,7 +567,52 @@ const PdfZoomMenu = ({
   )
 }
 
-/** Single-row Claude-style header rendered directly inside the Secondary Window header bar when viewing an artifact. */
+const ApprovedOriginsBadge = ({
+  origins,
+  compact = false,
+}: {
+  readonly origins: ReadonlyArray<string>
+  readonly compact?: boolean | undefined
+}) => {
+  if (origins.length === 0) return null
+  const label = compact
+    ? `${origins.length}`
+    : origins.length === 1
+      ? new URL(origins[0]!).host
+      : `${origins.length} origins`
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Badge
+            variant="secondary"
+            data-slot="artifact-network-badge"
+            aria-label={`Approved network origins: ${origins.join(", ")}`}
+            className={cn(
+              "h-5 shrink-0 gap-1 px-1.5 font-mono text-[10px] font-normal",
+              compact ? "max-w-14" : "max-w-36",
+            )}
+          />
+        }
+      >
+        <GlobeIcon className="size-3 shrink-0" />
+        <span className="truncate">{label}</span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="max-w-xs">
+        <div className="flex flex-col gap-0.5 text-[11px]">
+          <span className="font-medium">Approved network origins</span>
+          {origins.map((origin) => (
+            <span key={origin} className="font-mono opacity-90">
+              {origin}
+            </span>
+          ))}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** Single-row header rendered directly inside the Secondary Window header bar when viewing an artifact. */
 export const ArtifactViewerHeader = ({
   artifact,
   zoomMode,
@@ -509,6 +620,7 @@ export const ArtifactViewerHeader = ({
   onSelectZoom,
   downloading,
   onDownload,
+  onReloadArtifact,
   onCloseArtifact,
   onExpandArtifact,
 }: {
@@ -518,35 +630,65 @@ export const ArtifactViewerHeader = ({
   readonly onSelectZoom: (next: PdfZoomMode) => void
   readonly downloading: boolean
   readonly onDownload: () => void
+  readonly onReloadArtifact?: (() => void) | undefined
   readonly onCloseArtifact: () => void
   readonly onExpandArtifact: (artifact: ArtifactItem) => void
 }) => (
   <div data-slot="artifact-viewer-header" className="flex min-w-0 flex-1 items-center justify-between gap-2">
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
-      <FileTextIcon className="text-muted-foreground size-4 shrink-0" />
+      {artifact.kind === "app" ? (
+        <AppWindowIcon className="text-muted-foreground size-4 shrink-0" />
+      ) : (
+        <FileTextIcon className="text-muted-foreground size-4 shrink-0" />
+      )}
       <MiddleTruncatedFilename name={artifact.title} />
+      {artifact.kind === "app" && <ApprovedOriginsBadge origins={artifact.networkAllowlist} compact />}
     </div>
 
     <div className="flex shrink-0 items-center gap-0.5">
-      <PdfZoomMenu zoomMode={zoomMode} effectiveScale={effectiveScale} onSelectZoom={onSelectZoom} />
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Download ${artifact.title}`}
-              data-slot="artifact-download"
-              disabled={downloading}
-              onClick={onDownload}
-            />
-          }
-        >
-          {downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
-        </TooltipTrigger>
-        <TooltipContent>Download</TooltipContent>
-      </Tooltip>
+      {artifact.kind === "document" ? (
+        <>
+          <PdfZoomMenu zoomMode={zoomMode} effectiveScale={effectiveScale} onSelectZoom={onSelectZoom} />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Download ${artifact.title}`}
+                  data-slot="artifact-download"
+                  disabled={downloading}
+                  onClick={onDownload}
+                />
+              }
+            >
+              {downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
+            </TooltipTrigger>
+            <TooltipContent>Download</TooltipContent>
+          </Tooltip>
+        </>
+      ) : (
+        onReloadArtifact !== undefined && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Reload ${artifact.title}`}
+                  data-slot="artifact-reload"
+                  onClick={onReloadArtifact}
+                />
+              }
+            >
+              <RotateCwIcon className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent>Reload app</TooltipContent>
+          </Tooltip>
+        )
+      )}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -586,7 +728,7 @@ export const ArtifactViewerHeader = ({
 )
 
 const useArtifactPdfDocument = (
-  artifact: ArtifactItem,
+  artifact: DocumentArtifactItem,
 ): {
   readonly doc: PDFDocumentProxy | null
   readonly blob: Blob | null
@@ -743,7 +885,7 @@ const PdfArtifactViewerBody = ({
   onFitScaleChange,
   onMetaChange,
 }: {
-  readonly artifact: ArtifactItem
+  readonly artifact: DocumentArtifactItem
   readonly zoomMode: PdfZoomMode
   readonly edgeToEdge?: boolean
   readonly onFitScaleChange: (scale: number) => void
@@ -922,15 +1064,18 @@ const PdfArtifactViewerBody = ({
   )
 }
 
-/** Claude-style centered PDF/artifact modal dialog (for composer PDFs and Secondary Window Expand). */
+/** Centered full-viewport modal dialog for expanded PDF documents and interactive app artifacts. */
 export const ArtifactPreviewModal = ({
   artifact,
+  sessionId,
   onClose,
 }: {
   readonly artifact: ArtifactItem
+  readonly sessionId?: string | null | undefined
   readonly onClose: () => void
 }) => {
   const viewer = useArtifactViewerState(artifact)
+  const [modalReloadSeq, setModalReloadSeq] = useState(0)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -944,23 +1089,30 @@ export const ArtifactPreviewModal = ({
     return () => window.removeEventListener("keydown", onKeyDown, true)
   }, [onClose])
 
-  const effectiveMeta: ArtifactPdfMeta =
-    viewer.meta !== null && viewer.meta.artifactId === artifact.id
-      ? viewer.meta
-      : {
-          artifactId: artifact.id,
-          pageCount: null,
-          byteLength: artifact.byteLength ?? null,
-          blob: artifact.source.kind === "blob" ? artifact.source.blob : null,
-        }
-
-  const subtitleParts: Array<string> = ["PDF"]
-  if (effectiveMeta.pageCount !== null) {
-    subtitleParts.push(`${effectiveMeta.pageCount} ${effectiveMeta.pageCount === 1 ? "page" : "pages"}`)
-  }
-  if (effectiveMeta.byteLength !== null && effectiveMeta.byteLength > 0) {
-    subtitleParts.push(formatBytes(effectiveMeta.byteLength))
-  }
+  const subtitle = (() => {
+    if (artifact.kind === "app") {
+      const parts = [artifact.source === "builtin" ? "Built-in app" : "Custom app", `rev ${artifact.currentRevision}`]
+      if (artifact.description.trim() !== "") parts.push(artifact.description.trim())
+      return parts.join(" · ")
+    }
+    const effectiveMeta: ArtifactPdfMeta =
+      viewer.meta !== null && viewer.meta.artifactId === artifact.id
+        ? viewer.meta
+        : {
+            artifactId: artifact.id,
+            pageCount: null,
+            byteLength: artifact.byteLength ?? null,
+            blob: artifact.source.kind === "blob" ? artifact.source.blob : null,
+          }
+    const subtitleParts: Array<string> = ["PDF"]
+    if (effectiveMeta.pageCount !== null) {
+      subtitleParts.push(`${effectiveMeta.pageCount} ${effectiveMeta.pageCount === 1 ? "page" : "pages"}`)
+    }
+    if (effectiveMeta.byteLength !== null && effectiveMeta.byteLength > 0) {
+      subtitleParts.push(formatBytes(effectiveMeta.byteLength))
+    }
+    return subtitleParts.join(" · ")
+  })()
 
   const modal = (
     <div
@@ -977,36 +1129,58 @@ export const ArtifactPreviewModal = ({
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5">
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-sm font-semibold text-foreground" title={artifact.title}>
-              {artifact.title}
-            </h2>
-            <p className="text-muted-foreground text-xs tabular-nums">
-              {subtitleParts.join(" · ")}
-            </p>
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-sm font-semibold text-foreground" title={artifact.title}>
+                {artifact.title}
+              </h2>
+              {artifact.kind === "app" && <ApprovedOriginsBadge origins={artifact.networkAllowlist} />}
+            </div>
+            <p className="text-muted-foreground truncate text-xs tabular-nums">{subtitle}</p>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            <PdfZoomMenu
-              zoomMode={viewer.zoomMode}
-              effectiveScale={viewer.effectiveScale}
-              onSelectZoom={viewer.setZoomMode}
-            />
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Download ${artifact.title}`}
-                    disabled={viewer.downloading}
-                    onClick={() => void viewer.download()}
-                  />
-                }
-              >
-                {viewer.downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
-              </TooltipTrigger>
-              <TooltipContent>Download</TooltipContent>
-            </Tooltip>
+            {artifact.kind === "document" ? (
+              <>
+                <PdfZoomMenu
+                  zoomMode={viewer.zoomMode}
+                  effectiveScale={viewer.effectiveScale}
+                  onSelectZoom={viewer.setZoomMode}
+                />
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Download ${artifact.title}`}
+                        disabled={viewer.downloading}
+                        onClick={() => void viewer.download()}
+                      />
+                    }
+                  >
+                    {viewer.downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
+                  </TooltipTrigger>
+                  <TooltipContent>Download</TooltipContent>
+                </Tooltip>
+              </>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Reload ${artifact.title}`}
+                      onClick={() => setModalReloadSeq((n) => n + 1)}
+                    />
+                  }
+                >
+                  <RotateCwIcon className="size-4" />
+                </TooltipTrigger>
+                <TooltipContent>Reload app</TooltipContent>
+              </Tooltip>
+            )}
             <Button
               type="button"
               variant="ghost"
@@ -1020,12 +1194,26 @@ export const ArtifactPreviewModal = ({
           </div>
         </div>
 
-        <PdfArtifactViewerBody
-          artifact={artifact}
-          zoomMode={viewer.zoomMode}
-          onFitScaleChange={viewer.setFitScale}
-          onMetaChange={viewer.onMetaChange}
-        />
+        {artifact.kind === "app" && sessionId !== undefined && sessionId !== null ? (
+          <ArtifactAppViewer
+            key={artifact.id}
+            sessionId={sessionId}
+            artifact={artifact}
+            reloadSeq={modalReloadSeq}
+            onRequestReload={() => setModalReloadSeq((n) => n + 1)}
+          />
+        ) : artifact.kind === "document" ? (
+          <PdfArtifactViewerBody
+            artifact={artifact}
+            zoomMode={viewer.zoomMode}
+            onFitScaleChange={viewer.setFitScale}
+            onMetaChange={viewer.onMetaChange}
+          />
+        ) : (
+          <div className="text-muted-foreground flex flex-1 items-center justify-center p-6 text-xs">
+            Open a session to view this app artifact.
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1033,11 +1221,11 @@ export const ArtifactPreviewModal = ({
   return typeof document === "undefined" ? modal : createPortal(modal, document.body)
 }
 
-const ArtifactPickerCard = ({
+const DocumentArtifactPickerCard = ({
   artifact,
   onSelect,
 }: {
-  readonly artifact: ArtifactItem
+  readonly artifact: DocumentArtifactItem
   readonly onSelect: (artifact: ArtifactItem) => void
 }) => {
   const client = useClient()
@@ -1120,24 +1308,141 @@ const ArtifactPickerCard = ({
   )
 }
 
-/** Full-bleed Secondary Window tab body for PDF artifacts (header controls live in Secondary Window header). */
+const AppArtifactPickerCard = ({
+  artifact,
+  onSelect,
+  onUnlink,
+  onRequestDelete,
+}: {
+  readonly artifact: AppArtifactItem
+  readonly onSelect: (artifact: ArtifactItem) => void
+  readonly onUnlink?: ((artifactId: string) => void) | undefined
+  readonly onRequestDelete?: ((artifact: AppArtifactItem) => void) | undefined
+}) => (
+  <div className="group/artifact relative flex flex-col gap-1.5">
+    <button
+      type="button"
+      data-slot="artifact-list-item"
+      data-artifact-kind="app"
+      title={artifact.title}
+      onClick={() => onSelect(artifact)}
+      className="focus-visible:ring-ring flex w-full flex-col gap-1.5 rounded-xl text-start outline-none focus-visible:ring-2"
+    >
+      <div className="bg-card border-border/80 group-hover/artifact:border-ring/60 relative flex h-[120px] w-full flex-col justify-between overflow-hidden rounded-[10px] border p-2.5 shadow-xs transition-colors">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-1 pt-1">
+          <div className="bg-muted/70 text-foreground flex size-8 shrink-0 items-center justify-center rounded-lg">
+            <AppWindowIcon className="size-4" />
+          </div>
+          {artifact.description.trim() !== "" && (
+            <p className="text-muted-foreground line-clamp-2 text-center text-[11px] leading-snug">
+              {artifact.description}
+            </p>
+          )}
+        </div>
+        <div className="pointer-events-none flex shrink-0 items-center justify-between gap-1 pt-1">
+          <span className="bg-card inline-flex rounded-full shadow-xs">
+            <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[11px] font-medium uppercase tracking-wide">
+              {artifact.source === "builtin" ? "Built-in" : "App"}
+            </span>
+          </span>
+          {artifact.networkAllowlist.length > 0 && (
+            <span
+              className="bg-card inline-flex rounded-full shadow-xs"
+              title={`Approved origins: ${artifact.networkAllowlist.join(", ")}`}
+            >
+              <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center gap-1 rounded-full px-1.5 text-[10px] font-medium">
+                <GlobeIcon className="size-2.5" />
+                {artifact.networkAllowlist.length}
+              </span>
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="min-w-0 px-0.5">
+        <p className="truncate text-xs font-medium text-foreground">{artifact.title}</p>
+        <p className="text-muted-foreground text-[11px] tabular-nums">rev {artifact.currentRevision}</p>
+      </div>
+    </button>
+
+    {(onUnlink !== undefined || onRequestDelete !== undefined) && (
+      <div className="absolute top-1.5 right-1.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon-xs"
+                aria-label={`Actions for ${artifact.title}`}
+                data-slot="artifact-card-actions"
+                onClick={(event) => event.stopPropagation()}
+                className="bg-card/90 size-6 opacity-80 shadow-xs backdrop-blur-xs hover:opacity-100"
+              />
+            }
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={4} className="min-w-36 rounded-xl p-1 shadow-lg">
+            {onUnlink !== undefined && (
+              <DropdownMenuItem
+                className="gap-2 rounded-lg text-xs"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onUnlink(artifact.id)
+                }}
+              >
+                <UnlinkIcon className="size-3.5 text-muted-foreground" />
+                <span>Unlink from session</span>
+              </DropdownMenuItem>
+            )}
+            {onRequestDelete !== undefined && (
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive gap-2 rounded-lg text-xs"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onRequestDelete(artifact)
+                }}
+              >
+                <Trash2Icon className="size-3.5" />
+                <span>Delete artifact</span>
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    )}
+  </div>
+)
+
+/** Full-bleed Secondary Window tab body for interactive app artifacts and PDF documents. */
 export const ArtifactsTab = ({
+  sessionId,
   activeArtifact,
   sessionArtifacts,
   zoomMode = "fit",
+  reloadSeq = 0,
+  onReloadArtifact,
   onFitScaleChange,
   onMetaChange,
   onSelectArtifact,
+  onUnlinkArtifact,
+  onDeleteArtifact,
 }: {
+  readonly sessionId?: string | null | undefined
   readonly activeArtifact: ArtifactItem | null
   readonly sessionArtifacts: ReadonlyArray<ArtifactItem>
   readonly zoomMode?: PdfZoomMode
+  readonly reloadSeq?: number
+  readonly onReloadArtifact?: (() => void) | undefined
   readonly onFitScaleChange?: ((scale: number) => void) | undefined
   readonly onMetaChange?: ((meta: ArtifactPdfMeta) => void) | undefined
   readonly onSelectArtifact: (artifact: ArtifactItem) => void
+  readonly onUnlinkArtifact?: ((artifactId: string) => void) | undefined
+  readonly onDeleteArtifact?: ((artifactId: string) => void) | undefined
 }) => {
   const noopFit = useCallback(() => {}, [])
   const noopMeta = useCallback(() => {}, [])
+  const [confirmDelete, setConfirmDelete] = useState<AppArtifactItem | null>(null)
 
   if (activeArtifact === null) {
     if (sessionArtifacts.length === 0) {
@@ -1147,38 +1452,86 @@ export const ArtifactsTab = ({
           className="flex min-h-full flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
         >
           <p className="text-muted-foreground text-xs">
-            No artifacts open. Click a PDF or document in the conversation to inspect it side by side.
+            No artifacts open. Ask the agent to build an app or click a PDF document to inspect it side by side.
           </p>
         </div>
       )
     }
 
     return (
-      <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-semibold text-foreground">Content</h4>
-          <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
-            {sessionArtifacts.length}
-          </span>
+      <>
+        <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-foreground">Content</h4>
+            <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+              {sessionArtifacts.length}
+            </span>
+          </div>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
+            {sessionArtifacts.map((artifact) =>
+              artifact.kind === "app" ? (
+                <AppArtifactPickerCard
+                  key={artifact.id}
+                  artifact={artifact}
+                  onSelect={onSelectArtifact}
+                  onUnlink={onUnlinkArtifact}
+                  onRequestDelete={onDeleteArtifact === undefined ? undefined : setConfirmDelete}
+                />
+              ) : (
+                <DocumentArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
+              ),
+            )}
+          </div>
         </div>
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
-          {sessionArtifacts.map((artifact) => (
-            <ArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
-          ))}
-        </div>
-      </div>
+        <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => { if (!open) setConfirmDelete(null) }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete artifact?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently deletes “{confirmDelete?.title}” across every linked session.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  const target = confirmDelete
+                  setConfirmDelete(null)
+                  if (target !== null) onDeleteArtifact?.(target.id)
+                }}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </>
     )
   }
 
   return (
     <div data-slot="artifacts-viewer" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <PdfArtifactViewerBody
-        artifact={activeArtifact}
-        zoomMode={zoomMode}
-        edgeToEdge
-        onFitScaleChange={onFitScaleChange ?? noopFit}
-        onMetaChange={onMetaChange ?? noopMeta}
-      />
+      {activeArtifact.kind === "app" && sessionId !== undefined && sessionId !== null ? (
+        <ArtifactAppViewer
+          key={activeArtifact.id}
+          sessionId={sessionId}
+          artifact={activeArtifact}
+          reloadSeq={reloadSeq}
+          onRequestReload={onReloadArtifact}
+        />
+      ) : activeArtifact.kind === "document" ? (
+        <PdfArtifactViewerBody
+          artifact={activeArtifact}
+          zoomMode={zoomMode}
+          edgeToEdge
+          onFitScaleChange={onFitScaleChange ?? noopFit}
+          onMetaChange={onMetaChange ?? noopMeta}
+        />
+      ) : (
+        <div className="text-muted-foreground flex flex-1 items-center justify-center p-6 text-xs">
+          Select a session to display this app artifact.
+        </div>
+      )}
     </div>
   )
 }
