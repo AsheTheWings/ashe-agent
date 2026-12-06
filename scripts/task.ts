@@ -58,9 +58,18 @@ const test = async (testClass: TestClass, inputs: Record<string, string> = {}, o
   try {
     const ignored = ownTaskSuites.map((suite) => `--path-ignore-patterns=${suite}`)
     const selection = only === undefined ? [...ignored, `.${testClass}.test.ts`] : [only]
-    const timeout = testClass === "integration" ? ["--timeout", "15000"] : []
+    const timeout =
+      testClass === "integration"
+        ? ["--timeout", "15000"]
+        : testClass === "component" || testClass === "conformance"
+          ? ["--timeout", "10000"]
+          : []
+    const parallel =
+      only === undefined && (testClass === "unit" || testClass === "component" || testClass === "conformance")
+        ? ["--parallel=2"]
+        : []
     return await run(
-      [process.execPath, "test", ...timeout, "--define", `ASHE_AGENT_TEST_SEED=${JSON.stringify(seed)}`, ...selection],
+      [process.execPath, "test", ...parallel, ...timeout, "--define", `ASHE_AGENT_TEST_SEED=${JSON.stringify(seed)}`, ...selection],
       { ...testEnvironment(home), ...inputs },
     )
   } finally {
@@ -68,16 +77,17 @@ const test = async (testClass: TestClass, inputs: Record<string, string> = {}, o
   }
 }
 
-/** Checks the workspace, then the separated browser, backend, and web test configs. */
+/** Checks the workspace and separated web configs in parallel. */
 const typecheck = async () => {
   process.stdout.write("\n== typecheck ==\n")
   const tsc = join(root, "node_modules/.bin/tsc")
-  return await steps([
-    () => run([tsc, "-p", "tsconfig.json"]),
-    () => run([tsc, "-p", "packages/web/tsconfig.client.json"]),
-    () => run([tsc, "-p", "packages/web/tsconfig.backend.json"]),
-    () => run([tsc, "-p", "packages/web/tsconfig.test.json"]),
+  const codes = await Promise.all([
+    run([tsc, "-p", "tsconfig.json"]),
+    run([tsc, "-p", "packages/web/tsconfig.client.json"]),
+    run([tsc, "-p", "packages/web/tsconfig.backend.json"]),
+    run([tsc, "-p", "packages/web/tsconfig.test.json"]),
   ])
+  return codes.find((code) => code !== 0) ?? 0
 }
 
 const git = (...args: Array<string>) => Bun.spawnSync(["git", ...args], { cwd: root }).stdout.toString().trim()

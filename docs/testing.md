@@ -81,8 +81,8 @@ stdin is read.
   `google-chrome` on `PATH`. The web image qualification runs the exact
   container against a run-owned fake harness.
 
-`bun run typecheck` runs the TypeScript checker alone, over the workspace
-and then separately over the web client's browser, backend, and test configs.
+`bun run typecheck` runs the TypeScript checker alone, checking the workspace
+and the web client's browser, backend, and test configs in parallel.
 
 Each test command prints the seed of its randomized tests, which also
 appears in their names. Supplying the reported seed through the explicit
