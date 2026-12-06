@@ -1,0 +1,13 @@
+{
+  "name": "@ashe-agent/web-backend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ashe-agent/harness": "workspace:*",
+    "@ashe-agent/protocol": "workspace:*",
+    "@ashe-agent/web-shared": "workspace:*",
+    "@opentelemetry/api-logs": "0.223.0",
+    "effect": "4.1.0"
+  }
+}

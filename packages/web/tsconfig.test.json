@@ -1,7 +1,0 @@
-{
-  "extends": "./tsconfig.client.json",
-  "compilerOptions": {
-    "types": ["vite/client", "bun"]
-  },
-  "include": ["test/**/*.ts"]
-}

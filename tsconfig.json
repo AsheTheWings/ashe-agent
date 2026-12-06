@@ -23,12 +23,10 @@
   "include": [
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
-    "packages/web/scripts/**/*.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"
   ],
   "exclude": [
-    "packages/web/src/**",
-    "packages/web/test/**"
+    "packages/web/**"
   ]
 }

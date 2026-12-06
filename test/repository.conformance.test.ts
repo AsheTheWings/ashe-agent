@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Glob } from "bun"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { generatedFiles } from "../scripts/generated-files.ts"
 import { migrationFiles } from "../packages/harness/src/store/migration-files.ts"
 
@@ -19,8 +19,21 @@ const workflowFiles = async () => {
 
 const manifests = async () => {
   const paths = ["package.json"]
-  for await (const path of new Glob("packages/*/package.json").scan(root)) paths.push(path)
+  for (const pattern of ["packages/*/package.json", "packages/web/*/package.json"]) {
+    for await (const path of new Glob(pattern).scan(root)) paths.push(path)
+  }
   return paths.sort()
+}
+
+const workspacePackages = async () =>
+  (await manifests()).filter((path) => path !== "package.json").map((path) => dirname(path))
+
+const manifestDependencies = (manifest: Record<string, unknown>): ReadonlyArray<string> => {
+  const names: Array<string> = []
+  for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    names.push(...Object.keys((manifest[field] ?? {}) as Record<string, string>))
+  }
+  return names
 }
 
 describe("generated files", () => {
@@ -43,7 +56,7 @@ describe("migrations", () => {
 
   test("the web migration directory holds strictly ordered NNNN_name.sql files from 0001", async () => {
     const files: Array<string> = []
-    for await (const path of new Glob("*").scan(join(root, "packages/web/migrations"))) files.push(path)
+    for await (const path of new Glob("*").scan(join(root, "packages/web/backend/migrations"))) files.push(path)
     files.sort()
     expect(files.length).toBeGreaterThan(0)
     files.forEach((name, index) => {
@@ -56,18 +69,51 @@ describe("migrations", () => {
 describe("package boundaries", () => {
   test("package source and scripts do not import across packages by relative path", async () => {
     const violations: Array<string> = []
-    for (const pattern of ["packages/*/src/**/*.{ts,tsx}", "packages/*/scripts/**/*.ts"]) {
-      for await (const path of new Glob(pattern).scan(root)) {
-        const text = await read(path)
-        for (const match of text.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
-          const target = match[1]!
-          const resolved = join(path, "..", target)
-          const pkg = path.split("/").slice(0, 2).join("/")
-          if (!resolved.startsWith(`${pkg}/`)) violations.push(`${path} -> ${target}`)
+    for (const pkg of await workspacePackages()) {
+      for (const pattern of [`${pkg}/src/**/*.{ts,tsx}`, `${pkg}/scripts/**/*.ts`]) {
+        for await (const path of new Glob(pattern).scan(root)) {
+          const text = await read(path)
+          for (const match of text.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
+            const target = match[1]!
+            const resolved = join(path, "..", target)
+            if (!resolved.startsWith(`${pkg}/`)) violations.push(`${path} -> ${target}`)
+          }
         }
       }
     }
     expect(violations).toEqual([])
+  })
+
+  test("nested web packages keep strict dependency and runtime isolation", async () => {
+    const sharedDeps = manifestDependencies(await readJson("packages/web/shared/package.json"))
+    const backendDeps = manifestDependencies(await readJson("packages/web/backend/package.json"))
+    const clientDeps = manifestDependencies(await readJson("packages/web/client/package.json"))
+
+    const forbiddenUi = ["react", "react-dom", "vite", "@vitejs/plugin-react", "@tailwindcss/vite", "tailwindcss", "happy-dom", "@types/react", "@types/react-dom"]
+    for (const name of [...forbiddenUi, "@ashe-agent/harness", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
+      expect(sharedDeps).not.toContain(name)
+    }
+    for (const name of [...forbiddenUi, "@ashe-agent/web-client"]) {
+      expect(backendDeps).not.toContain(name)
+    }
+    for (const name of ["@ashe-agent/harness", "@ashe-agent/web-backend"]) {
+      expect(clientDeps).not.toContain(name)
+    }
+
+    const clientForbiddenImports: Array<string> = []
+    for (const pattern of [
+      "packages/web/client/src/**/*.{ts,tsx}",
+      "packages/web/client/scripts/**/*.ts",
+      "packages/web/client/test/**/*.{ts,tsx}",
+    ]) {
+      for await (const path of new Glob(pattern).scan(root)) {
+        const text = await read(path)
+        if (/["'](?:bun:sqlite|@ashe-agent\/harness(?:\/[^"']*)?|@ashe-agent\/web-backend(?:\/[^"']*)?)["']/.test(text)) {
+          clientForbiddenImports.push(path)
+        }
+      }
+    }
+    expect(clientForbiddenImports).toEqual([])
   })
 })
 
@@ -132,10 +178,10 @@ describe("dotenv", () => {
 
   test("every Vite configuration turns off .env loading", async () => {
     const configs: Array<string> = []
-    for (const pattern of ["vite*.config.ts", "packages/*/vite*.config.ts"]) {
+    for (const pattern of ["vite*.config.ts", "packages/*/vite*.config.ts", "packages/web/*/vite*.config.ts"]) {
       for await (const path of new Glob(pattern).scan(root)) configs.push(path)
     }
-    expect(configs.sort()).toEqual(["packages/web/vite.config.ts"])
+    expect(configs.sort()).toEqual(["packages/web/client/vite.config.ts"])
     for (const path of configs) expect(await read(path)).toMatch(/^\s*envDir: false,$/m)
   })
 })
