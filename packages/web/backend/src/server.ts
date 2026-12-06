@@ -4,6 +4,14 @@ import type { ServerWebSocket } from "bun"
 import { AuthenticationError, MAX_MESSAGE_BYTES, originAllowed, validateCredential } from "./auth.ts"
 import { DiagnosticError, exportDiagnostics, parseDiagnostics } from "./diagnostics.ts"
 import { readMigrationStatus, type Migration } from "./migrations.ts"
+import {
+  HARNESS_WS_PATH,
+  HarnessWebSocketRelay,
+  isHarnessHttpProxyPath,
+  proxyHarnessHttpRequest,
+  proxyOriginAllowed,
+  type ProxyLimits,
+} from "./proxy.ts"
 import type { WebStore } from "./store.ts"
 import { WebStoreError } from "./store.ts"
 import { isSpaRoute } from "@ashe-agent/web-shared/routes"
@@ -26,12 +34,21 @@ import {
   type WebServerMessage,
 } from "@ashe-agent/web-shared/web-state"
 
-type SocketData = {
+type WebStateSocketData = {
+  readonly kind: "web-state"
   identity: WebIdentity | null
   token: string | null
   validatedAt: number
   deadline: ReturnType<typeof setTimeout> | null
 }
+
+type HarnessProxySocketData = {
+  readonly kind: "harness-proxy"
+  readonly origin: string | null
+  relay: HarnessWebSocketRelay | null
+}
+
+type SocketData = WebStateSocketData | HarnessProxySocketData
 
 const AUTH_DEADLINE_MS = 10_000
 const VALIDATION_TTL_MS = 5_000
@@ -69,6 +86,7 @@ export type WebServerOptions = {
   readonly revision: string
   readonly now: () => number
   readonly authDeadlineMs?: number
+  readonly proxyLimits?: ProxyLimits
 }
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -116,7 +134,8 @@ const hashed = (path: string) => /(?:^|[-.])[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(
 
 export class WebServer {
   readonly server: ReturnType<typeof Bun.serve<SocketData>>
-  private readonly sockets = new Set<ServerWebSocket<SocketData>>()
+  private readonly sockets = new Set<ServerWebSocket<WebStateSocketData>>()
+  private readonly proxySockets = new Set<ServerWebSocket<HarnessProxySocketData>>()
   private readonly intake = new Map<string, { count: number; resetAt: number }>()
   private validationTimer: ReturnType<typeof setInterval> | null = null
   private broadcastQueue: Promise<void> = Promise.resolve()
@@ -130,8 +149,21 @@ export class WebServer {
         const url = new URL(request.url)
         if (url.pathname === WEB_STATE_PATH) {
           if (!originAllowed(request.headers.get("origin"), options.origins)) return new Response("forbidden", { status: 403 })
-          const data: SocketData = { identity: null, token: null, validatedAt: 0, deadline: null }
+          const data: WebStateSocketData = { kind: "web-state", identity: null, token: null, validatedAt: 0, deadline: null }
           return server.upgrade(request, { data }) ? undefined : new Response("upgrade required", { status: 426 })
+        }
+        if (url.pathname === HARNESS_WS_PATH) {
+          const origin = request.headers.get("origin")
+          if (!proxyOriginAllowed(origin, options.origins)) {
+            return new Response("forbidden", { status: 403, headers: { "cache-control": "no-store" } })
+          }
+          const data: HarnessProxySocketData = { kind: "harness-proxy", origin, relay: null }
+          return server.upgrade(request, { data })
+            ? undefined
+            : new Response("upgrade required", { status: 426, headers: { "cache-control": "no-store" } })
+        }
+        if (isHarnessHttpProxyPath(url.pathname)) {
+          return proxyHarnessHttpRequest(request, options.harnessUrl, options.origins)
         }
         if (url.pathname === WEB_HEALTH_PATH) {
           const status = readMigrationStatus(this.options.store.database(), options.migrations)
@@ -177,19 +209,43 @@ export class WebServer {
       },
       websocket: {
         open: (socket) => {
-          this.sockets.add(socket)
-          socket.data.deadline = setTimeout(() => {
-            if (socket.data.identity === null && socket.readyState === WebSocket.OPEN) {
-              socket.close(4001, "authentication timed out")
+          if (socket.data.kind === "harness-proxy") {
+            const proxySocket = socket as ServerWebSocket<HarnessProxySocketData>
+            this.proxySockets.add(proxySocket)
+            const relay = new HarnessWebSocketRelay(proxySocket, options.harnessUrl, proxySocket.data.origin, options.proxyLimits)
+            proxySocket.data.relay = relay
+            relay.start()
+            return
+          }
+          const webSocket = socket as ServerWebSocket<WebStateSocketData>
+          this.sockets.add(webSocket)
+          webSocket.data.deadline = setTimeout(() => {
+            if (webSocket.data.identity === null && webSocket.readyState === WebSocket.OPEN) {
+              webSocket.close(4001, "authentication timed out")
             }
           }, options.authDeadlineMs ?? AUTH_DEADLINE_MS)
         },
-        close: (socket) => {
-          if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
-          socket.data.deadline = null
-          this.sockets.delete(socket)
+        close: (socket, code, reason) => {
+          if (socket.data.kind === "harness-proxy") {
+            const proxySocket = socket as ServerWebSocket<HarnessProxySocketData>
+            this.proxySockets.delete(proxySocket)
+            proxySocket.data.relay?.handleClientClose(code, reason)
+            proxySocket.data.relay = null
+            return
+          }
+          const webSocket = socket as ServerWebSocket<WebStateSocketData>
+          if (webSocket.data.deadline !== null) clearTimeout(webSocket.data.deadline)
+          webSocket.data.deadline = null
+          this.sockets.delete(webSocket)
         },
-        message: (socket, message) => void this.message(socket, message),
+        message: (socket, message) => {
+          if (socket.data.kind === "harness-proxy") {
+            const proxySocket = socket as ServerWebSocket<HarnessProxySocketData>
+            proxySocket.data.relay?.forwardClientMessage(message)
+            return
+          }
+          void this.message(socket as ServerWebSocket<WebStateSocketData>, message)
+        },
       },
     })
     this.validationTimer = setInterval(() => void this.revalidateSockets(), 10_000)
@@ -204,10 +260,15 @@ export class WebServer {
       socket.close(1001, "server stopping")
     }
     this.sockets.clear()
+    for (const socket of this.proxySockets) {
+      socket.data.relay?.stop(1001, "server stopping")
+      socket.data.relay = null
+    }
+    this.proxySockets.clear()
     this.server.stop(true)
   }
 
-  private send(socket: ServerWebSocket<SocketData>, message: unknown) {
+  private send(socket: ServerWebSocket<WebStateSocketData>, message: unknown) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
   }
 
@@ -302,7 +363,7 @@ export class WebServer {
     }
   }
 
-  private async message(socket: ServerWebSocket<SocketData>, raw: string | Buffer) {
+  private async message(socket: ServerWebSocket<WebStateSocketData>, raw: string | Buffer) {
     if (typeof raw !== "string" || Buffer.byteLength(raw) > MAX_MESSAGE_BYTES) {
       socket.close(4003, "message too large")
       return
@@ -376,7 +437,7 @@ export class WebServer {
     }
   }
 
-  private async authenticate(socket: ServerWebSocket<SocketData>, token: string, version: number) {
+  private async authenticate(socket: ServerWebSocket<WebStateSocketData>, token: string, version: number) {
     if (version !== WEB_PROTOCOL_VERSION) {
       this.send(socket, { type: "web.error", code: "unsupported_version", message: "reload the web application" })
       if (socket.readyState === WebSocket.OPEN) socket.close(4004, "protocol version mismatch")
@@ -404,7 +465,7 @@ export class WebServer {
     }
   }
 
-  private async currentIdentity(socket: ServerWebSocket<SocketData>, force = false): Promise<WebIdentity> {
+  private async currentIdentity(socket: ServerWebSocket<WebStateSocketData>, force = false): Promise<WebIdentity> {
     const cached = socket.data.identity
     if (cached === null || socket.data.token === null) throw new AuthenticationError("unauthenticated", "not authenticated")
     const now = this.options.now()

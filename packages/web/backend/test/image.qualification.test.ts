@@ -207,4 +207,36 @@ describe("the web image", () => {
     expect(messages.find((message) => message.type === "web.receipt" && message.operationId === "image-op")).toMatchObject({ outcome: "confirmed" })
     socket.close()
   })
+
+  test("proxies Harness HTTP and /v1/ws through the exact image with origin enforcement", async () => {
+    const identity = await fetch(`${base()}/v1/auth/identity`, {
+      headers: { Authorization: "Bearer user-token", Origin: base() },
+    })
+    expect(identity.status).toBe(200)
+    expect(await identity.json()).toMatchObject({ harnessId: "harness-image" })
+
+    expect((await fetch(`${base()}/v1/auth/identity`, { headers: { Origin: "https://evil.example" } })).status).toBe(403)
+    expect((await fetch(`${base()}/v1/ws`, { headers: { Origin: "https://evil.example" } })).status).toBe(403)
+    expect((await fetch(`${base()}/v1/ws`, { headers: { Origin: base() } })).status).toBe(426)
+
+    const ws = new WebSocket(`ws://127.0.0.1:${webPort}/v1/ws`, { headers: { origin: base() } } as never)
+    const replies: Array<Record<string, unknown>> = []
+    ws.onmessage = (event) => {
+      if (typeof event.data === "string") replies.push(JSON.parse(event.data) as Record<string, unknown>)
+    }
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error("proxied /v1/ws did not open"))
+    })
+    ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "auth.authenticate", params: { token: "user-token" } }))
+    const deadline = Date.now() + 5_000
+    while (!replies.some((message) => message.id === 1)) {
+      if (Date.now() > deadline) throw new Error("no proxied auth.authenticate reply")
+      await Bun.sleep(20)
+    }
+    expect(replies.find((message) => message.id === 1)).toMatchObject({
+      result: { principal: { kind: "token", tokenId: "observer" } },
+    })
+    ws.close()
+  })
 })
