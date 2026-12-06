@@ -76,13 +76,16 @@ stdin is read.
   validates credential authority, observes without a browser, commits shared
   organization, survives replacement, and publishes a consistent dump. The
   web artifact qualification also drives its served browser through a
-  run-owned Caddy edge and fake harness: GitHub callback, session selection,
+  run-owned Caddy edge routing all traffic exclusively to `ashe-agent-web`
+  in front of a fake harness: GitHub callback, session selection,
   Alt+I view cycling, Escape, and type-to-focus. It needs `caddy` and
   `google-chrome` on `PATH`. The web image qualification runs the exact
-  container against a run-owned fake harness.
+  container against a run-owned fake harness, verifying shell serving,
+  web-state operations, and Full BFF HTTP and `/v1/ws` proxying.
 
 `bun run typecheck` runs the TypeScript checker alone, checking the workspace
-and the web client's browser, backend, and test configs in parallel.
+and the nested `packages/web/shared`, `packages/web/backend`, and
+`packages/web/client` (browser and test/script) configs in parallel.
 
 Each test command prints the seed of its randomized tests, which also
 appears in their names. Supplying the reported seed through the explicit

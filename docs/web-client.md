@@ -1,12 +1,14 @@
 # Web client
 
-`packages/web` is the built-in browser application. It contains `client/`
-for browser code, `backend/` for the Bun backend, and `shared/` for the
-web-state wire format. The client talks to the harness directly for
-conversation and client actions (session-owned owner prompts and live
-`artifact.interact` commands) and to the backend for shared
-organization. The backend serves the built client from one immutable
-asset root.
+`packages/web` contains three nested workspace packages: `shared/`
+(`@ashe-agent/web-shared`) for wire contracts, `backend/`
+(`@ashe-agent/web-backend`) for the Bun Full BFF web server, and `client/`
+(`@ashe-agent/web-client`) for the React browser application. Browser tabs
+communicate exclusively with `web/backend` on their own origin: the web
+backend serves the built client from one immutable asset root, serves
+`/v1/web-state` and `/v1/web/*` natively, and proxies harness HTTP
+(`/v1/auth/*`, `/v1/content/*`, `/v1/uploads/*`, `/v1/artifacts/*`) and
+`/v1/ws` WebSocket connections over loopback to the harness.
 
 ## Run, build, and package
 
@@ -14,11 +16,11 @@ asset root.
 bun run dev:web
 ```
 
-serves the browser client through Vite on `127.0.0.1`. The configured
-development endpoint is the harness WebSocket address; when the optional
-development web backend URL is set, Vite proxies `/v1/web-state` and
-`/v1/web/*` to that backend. The harness owns the direct conversation
-socket; the web backend is a separate process.
+serves the browser client through Vite on `127.0.0.1` via root
+`scripts/dev-web.ts` and unconditionally proxies `/v1` HTTP and WebSocket
+traffic to the configured development web backend URL (defaulting to
+`http://127.0.0.1:7430`). The browser client resolves all `/v1/*` and
+`/v1/ws` endpoints against `window.location.origin`.
 
 `bun run build:web-client` builds only the browser client assets into
 `packages/web/dist` (including the pre-bundled curated browser artifact
@@ -379,7 +381,7 @@ Shared state uses a separate authenticated WebSocket with semantic
 commands, durable operation receipts, and ordered revisions. A revision gap
 reconciles from a snapshot. While shared state is unavailable, cached
 organization is labelled stale, new shared mutations are disabled, and an
-already-open direct harness connection and local drafts continue.
+already-open conversation socket and local drafts continue.
 
 ## Content and diagnostics
 
@@ -406,7 +408,8 @@ reason. Both interactive sign-in and restoration load the initial model, title, 
 session lists before mounting the workspace so the configured default title
 and preferred model appear on the first workspace paint.
 
-The sign-in page queries `GET /v1/auth/methods` on the configured harness
+The sign-in page queries `GET /v1/auth/methods` on its own origin
+(proxied by the web backend to the harness)
 and offers whichever sign-in methods the server accepts: **Continue with
 GitHub**, a development password form, or both. For GitHub sign-in, the tab
 keeps its verifier and endpoint in `sessionStorage`, removes the return

@@ -1,5 +1,5 @@
 # Reference deployment of the web client's image; docs/web-client.md
-# describes it. The server is a separate process the browser connects to.
+# describes it. The web backend proxies harness HTTP and WebSocket routes.
 name: ashe-agent-web
 
 services:

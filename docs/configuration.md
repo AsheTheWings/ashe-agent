@@ -260,9 +260,11 @@ The schema names every input; these docs explain what each group does:
   harness binary path, and default session selection settings.
 - [Web client](web-client.md): the web backend's listen address and port,
   harness endpoint, allowed browser origins, assets and migration
-  directories, durable state directory, observer credential file, and
-  inactivity filing period. `webServe`, `webMigrate`, and `webDb` are
-  separate entry points; each validates only the inputs it reads.
+  directories, durable state directory, observer credential file,
+  inactivity filing period, and the Vite development server's backend
+  proxy URL and allowed hosts. `devWeb`, `webServe`, `webMigrate`, and
+  `webDb` are separate entry points; each validates only the inputs it
+  reads.
 
 The web backend uses the same layered input resolution as the harness.
 Its protected observer credential is read only from the file its path

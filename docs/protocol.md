@@ -260,8 +260,8 @@ revision ids return 404.
 ## Built-in web-state protocol
 
 The built-in web backend has a second WebSocket path, `/v1/web-state`,
-separate from the harness execution socket. Its version 1 messages are a
-closed shared format in `packages/web/src/shared/web-state.ts`:
+beside the proxied `/v1/ws` harness socket. Its version 1 messages are a
+closed shared format in `packages/web/shared/src/web-state.ts`:
 
 - the first message is `web.authenticate` with an access credential and
   protocol version; credential-bearing URLs are not accepted;

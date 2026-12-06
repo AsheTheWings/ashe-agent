@@ -25,7 +25,7 @@ rounded:
   pill: 9999px
 omitted:
   - section: colors
-    reason: Exact stock tokens and the built-in multi-theme library are specified in Colors prose and packages/web/src/app/theme/palettes.ts.
+    reason: Exact stock tokens and the built-in multi-theme library are specified in Colors prose and packages/web/client/src/app/theme/palettes.ts.
   - section: components
     reason: Primitives come from shadcn/ui (Base UI, base-nova style) and AI Elements patterns documented in Components prose.
 ---
@@ -280,7 +280,7 @@ incoming updates when the user has scrolled up.
 ## Components
 
 - **Primitives:** Use `shadcn/ui` (`@base-ui/react`) components in
-  `packages/web/src/components/ui/` (`Button`, `Select`, `Tabs`, `Dialog`,
+  `packages/web/client/src/components/ui/` (`Button`, `Select`, `Tabs`, `Dialog`,
   `AlertDialog`, `Sheet`, `DropdownMenu`, `Collapsible`, `Popover`, `Switch`,
   `Checkbox`, `Input`, `Textarea`, `Table`, `Badge`, `Tooltip`, `Kbd`, `Alert`,
   `Card`, `Separator`) and `lucide-react` icons. Never use `window.confirm()`,
