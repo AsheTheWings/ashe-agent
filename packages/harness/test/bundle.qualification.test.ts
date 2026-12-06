@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -9,7 +9,7 @@ import { databaseGuide } from "../src/tools/session/index.ts"
 /*
  * Qualifies the bundle `bun run test:qualification` names: the binary it
  * holds runs as the server, migrates, creates an API token, and serves a turn
- * that crosses a steering boundary, completes one exclusive permission action,
+ * that crosses a steering boundary, completes one session-owned permission action,
  * times out a shell call before continuing, and reads a docx, against a fake
  * Responses API.
  */
@@ -21,6 +21,7 @@ const dir = mkdtempSync(join(tmpdir(), "ashe-agent-qualification-"))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const extracted = join(dir, "bundle")
 const binary = join(extracted, "bin/ashe-agent")
+const cliBinary = join(extracted, "bin/aa")
 const docx = join(import.meta.dir, "fixtures/documents/report.docx")
 
 beforeAll(() => {
@@ -64,6 +65,9 @@ describe("the bundle", () => {
     const [product, revision = ""] = version.stdout.toString().trim().split(" ")
     expect(product).toBe("AsheAgent")
     expect(revision).toMatch(/^[0-9a-f]{40}$/)
+    const cliVersion = Bun.spawnSync([cliBinary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
+    expect(cliVersion.exitCode).toBe(0)
+    expect(cliVersion.stdout.toString().trim()).toBe(`aa ${revision}`)
     expect(existsSync(join(extracted, "web/index.html"))).toBe(true)
     expect(readFileSync(join(extracted, "web/revision.txt"), "utf8").trim()).toBe(revision)
     for (const runtimeFile of ["react.mjs", "react-jsx-runtime.mjs", "react-dom-client.mjs", "lucide-react.mjs"]) {
@@ -565,6 +569,97 @@ describe("the bundle", () => {
       client.close()
     } finally {
       await run.cleanup()
+      api.stop(true)
+    }
+  }, 120_000)
+
+  test("its aa binary scopes config under ASHE_AGENT_HOME and runs exec --local via sibling bin/ashe-agent", async () => {
+    const replies = [
+      callReply("cli1", "shell_exec_command", JSON.stringify({ cmd: "echo aa-qualified-ok" })),
+      textReply("cli2", "aa-local-complete"),
+    ]
+    const api = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as Record<string, any>
+        if (!Array.isArray(body.tools) || body.tools.length === 0) {
+          return new Response(sse(textReply("clititle", "CLI Qualified")), {
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
+        const reply = replies.shift()
+        if (reply === undefined) return new Response("no reply scripted", { status: 500 })
+        return new Response(sse(reply), { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+    const cliDir = mkdtempSync(join(tmpdir(), "ashe-agent-aa-qualification-"))
+    const homeDir = join(cliDir, "home")
+    const outDir = join(cliDir, "out")
+    const keyFile = join(cliDir, "provider-key")
+    mkdirSync(homeDir, { recursive: true })
+    writeFileSync(keyFile, "sk-synthetic-aa-qual-key", { mode: 0o600 })
+    chmodSync(keyFile, 0o600)
+    writeFileSync(
+      join(homeDir, "config.json"),
+      JSON.stringify(
+        {
+          providers: {
+            test: {
+              baseURL: `http://127.0.0.1:${api.port}/v1`,
+              apiKeyFile: keyFile,
+              models: { model: { limit: { context: 400_000 }, capabilities: { input: ["text"] } } },
+            },
+          },
+          defaultModel: "test/model",
+          permission: { shell: "ask" },
+        },
+        null,
+        2,
+      ),
+    )
+    const env = {
+      PATH: "/usr/bin:/bin",
+      HOME: cliDir,
+      TMPDIR: tmpdir(),
+      LANG: "C.UTF-8",
+      TZ: "UTC",
+      OTEL_TRACES_EXPORTER: "none",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    }
+    try {
+      const check = Bun.spawnSync([cliBinary, "--home", homeDir, "--json", "check"], { env, cwd: cliDir })
+      expect(check.exitCode).toBe(0)
+      expect(JSON.parse(check.stdout.toString())).toMatchObject({
+        home: homeDir,
+        configFile: join(homeDir, "config.json"),
+        cliStateDir: join(homeDir, "cli"),
+      })
+
+      const execChild = Bun.spawn(
+        [cliBinary, "--home", homeDir, "exec", "--local", "--out", outDir, "--auto-approve", "once", "qualify cli"],
+        { env, cwd: cliDir, stdout: "pipe", stderr: "pipe" },
+      )
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(execChild.stdout).text(),
+        new Response(execChild.stderr).text(),
+        execChild.exited,
+      ])
+      expect({ code, stderr }).toMatchObject({ code: 0 })
+      expect(stdout).toContain("aa-local-complete")
+      expect(existsSync(join(homeDir, "state", "database", "ashe-agent.db"))).toBe(true)
+      expect(existsSync(join(outDir, "events.jsonl"))).toBe(true)
+      expect(existsSync(join(outDir, "observe.json"))).toBe(true)
+
+      const tokens = Bun.spawnSync([binary, "token", "list"], {
+        env: { ...env, ASHE_AGENT_HOME: homeDir, ASHE_AGENT_PROFILE: "development" },
+        cwd: cliDir,
+      })
+      expect(tokens.exitCode).toBe(0)
+      expect(tokens.stdout.toString().trim()).toBe("")
+    } finally {
+      rmSync(cliDir, { recursive: true, force: true })
       api.stop(true)
     }
   }, 120_000)

@@ -19,12 +19,12 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of four packages. `packages/harness`
+The repository is a Bun workspace of five packages. `packages/harness`
 holds the server's input layer, store, WebSocket server, turn loop, and
 the `ashe-agent` command; `packages/protocol` the protocol's message
 schemas; `packages/codemode` the interpreter that runs code mode
-programs; and `packages/web` the built-in browser client and its Bun
-web backend.
+programs; `packages/cli` the stateless `aa` CLI client; and `packages/web`
+the built-in browser client and its Bun web backend.
 
 ## Set up
 
@@ -46,8 +46,9 @@ migrated bundle database.
 
 `bun run bundle` builds, from a commit with no uncommitted changes,
 `dist/ashe-agent-linux-x64.tar`: the harness executable `bin/ashe-agent`,
-the built web application under `web/` including its backend binary,
-ordered migrations, and browser assets, and the bundled notices.
+the CLI client `bin/aa`, the built web application under `web/` including
+its backend binary, ordered migrations, and browser assets, and the
+bundled notices.
 `bun run release-gate` tests and qualifies the exact bundle and web image;
 see [testing](docs/testing.md). CI builds the same artifacts on every push
 and publishes them to the host's artifact registry.
@@ -89,10 +90,16 @@ it with the web inputs and observer credential, open the
 method (**Continue with GitHub** or, in development, the password form).
 [Authentication](docs/authentication.md) describes the flow and limits.
 
+To drive sessions from a terminal or script, run `bun packages/cli/src/main.ts`
+or `bin/aa` from a bundle against a running server, or run `aa exec --local`
+against an ephemeral loopback harness scoped to an optional `ASHE_AGENT_HOME`
+directory; see [commands](docs/commands.md#aa).
+
 ## Documentation
 
 - [Glossary](docs/glossary.md): the terms these docs use.
-- [Commands](docs/commands.md): what each `ashe-agent` command does.
+- [Commands](docs/commands.md): what each `ashe-agent`, `ashe-agent-web`,
+  and `aa` command does.
 - [Configuration](docs/configuration.md): how inputs reach the server, the
   config file, profiles, and protected files.
 - [Authentication](docs/authentication.md): GitHub and development password sign-in, logins,

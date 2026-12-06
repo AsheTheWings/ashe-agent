@@ -18,6 +18,7 @@
     "build:web-client": "bun scripts/task.ts build:web-client",
     "build:web": "bun scripts/task.ts build:web",
     "build:binary": "bun scripts/task.ts build:binary",
+    "build:cli": "bun scripts/task.ts build:cli",
     "bundle": "bun scripts/task.ts bundle",
     "test:qualification": "bun scripts/task.ts test:qualification",
     "test:web-image": "bun scripts/task.ts test:web-image",
