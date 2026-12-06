@@ -10,6 +10,7 @@ import { builtinTools } from "../src/tools/builtin.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { sessionTools } from "../src/tools/session/index.ts"
 import { artifactTools } from "../src/tools/artifact/index.ts"
+import { dbTools } from "../src/tools/db/index.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
 import { AgentHarness, configuredModel, say, testTools } from "./support/agent.ts"
 
@@ -67,6 +68,11 @@ const sampleArgs: Record<string, unknown> = {
   artifact_window: { action: "close" },
   artifact_interact: { artifactId: "art_1", mode: "state", state: { ok: true } },
   artifact_delete: { artifactId: "art_1" },
+  db_list: {},
+  db_schema: { name: "chess" },
+  db_query: { name: "chess", sql: "SELECT 1" },
+  db_execute: { name: "chess", sql: "CREATE TABLE t (id INTEGER PRIMARY KEY)" },
+  db_delete: { name: "chess" },
 }
 
 const permissionOf = async (tool: Tool) => {
@@ -107,6 +113,11 @@ describe("tool names", () => {
         "artifact_window",
         "artifact_interact",
         "artifact_delete",
+        "db_list",
+        "db_schema",
+        "db_query",
+        "db_execute",
+        "db_delete",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
@@ -120,7 +131,13 @@ describe("tool names", () => {
   test("each built-in tool is decided under its permission name", async () => {
     const shell = processes()
     try {
-      const tools = [...builtin(shell), executeTool(() => testTools(), {}), ...sessionTools({} as any), ...artifactTools({} as any)]
+      const tools = [
+        ...builtin(shell),
+        executeTool(() => testTools(), {}),
+        ...sessionTools({} as any),
+        ...artifactTools({} as any),
+        ...dbTools({} as any),
+      ]
       const permissions: Record<string, string | null> = {}
       for (const tool of tools) permissions[tool.spec.name] = await permissionOf(tool)
       expect(permissions).toEqual({
@@ -145,6 +162,11 @@ describe("tool names", () => {
         artifact_window: "artifact",
         artifact_interact: "artifact",
         artifact_delete: "artifact",
+        db_list: "db",
+        db_schema: "db",
+        db_query: "db",
+        db_execute: "db",
+        db_delete: "db",
       })
     } finally {
       shell.stopAll()
@@ -211,7 +233,7 @@ describe("tool names", () => {
 
   test("an MCP server named after a reserved namespace is refused", () => {
     const decode = Schema.decodeUnknownExit(McpServers)
-    for (const name of ["web", "file", "shell", "session", "context", "artifact"]) {
+    for (const name of ["web", "file", "shell", "session", "context", "artifact", "db"]) {
       expect(decode({ [name]: { type: "stdio", command: "server" } })._tag).toBe("Failure")
     }
     expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")

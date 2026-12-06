@@ -43,6 +43,9 @@ export const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 655
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
+/** Per-database byte cap of at least one SQLite page (4096 bytes) so `PRAGMA max_page_count` is always >= 1. */
+export const AgentDbMaxBytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(4096))
+
 export const PermissionAction = Schema.Literals(["allow", "ask", "deny"])
 
 /**
@@ -60,7 +63,7 @@ export const Permission = Schema.Union([
 export type Permission = typeof Permission.Type
 
 /** Tool namespaces the harness's built-in tools own. */
-export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "artifact"] as const
+export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "artifact", "db"] as const
 
 const McpStdioServer = Schema.Struct({
   type: Schema.Literal("stdio"),

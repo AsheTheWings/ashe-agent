@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -57,7 +57,12 @@
         "artifact_bundle_limit",
         "artifact_state_conflict",
         "artifact_network_denied",
-        "artifact_rate_limited"
+        "artifact_rate_limited",
+        "agent_db_invalid_name",
+        "agent_db_not_found",
+        "agent_db_forbidden_sql",
+        "agent_db_limit_exceeded",
+        "agent_db_sql_failed"
       ],
       "description": "The error class of a failed operation."
     },
@@ -317,6 +322,17 @@
       ],
       "description": "Whether the interactive artifact is custom TSX or built-in."
     },
+    "ashe_agent.agent_db.operation": {
+      "type": "string",
+      "values": [
+        "list",
+        "schema",
+        "query",
+        "execute",
+        "delete"
+      ],
+      "description": "The named agent SQLite database operation."
+    },
     "web.operation": {
       "type": "string",
       "values": [
@@ -438,7 +454,12 @@
     "artifact_bundle_limit",
     "artifact_state_conflict",
     "artifact_network_denied",
-    "artifact_rate_limited"
+    "artifact_rate_limited",
+    "agent_db_invalid_name",
+    "agent_db_not_found",
+    "agent_db_forbidden_sql",
+    "agent_db_limit_exceeded",
+    "agent_db_sql_failed"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -651,6 +672,13 @@
         "ashe_agent.artifact.source",
         "error.type"
       ]
+    },
+    "ashe_agent.agent_db.operation": {
+      "description": "One named agent SQLite database operation.",
+      "attributes": [
+        "ashe_agent.agent_db.operation",
+        "error.type"
+      ]
     }
   },
   "metrics": {
@@ -730,6 +758,15 @@
       "description": "Duration of one bounded custom artifact TSX compilation worker job.",
       "attributes": [
         "ashe_agent.artifact.bundle.outcome"
+      ]
+    },
+    "ashe_agent.agent_db.duration": {
+      "kind": "histogram",
+      "unit": "s",
+      "description": "Duration of one named agent SQLite database operation.",
+      "attributes": [
+        "ashe_agent.agent_db.operation",
+        "error.type"
       ]
     }
   },

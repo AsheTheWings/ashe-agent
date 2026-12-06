@@ -3,9 +3,11 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { builtinTool, toolPolicy, withholdingName } from "../src/agent/tools.ts"
+import { McpServers, RESERVED_NAMESPACES } from "../src/inputs/shapes.ts"
 import { whollyDenied } from "../src/permissions/rules.ts"
 import { databaseGuide, sessionTools } from "../src/tools/session/index.ts"
 import { artifactTools } from "../src/tools/artifact/index.ts"
+import { dbTools } from "../src/tools/db/index.ts"
 import { codeModeInventory, executeTool, sessionCodeModeCatalog } from "../src/tools/codemode/execute.ts"
 import { AgentHarness, say } from "./support/agent.ts"
 
@@ -54,9 +56,21 @@ const run = () => ({
 })
 
 describe("direct-only session and context tool inventory", () => {
-  test("code mode discovery and executable inventory exclude session, context, and artifact tools", async () => {
+  test("RESERVED_NAMESPACES reserves db and every built-in namespace against MCP servers", () => {
+    for (const name of ["web", "file", "shell", "session", "context", "artifact", "db"] as const) {
+      expect(RESERVED_NAMESPACES).toContain(name)
+    }
+    const decode = Schema.decodeUnknownExit(McpServers)
+    for (const name of RESERVED_NAMESPACES) {
+      expect(decode({ [name]: { type: "stdio", command: "server" } })._tag).toBe("Failure")
+    }
+    expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")
+  })
+
+  test("code mode discovery and executable inventory exclude session, context, artifact, and db tools", async () => {
     const direct = sessionTools({} as any)
     const artifacts = artifactTools({} as any)
+    const dbs = dbTools({} as any)
     expect(direct.map((tool) => tool.spec.name)).toEqual([
       "session_message",
       "session_fork",
@@ -74,13 +88,21 @@ describe("direct-only session and context tool inventory", () => {
       "artifact_interact",
       "artifact_delete",
     ])
-    const all = [...direct, ...artifacts, context, normal]
+    expect(dbs.map((tool) => tool.spec.name)).toEqual([
+      "db_list",
+      "db_schema",
+      "db_query",
+      "db_execute",
+      "db_delete",
+    ])
+    const all = [...direct, ...artifacts, ...dbs, context, normal]
     expect(codeModeInventory(all).map((tool) => tool.spec.name)).toEqual(["docs_lookup"])
     const catalog = sessionCodeModeCatalog(() => all)([])!
     expect(catalog).toContain("docs")
     expect(catalog).not.toContain("session_")
     expect(catalog).not.toContain("context_")
     expect(catalog).not.toContain("artifact_")
+    expect(catalog).not.toContain("db_")
     expect(direct.map((tool) => tool.spec.name)).toContain("session_list")
     const offered = (rules: ReadonlyArray<{ permission: string; pattern: string; action: "deny" }>) =>
       [...direct, context].filter((tool) => !whollyDenied(rules, withholdingName(tool))).map((tool) => tool.spec.name)
