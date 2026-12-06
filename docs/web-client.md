@@ -20,8 +20,10 @@ development web backend URL is set, Vite proxies `/v1/web-state` and
 socket; the web backend is a separate process.
 
 `bun run build:web-client` builds only the browser client assets into
-`packages/web/dist` without compiling the backend binary or requiring a
-clean commit, so a source-mode web backend can serve them directly.
+`packages/web/dist` (including the pre-bundled curated browser artifact
+runtime modules under `/artifact-runtime/`) without compiling the backend
+binary or requiring a clean commit, so a source-mode web backend can serve
+them directly.
 
 `bun run build:web` builds from a clean commit and writes to
 `packages/web/dist`: the Vite client at the root, the compiled backend at
@@ -178,14 +180,26 @@ browser storage, including per-block-type `Show` / `Collapse` / `Hide` controls
 **Timelines** displays the exact agent-visible indexed secondary timelines
 and untrimmed primary timeline entries (with a `Created in this window`
 divider separating earlier-window entries from current-window entries, or a
-centered empty message when none exist). **Artifacts** provides a full-bleed
-side-by-side viewer for session documents and artifacts—when a PDF is open, it
-uses the Secondary Window's single `44px` header bar for the middle-truncated
-filename, zoom controls (`Zoom to fit`, `25%`–`200%`, plus `Zoom in`/`Zoom out`),
-download, close (returning to the Artifacts thumbnail picker and normal tabs
-header), expand-to-modal, and Secondary Window toggle above edge-to-edge PDF
-pages; when no item is selected, it shows the session's openable PDFs as a
-thumbnail picker grid.
+centered empty message when none exist). **Artifacts** provides a full-bleed side-by-side viewer for linked
+interactive app artifacts (`kind: "app"`) and session PDF documents
+(`kind: "document"`), synchronized across every subscribed client via
+`session_window_state` ([artifacts](artifacts.md)). When an item is open,
+it uses the Secondary Window's single `44px` header bar: PDFs show the
+middle-truncated filename, zoom controls (`Zoom to fit`, `25%`–`200%`, plus
+`Zoom in`/`Zoom out`), download, close-to-picker (`{ isOpen: true,
+activeTarget: null }`), expand-to-modal, and Secondary Window toggle
+(`{ isOpen: false }`); interactive apps show the middle-truncated title, an
+approved-origins badge when `networkAllowlist` is non-empty, reload,
+close-to-picker, expand-to-modal, and Secondary Window toggle above an
+opaque-origin sandboxed iframe (`sandbox="allow-scripts"`, per-mount CSP
+nonce, and rate-limited `postMessage` bridge). When no item is active, it
+shows linked apps and session PDFs together in a picker grid with kind
+badges and app unlink/delete actions. Opening a session hydrates linked
+artifacts and window state on connect and reconnect, applies live state and
+metadata updates in place without tearing down the iframe, remounts only on
+revision or network-allowlist changes, and dynamically advertises
+`artifact.interact` in `client.setActions` only while an app iframe is
+mounted and ready.
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
 the last non-snapshot view) even when the composer has focus, `Alt+S` toggles the

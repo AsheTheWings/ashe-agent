@@ -22,6 +22,14 @@ without running.
 | `session_subscription` | `session` | the source session id, or the calling session id for `list` |
 | `session_list` | `session` | the calling session id |
 | `session_set_title` | `session` | the target session id, or the calling session id |
+| `artifact_create` | `artifact` (plus `artifact_network` per origin) | `create`, plus each canonical origin in `networkAllowlist` |
+| `artifact_update` | `artifact` (plus `artifact_network` per origin) | `update:<artifactId>`, plus each canonical origin in `networkAllowlist` |
+| `artifact_get` | `artifact` | `get:<artifactId>` |
+| `artifact_list` | `artifact` | `list` |
+| `artifact_link` | `artifact` | `link:<artifactId>` or `unlink:<artifactId>` |
+| `artifact_window` | `artifact` | `window` |
+| `artifact_interact` | `artifact` | `interact:<artifactId>` |
+| `artifact_delete` | `artifact` | `delete:<artifactId>` |
 | `context_append` | none, never checked | none |
 | `context_get_open_items` | none, never checked | none |
 | `context_ask_question` | `context_ask_question` | `*` |
@@ -33,12 +41,18 @@ them.
 
 The `session` tools message, fork, subscribe to, wait on, list, and title
 sessions; [sessions](sessions.md#session-tools) explains their inputs,
-receipts, and lifecycle. Session and context tools are offered only
-directly to the model. They are omitted from code mode discovery, search,
-and program execution even though a program can call MCP tools.
+receipts, and lifecycle. The `artifact` tools create, update definitions of
+(never mutating runtime state directly), inspect, list, link/unlink, open or
+close in the synced Secondary Window, interact with (headlessly via
+`mode: "state"` or on a mounted client via `mode: "client"`), and delete
+owner-scoped interactive artifacts; [artifacts](artifacts.md) explains their
+lifecycle, compiler limits, and sandbox boundaries. Session, artifact, and
+context tools are offered only directly to the model. They are omitted from
+code mode discovery, search, and program execution even though a program can
+call MCP tools.
 
-The namespaces `web`, `file`, `shell`, `session`, and `context` are
-reserved for built-in tools. Configuration refuses an MCP server with one
+The namespaces `web`, `file`, `shell`, `session`, `context`, and `artifact`
+are reserved for built-in tools. Configuration refuses an MCP server with one
 of these names, so an MCP tool cannot shadow a built-in or bypass the
 direct-only inventory boundary.
 

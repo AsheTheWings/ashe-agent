@@ -207,6 +207,14 @@ the next section explains, and then sends any of these:
   query (`/` and `~/` list immediate directory children and work without a
   `sessionId`; workspace-relative queries walk the session directory under
   bounded entry/time limits with basename-priority fuzzy ranking).
+- `artifact.list`, `artifact.get`, `artifact.state.set`,
+  `artifact.event.emit`, `artifact.link`, `artifact.unlink`,
+  `artifact.delete`, `session.window.get`, and `session.window.set` manage
+  owner-scoped interactive app artifacts, durable JSON state with optimistic
+  `stateVersion`, rate-limited wake-up events submitted into session input,
+  session links, and monotonically versioned Secondary Window state
+  (`{ kind: "app", artifactId }` or `{ kind: "document", contentId,
+  referenceId, title, mediaType }`). See [artifacts](artifacts.md).
 
 `GET /v1/auth/identity` accepts an access or API credential in an
 `Authorization: Bearer` header. It returns
@@ -230,6 +238,16 @@ bytes for the authenticated owner that staged it, using the same bearer
 validation, origin policy, `Cache-Control: no-store`, `Content-Disposition:
 attachment`, `X-Content-Type-Options: nosniff`, and sandbox CSP headers;
 unknown or foreign uploads return 404.
+
+`GET /v1/artifacts/<artifactId>/revisions/<revision>/bundle` (with `OPTIONS`
+CORS preflight returning `Access-Control-Allow-Methods: GET`,
+`Access-Control-Allow-Headers: Authorization`, and `Vary: Origin,
+Authorization` for configured origins) returns one compiled custom app ESM
+bundle after the same bearer validation and origin check, with
+`Cache-Control: no-store`, `Vary: Origin, Authorization`,
+`X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and
+`Content-Security-Policy: default-src 'none'; sandbox`; unknown artifact or
+revision ids return 404.
 
 [Sessions](sessions.md) explains turns, input, fork, and rewind in full.
 
@@ -292,9 +310,11 @@ foreign entries and removed entries are not accepted.
 
 ## Client actions
 
-Question and permission interactions are client actions. The server
+Question, permission, and live artifact command (`artifact.interact`)
+interactions are client actions. The server
 declares their schemas; a client advertises the names its connection
-handles. For each new action, the server selects only an authenticated
+handles (dynamically adding `artifact.interact` only while a custom app
+iframe is mounted and ready). For each new action, the server selects only an authenticated
 connection currently subscribed to the session and supporting the name,
 choosing the connection whose server-recorded subscription is newest. It
 assigns one executor before sending that connection `action.execute` with
@@ -318,7 +338,9 @@ creates no UserTurn, developer notification, model input, reassignment or
 completion, and observing another connection's hint grants no authority.
 
 [Model context](model-context.md#questions) owns question arguments and
-results; [permissions](permissions.md) owns permission decisions.
+results; [permissions](permissions.md) owns permission decisions;
+[artifacts](artifacts.md#sandboxed-iframe-host-and-bridge) owns
+`artifact.interact` arguments and its closed `ArtifactInteractActionResult`.
 
 ## Session events
 
@@ -365,6 +387,10 @@ cover what AG-UI does not:
 | `TOOL_EXECUTION_STARTED` | The server started running a tool call. |
 | `PROGRAM_CALL_FINISHED` | A tool call made by the code mode program of an `execute` call ended. |
 | `PERMISSION_REQUESTED`, `PERMISSION_RESOLVED`, `PERMISSION_WITHDRAWN` | A tool call waiting for an answer, and its end. |
+| `ARTIFACT_LINKED`, `ARTIFACT_UNLINKED` | An interactive app artifact was linked to or unlinked/deleted from the session. |
+| `ARTIFACT_UPDATED` | An artifact's metadata, commands, revision (`revisionChanged`), or network allowlist (`networkAllowlistChanged`) changed. |
+| `ARTIFACT_STATE_UPDATED` | An artifact's durable JSON `state` and `stateVersion` updated across every linked session. |
+| `SESSION_WINDOW_UPDATED` | The session's Secondary Window `isOpen` flag, `activeTarget` (`app`, `document`, or `null`), and monotonic `revision` changed. |
 
 `RUN_STARTED` adds to AG-UI's fields the run's immutable `selection`,
 `selectionRevision`, `cause`, `membership`, and `userMessageIds`.

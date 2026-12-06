@@ -18,7 +18,8 @@ reference, local or inherited ownership, and the full `Agent` authorship
 `model_reasoning_effort`) that established it. `window_entries` records
 which entries each checkpoint window includes. The content store keeps
 immutable bytes by SHA-256 and content references retain them while any
-entry, model call, manifest, attachment, snapshot, or baseline needs them.
+entry, model call, manifest, attachment, artifact revision, snapshot, or
+baseline needs them.
 `window_items`, `developer_components`, and `tool_result_clearings` are
 read-only views of that history for the context and timeline paths. They
 translate content to the projected text shape and clearing positions to their
@@ -102,11 +103,40 @@ the same transaction claims them for the reconstructed input before old
 references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.
 A fork copies the rows that no turn owns and those owned by its settled prefix
-(including `session_title_settings` and `session_grants`), excluding rows
+(including `session_title_settings`, `session_grants`, `session_artifacts`,
+and `session_window_state`), excluding rows
 created by the next UserTurn and later work, and preserves inherited
 authorship while sharing immutable content. A context workflow's durable state follows its
 participating turns without making a later window or auxiliary result part
 of an earlier prefix.
+
+## Interactive artifacts
+
+Four `STRICT` tables store owner-scoped interactive artifacts and synced
+Secondary Window state:
+
+- `artifacts`: owner-scoped app definitions (`id`, `kind = 'app'`, `source`
+  in `custom` or `builtin`, optional `builtin_type`, `title`, `description`,
+  `current_revision`, `state_json`, `state_version`, `commands_json`,
+  `network_allowlist_json`, timestamps).
+- `artifact_revisions`: immutable per-revision rows referencing `artifacts`
+  (`ON DELETE CASCADE`) and content-addressed `contents` rows for TSX source
+  (`format = 'text/typescript'`) and compiled browser ESM bundles
+  (`format = 'text/javascript'`). Content garbage collection
+  (`deleteUnreferencedContents()`) retains every `contents` row referenced
+  by `artifact_revisions`.
+- `session_artifacts`: many-to-many session links (`ON DELETE CASCADE` on
+  both `sessions` and `artifacts`).
+- `session_window_state`: per-session Secondary Window visibility
+  (`is_open`), JSON active target (`app` or `document`), and strictly
+  monotonic `revision`.
+
+Rewinding a session leaves `artifacts` and `artifact_revisions` untouched
+and clears `session_window_state.active_target_json` (emitting
+`SESSION_WINDOW_UPDATED`) only when the active target is a `document` whose
+retained content was removed by the rewind. Deleting an artifact cascades
+its revisions and links and clears `active_target_json` for every session
+displaying it. See [artifacts](artifacts.md).
 
 ## Session files
 
