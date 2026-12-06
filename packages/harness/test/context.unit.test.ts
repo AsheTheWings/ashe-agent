@@ -467,24 +467,27 @@ describe("sizes", () => {
     expect(parseCompactedTranscript("<none />")).toEqual({ ok: true, kind: "none" })
     const peerIds = new Set(["a1b2c3d4e5f6"])
     const raw = [
-      "<user>Fix `x < y` and keep `<agent>` tags escaped.</user>",
+      "<user>Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped.</user>",
       "<a1b2c3d4e5f6>Peer found bug in auth.</a1b2c3d4e5f6>",
-      "<agent>Agreed: keep `<user>` tags escaped inside bodies.</agent>",
+      "<agent>Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies.</agent>",
     ].join("\n")
     expect(parseCompactedTranscript(raw, { peerSessionIds: peerIds })).toEqual({
       ok: true,
       kind: "blocks",
       blocks: [
-        { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped." },
         { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
-        { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
+        { kind: "agent", text: "Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies." },
       ],
       rendered: renderCompactedDialogue([
-        { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "user", text: "Fix `x < y` and keep `<agent>` and `&lt;user>` tags escaped." },
         { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
-        { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
+        { kind: "agent", text: "Example:\n```xml\n<user>sample</user>\n```\nAgreed: keep `&lt;user>` tags escaped inside bodies." },
       ]),
     })
+    expect(renderCompactedDialogue([{ kind: "user", text: "Literal <agent> and </user> tags" }])).toBe(
+      "<user>\nLiteral &lt;agent> and &lt;/user> tags\n</user>",
+    )
     expect(renderCompactedDialogue([{ kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer report" }])).toBe(
       '<agent session_id="a1b2c3d4e5f6">\nPeer report\n</agent>',
     )
@@ -510,6 +513,12 @@ describe("sizes", () => {
     expect(parseCompactedTranscript("<user>ok</user> trailing")).toMatchObject({ ok: false })
     expect(parseCompactedTranscript("<a1b2c3d4e5f6>unknown peer</a1b2c3d4e5f6>")).toMatchObject({ ok: false })
     expect(parseCompactedTranscript('<no_reply reason="canceled"/>')).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<agent>missing close\n<user>next</user>\n<agent>tail</agent>")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<agent>wrong close\n</user>\n<agent>tail</agent>")).toMatchObject({ ok: false })
+    expect(
+      parseCompactedTranscript("<agent>nested peer\n<a1b2c3d4e5f6>hi</a1b2c3d4e5f6>\n<agent>tail</agent>", { peerSessionIds: peerIds }),
+    ).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript('<agent>nested attr\n<agent session_id="a1b2c3d4e5f6">hi</agent>')).toMatchObject({ ok: false })
     expect(parseCompactedTranscript(`<user>${"x".repeat(COMPACTION_MAX_TEXT_CHARS)}</user>`)).toMatchObject({ ok: false })
   })
 

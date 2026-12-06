@@ -122,6 +122,9 @@ export type CompactedTranscriptResult =
   | { readonly ok: true; readonly kind: "blocks"; readonly blocks: ReadonlyArray<DialogueMessage>; readonly rendered: string }
   | { readonly ok: false; readonly error: string }
 
+const stripMarkdownCode = (text: string) =>
+  text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm, "").replace(/`[^`\n]+`/g, "")
+
 /**
  * Parses a compaction model's reply: either `<none/>`, or one or more `<user>`,
  * `<agent>`, and known peer `<session-id>` blocks with no stray text outside
@@ -138,7 +141,9 @@ export const parseCompactedTranscript = (
   const peerIds = [...(options?.peerSessionIds ?? [])]
     .filter((id) => id !== "" && id !== "user" && id !== "agent" && id !== "none")
     .sort((a, b) => b.length - a.length)
-  const blockPattern = new RegExp(`<(${["user", "agent", ...peerIds].map(escapeRegExp).join("|")})>([\\s\\S]*?)<\\/\\1>`, "g")
+  const tagNames = ["user", "agent", ...peerIds].map(escapeRegExp).join("|")
+  const blockPattern = new RegExp(`<(${tagNames})>([\\s\\S]*?)<\\/\\1>`, "g")
+  const nestedTagPattern = new RegExp(`<\\/?(?:${tagNames})(?=[\\s>])`)
   const blocks: Array<DialogueMessage> = []
   let position = 0
   let match: RegExpExecArray | null
@@ -148,6 +153,7 @@ export const parseCompactedTranscript = (
     const tag = match[1]!
     const text = (match[2] ?? "").trim()
     if (text === "") return { ok: false, error: `empty <${tag}> block` }
+    if (nestedTagPattern.test(stripMarkdownCode(text))) return { ok: false, error: `unescaped dialogue tag inside <${tag}> block` }
     if (tag === "user" || tag === "agent") blocks.push({ kind: tag, text })
     else blocks.push({ kind: "peer", sessionId: tag, text })
     position = blockPattern.lastIndex
