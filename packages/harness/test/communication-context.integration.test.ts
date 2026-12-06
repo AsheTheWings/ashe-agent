@@ -40,7 +40,7 @@ describe("cross-session input through a context workflow restart", () => {
       )
 
       const sourceView = await SessionView.open(server.url, token, source)
-      main.next(callTools([{ name: "blob", args: { tokens: 76_000, letter: "b" } }]), say("first done"))
+      main.next(callTools([{ name: "blob", args: { tokens: 73_500, letter: "b" } }]), say("first done"))
       await client.request("session.input", { sessionId: source, text: "first" })
       await waitFor("the first source turn", () =>
         sourceView.events.some(({ event }) => event.type === "RUN_FINISHED") ? true : undefined,

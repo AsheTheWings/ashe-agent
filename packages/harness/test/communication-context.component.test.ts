@@ -16,7 +16,7 @@ const doing = (act: () => void, then: ReturnType<typeof hold>) =>
   }
 
 const fill = async (h: AgentHarness, id: string) => {
-  h.model.next(blob(76_000), say("first done"))
+  h.model.next(blob(73_500), say("first done"))
   h.input(id, "first")
   await h.turnsEnded(id, 1)
   await waitFor("the compaction entry", () =>

@@ -173,6 +173,8 @@ export class FileState {
         UNION SELECT content_sha256 FROM attachments
         UNION SELECT content_sha256 FROM attachment_representations
         UNION SELECT content_sha256 FROM content_references
+        UNION SELECT source_content_sha256 FROM artifact_revisions
+        UNION SELECT bundle_content_sha256 FROM artifact_revisions WHERE bundle_content_sha256 IS NOT NULL
       )`,
     )
   }

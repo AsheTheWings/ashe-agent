@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 13
+export const SIGNAL_CATALOG_VERSION = 14
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -56,6 +56,12 @@ export const ERROR_CLASSES = [
   "upload_invalid",
   "upload_quota",
   "title_generation_failed",
+  "artifact_bundle_failed",
+  "artifact_bundle_timeout",
+  "artifact_bundle_limit",
+  "artifact_state_conflict",
+  "artifact_network_denied",
+  "artifact_rate_limited",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -107,6 +113,32 @@ export const WEB_OUTCOMES = [
 ] as const
 export const WEB_ERROR_TYPES = ["component_error", "render_error", "content_error"] as const
 export const SUBSCRIPTION_SUPPRESSION_REASONS = ["reentry"] as const
+export const ARTIFACT_BUNDLE_OUTCOMES = [
+  "success",
+  "invalid",
+  "compile",
+  "limit",
+  "timeout",
+  "output",
+  "queue",
+  "canceled",
+  "unsupported",
+  "failed",
+] as const
+export const ARTIFACT_OPERATIONS = [
+  "create",
+  "update",
+  "get",
+  "list",
+  "link",
+  "unlink",
+  "delete",
+  "window",
+  "state",
+  "interact",
+  "event",
+  "network_permission",
+] as const
 
 /** Every attribute a signal may carry, with its type and, when bounded by a list, its values. */
 export const ATTRIBUTES = {
@@ -194,6 +226,26 @@ export const ATTRIBUTES = {
     type: "string",
     values: ["message", "subscribe", "unsubscribe", "fork", "list", "set_title"] as const,
     description: "The session communication operation.",
+  },
+  "ashe_agent.artifact.operation": {
+    type: "string",
+    values: ARTIFACT_OPERATIONS,
+    description: "The artifact lifecycle, state, window, or interaction operation.",
+  },
+  "ashe_agent.artifact.bundle.outcome": {
+    type: "string",
+    values: ARTIFACT_BUNDLE_OUTCOMES,
+    description: "How a bounded artifact compiler worker job ended.",
+  },
+  "ashe_agent.artifact.kind": {
+    type: "string",
+    values: ["app"] as const,
+    description: "The kind of interactive artifact operated on.",
+  },
+  "ashe_agent.artifact.source": {
+    type: "string",
+    values: ["custom", "builtin"] as const,
+    description: "Whether the interactive artifact is custom TSX or built-in.",
   },
   "web.operation": {
     type: "string",
@@ -305,6 +357,14 @@ export const SPANS = {
     description: "One background auxiliary call generating or updating a session display title.",
     attributes: ["ashe_agent.model", "error.type"],
   },
+  "ashe_agent.artifact.bundle": {
+    description: "One bounded custom artifact TSX compilation worker job.",
+    attributes: ["ashe_agent.artifact.bundle.outcome", "error.type"],
+  },
+  "ashe_agent.artifact.operation": {
+    description: "One artifact lifecycle, state, window, or wake-up event operation.",
+    attributes: ["ashe_agent.artifact.operation", "ashe_agent.artifact.kind", "ashe_agent.artifact.source", "error.type"],
+  },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const METRICS = {
@@ -345,6 +405,12 @@ export const METRICS = {
     unit: "s",
     description: "Duration of one bounded PDF or image conversion worker job.",
     attributes: ["ashe_agent.conversion.outcome"],
+  },
+  "ashe_agent.artifact.bundle.duration": {
+    kind: "histogram",
+    unit: "s",
+    description: "Duration of one bounded custom artifact TSX compilation worker job.",
+    attributes: ["ashe_agent.artifact.bundle.outcome"],
   },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>
 

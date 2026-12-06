@@ -333,6 +333,11 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
         const prepared = await definition.prepare(decoded.value, run)
         if ("outcome" in prepared) return prepared
         await run.authorize(prepared.check)
+        if (prepared.extraChecks !== undefined) {
+          for (const extra of prepared.extraChecks) {
+            await run.authorize(extra)
+          }
+        }
         plan = prepared.plan
       }
       run.started()
@@ -344,6 +349,8 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
 /** What a call is authorized for, and the plan it then carries out. */
 export interface Prepared<P> {
   readonly check: PermissionCheck
+  /** Additional checks that must also pass before `run.started()` emits `TOOL_EXECUTION_STARTED`. */
+  readonly extraChecks?: ReadonlyArray<PermissionCheck>
   readonly plan: P
 }
 

@@ -59,6 +59,8 @@ export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketSer
               },
               stagedUploadOriginal: (principal, uploadId) =>
                 hub.attachments.stagedUploadOriginal(senderOwner(principal), uploadId, Date.now()),
+              artifactBundle: (artifactId, revision) =>
+                hub.store.artifacts.bundleBytes(artifactId, revision),
             }),
           ),
           (server) => Effect.promise(() => server.stop()),

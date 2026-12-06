@@ -563,6 +563,18 @@ export const softLimit = async (label: string): Promise<number | null> => {
 
 /** Fails closed unless the process runs under limits no weaker than requested. */
 export const verifyWorkerLimits = async (limits: { readonly dataBytes: number; readonly stackBytes: number; readonly cpuSeconds: number }) => {
+  if (
+    typeof limits !== "object" ||
+    limits === null ||
+    !Number.isInteger(limits.dataBytes) ||
+    limits.dataBytes <= 0 ||
+    !Number.isInteger(limits.stackBytes) ||
+    limits.stackBytes <= 0 ||
+    !Number.isInteger(limits.cpuSeconds) ||
+    limits.cpuSeconds <= 0
+  ) {
+    throw new ConversionError("unsupported", "conversion worker received invalid resource limit specification")
+  }
   const data = await softLimit("Max data size")
   const stack = await softLimit("Max stack size")
   const cpu = await softLimit("Max cpu time")
