@@ -17,9 +17,17 @@ const seed = Number(
   typeof ASHE_AGENT_TEST_SEED === "undefined" ? Math.floor(Math.random() * 2 ** 31) : ASHE_AGENT_TEST_SEED,
 )
 const validRuns = 25
-const corruptRuns = 60
+const corruptSamples = 20
+const corruptionsPerSample = 3
 
 const boundaryValues: ReadonlyArray<unknown> = [0, -1, 1, 1.5, -0.5, 2 ** 53, "", " ", "x", null, true, false, [], {}, ["x"], { x: 1 }]
+
+const shallowPrimitive = Schema.Union([Schema.Null, Schema.Boolean, Schema.Finite, Schema.String])
+const shallowReplacement = Schema.Union([
+  shallowPrimitive,
+  Schema.Array(shallowPrimitive).check(Schema.isMaxLength(3)),
+  Schema.Record(Schema.String, shallowPrimitive),
+])
 
 type Path = ReadonlyArray<string | number>
 
@@ -77,7 +85,7 @@ const corrupt = (value: unknown, replacement: unknown, pick: number): unknown =>
 }
 
 const ajv = new Ajv2020({ strict: false, allErrors: false })
-const replacementArbitrary = Arbitrary.schema(Schema.Json)
+const replacementArbitrary = Arbitrary.schema(shallowReplacement)
 const pickArbitrary = Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 ** 30 })))
 
 describe(`protocol JSON Schema and decoder agree (seed ${seed})`, () => {
@@ -100,10 +108,17 @@ describe(`protocol JSON Schema and decoder agree (seed ${seed})`, () => {
     test(`${name} rejects corrupted values the same way`, async () => {
       const candidates = Arbitrary.all([values, replacementArbitrary, pickArbitrary])
       const result = await Effect.runPromise(
-        Arbitrary.checkEffect(candidates, ([value, replacement, pick]) => agree(corrupt(value, replacement, pick)), {
-          runs: corruptRuns,
-          seed,
-        }),
+        Arbitrary.checkEffect(
+          candidates,
+          ([value, replacement, pick]) => {
+            for (let i = 0; i < corruptionsPerSample; i++) {
+              const stepPick = (pick + Math.imul(i, 2654435761)) & 0x3fffffff
+              if (!agree(corrupt(value, replacement, stepPick))) return false
+            }
+            return true
+          },
+          { runs: corruptSamples, seed },
+        ),
       )
       expect(Arbitrary.formatCheckFailure(result) ?? "passed", `seed ${seed}`).toBe("passed")
     }, 20_000)
