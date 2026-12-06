@@ -69,7 +69,7 @@ export const OPTION_DESCRIPTION_MAX_LENGTH = 120
 /** The characters of a user note and of a call's feedback. */
 export const NOTE_MAX_LENGTH = 2_000
 
-/** The maximum code points of a single unanswered user message passed through verbatim as a compaction entry without calling the compaction model. */
+/** The maximum code points of a single incoming message passed through verbatim as a compaction entry without calling the compaction model. */
 export const COMPACTION_PASSTHROUGH_MAX_CHARS = 6_000
 /** The output tokens a compaction or handoff call asks for at most, leaving room for reasoning tokens. */
 export const SUMMARY_MAX_OUTPUT_TOKENS = 32_000

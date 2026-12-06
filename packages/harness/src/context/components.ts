@@ -55,6 +55,13 @@ export interface SourceStates {
   readonly memoryRestoreGeneration?: number
 }
 
+/** Structured metadata carried by a `session_message` subscription notification component. */
+export interface SessionMessagePublication {
+  readonly sessionId: string
+  readonly category: MessageCategory
+  readonly text: string
+}
+
 /** One unit of harness content under its own `#` heading, and the source states it establishes. */
 export interface Component {
   readonly type: ComponentType
@@ -64,14 +71,23 @@ export interface Component {
   /** The component as the model reads it, its heading line included. */
   readonly text: string
   readonly sources: SourceStates
+  readonly publication?: SessionMessagePublication
 }
 
-const component = (type: ComponentType, name: string, heading: string, body: string, sources: SourceStates = {}): Component => ({
+const component = (
+  type: ComponentType,
+  name: string,
+  heading: string,
+  body: string,
+  sources: SourceStates = {},
+  publication?: SessionMessagePublication,
+): Component => ({
   type,
   name,
   heading,
   text: `# ${heading}\n\n${body.trim()}`,
   sources,
+  ...(publication === undefined ? {} : { publication }),
 })
 
 /** Content placed in a component: reserved tags escaped and headings lowered below the component's own. */
@@ -325,6 +341,8 @@ export const sessionMessage = (
         ? []
         : ["", `Attachments named by the source: ${attachments.map((attachment) => `\`${escapeTags(attachment.name)}\``).join(", ")}.`]),
     ].join("\n"),
+    {},
+    { sessionId: author.sessionId, category, text },
   )
 }
 

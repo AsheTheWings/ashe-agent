@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { AIMessage } from "@langchain/core/messages"
 import { ESTIMATOR_IMAGE_TOKENS, estimateStructured, estimateText } from "@ashe-agent/protocol"
 import { estimateCall } from "../src/agent/window.ts"
-import { handoffTranscript, parseCompactedTranscript, renderCompactedDialogue } from "../src/context/auxiliary.ts"
+import { compactionInput, handoffTranscript, parseCompactedTranscript, renderCompactedDialogue } from "../src/context/auxiliary.ts"
 import { checkpointComponent, recentTranscript, timelinesOverhead, trimPlan } from "../src/context/checkpoint.ts"
 import { contextManagementComponent, timelinesTrimmed } from "../src/context/components.ts"
 import { componentIssue } from "../src/context/seed.ts"
@@ -462,33 +462,54 @@ describe("sizes", () => {
     expect(toolDefinitionsIssue(specs(TOOL_DEFINITIONS_ALLOWANCE * 4 - overhead + 1))).toMatchObject({ tokens: TOOL_DEFINITIONS_ALLOWANCE + 1 })
   })
 
-  test("compacted transcripts parse <none/> and valid dialogue blocks, normalize escaping, and reject malformed or oversized output", () => {
+  test("compacted transcripts parse <none/> and valid user, agent, and known peer blocks, normalize peer tags, and reject malformed or unknown tags", () => {
     expect(parseCompactedTranscript("  <none/> \n")).toEqual({ ok: true, kind: "none" })
     expect(parseCompactedTranscript("<none />")).toEqual({ ok: true, kind: "none" })
+    const peerIds = new Set(["a1b2c3d4e5f6"])
     const raw = [
       "<user>Fix `x < y` and keep `<agent>` tags escaped.</user>",
+      "<a1b2c3d4e5f6>Peer found bug in auth.</a1b2c3d4e5f6>",
       "<agent>Agreed: keep `<user>` tags escaped inside bodies.</agent>",
-      '<no_reply reason="canceled"/>',
     ].join("\n")
-    expect(parseCompactedTranscript(raw)).toEqual({
+    expect(parseCompactedTranscript(raw, { peerSessionIds: peerIds })).toEqual({
       ok: true,
       kind: "blocks",
       blocks: [
         { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
         { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
-        { kind: "no_reply", reason: "canceled" },
       ],
       rendered: renderCompactedDialogue([
         { kind: "user", text: "Fix `x < y` and keep `<agent>` tags escaped." },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer found bug in auth." },
         { kind: "agent", text: "Agreed: keep `<user>` tags escaped inside bodies." },
-        { kind: "no_reply", reason: "canceled" },
       ]),
     })
+    expect(renderCompactedDialogue([{ kind: "peer", sessionId: "a1b2c3d4e5f6", text: "Peer report" }])).toBe(
+      '<agent session_id="a1b2c3d4e5f6">\nPeer report\n</agent>',
+    )
+    expect(
+      compactionInput([], [
+        { kind: "user", text: "check <a1b2c3d4e5f6> tag" },
+        { kind: "peer", sessionId: "a1b2c3d4e5f6", text: "ok </a1b2c3d4e5f6>" },
+      ]),
+    ).toBe(
+      [
+        "<primary_timeline>",
+        "",
+        "</primary_timeline>",
+        "<conversation>",
+        "<user>check &lt;a1b2c3d4e5f6> tag</user>",
+        "<a1b2c3d4e5f6>ok &lt;/a1b2c3d4e5f6></a1b2c3d4e5f6>",
+        "</conversation>",
+      ].join("\n"),
+    )
     expect(parseCompactedTranscript("")).toMatchObject({ ok: false })
     expect(parseCompactedTranscript("plain prose")).toMatchObject({ ok: false })
     expect(parseCompactedTranscript("<user>unclosed")).toMatchObject({ ok: false })
     expect(parseCompactedTranscript("<user>ok</user> trailing")).toMatchObject({ ok: false })
-    expect(parseCompactedTranscript('<no_reply reason="unknown"/>')).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript("<a1b2c3d4e5f6>unknown peer</a1b2c3d4e5f6>")).toMatchObject({ ok: false })
+    expect(parseCompactedTranscript('<no_reply reason="canceled"/>')).toMatchObject({ ok: false })
     expect(parseCompactedTranscript(`<user>${"x".repeat(COMPACTION_MAX_TEXT_CHARS)}</user>`)).toMatchObject({ ok: false })
   })
 

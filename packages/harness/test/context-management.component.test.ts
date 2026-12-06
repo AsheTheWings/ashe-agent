@@ -826,7 +826,7 @@ describe("the context limit", () => {
 })
 
 describe("compaction entries", () => {
-  test("a checkpoint window's dialogue is summarized once on the compaction model in order, with markers for turns without a final message", async () => {
+  test("a checkpoint window's dialogue is summarized once on the compaction model in order", async () => {
     await withContext(
       async (h, aux) => {
         const id = h.create({ model: mid.id })
@@ -858,13 +858,9 @@ describe("compaction entries", () => {
             "<user>one</user>",
             "<agent>reply one</agent>",
             "<user>two</user>",
-            '<no_reply reason="rejected"/>',
             "<user>three</user>",
-            '<no_reply reason="canceled"/>',
             "<user>four</user>",
-            '<no_reply reason="failed"/>',
             "<user>five</user>",
-            '<no_reply reason="restarted"/>',
             "<user>six</user>",
             "<agent>six done</agent>",
             "<user>seven</user>",
@@ -932,6 +928,115 @@ describe("compaction entries", () => {
       expect(windows(h, id)).toBe(2)
     })
   })
+
+  test("peer direct and subscribed-final messages use session-id tags in compaction I/O and normalize to <agent session_id>", async () => {
+    // 1. Short single direct peer message passes through verbatim as <agent session_id="..."> with 0 LLM calls.
+    await withContext(async (h, aux) => {
+      const worker = h.create({ model: mid.id })
+      const coordinator = h.create({ model: mid.id })
+      await turn(h, coordinator, "init", say("ready"))
+      const peerRun = {
+        sessionId: coordinator,
+        runId: h.hub.store.turns(coordinator)[0]!.runId,
+        title: "coordinator",
+        modelId: mid.id,
+        temperature: null,
+        reasoningEffort: null,
+        maxCheckpointWindowSize: null,
+      } as any
+      h.model.next(blob(85_000), say("organized"), say("continued"))
+      h.hub.message(peerRun, { sessionId: worker, text: "Run the exact migration check." })
+      await h.turnsEnded(worker, 3)
+      expect(aux.calls("compaction")).toEqual([])
+      expect(h.hub.store.timeline.entries(worker).map((entry) => [entry.number, entry.kind, entry.fields.Text])).toEqual([
+        [1, "compaction", `<agent session_id="${coordinator}">\nRun the exact migration check.\n</agent>`],
+      ])
+    })
+
+    // 2. Multi-message window with direct peer and subscribed final messages tags peers by <session-id> in I/O,
+    //    skips subscribed intermediate messages, and renders surviving peer blocks as <agent session_id="...">.
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      const directPeer = h.create({ model: mid.id })
+      const subPeer = h.create({ model: mid.id })
+      await turn(h, directPeer, "init direct", say("direct ready"))
+      await turn(h, id, "start", say("started"))
+      h.hub.communication.subscribe(
+        id,
+        subPeer,
+        true,
+        id,
+        h.hub.store.turns(id)[0]!.runId,
+        Date.now(),
+      )
+      const directRun = {
+        sessionId: directPeer,
+        runId: h.hub.store.turns(directPeer)[0]!.runId,
+        title: "reviewer",
+        modelId: mid.id,
+        temperature: null,
+        reasoningEffort: null,
+        maxCheckpointWindowSize: null,
+      } as any
+      h.model.next(say("noted direct"))
+      h.hub.message(directRun, { sessionId: id, text: "direct finding" })
+      await h.turnsEnded(id, 2)
+
+      // Hold a turn on `id` while `subPeer` runs so subscribed intermediate + final notifications queue deterministically.
+      const release = gate()
+      h.model.next(hold(release.promise, say("held done")))
+      h.input(id, "wait for peer")
+      await waitFor("id turn running", () => (h.hub.isRunning(id) ? true : undefined))
+
+      const intermediateWithTool: Reply = async function* () {
+        yield new AIMessageChunk({
+          content: [{ type: "text", text: "intermediate chatter", index: 0 }],
+          tool_call_chunks: [{ type: "tool_call_chunk", index: 0, id: "call_sub_echo_1", name: "echo", args: '{"text":"ping"}' }],
+          response_metadata: { model_provider: "openai" },
+        })
+        yield new AIMessageChunk({
+          content: [],
+          response_metadata: { model_provider: "openai" },
+          usage_metadata: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+        } as any)
+      }
+      h.model.next(intermediateWithTool, say("subscribed final report"))
+      h.input(subPeer, "inspect")
+      await h.turnsEnded(subPeer, 1)
+      await waitFor("both subscribed notifications queued", () =>
+        h.hub.store.conversation.waiting(id).filter((entry) => entry.kind === "notification").length >= 2 ? true : undefined,
+      )
+
+      // Release `id`, let it react to both queued notifications, then trigger ContextManagement.
+      h.model.next(say("ack notifications"), blob(85_000), say("organized"), say("continued"))
+      aux.next(
+        "compaction",
+        say(`<user>start</user>\n<${directPeer}>direct finding</${directPeer}>\n<${subPeer}>subscribed final report</${subPeer}>\n<agent>ack notifications</agent>`),
+      )
+      release.open()
+      await waitFor("id settled after notifications", () =>
+        !h.hub.isRunning(id) && h.hub.store.conversation.waiting(id).length === 0 ? true : undefined,
+      )
+      h.input(id, "wrap up")
+      await waitFor("window 2 built", () => (windows(h, id) >= 2 ? true : undefined))
+      await waitFor("id idle", () => (!h.hub.isRunning(id) ? true : undefined))
+      const calls = aux.calls("compaction")
+      expect(calls).toHaveLength(1)
+      const payload = callText(calls[0]!)
+      expect(payload).toContain(`<${directPeer}>direct finding</${directPeer}>`)
+      expect(payload).toContain(`<${subPeer}>subscribed final report</${subPeer}>`)
+      expect(payload).not.toContain("intermediate chatter")
+      const compactionEntry = h.hub.store.timeline.entries(id).find((entry) => entry.kind === "compaction")!
+      expect(compactionEntry.fields.Text).toBe(
+        [
+          "<user>\nstart\n</user>",
+          `<agent session_id="${directPeer}">\ndirect finding\n</agent>`,
+          `<agent session_id="${subPeer}">\nsubscribed final report\n</agent>`,
+          "<agent>\nack notifications\n</agent>",
+        ].join("\n"),
+      )
+    })
+  }, 15_000)
 
   test("invalid compaction output retries once and a rewind discards a running compaction call", async () => {
     await withContext(async (h, aux) => {

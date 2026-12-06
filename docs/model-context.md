@@ -323,29 +323,33 @@ validates the argument and answer domains before writing timeline state.
 
 ## Compaction entries
 
-A compaction entry summarizes the dialogue of a checkpoint window: its user
-messages and final agent replies in order, leaving out seed components,
-developer components, tool calls and results, intermediate replies, and
-items of the window's context management workflow. A turn that ended by
-cancel, reject, failure, or server stop without a final reply carries a
-`<no_reply reason="..."/>` marker naming why.
+A compaction entry summarizes the dialogue of a checkpoint window: its human
+user messages, direct and final subscribed external agent messages, and this
+session's agent messages in order, leaving out seed components, other developer
+components, tool calls and results, intermediate messages, and items of the
+window's context management workflow.
 
 When a context management workflow starts, the server inspects the current
 checkpoint window's dialogue:
 
 - A window with no dialogue writes no compaction entry and makes no
   compaction model call.
-- A window whose only dialogue item is one user message of at most 6,000
-  Unicode code points writes `<user>...</user>` directly as a compaction
-  entry with no model call and no prompt revision.
+- A window whose only dialogue item is one incoming message (from the user or
+  an external agent session) of at most 6,000 Unicode code points writes
+  `<user>...</user>` or `<agent session_id="...">...</agent>` directly as a
+  compaction entry with no model call and no prompt revision.
 - Any other dialogue runs one compaction call in the background on the
   `compaction` auxiliary model with the versioned prompt
   `packages/harness/src/context/prompts/compaction.md`, asking for at most
   32,000 output tokens. The call receives the primary timeline and the
-  window's dialogue, and returns either `<none/>` (writing no entry) or a
-  transcript of `<user>`, `<agent>`, and `<no_reply>` blocks totaling at
-  most 24,000 characters. The normalized blocks become one compaction entry
-  recording the prompt's revision, the first 12 hex digits of its SHA-256.
+  window's dialogue (tagging human user messages with `<user>`, this session's
+  agent messages with `<agent>`, and external agent messages with their
+  `<session-id>`), and returns either `<none/>` (writing no entry) or a
+  transcript of `<user>`, `<agent>`, and known peer `<session-id>` blocks. The
+  server normalizes peer blocks to `<agent session_id="...">` and verifies the
+  rendered transcript is at most 24,000 characters before writing one
+  compaction entry recording the prompt's revision, the first 12 hex digits of
+  its SHA-256.
 
 The workflow's first trim, or its first validation when no trim comes
 first, waits for the window's compaction call and retries it once on error,

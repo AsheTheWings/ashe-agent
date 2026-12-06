@@ -132,9 +132,9 @@ type CompactionOutcome =
   | { readonly ok: true; readonly kind: "entry"; readonly text: string }
   | { readonly ok: false }
 
-const isShortSingleUserPassthrough = (dialogue: ReadonlyArray<DialogueMessage>): boolean =>
+const isShortSingleIncomingPassthrough = (dialogue: ReadonlyArray<DialogueMessage>): boolean =>
   dialogue.length === 1 &&
-  dialogue[0]!.kind === "user" &&
+  (dialogue[0]!.kind === "user" || dialogue[0]!.kind === "peer") &&
   codePoints(dialogue[0]!.text) <= COMPACTION_PASSTHROUGH_MAX_CHARS
 
 /** What a running ContextManagement workflow holds in memory; a server stop ends it, which needs none of it then. */
@@ -460,9 +460,9 @@ export class ContextManagement {
 
   /**
    * The dialogue messages of checkpoint window `windowPosition` before
-   * `beforeItem`, in chronological order: user messages and the final agent
-   * reply of each finished turn (or `<no_reply>` for turns that ended without
-   * one), excluding seed components and ContextManagement workflow items.
+   * `beforeItem`, in chronological order: human user messages, direct and
+   * subscribed-final external agent messages, and this session's agent
+   * messages, excluding seed components and ContextManagement workflow items.
    */
   private windowDialogue(sessionId: string, windowPosition: number, beforeItem: number): ReadonlyArray<DialogueMessage> {
     const turns = this.turnMap(sessionId)
@@ -476,20 +476,32 @@ export class ContextManagement {
     const messages: Array<DialogueMessage> = []
     for (const item of items) {
       if (item.kind === "user") {
-        messages.push({ kind: "user", text: item.text })
+        if (item.text.trim() !== "") {
+          if (item.sender.kind === "session") {
+            messages.push({ kind: "peer", sessionId: item.sender.sessionId, text: item.text })
+          } else {
+            messages.push({ kind: "user", text: item.text })
+          }
+        }
+        continue
+      }
+      if (item.kind === "component") {
+        const publication = item.component.publication
+        if (
+          item.component.name === "session_message" &&
+          publication !== undefined &&
+          publication.category === "agent_final" &&
+          publication.text.trim() !== ""
+        ) {
+          messages.push({ kind: "peer", sessionId: publication.sessionId, text: publication.text })
+        }
+        continue
       }
       const turn = item.runId === null ? undefined : turns.get(item.runId)
       if (turn === undefined || lastOf.get(turn.runId) !== item || turn.status === "running" || turn.contextStartItem !== null) continue
       if (turn.status === "finished" && item.kind === "assistant" && (item.message.tool_calls ?? []).length === 0) {
         const text = messageText(item.message)
         if (text.trim() !== "") messages.push({ kind: "agent", text })
-      } else if (item.kind === "result" && item.outcome === "declined") {
-        messages.push({ kind: "no_reply", reason: "rejected" })
-      } else if (turn.status !== "finished") {
-        messages.push({
-          kind: "no_reply",
-          reason: turn.status === "cancelled" ? "canceled" : turn.status === "interrupted" ? "restarted" : "failed",
-        })
       }
     }
     return messages
@@ -645,6 +657,7 @@ export class ContextManagement {
       const entries = this.timeline.entries(session.id)
       const render = this.render(entries)
       const timeline = entries.filter((entry) => !entry.trimmed).map(render)
+      const peerSessionIds = new Set(dialogue.flatMap((message) => (message.kind === "peer" ? [message.sessionId] : [])))
       const signal = state.controller.signal
       return await tracedAsync(
         "ashe_agent.compaction_call",
@@ -664,13 +677,13 @@ export class ContextManagement {
               maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS,
             },
             signal,
-            (reply) => !reply.truncated && parseCompactedTranscript(reply.text).ok,
+            (reply) => !reply.truncated && parseCompactedTranscript(reply.text, { peerSessionIds }).ok,
           )
           if (output.truncated) {
             notes.fail("compaction_failed")
             return { ok: false }
           }
-          const parsed = parseCompactedTranscript(output.text)
+          const parsed = parseCompactedTranscript(output.text, { peerSessionIds })
           if (!parsed.ok) {
             notes.fail("compaction_failed")
             return { ok: false }
@@ -701,10 +714,13 @@ export class ContextManagement {
     state.compactionWaited = true
     const dialogue = state.compactionDialogue
     if (dialogue.length === 0) return
-    if (isShortSingleUserPassthrough(dialogue)) {
-      const text = dialogue[0]!.kind === "user" ? dialogue[0]!.text.trim() : ""
+    if (isShortSingleIncomingPassthrough(dialogue)) {
+      const first = dialogue[0]!
+      const text = first.text.trim()
       if (text === "") return
-      const rendered = renderCompactedDialogue([{ kind: "user", text }])
+      const rendered = renderCompactedDialogue([
+        first.kind === "peer" ? { kind: "peer", sessionId: first.sessionId, text } : { kind: "user", text },
+      ])
       this.host.commit(session.id, (append) => {
         this.record(session.id, turn.runId, [{ kind: "compaction", fields: { Text: rendered } }], null, append)
       })
@@ -882,7 +898,7 @@ export class ContextManagement {
       append({ type: "WORKFLOW_STARTED", runId: turn.runId, workflow: "context_management", trigger })
     })
     this.startResearch(session, state)
-    if (compactionDialogue.length > 0 && !isShortSingleUserPassthrough(compactionDialogue)) {
+    if (compactionDialogue.length > 0 && !isShortSingleIncomingPassthrough(compactionDialogue)) {
       state.compaction = this.runCompaction(session, state, compactionDialogue)
     }
   }
