@@ -548,6 +548,50 @@ describe("session client", () => {
     expect(socket.requests.at(-1)).toMatchObject({ method: "session.rewind", params: { sessionId: SESSION, runId: "r1" } })
   })
 
+  test("action.complete retains ownership on invalidParams for retry and clears on success or other errors", async () => {
+    const { server, client } = await signedIn()
+    await client.open(SESSION)
+    const socket = server.last()
+    const baseAnswer = server.answer.bind(server)
+    let completeAnswer: Answer | null = { error: { code: ErrorCode.invalidParams, message: "missing answer" } }
+    server.answer = (request) =>
+      request.method === "action.complete" && completeAnswer !== null ? completeAnswer : baseAnswer(request)
+
+    socket.pushAction("a-q-retry", SESSION, "questions.answer", {
+      questionSetId: "q-retry",
+      questions: [
+        {
+          id: "one",
+          header: "One",
+          question: "Pick?",
+          options: [
+            { label: "A", description: "a" },
+            { label: "B", description: "b" },
+          ],
+        },
+      ],
+    })
+    expect(client.store.getState().owned.questions).toEqual(["q-retry"])
+    await expect(client.answerQuestion("q-retry", [])).rejects.toThrow("missing answer")
+    expect(client.store.getState().owned.questions).toEqual(["q-retry"])
+
+    completeAnswer = null
+    await client.answerQuestion("q-retry", [{ id: "one", selection: "A" }])
+    expect(socket.requests.at(-1)).toMatchObject({ method: "action.complete", params: { actionId: "a-q-retry" } })
+    expect(client.store.getState().owned.questions).toEqual([])
+
+    socket.pushAction("a-p-conflict", SESSION, "permission.decide", {
+      requestId: "p-conflict",
+      permission: "shell",
+      subjects: ["ls"],
+      patterns: ["ls"],
+    })
+    expect(client.store.getState().owned.permissions).toEqual(["p-conflict"])
+    completeAnswer = { error: { code: ErrorCode.conflict, message: "already settled" } }
+    await expect(client.answerPermission("p-conflict", "once")).rejects.toThrow("already settled")
+    expect(client.store.getState().owned.permissions).toEqual([])
+  })
+
   test("selection changes stay local until input or rewind submission", async () => {
     const { server, client } = await signedIn()
     await client.open(SESSION)

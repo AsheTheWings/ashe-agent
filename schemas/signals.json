@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -177,7 +177,7 @@
         "disconnected",
         "failed"
       ],
-      "description": "How an assigned client action settled."
+      "description": "How a client action settled."
     },
     "ashe_agent.checkpoint_window.cause": {
       "type": "string",

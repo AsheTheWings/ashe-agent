@@ -241,13 +241,40 @@ describe("permission requests", () => {
     })
   })
 
-  test("a withdrawal write failure rejects an invalid completion and stops the turn", async () => {
+  test("an attention-clear write failure during settlement still detaches and stops the turn", async () => {
+    await withHarness({ permission: { edit: "ask" } }, async (h) => {
+      const id = h.create()
+      h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]))
+      h.input(id, "go")
+      const [request] = await waitRequests(h, id, 1)
+      const append = h.hub.store.appendEvent.bind(h.hub.store)
+      h.hub.store.appendEvent = (sessionId, body, timestamp) => {
+        if (body.type === "ACTION_ATTENTION" && !body.needsHumanInput) {
+          throw new Error("injected attention clear failure")
+        }
+        return append(sessionId, body, timestamp)
+      }
+      expect(() => h.answer(id, request.requestId, "once")).toThrow("injected attention clear failure")
+      await h.turnsEnded(id, 1)
+      expect(h.hub.observe(id).pendingActions).toEqual([])
+      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)
+      expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toEqual([])
+    })
+  })
+
+  test("an invalid completion is refused without closing the request, and a withdrawal write failure stops the turn", async () => {
     await withHarness({ permission: { edit: "ask" } }, async (h) => {
       const id = h.create()
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]))
       h.input(id, "go")
       const [request] = await waitRequests(h, id, 1)
       const assignment = h.permissionAssignment(id, request.requestId)
+      expect(() =>
+        h.hub.actions.complete(assignment.connectionId, assignment.principal, id, assignment.actionId, { answer: "not-a-decision" }),
+      ).toThrow("invalid result")
+      expect(h.hub.observe(id).pendingActions).toHaveLength(1)
+
       const append = h.hub.store.appendEvent.bind(h.hub.store)
       let failed = false
       h.hub.store.appendEvent = (sessionId, body, timestamp) => {
@@ -257,9 +284,7 @@ describe("permission requests", () => {
         }
         return append(sessionId, body, timestamp)
       }
-      expect(() =>
-        h.hub.actions.complete(assignment.connectionId, id, assignment.actionId, { answer: "not-a-decision" }),
-      ).toThrow("invalid result")
+      h.hub.actions.cancel(assignment.actionId, "canceled")
       await h.turnsEnded(id, 1)
       expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)

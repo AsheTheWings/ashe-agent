@@ -120,7 +120,7 @@ export const SessionEventNotification = Schema.Struct({
   id: Absent,
 })
 
-/** A live command to the one connection assigned an action; it is never a session event. */
+/** A live notification delivering a live client action to a capable subscriber; it is never a session event. */
 export const ActionExecuteNotification = Schema.Struct({
   jsonrpc: JsonRpc,
   method: Schema.Literal("action.execute"),
@@ -128,7 +128,7 @@ export const ActionExecuteNotification = Schema.Struct({
   id: Absent,
 })
 
-/** Withdraws a live action assignment from its connection; no later completion is accepted. */
+/** Dismisses a live action notification on a subscriber once settled or canceled. */
 export const ActionCancelNotification = Schema.Struct({
   jsonrpc: JsonRpc,
   method: Schema.Literal("action.cancel"),

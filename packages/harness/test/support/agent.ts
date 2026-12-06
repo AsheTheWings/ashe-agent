@@ -409,8 +409,8 @@ export class AgentHarness {
       const subject = name === QUESTIONS_ACTION ? value.questionSetId : name === PERMISSION_ACTION ? value.requestId : undefined
       if (typeof subject === "string") this.actionBySubject.set(`${owner}:${name}:${subject}`, { actionId, sessionId: owner, name })
     }
-    this.hub.actions.setCapabilities(connection, this.sender, [QUESTIONS_ACTION, PERMISSION_ACTION], send)
-    this.hub.actions.subscribed(connection, this.sender, sessionId, send)
+    this.hub.actions.setCapabilities(connection, this.sender, [QUESTIONS_ACTION, PERMISSION_ACTION], send)()
+    this.hub.actions.subscribed(connection, this.sender, sessionId, send)()
     this.clients.set(sessionId, connection)
   }
 
@@ -458,7 +458,7 @@ export class AgentHarness {
       return
     }
     this.actionBySubject.delete(`${sessionId}:${PERMISSION_ACTION}:${requestId}`)
-    this.hub.actions.complete(connection.id, sessionId, action.actionId, message === undefined ? { answer } : { answer, message })
+    this.hub.actions.complete(connection.id, this.sender, sessionId, action.actionId, message === undefined ? { answer } : { answer, message })
   }
 
   /** The live assignment of a permission request, for exercising broker result validation. */
@@ -466,7 +466,7 @@ export class AgentHarness {
     const action = this.actionBySubject.get(`${sessionId}:${PERMISSION_ACTION}:${requestId}`)
     const connection = this.clients.get(sessionId)
     if (action === undefined || connection === undefined) throw new Error(`no assigned permission action for ${requestId}`)
-    return { actionId: action.actionId, connectionId: connection.id }
+    return { actionId: action.actionId, connectionId: connection.id, principal: this.sender }
   }
 
   answerQuestion(
@@ -478,7 +478,7 @@ export class AgentHarness {
     const connection = this.clients.get(sessionId)
     if (action === undefined || connection === undefined) throw new Error(`no assigned question action for ${questionSetId}`)
     this.actionBySubject.delete(`${sessionId}:${QUESTIONS_ACTION}:${questionSetId}`)
-    this.hub.actions.complete(connection.id, sessionId, action.actionId, { kind: "answered", answers })
+    this.hub.actions.complete(connection.id, this.sender, sessionId, action.actionId, { kind: "answered", answers })
   }
 
   replyQuestionByMessage(sessionId: string, questionSetId: string) {
@@ -486,7 +486,7 @@ export class AgentHarness {
     const connection = this.clients.get(sessionId)
     if (action === undefined || connection === undefined) throw new Error(`no assigned question action for ${questionSetId}`)
     this.actionBySubject.delete(`${sessionId}:${QUESTIONS_ACTION}:${questionSetId}`)
-    this.hub.actions.complete(connection.id, sessionId, action.actionId, { kind: "repliedByMessage" })
+    this.hub.actions.complete(connection.id, this.sender, sessionId, action.actionId, { kind: "repliedByMessage" })
   }
 
   events(sessionId: string): ReadonlyArray<SessionEvent> {

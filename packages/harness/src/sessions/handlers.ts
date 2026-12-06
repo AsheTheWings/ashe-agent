@@ -54,7 +54,8 @@ export const sessionHandlers = (hub: SessionHub) => {
   const handlers: Handlers = {
     "actions.list": async () => ({ actions: [...hub.actions.declarations()] }),
     "client.setActions": async (params, context) => {
-      hub.actions.setCapabilities(context.connection, context.principal, params.actions, context.notify)
+      const deliverPending = hub.actions.setCapabilities(context.connection, context.principal, params.actions, context.notify)
+      context.afterResponse(deliverPending)
       return {}
     },
     "models.list": async () => {
@@ -119,11 +120,12 @@ export const sessionHandlers = (hub: SessionHub) => {
           },
         )
         mine.set(params.sessionId, unsubscribe)
-        hub.actions.subscribed(context.connection, context.principal, params.sessionId, context.notify)
+        const deliverPending = hub.actions.subscribed(context.connection, context.principal, params.sessionId, context.notify)
         context.afterResponse(() => {
           for (const event of held) deliver(event)
           held.length = 0
           ready = true
+          deliverPending()
         })
         return { session, events: [...events] }
       }
@@ -133,11 +135,12 @@ export const sessionHandlers = (hub: SessionHub) => {
         else held.push(event)
       })
       mine.set(params.sessionId, unsubscribe)
-      hub.actions.subscribed(context.connection, context.principal, params.sessionId, context.notify)
+      const deliverPending = hub.actions.subscribed(context.connection, context.principal, params.sessionId, context.notify)
       context.afterResponse(() => {
         for (const event of held) deliver(event)
         held.length = 0
         ready = true
+        deliverPending()
       })
       return { session }
     },
@@ -182,7 +185,7 @@ export const sessionHandlers = (hub: SessionHub) => {
       return {}
     },
     "action.complete": async (params, context) => {
-      hub.actions.complete(context.connection.id, params.sessionId, params.actionId, params.result)
+      hub.actions.complete(context.connection.id, context.principal, params.sessionId, params.actionId, params.result)
       return {}
     },
     "action.reportInteraction": async (params, context) => {

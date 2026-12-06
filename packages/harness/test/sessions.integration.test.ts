@@ -1019,19 +1019,17 @@ describe("restart", () => {
       const id = await createSession(control)
       const view = await SessionView.open(server.url, token, id)
       await control.request("session.input", { sessionId: id, text: "ask before restart" })
-      await view.waitFor("the permission request", (v) => v.types().includes("PERMISSION_REQUESTED"))
+      await view.waitFor("the permission request and attention", (v) =>
+        v.types().includes("PERMISSION_REQUESTED") && v.types().includes("ACTION_ATTENTION"),
+      )
       const before = view.lastSeq
       await server.restart()
       const after = await SessionView.open(server.url, token, id, before)
       await after.waitFor("the interrupted event", (v) => v.types().includes("RUN_INTERRUPTED"))
       expect(after.types()).toEqual([
-        "ACTION_SETTLED",
         "PERMISSION_WITHDRAWN",
-        "MODEL_CALL_STARTED",
-        "TEXT_MESSAGE_START",
-        "TEXT_MESSAGE_CONTENT",
-        "TEXT_MESSAGE_END",
-        "MODEL_CALL_COMMITTED",
+        "ACTION_ATTENTION",
+        "ACTION_SETTLED",
         "RUN_INTERRUPTED",
       ])
       expect(["canceled", "restart"]).toContain(

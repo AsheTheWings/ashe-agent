@@ -126,6 +126,7 @@ const observation: SessionObservation = {
   checkpointWindow: { position: 1, checkpointWindowSize: 12_000, maxCheckpointWindowSize: 200_000, reserve: 40_000, latestSnapshotId: null },
   providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
   attention: [],
+  pendingActions: [],
 }
 
 const sampleEntries: ReadonlyArray<SemanticPageEntry> = [

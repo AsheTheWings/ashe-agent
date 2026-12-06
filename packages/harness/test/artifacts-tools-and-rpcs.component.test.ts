@@ -179,7 +179,7 @@ describe("artifact_* built-in tools, pre-start permissions, RPC handlers, and ra
         const notice = msg as { method?: string; params?: { actionId: string; sessionId: string; name: string; arguments: unknown } }
         if (notice.method === "action.execute" && notice.params?.name === ARTIFACT_INTERACT_ACTION) {
           tab1Calls.push(notice.params.arguments)
-          harness.hub.actions.complete(tab1Conn.id, notice.params.sessionId, notice.params.actionId, {
+          harness.hub.actions.complete(tab1Conn.id, harness.sender, notice.params.sessionId, notice.params.actionId, {
             ok: true,
             value: { pong: true, from: "tab-1" },
           })

@@ -38,134 +38,123 @@ const createSession = async (client: Client) => {
 
 const actionClient = async (url: string, token: string, sessionId: string, names = ["permission.decide"]) => {
   const client = await connect(url, token)
-  expect((await client.request("client.setActions", { actions: names })).error).toBeUndefined()
-  expect((await client.request("session.subscribe", { sessionId })).error).toBeUndefined()
   const actions: Array<ActionNotice> = []
   const cancelled: Array<{ actionId: string; reason: string }> = []
   client.onActionExecute = (notice) => actions.push(notice)
   client.onActionCancel = (notice) => cancelled.push(notice)
+  expect((await client.request("client.setActions", { actions: names })).error).toBeUndefined()
+  expect((await client.request("session.subscribe", { sessionId })).error).toBeUndefined()
   return { client, actions, cancelled }
 }
 
 const nextAction = (actions: Array<ActionNotice>, count: number) =>
   waitFor(`action ${count}`, () => (actions.length >= count ? actions[count - 1] : undefined))
 
-describe("exclusive client actions over WebSocket", () => {
-  test("only capable current subscribers receive execution, ordered by their latest subscription", async () => {
+describe("session-owned client actions over WebSocket", () => {
+  test("every capable subscriber receives execution, and settling cancels the prompt on other subscribers", async () => {
     await withServer(async (server, token) => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       const first = await actionClient(server.url, token, id)
-      const newest = await actionClient(server.url, token, id)
+      const second = await actionClient(server.url, token, id)
       const incapable = await actionClient(server.url, token, id, ["questions.answer"])
-      await control.request("session.input", { sessionId: id, text: "ask ls first" })
-      const action = await nextAction(newest.actions, 1)
-      expect(action).toMatchObject({ sessionId: id, name: "permission.decide", arguments: { permission: "shell", subjects: ["ls first"] } })
-      expect(first.actions).toEqual([])
+      await control.request("session.input", { sessionId: id, text: "ask ls broadcast" })
+      const a1 = await nextAction(first.actions, 1)
+      const a2 = await nextAction(second.actions, 1)
+      expect(a1.actionId).toBe(a2.actionId)
+      expect(a1).toMatchObject({ sessionId: id, name: "permission.decide", arguments: { permission: "shell", subjects: ["ls broadcast"] } })
       expect(incapable.actions).toEqual([])
-      expect(await newest.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "once" } })).toMatchObject({ result: {} })
-      server.script.release("ask ls first")
-
-      // Re-subscribing moves a connection to the newest server-owned position.
-      await first.client.request("session.subscribe", { sessionId: id })
-      await control.request("session.input", { sessionId: id, text: "ask ls second" })
-      const second = await nextAction(first.actions, 1)
-      expect(newest.actions).toHaveLength(1)
-      await first.client.request("action.complete", { sessionId: id, actionId: second.actionId, result: { answer: "once" } })
-      server.script.release("ask ls second")
+      expect(
+        await second.client.request("action.complete", { sessionId: id, actionId: a1.actionId, result: { answer: "once" } }),
+      ).toMatchObject({ result: {} })
+      await waitFor("cancel notice on first subscriber", () =>
+        first.cancelled.find((item) => item.actionId === a1.actionId),
+      )
+      expect(
+        (await first.client.request("action.complete", { sessionId: id, actionId: a1.actionId, result: { answer: "once" } }))
+          .error.code,
+      ).toBe(ErrorCode.alreadyResolved)
+      server.script.release("ask ls broadcast")
     })
   })
 
-  test("an assignment survives unsubscribe and capability withdrawal, while disconnect fails it without reassignment", async () => {
+  test("pending actions survive client disconnect, deliver to late subscribers, and settle statelessly via observe", async () => {
     await withServer(async (server, token) => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       const observerView = await SessionView.open(server.url, token, id)
-      const assigned = await actionClient(server.url, token, id)
-      await control.request("session.input", { sessionId: id, text: "ask ls held" })
-      const held = await nextAction(assigned.actions, 1)
-      await assigned.client.request("session.unsubscribe", { sessionId: id })
-      await assigned.client.request("client.setActions", { actions: [] })
-      expect(await assigned.client.request("action.complete", { sessionId: id, actionId: held.actionId, result: { answer: "once" } })).toMatchObject({ result: {} })
-      server.script.release("ask ls held")
+      const initial = await actionClient(server.url, token, id)
+      await control.request("session.input", { sessionId: id, text: "ask ls survive" })
+      const pending = await nextAction(initial.actions, 1)
+
+      // Closing the only subscribed client leaves the pending action alive.
+      initial.client.close()
+      await initial.client.waitClosed()
+      const obs = (await control.request("session.observe", { sessionId: id })).result
+      expect(obs.pendingActions).toMatchObject([
+        {
+          actionId: pending.actionId,
+          name: "permission.decide",
+          arguments: { permission: "shell", subjects: ["ls survive"] },
+          needsHumanInput: true,
+        },
+      ])
+
+      // A late-joining capable subscriber receives the live pending action after subscribing.
+      const late = await actionClient(server.url, token, id)
+      const replayed = await nextAction(late.actions, 1)
+      expect(replayed.actionId).toBe(pending.actionId)
+
+      // A stateless owner connection (never subscribed) can settle it using actionId from observe.
+      const stateless = await connect(server.url, token)
+      expect(
+        await stateless.request("action.complete", { sessionId: id, actionId: pending.actionId, result: { answer: "once" } }),
+      ).toMatchObject({ result: {} })
+      await waitFor("cancel notice on late subscriber", () =>
+        late.cancelled.find((item) => item.actionId === pending.actionId),
+      )
+      server.script.release("ask ls survive")
       await observerView.waitFor("the resolved permission", (view) =>
         view.events.some((event) => event.event.type === "PERMISSION_RESOLVED"),
       )
-
-      const reconnectTarget = await actionClient(server.url, token, id)
-      await control.request("session.input", { sessionId: id, text: "ask ls dropped" })
-      const dropped = await nextAction(reconnectTarget.actions, 1)
-      reconnectTarget.client.close()
-      await reconnectTarget.client.waitClosed()
-      await observerView.waitFor("the disconnected action", (view) =>
-        view.events.some(
-          (event) =>
-            event.event.type === "ACTION_SETTLED" &&
-            event.event.actionId === dropped.actionId &&
-            event.event.outcome === "disconnected",
-        ),
-      )
-      expect(assigned.actions).toHaveLength(1)
-      const reconnected = await actionClient(server.url, token, id)
-      expect(
-        (await reconnected.client.request("action.complete", { sessionId: id, actionId: dropped.actionId, result: { answer: "once" } }))
-          .error.code,
-      ).toBe(ErrorCode.alreadyResolved)
-      server.script.release("ask ls dropped")
     })
   })
 
-  test("unauthorized, cross-session, duplicate, and malformed results cannot settle another assignment", async () => {
+  test("cross-session and malformed completions are rejected without closing the pending action", async () => {
     await withServer(async (server, token) => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       const view = await SessionView.open(server.url, token, id)
-      const assigned = await actionClient(server.url, token, id)
-      const other = await actionClient(server.url, token, id)
+      const subscriber = await actionClient(server.url, token, id)
       await control.request("session.input", { sessionId: id, text: "ask ls guarded" })
-      const action = await nextAction(other.actions, 1)
-      expect(
-        (await assigned.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "always" } }))
-          .error.code,
-      ).toBe(ErrorCode.conflict)
+      const action = await nextAction(subscriber.actions, 1)
       expect(
         (
-          await other.client.request("action.complete", {
+          await subscriber.client.request("action.complete", {
             sessionId: "other-session",
             actionId: action.actionId,
             result: { answer: "always" },
           })
         ).error.code,
       ).toBe(ErrorCode.conflict)
-      expect(view.events.some((event) => event.event.type === "PERMISSION_RESOLVED")).toBe(false)
       expect(
-        (await other.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "maybe" } }))
+        (await subscriber.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "maybe" } }))
           .error.code,
       ).toBe(ErrorCode.invalidParams)
+      expect(view.events.some((event) => event.event.type === "PERMISSION_RESOLVED")).toBe(false)
+      expect(view.events.some((event) => event.event.type === "PERMISSION_WITHDRAWN")).toBe(false)
+      // Action remains open and succeeds on a valid completion.
       expect(
-        (await other.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "once" } }))
+        await subscriber.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "once" } }),
+      ).toMatchObject({ result: {} })
+      expect(
+        (await subscriber.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "once" } }))
           .error.code,
       ).toBe(ErrorCode.alreadyResolved)
-      await view.waitFor("the failed collection", (current) =>
-        current.events.some((event) => event.event.type === "PERMISSION_WITHDRAWN"),
-      )
-      expect(view.events.some((event) => event.event.type === "PERMISSION_RESOLVED")).toBe(false)
       server.script.release("ask ls guarded")
-    })
-  })
-
-  test("subscription replay never dispatches an action", async () => {
-    await withServer(async (server, token) => {
-      const control = await connect(server.url, token)
-      const id = await createSession(control)
-      const assigned = await actionClient(server.url, token, id)
-      await control.request("session.input", { sessionId: id, text: "ask ls replay" })
-      const action = await nextAction(assigned.actions, 1)
-      const replay = await SessionView.open(server.url, token, id)
-      expect(replay.actionExecutions).toEqual([])
-      expect(replay.actions.size).toBe(0)
-      await assigned.client.request("action.complete", { sessionId: id, actionId: action.actionId, result: { answer: "once" } })
-      server.script.release("ask ls replay")
+      await view.waitFor("resolved permission", (current) =>
+        current.events.some((event) => event.event.type === "PERMISSION_RESOLVED"),
+      )
     })
   })
 
@@ -203,7 +192,7 @@ describe("exclusive client actions over WebSocket", () => {
     })
   })
 
-  test("attention is assigned-only, clears at settlement and disconnect, and never reassigns", async () => {
+  test("attention starts active on pending questions, survives disconnect, and clears on settlement", async () => {
     const model = new FakeModel()
     const server = new TestServer({ shell: "deny" }, {
       models,
@@ -216,8 +205,6 @@ describe("exclusive client actions over WebSocket", () => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       const view = await SessionView.open(server.url, token, id)
-      const observer = await actionClient(server.url, token, id, ["questions.answer"])
-      const executor = await actionClient(server.url, token, id, ["questions.answer"])
       const question = {
         questions: [
           {
@@ -233,60 +220,36 @@ describe("exclusive client actions over WebSocket", () => {
       }
       model.next(callTools([{ name: "context_ask_question", args: question }]), say("after answer"))
       await control.request("session.input", { sessionId: id, text: "ask now" })
-      const action = await nextAction(executor.actions, 1)
-
-      expect((await control.request("action.reportInteraction", { actionId: action.actionId, needsHumanInput: true })).error.code)
-        .toBe(ErrorCode.conflict)
-      expect((await executor.client.request("action.reportInteraction", { actionId: action.actionId, needsHumanInput: true })).error)
-        .toBeUndefined()
       await view.waitFor("the attention hint", (value) =>
-        value.events.some(
-          (event) => event.event.type === "ACTION_ATTENTION" && event.event.actionId === action.actionId && event.event.needsHumanInput,
-        ),
+        value.events.some((event) => event.event.type === "ACTION_ATTENTION" && event.event.needsHumanInput),
       )
-      expect((await control.request("session.observe", { sessionId: id })).result.attention).toEqual([
-        { actionId: action.actionId, name: "questions.answer", runId: expect.any(String), needsHumanInput: true },
+      const obs = (await control.request("session.observe", { sessionId: id })).result
+      expect(obs.pendingActions).toHaveLength(1)
+      const actionId = obs.pendingActions[0].actionId as string
+      expect(obs.attention).toEqual([
+        { actionId, name: "questions.answer", runId: expect.any(String), needsHumanInput: true },
       ])
-      expect((await executor.client.request("action.complete", {
+
+      // Owner can toggle attention and complete statelessly; settling changes observation revision even when attention is false.
+      expect((await control.request("action.reportInteraction", { actionId, needsHumanInput: false })).error).toBeUndefined()
+      const obsUnflagged = (await control.request("session.observe", { sessionId: id })).result
+      expect(obsUnflagged.attention).toEqual([])
+      expect(obsUnflagged.pendingActions).toMatchObject([{ actionId, needsHumanInput: false }])
+      expect((await control.request("action.complete", {
         sessionId: id,
-        actionId: action.actionId,
+        actionId,
         result: { kind: "answered", answers: [{ id: "choice", selection: "Left" }] },
       })).error).toBeUndefined()
-      await view.waitFor("the cleared hint", (value) =>
-        value.events.some(
-          (event) => event.event.type === "ACTION_ATTENTION" && event.event.actionId === action.actionId && !event.event.needsHumanInput,
-        ) && value.events.some((event) => event.event.type === "ACTION_SETTLED" && event.event.actionId === action.actionId),
+      await view.waitFor("the settled action", (value) =>
+        value.events.some((event) => event.event.type === "ACTION_SETTLED" && event.event.actionId === actionId),
       )
-      expect(view.events.filter((event) => event.event.type === "RUN_STARTED")).toHaveLength(1)
-      expect(observer.actions).toHaveLength(0)
-      const attentionEvents = view.events.filter((event) => event.event.type === "ACTION_ATTENTION").length
-      expect((await executor.client.request("action.reportInteraction", {
-        actionId: action.actionId,
-        needsHumanInput: true,
-      })).error.code).toBe(ErrorCode.alreadyResolved)
-      expect((await executor.client.request("action.reportInteraction", {
-        actionId: "unknown-action",
-        needsHumanInput: true,
-      })).error.code).toBe(ErrorCode.alreadyResolved)
-      expect(view.events.filter((event) => event.event.type === "ACTION_ATTENTION")).toHaveLength(attentionEvents)
-
-      const secondExecutor = await actionClient(server.url, token, id, ["questions.answer"])
-      model.next(callTools([{ name: "context_ask_question", args: question }]))
-      await control.request("session.input", { sessionId: id, text: "ask again" })
-      const second = await nextAction(secondExecutor.actions, 1)
-      expect((await secondExecutor.client.request("action.reportInteraction", {
-        actionId: second.actionId,
-        needsHumanInput: true,
-      })).error).toBeUndefined()
-      secondExecutor.client.close()
-      await view.waitFor("the disconnected settlement", (value) =>
-        value.events.some(
-          (event) => event.event.type === "ACTION_SETTLED" && event.event.actionId === second.actionId && event.event.outcome === "disconnected",
-        ),
-      )
-      expect(view.events.filter((event) => event.event.type === "ACTION_ATTENTION" && event.event.actionId === second.actionId).at(-1))
-        .toMatchObject({ event: { needsHumanInput: false } })
-      expect(observer.actions).toHaveLength(0)
+      const obsSettled = (await control.request("session.observe", { sessionId: id })).result
+      expect(obsSettled.pendingActions).toEqual([])
+      expect(obsSettled.revision).not.toBe(obsUnflagged.revision)
+      expect((await control.request("action.reportInteraction", { actionId, needsHumanInput: true })).error.code)
+        .toBe(ErrorCode.alreadyResolved)
+      expect((await control.request("action.reportInteraction", { actionId: "unknown-action", needsHumanInput: true })).error.code)
+        .toBe(ErrorCode.alreadyResolved)
     } finally {
       await server.cleanup()
     }

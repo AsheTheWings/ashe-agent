@@ -94,20 +94,18 @@ unspecified, and IPv4-mapped IPv6 literals) and its `always` grant pattern
 is always that exact canonical origin, never `*`.
 
 A call that asks emits `PERMISSION_REQUESTED` to every subscriber and
-waits inside the running turn. Like questions, the decision is a declared
-client action: only an authenticated connection subscribed to the session
-and advertising `permission.decide` can receive the assignment, and only
-that connection can complete it with `action.complete`. The action result
-is the once, always, or reject decision and its optional message. The
-first completion resolves the request with `PERMISSION_RESOLVED`;
-duplicate, cross-session, unassigned, and malformed completions cannot
-change the decision.
-
-If no eligible connection exists when collection starts, the call fails
-immediately without running its effect. The model sees an unavailable
-failed result and may continue. This absence does not withhold a
-server-executed tool from the model: allow and deny rules still decide
-what is offered, and only an actual ask needs an executor.
+waits inside the running turn. Like questions, the decision is a
+session-owned owner action (`permission.decide`): the server exposes it in
+`session.observe().pendingActions`, sends `action.execute` to every
+subscribed connection advertising `permission.decide` (including late
+subscribers), and keeps it open across client disconnects. Any authenticated
+owner connection—subscribed or stateless, such as the web client or
+`aa decide`—can complete it once with `action.complete`. The action result
+is the `once`, `always`, or `reject` decision and its optional message. The
+first valid completion resolves the request with `PERMISSION_RESOLVED` and
+cancels the prompt on other subscribers; duplicate, cross-session, and
+malformed completions cannot change the decision, and a malformed result
+leaves the pending request open.
 
 - `once` runs the call.
 - `always` runs the call and adds a session grant: an allow rule for each
@@ -123,8 +121,8 @@ A `reject` rejects every other pending request of the session too, with
 the same message if any.
 
 A pending request lives only in the running turn. A turn that ends, by
-cancel or otherwise, and a server restart cancel its assigned action,
-settle it as canceled or disconnected, and withdraw its unanswered request
+cancel or otherwise, and a server restart cancel its pending action,
+settle it as `canceled`, and withdraw its unanswered request
 with `PERMISSION_WITHDRAWN`; late answers cannot create a grant or
 authorize an effect. The elapsed tool budget, not a separate human-decision
 timeout, bounds the wait ([tools](tools.md#execution-budget)).
@@ -146,5 +144,6 @@ The built-in web client's Secondary Window **Title** tab shows the active
 title's instructions, preferred settings, pending permission requests,
 session grants (with individual revocation and full reset after
 confirmation), and resolved effective permission rules. It does not edit
-configured rules. The current connection's assigned approval action remains
-the only way to answer a live permission request.
+configured rules. Completing the session's live `permission.decide` action
+via `action.complete`—from any subscribed client or statelessly via
+`aa decide`—is the only way to answer a live permission request.

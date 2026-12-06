@@ -396,7 +396,7 @@ export const PermissionWithdrawn = event("PERMISSION_WITHDRAWN", {
   reason: Schema.Literals(["canceled", "restart"]),
 })
 
-/** A live action was assigned to one connection; execution authority itself is not replayable. */
+/** A live action opened on the session (either session-owned or assigned to a capable connection). */
 export const ActionAssigned = event("ACTION_ASSIGNED", { actionId: Id, name: Id })
 
 export const ActionOutcome = Schema.Literals(["completed", "canceled", "timedOut", "disconnected", "failed"])
@@ -404,7 +404,7 @@ export const ActionOutcome = Schema.Literals(["completed", "canceled", "timedOut
 /** A live action reached its one terminal outcome, observed by every session subscriber. */
 export const ActionSettled = event("ACTION_SETTLED", { actionId: Id, name: Id, outcome: ActionOutcome })
 
-/** The assigned executor reported or withdrew a human-interaction need for its live action. */
+/** A live action signaled or cleared its human-interaction attention state. */
 export const ActionAttention = event("ACTION_ATTENTION", {
   actionId: Id,
   name: Id,

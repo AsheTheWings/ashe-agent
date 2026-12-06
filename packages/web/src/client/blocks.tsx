@@ -1193,7 +1193,7 @@ export const AgentQuestion = ({ item }: { readonly item: QuestionsItem }) => {
             )}
           </div>
         ) : (
-          <p className="text-muted-foreground text-xs">This question belongs to another connected browser.</p>
+          <p className="text-muted-foreground text-xs">Question pending — reconnect to answer.</p>
         )}
       </div>
     </section>
@@ -1245,7 +1245,7 @@ export const Permissions = ({ embedded = false }: { readonly embedded?: boolean 
             key={permission.requestId}
             className={cn("text-muted-foreground text-xs", embedded && "px-3 py-2")}
           >
-            Waiting on another connected browser for {permission.permission}.
+            Permission request pending for {permission.permission}.
           </p>
         ),
       )}
