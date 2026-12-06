@@ -141,25 +141,43 @@ const sharedDefault = (input: ConfigurationInput<Schema.Top>, dirs: Dirs): Resul
 export const resolveInputs = <P extends Process>(process: P, sources: Sources): Resolution<P> => {
   const issues: Array<InputIssue> = []
 
-  const rawProfile = sources.env[catalog.profile.env]
-  const profileResult =
-    rawProfile === undefined ? Result.fail("is required") : decode(catalog.profile.schema, rawProfile)
-  const profile = Result.isSuccess(profileResult) ? (profileResult.success as Profile) : undefined
-  if (Result.isFailure(profileResult)) issues.push({ input: catalog.profile.env, problem: profileResult.failure })
+  const needsProfile = (catalog.profile.processes as ReadonlyArray<Process>).includes(process)
+  let profile: Profile | undefined
+  if (needsProfile) {
+    const rawProfile = sources.env[catalog.profile.env]
+    const profileResult =
+      rawProfile === undefined ? Result.fail("is required") : decode(catalog.profile.schema, rawProfile)
+    profile = Result.isSuccess(profileResult) ? (profileResult.success as Profile) : undefined
+    if (Result.isFailure(profileResult)) issues.push({ input: catalog.profile.env, problem: profileResult.failure })
+  } else {
+    profile = "development"
+  }
 
-  const values: Record<string, unknown> = { profile }
+  const rawHome = sources.env[catalog.home.env]
+  let resolvedHome: string | null = sources.dirs.asheAgentHome ?? null
+  let homeInvalid = false
+  if (rawHome !== undefined) {
+    const homeDecoded = decode(catalog.home.schema, rawHome)
+    if (Result.isFailure(homeDecoded)) {
+      homeInvalid = true
+      issues.push({ input: catalog.home.env, problem: homeDecoded.failure })
+    } else resolvedHome = homeDecoded.success as string | null
+  }
+  const effectiveDirs: Dirs = { ...sources.dirs, asheAgentHome: resolvedHome }
+
+  const values: Record<string, unknown> = { ...(needsProfile ? { profile } : {}), home: resolvedHome }
   const configuration = (key: InputKey, input: ConfigurationInput<Schema.Top>, config: Readonly<Record<string, unknown>>) => {
     const raw = sources.env[input.env]
     let candidate: Result.Result<unknown, string>
     if (raw !== undefined) candidate = fromProcessInput(input, raw)
     else if (input.configFile && Object.hasOwn(config, key)) candidate = Result.succeed(config[key])
     else if (profile === undefined) {
-      const shared = sharedDefault(input, sources.dirs)
+      const shared = sharedDefault(input, effectiveDirs)
       if (Result.isFailure(shared)) return
       candidate = Result.succeed(shared.success)
     } else {
       const fallback = input.defaults[profile]
-      candidate = fallback === undefined ? Result.fail(`is required in the ${profile} profile`) : Result.succeed(fallback(sources.dirs))
+      candidate = fallback === undefined ? Result.fail(`is required in the ${profile} profile`) : Result.succeed(fallback(effectiveDirs))
     }
     const decoded = Result.flatMap(candidate, (value) => decode(input.schema, value))
     if (Result.isFailure(decoded)) issues.push({ input: input.env, problem: decoded.failure })
@@ -168,10 +186,11 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
 
   configuration("configFile", catalog.configFile, {})
   const configPath = values.configFile
-  const config = typeof configPath === "string" ? readConfigFile(configPath, sources, issues) : {}
+  const skipDefaultConfig = homeInvalid && sources.env[catalog.configFile.env] === undefined
+  const config = !skipDefaultConfig && typeof configPath === "string" ? readConfigFile(configPath, sources, issues) : {}
 
   for (const [key, input] of entries) {
-    if (key === "profile" || key === "configFile") continue
+    if (key === "profile" || key === "home" || key === "configFile") continue
     if (input.class !== "configuration" || !input.processes.includes(process)) continue
     configuration(key, input, config)
   }
@@ -198,16 +217,32 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
     }
   }
 
-  // Sign-in methods are profile-gated: the development password never reaches
-  // production, production requires a complete GitHub OAuth app, and
-  // development requires a complete GitHub OAuth app, a password file, or both.
+  if (Object.hasOwn(values, "cliToken")) {
+    const token = values.cliToken as Redacted.Redacted<string> | null
+    if (token !== null && Redacted.value(token).length === 0) {
+      issues.push({ input: catalog.cliTokenFile.env, problem: "must not be empty" })
+    }
+  }
+
+  // Sign-in methods are profile-gated: the development password and API-token-only
+  // loopback mode never reach production, production requires a complete GitHub
+  // OAuth app and owner ID, and development requires either API-token-only
+  // loopback mode or an owner ID with a GitHub OAuth app, a password file, or both.
   if (profile !== undefined && Object.hasOwn(values, "devPasswordFile")) {
     const githubKeys = ["githubClientId", "githubClientSecretFile", "githubCallbackUrl"] as const
     const githubMissing = githubKeys.filter((key) => (values[key] ?? null) === null)
     const passwordFile = values.devPasswordFile as string | null
+    const apiTokenOnly = values.apiTokenOnly === true
+    const ownerId = (values.githubOwnerId ?? null) as number | null
     if (profile === "production") {
       if (passwordFile !== null) {
         issues.push({ input: catalog.devPasswordFile.env, problem: "only applies to development" })
+      }
+      if (apiTokenOnly) {
+        issues.push({ input: catalog.apiTokenOnly.env, problem: "only applies to development" })
+      }
+      if (Object.hasOwn(values, "githubOwnerId") && ownerId === null) {
+        issues.push({ input: catalog.githubOwnerId.env, problem: "is required in the production profile" })
       }
       for (const key of githubMissing) {
         if (Object.hasOwn(values, key)) {
@@ -216,11 +251,6 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
       }
     }
     if (profile === "development") {
-      if (githubMissing.length > 0 && githubMissing.length < githubKeys.length) {
-        for (const key of githubMissing) {
-          issues.push({ input: catalog[key].env, problem: "is required when configuring a GitHub OAuth app" })
-        }
-      }
       if (passwordFile !== null && Object.hasOwn(values, "devPassword")) {
         const password = values.devPassword as Redacted.Redacted<string> | null
         if (password !== null) {
@@ -230,8 +260,26 @@ export const resolveInputs = <P extends Process>(process: P, sources: Sources): 
           }
         }
       }
-      if (passwordFile === null && githubMissing.length === githubKeys.length) {
-        issues.push({ input: catalog.devPasswordFile.env, problem: "development needs a password file or a GitHub OAuth app" })
+      if (apiTokenOnly) {
+        const listenHost = values.listenHost
+        if (typeof listenHost === "string" && listenHost !== "127.0.0.1" && listenHost !== "::1") {
+          issues.push({
+            input: catalog.listenHost.env,
+            problem: "must be a loopback address (127.0.0.1 or ::1) when apiTokenOnly is enabled",
+          })
+        }
+      } else {
+        if (Object.hasOwn(values, "githubOwnerId") && ownerId === null) {
+          issues.push({ input: catalog.githubOwnerId.env, problem: "is required in the development profile" })
+        }
+        if (githubMissing.length > 0 && githubMissing.length < githubKeys.length) {
+          for (const key of githubMissing) {
+            issues.push({ input: catalog[key].env, problem: "is required when configuring a GitHub OAuth app" })
+          }
+        }
+        if (passwordFile === null && githubMissing.length === githubKeys.length) {
+          issues.push({ input: catalog.devPasswordFile.env, problem: "development needs a password file or a GitHub OAuth app" })
+        }
       }
     }
   }

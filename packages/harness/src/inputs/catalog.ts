@@ -22,7 +22,7 @@ import {
 } from "./shapes.ts"
 
 /** The processes an entry point can start; each validates only its own inputs. */
-export type Process = "serve" | "migrate" | "db" | "token" | "devWeb" | "webServe" | "webMigrate" | "webDb"
+export type Process = "serve" | "migrate" | "db" | "token" | "devWeb" | "webServe" | "webMigrate" | "webDb" | "cli"
 
 /** Platform directories that path defaults are built from. */
 export interface Dirs {
@@ -30,6 +30,7 @@ export interface Dirs {
   readonly configHome: string
   readonly stateHome: string
   readonly cacheHome: string
+  readonly asheAgentHome?: string | null
 }
 
 interface Base<S extends Schema.Top> {
@@ -59,12 +60,18 @@ export interface ProtectedInput<S extends Schema.Top> extends Base<S> {
 
 export type Input = ConfigurationInput<Schema.Top> | ProtectedInput<Schema.Top>
 
-const all: ReadonlyArray<Process> = ["serve", "migrate", "db", "token", "devWeb", "webServe", "webMigrate", "webDb"]
+const serverAndWeb: ReadonlyArray<Process> = ["serve", "migrate", "db", "token", "devWeb", "webServe", "webMigrate", "webDb"]
+const all: ReadonlyArray<Process> = [...serverAndWeb, "cli"]
 const withState: ReadonlyArray<Process> = ["serve", "migrate", "db", "token"]
 const serve: ReadonlyArray<Process> = ["serve"]
 const web: ReadonlyArray<Process> = ["webServe"]
 const withWebState: ReadonlyArray<Process> = ["webServe", "webMigrate", "webDb"]
 const serveAndWeb: ReadonlyArray<Process> = ["serve", "webServe"]
+const cli: ReadonlyArray<Process> = ["cli"]
+
+const trimRoot = (root: string) => (root === "/" ? "" : root.replace(/\/+$/, ""))
+const scoped = (dirs: Dirs, insideHome: string, xdg: string) =>
+  dirs.asheAgentHome ? `${trimRoot(dirs.asheAgentHome)}/${insideHome}` : xdg
 
 const configuration = <S extends Schema.Top>(
   input: Omit<ConfigurationInput<S>, "class" | "configFile"> & { readonly configFile?: boolean },
@@ -89,8 +96,18 @@ export const catalog = {
     codec: "string",
     schema: Profile,
     configFile: false,
-    processes: all,
+    processes: serverAndWeb,
     defaults: {},
+  }),
+  home: configuration({
+    description:
+      "Optional root directory overriding default config, state, cache, instructions, titles, and skill paths; unset uses XDG base directories.",
+    env: "ASHE_AGENT_HOME",
+    codec: "string",
+    schema: NullablePath,
+    configFile: false,
+    processes: all,
+    defaults: both(() => null),
   }),
   configFile: configuration({
     description: "Path of the JSON config file, an overlay layer of these inputs.",
@@ -99,7 +116,7 @@ export const catalog = {
     schema: AbsolutePath,
     configFile: false,
     processes: all,
-    defaults: both((dirs) => `${dirs.configHome}/ashe-agent/config.json`),
+    defaults: both((dirs) => scoped(dirs, "config.json", `${dirs.configHome}/ashe-agent/config.json`)),
   }),
   stateDir: configuration({
     description: "Directory holding the server's database and other state.",
@@ -107,7 +124,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: withState,
-    defaults: both((dirs) => `${dirs.stateHome}/ashe-agent`),
+    defaults: both((dirs) => scoped(dirs, "state", `${dirs.stateHome}/ashe-agent`)),
   }),
   listenHost: configuration({
     description: "Address the WebSocket server listens on.",
@@ -193,9 +210,18 @@ export const catalog = {
     description: "Numeric GitHub user ID of the owner, the only account that signs in.",
     env: "ASHE_AGENT_GITHUB_OWNER_ID",
     codec: "json",
-    schema: PositiveInt,
+    schema: Schema.NullOr(PositiveInt),
     processes: serve,
-    defaults: {},
+    defaults: { development: () => null },
+  }),
+  apiTokenOnly: configuration({
+    description:
+      "Development-only loopback mode authenticating clients by API tokens only, with browser sign-in routes disabled.",
+    env: "ASHE_AGENT_API_TOKEN_ONLY",
+    codec: "json",
+    schema: Schema.Boolean,
+    processes: serve,
+    defaults: both(() => false),
   }),
   devPasswordFile: configuration({
     description: "Optional path of the protected file holding the development password the owner signs in with.",
@@ -298,7 +324,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => `${dirs.configHome}/ashe-agent/AGENTS.md`),
+    defaults: both((dirs) => scoped(dirs, "AGENTS.md", `${dirs.configHome}/ashe-agent/AGENTS.md`)),
   }),
   titles: configuration({
     description: "Configured titles by key, each an instructions and permissions template with optional preferredSettings; the key untitled is reserved.",
@@ -328,7 +354,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => `${dirs.configHome}/ashe-agent/titles`),
+    defaults: both((dirs) => scoped(dirs, "titles", `${dirs.configHome}/ashe-agent/titles`)),
   }),
   scratchRoot: configuration({
     description: "Directory holding each session's scratch directory, for reproducible and disposable files.",
@@ -336,7 +362,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => `${dirs.cacheHome}/ashe-agent/scratch`),
+    defaults: both((dirs) => scoped(dirs, "cache/scratch", `${dirs.cacheHome}/ashe-agent/scratch`)),
   }),
   userTimeZone: configuration({
     description: "The user's IANA time zone, in which session facts give the user's date.",
@@ -352,7 +378,11 @@ export const catalog = {
     codec: "json",
     schema: Schema.Array(AbsolutePath),
     processes: serve,
-    defaults: both((dirs) => [`${dirs.home}/.agents/skills`, `${dirs.configHome}/ashe-agent/skills`]),
+    defaults: both((dirs) =>
+      dirs.asheAgentHome
+        ? [`${trimRoot(dirs.asheAgentHome)}/skills`]
+        : [`${dirs.home}/.agents/skills`, `${dirs.configHome}/ashe-agent/skills`],
+    ),
   }),
   mcpServers: configuration({
     description: "MCP servers by name: stdio commands or Streamable HTTP URLs.",
@@ -742,7 +772,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: withWebState,
-    defaults: both((dirs) => `${dirs.stateHome}/ashe-agent/web`),
+    defaults: both((dirs) => scoped(dirs, "web", `${dirs.stateHome}/ashe-agent/web`)),
   }),
   webListenHost: configuration({
     description: "Address the built-in web backend listens on.",
@@ -814,6 +844,77 @@ export const catalog = {
     schema: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3650 })),
     processes: web,
     defaults: both(() => 3),
+  }),
+  cliServerUrl: configuration({
+    description: "WebSocket URL of the harness server the aa CLI connects to.",
+    env: "ASHE_AGENT_CLI_SERVER_URL",
+    codec: "string",
+    schema: Schema.NullOr(WebSocketUrl),
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliOrigin: configuration({
+    description: "Optional HTTP origin header sent by the aa CLI during development-password sign-in.",
+    env: "ASHE_AGENT_CLI_ORIGIN",
+    codec: "string",
+    schema: Schema.NullOr(Origin),
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliTokenFile: configuration({
+    description: "Optional path of the protected file holding the API token the aa CLI authenticates with.",
+    env: "ASHE_AGENT_CLI_TOKEN_FILE",
+    codec: "string",
+    schema: NullablePath,
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliToken: {
+    class: "protected",
+    description: "API token the aa CLI authenticates with.",
+    file: "cliTokenFile",
+    schema: Schema.String,
+    processes: cli,
+  } satisfies ProtectedInput<typeof Schema.String>,
+  cliStateDir: configuration({
+    description: "Directory holding the aa CLI's local client state such as development login credentials.",
+    env: "ASHE_AGENT_CLI_STATE_DIR",
+    codec: "string",
+    schema: AbsolutePath,
+    processes: cli,
+    defaults: both((dirs) => scoped(dirs, "cli", `${dirs.stateHome}/ashe-agent/cli`)),
+  }),
+  cliHarnessBin: configuration({
+    description: "Optional path of the ashe-agent executable spawned by `aa exec --local`.",
+    env: "ASHE_AGENT_CLI_HARNESS_BIN",
+    codec: "string",
+    schema: NullablePath,
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliDefaultModel: configuration({
+    description: "Optional default <provider>/<model> id selected by the aa CLI when creating sessions.",
+    env: "ASHE_AGENT_CLI_DEFAULT_MODEL",
+    codec: "string",
+    schema: Schema.NullOr(ModelId),
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliDefaultTitle: configuration({
+    description: "Optional default title key selected by the aa CLI when creating sessions.",
+    env: "ASHE_AGENT_CLI_DEFAULT_TITLE",
+    codec: "string",
+    schema: Schema.NullOr(Schema.NonEmptyString),
+    processes: cli,
+    defaults: both(() => null),
+  }),
+  cliMaxCheckpointWindowSize: configuration({
+    description: "Optional default maxCheckpointWindowSize selected by the aa CLI when creating sessions.",
+    env: "ASHE_AGENT_CLI_MAX_CHECKPOINT_WINDOW_SIZE",
+    codec: "json",
+    schema: Schema.NullOr(PositiveInt),
+    processes: cli,
+    defaults: both(() => null),
   }),
 } as const satisfies Record<string, Input>
 

@@ -24,6 +24,8 @@ An input with no default in the selected profile is required, and a
 process refuses to start without it. Production has no defaults for values
 an operator must choose, such as the listen port and the user's time
 zone; the providers and the default model have no default in any profile.
+The `cli` entry point (`aa`) resolves only CLI-scoped inputs and requires
+no profile selector.
 
 ## Layers
 
@@ -52,8 +54,8 @@ The config file is a JSON object whose keys are input names. The config-file
 input names its path, which lies under the XDG configuration directory by
 default. A missing file is skipped. A key that is not an input or names a
 protected input makes the file invalid, and so does a value the input's
-shape refuses. The profile and the config file's own path come only from
-process input or their defaults, so the file cannot set them either.
+shape refuses. The profile, `ASHE_AGENT_HOME`, and the config file's own path come only
+from process input or their defaults, so the file cannot set them either.
 
 Values that are structured, such as the providers or the permission
 rules, are JSON in process input too.
@@ -70,10 +72,17 @@ of the value.
 
 ## Paths
 
-Path inputs must be absolute. Their defaults follow the XDG base
-directories: configuration under `$XDG_CONFIG_HOME`, state under
-`$XDG_STATE_HOME`, and cache under `$XDG_CACHE_HOME`, falling back to
-`~/.config`, `~/.local/state`, and `~/.cache`.
+Path inputs must be absolute. When the optional `ASHE_AGENT_HOME` root
+override is unset, path defaults follow the XDG base directories:
+configuration under `$XDG_CONFIG_HOME`, state under `$XDG_STATE_HOME`,
+and cache under `$XDG_CACHE_HOME`, falling back to `~/.config`,
+`~/.local/state`, and `~/.cache`.
+
+When `ASHE_AGENT_HOME` is set to an absolute directory, every default
+path resolves under that root instead: `config.json`, `AGENTS.md`,
+`titles/`, `skills/` as the sole default skill root, `state/`,
+`cache/scratch/`, `web/`, and `cli/`. Setting any individual path input
+still overrides that scoped default.
 
 The scratch root holds each session's scratch target, which the
 session's `scratch` symlink points to. Its files are disposable and its
@@ -243,6 +252,9 @@ The schema names every input; these docs explain what each group does:
 - [Telemetry](telemetry.md): the exporter for each signal, the OTLP
   endpoint and its protocol, the protected file of export headers, and
   the deployment environment every signal reports.
+- [Commands](commands.md#aa): the `aa` CLI client's server endpoint,
+  sign-in origin, protected API token file, CLI state directory, local
+  harness binary path, and default session selection settings.
 - [Web client](web-client.md): the web backend's listen address and port,
   harness endpoint, allowed browser origins, assets and migration
   directories, durable state directory, observer credential file, and

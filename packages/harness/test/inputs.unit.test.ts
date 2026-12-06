@@ -433,3 +433,119 @@ describe("development password inputs", () => {
     }
   })
 })
+
+describe("ASHE_AGENT_HOME and cli inputs", () => {
+  test("ASHE_AGENT_HOME scopes server, web, and cli defaults without leaking host skill roots", () => {
+    const customHome = "/srv/ashe-isolated/"
+    const homeConfig = "/srv/ashe-isolated/config.json"
+    const files = {
+      ...serveFiles,
+      [homeConfig]: configFile({
+        listenPort: 8899,
+        cliServerUrl: "ws://127.0.0.1:8899/v1/ws",
+      }),
+    }
+    const served = resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_HOME: customHome }, files))
+    if (!served.ok) throw new Error(JSON.stringify(served.issues))
+    expect(served.inputs.home).toBe(customHome)
+    expect(served.inputs.configFile).toBe(homeConfig)
+    expect(served.inputs.stateDir).toBe("/srv/ashe-isolated/state")
+    expect(served.inputs.instructionsFile).toBe("/srv/ashe-isolated/AGENTS.md")
+    expect(served.inputs.titlesDir).toBe("/srv/ashe-isolated/titles")
+    expect(served.inputs.scratchRoot).toBe("/srv/ashe-isolated/cache/scratch")
+    expect(served.inputs.skillRoots).toEqual(["/srv/ashe-isolated/skills"])
+    expect(served.inputs.listenPort).toBe(8899)
+
+    const webDb = resolveInputs("webDb", sources({ ASHE_AGENT_HOME: customHome }, files))
+    if (!webDb.ok) throw new Error(JSON.stringify(webDb.issues))
+    expect(webDb.inputs.webStateDir).toBe("/srv/ashe-isolated/web")
+
+    const cliRes = resolveInputs("cli", { ...sources({}, files), env: { ASHE_AGENT_HOME: customHome } })
+    if (!cliRes.ok) throw new Error(JSON.stringify(cliRes.issues))
+    expect(cliRes.inputs.configFile).toBe(homeConfig)
+    expect(cliRes.inputs.cliStateDir).toBe("/srv/ashe-isolated/cli")
+    expect(cliRes.inputs.cliServerUrl).toBe("ws://127.0.0.1:8899/v1/ws")
+  })
+
+  test("individual path inputs still override ASHE_AGENT_HOME", () => {
+    const res = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_HOME: "/srv/ashe-isolated",
+          ASHE_AGENT_STATE_DIR: "/mnt/data/state",
+          ASHE_AGENT_SCRATCH_ROOT: "/tmp/scratch",
+        },
+        serveFiles,
+      ),
+    )
+    if (!res.ok) throw new Error(JSON.stringify(res.issues))
+    expect(res.inputs.stateDir).toBe("/mnt/data/state")
+    expect(res.inputs.scratchRoot).toBe("/tmp/scratch")
+    expect(res.inputs.titlesDir).toBe("/srv/ashe-isolated/titles")
+  })
+
+  test("relative ASHE_AGENT_HOME skips default XDG config.json and setting home in config.json fails closed", () => {
+    const relative = resolveInputs(
+      "token",
+      sources({ ASHE_AGENT_HOME: "relative/home" }, { [configPath]: { kind: "ok", text: "{", mode: 0o644 } }),
+    )
+    expect(issuesOf(relative)).toEqual(["ASHE_AGENT_HOME"])
+
+    const fromConfig = resolveInputs("token", sources({}, { [configPath]: configFile({ home: "/tmp/other" }) }))
+    expect(issuesOf(fromConfig)).toEqual(['config file key "home"'])
+  })
+
+  test("apiTokenOnly allows development loopback serving without browser sign-in and refuses non-loopback or production", () => {
+    const base = {
+      ASHE_AGENT_PROVIDERS: JSON.stringify(providers),
+      ASHE_AGENT_DEFAULT_MODEL: "main/model-a",
+      ASHE_AGENT_API_TOKEN_ONLY: "true",
+    }
+    const ok = resolveInputs("serve", sources(base))
+    if (!ok.ok) throw new Error(JSON.stringify(ok.issues))
+    expect(ok.inputs.apiTokenOnly).toBe(true)
+    expect(ok.inputs.githubOwnerId).toBeNull()
+
+    const nonLoopback = resolveInputs("serve", sources({ ...base, ASHE_AGENT_LISTEN_HOST: "0.0.0.0" }))
+    expect(issuesOf(nonLoopback)).toContain("ASHE_AGENT_LISTEN_HOST")
+
+    const inProd = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", ASHE_AGENT_API_TOKEN_ONLY: "true" }, serveFiles),
+    )
+    expect(issuesOf(inProd)).toContain("ASHE_AGENT_API_TOKEN_ONLY")
+  })
+
+  test("cli inputs resolve without ASHE_AGENT_PROFILE and enforce non-empty owner-only token files", () => {
+    const tokenPath = "/run/ashe-agent/cli-token"
+    const ok = resolveInputs("cli", {
+      ...sources({}, { [tokenPath]: protectedFile("tok-secret-123") }),
+      env: { ASHE_AGENT_CLI_TOKEN_FILE: tokenPath, ASHE_AGENT_CLI_SERVER_URL: "wss://agent.example/v1/ws" },
+    })
+    if (!ok.ok) throw new Error(JSON.stringify(ok.issues))
+    expect(ok.inputs.cliServerUrl).toBe("wss://agent.example/v1/ws")
+    expect(ok.inputs.cliStateDir).toBe("/home/owner/.local/state/ashe-agent/cli")
+    expect(ok.inputs.cliToken).not.toBeNull()
+    expect(Redacted.value(ok.inputs.cliToken!)).toBe("tok-secret-123")
+
+    const empty = resolveInputs("cli", {
+      ...sources({}, { [tokenPath]: protectedFile("") }),
+      env: { ASHE_AGENT_CLI_TOKEN_FILE: tokenPath },
+    })
+    expect(issuesOf(empty)).toEqual(["ASHE_AGENT_CLI_TOKEN_FILE"])
+
+    const loose = resolveInputs("cli", {
+      ...sources({}, { [tokenPath]: protectedFile("tok-secret-123", 0o644) }),
+      env: { ASHE_AGENT_CLI_TOKEN_FILE: tokenPath },
+    })
+    expect(issuesOf(loose)).toEqual(["ASHE_AGENT_CLI_TOKEN_FILE"])
+
+    const inlineSecret = resolveInputs("cli", {
+      ...sources({}, { [configPath]: configFile({ cliToken: "tok-inline" }) }),
+      env: {},
+    })
+    expect(issuesOf(inlineSecret)).toEqual(['config file key "cliToken"'])
+  })
+})

@@ -2,8 +2,10 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Redacted } from "effect"
+import { authenticate, principalActive, refresh } from "../src/auth/credentials.ts"
 import { challengeOf, randomToken } from "../src/auth/github.ts"
 import { PasswordSignIn } from "../src/auth/password.ts"
+import { openDatabase } from "../src/store/database.ts"
 import { CliRun, Client } from "./support/cli.ts"
 import { httpUrl } from "./support/github.ts"
 import { exportedText, memoryTelemetry, offCatalog } from "./support/telemetry.ts"
@@ -160,4 +162,122 @@ describe("development password sign-in", () => {
     expect(refused.code).toBe(2)
     expect(refused.stderr).toContain("ASHE_AGENT_DEV_PASSWORD_FILE")
   })
+})
+
+describe("development API-token-only mode", () => {
+  test("refuses login credentials and sign-in routes while accepting API tokens", async () => {
+    const { run, url } = await passwordRun({ github: true })
+    const initial = await authenticateWithPassword(url, "correct horse battery staple")
+    expect(initial.exchanged.error).toBeUndefined()
+    const tokens = initial.exchanged.result as {
+      accessToken: string
+      refreshToken: string
+      principal: { kind: "login"; loginId: string }
+    }
+    initial.client.close()
+
+    const created = await run.run(["token", "create", "token-only-client"])
+    expect(created.code).toBe(0)
+    const apiToken = created.stdout.trim()
+
+    // Credential boundary with ownerId: null refuses active logins while accepting API tokens.
+    const db = openDatabase(run.databasePath)
+    try {
+      const now = Date.now()
+      expect(authenticate(db, tokens.accessToken, 42, now).ok).toBe(true)
+      expect(principalActive(db, tokens.principal, 42)).toBe(true)
+
+      expect(authenticate(db, tokens.accessToken, null, now)).toEqual({ ok: false })
+      expect(refresh(db, tokens.refreshToken, null, now)).toEqual({ ok: false })
+      expect(principalActive(db, tokens.principal, null)).toBe(false)
+
+      const apiAuth = authenticate(db, apiToken, null, now)
+      expect(apiAuth.ok).toBe(true)
+      if (!apiAuth.ok) throw new Error("expected API token authentication to succeed")
+      expect(apiAuth.principal).toMatchObject({ kind: "token", name: "token-only-client" })
+      expect(principalActive(db, apiAuth.principal, null)).toBe(true)
+    } finally {
+      db.close()
+    }
+
+    // Restart with apiTokenOnly enabled while password and GitHub sign-in inputs remain configured.
+    await run.stopServers()
+    run.env.ASHE_AGENT_API_TOKEN_ONLY = "true"
+    const tokenOnlyUrl = await run.serve()
+
+    const methods = await fetch(httpUrl(tokenOnlyUrl, "/v1/auth/methods"), {
+      headers: { Origin: "http://127.0.0.1:5173" },
+    })
+    expect(methods.status).toBe(200)
+    expect(await methods.json()).toEqual({ github: false, password: false })
+
+    const pwAttempt = await startPassword(tokenOnlyUrl, passwordBody("correct horse battery staple").body)
+    expect(pwAttempt.status).toBe(404)
+
+    const ghChallenge = challengeOf(randomToken())
+    const ghAttempt = await fetch(
+      httpUrl(
+        tokenOnlyUrl,
+        `/v1/auth/github/start?origin=${encodeURIComponent("http://127.0.0.1:5173")}&challenge=${encodeURIComponent(ghChallenge)}`,
+      ),
+    )
+    expect(ghAttempt.status).toBe(404)
+
+    const loginIdentity = await fetch(httpUrl(tokenOnlyUrl, "/v1/auth/identity"), {
+      headers: { Origin: "http://127.0.0.1:5173", Authorization: `Bearer ${tokens.accessToken}` },
+    })
+    expect(loginIdentity.status).toBe(401)
+
+    const apiIdentity = await fetch(httpUrl(tokenOnlyUrl, "/v1/auth/identity"), {
+      headers: { Origin: "http://127.0.0.1:5173", Authorization: `Bearer ${apiToken}` },
+    })
+    expect(apiIdentity.status).toBe(200)
+    expect(await apiIdentity.json()).toMatchObject({
+      principal: { kind: "token", name: "token-only-client" },
+    })
+
+    for (const [method, params] of [
+      ["auth.exchange", { code: randomToken(), verifier: randomToken() }],
+      ["auth.authenticate", { token: tokens.accessToken }],
+      ["auth.refresh", { refreshToken: tokens.refreshToken }],
+    ] as const) {
+      const client = await Client.connect(tokenOnlyUrl)
+      expect((await client.request(method, { ...params, protocolVersion: 1 })).error.code).toBe(-32002)
+      expect((await client.waitClosed()).code).toBe(1008)
+    }
+
+    const apiClient = await Client.connect(tokenOnlyUrl)
+    const authed = await apiClient.request("auth.authenticate", { token: apiToken, protocolVersion: 1 })
+    expect(authed.error).toBeUndefined()
+    expect(authed.result.principal).toMatchObject({ kind: "token", name: "token-only-client" })
+    const models = await apiClient.request("models.list")
+    expect(models.error).toBeUndefined()
+    apiClient.close()
+  }, 20_000)
+
+  test("refuses serve in production or on a non-loopback listen host", async () => {
+    const run = new CliRun()
+    runs.push(run)
+    const prod = await run.run(["serve"], {
+      env: {
+        ASHE_AGENT_PROFILE: "production",
+        ASHE_AGENT_LISTEN_PORT: "7499",
+        ASHE_AGENT_USER_TIME_ZONE: "UTC",
+        ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "test",
+        ASHE_AGENT_API_TOKEN_ONLY: "true",
+      },
+    })
+    expect(prod.code).toBe(2)
+    expect(prod.stderr).toContain("ASHE_AGENT_API_TOKEN_ONLY")
+
+    const nonLoopback = await run.run(["serve"], {
+      env: {
+        ASHE_AGENT_LISTEN_HOST: "0.0.0.0",
+        ASHE_AGENT_API_TOKEN_ONLY: "true",
+      },
+    })
+    expect(nonLoopback.code).toBe(2)
+    expect(nonLoopback.stderr).toContain("ASHE_AGENT_LISTEN_HOST")
+    expect(nonLoopback.stderr).toContain("loopback")
+  }, 15_000)
 })

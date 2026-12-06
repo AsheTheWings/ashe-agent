@@ -7,6 +7,7 @@ const symbolicDirs: Dirs = {
   configHome: "$XDG_CONFIG_HOME",
   stateHome: "$XDG_STATE_HOME",
   cacheHome: "$XDG_CACHE_HOME",
+  asheAgentHome: null,
 }
 
 const encodeForProcessInput = (input: ConfigurationInput<Schema.Top>, value: unknown) =>
