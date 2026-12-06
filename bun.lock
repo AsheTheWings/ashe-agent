@@ -10,6 +10,15 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/cli": {
+      "name": "@ashe-agent/cli",
+      "version": "0.0.0",
+      "dependencies": {
+        "@ashe-agent/harness": "workspace:*",
+        "@ashe-agent/protocol": "workspace:*",
+        "effect": "4.1.0",
+      },
+    },
     "packages/codemode": {
       "name": "@ashe-agent/codemode",
       "version": "0.0.0",
@@ -96,6 +105,8 @@
     },
   },
   "packages": {
+    "@ashe-agent/cli": ["@ashe-agent/cli@workspace:packages/cli"],
+
     "@ashe-agent/codemode": ["@ashe-agent/codemode@workspace:packages/codemode"],
 
     "@ashe-agent/harness": ["@ashe-agent/harness@workspace:packages/harness"],

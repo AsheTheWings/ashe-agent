@@ -1,0 +1,14 @@
+{
+  "name": "@ashe-agent/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@ashe-agent/harness": "workspace:*",
+    "@ashe-agent/protocol": "workspace:*",
+    "effect": "4.1.0"
+  }
+}
