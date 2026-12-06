@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Schema } from "effect"
 import type { SessionEvent } from "@ashe-agent/protocol"
-import { builtinTool } from "../src/agent/tools.ts"
-import { AgentHarness, callTools, gate, say } from "./support/agent.ts"
+import { AgentHarness, callTools, say } from "./support/agent.ts"
+import { waitFor } from "./support/cli.ts"
 
 const ofType = <T extends SessionEvent["event"]["type"]>(h: AgentHarness, id: string, type: T) =>
   h.events(id).flatMap((event) =>
@@ -21,19 +20,28 @@ const questions = [
   },
 ]
 
-describe("client capability offering", () => {
-  test("questions are offered only after a capable subscriber exists, and support changes do not wake idle execution", async () => {
+describe("session-owned client action availability", () => {
+  test("questions stay pending without a subscriber, surface in observe, and deliver when a client attaches", async () => {
     const h = new AgentHarness({ clientActions: false })
     try {
       const id = h.create()
       h.model.next(callTools([{ name: "context_ask_question", args: { questions } }]), say("continued"))
       h.input(id, "go")
+      const pending = await waitFor("pending question action", () => {
+        const list = h.hub.observe(id).pendingActions
+        return list.length === 1 ? list[0] : undefined
+      })
+      expect(pending.name).toBe("questions.answer")
+      expect(h.hub.observe(id).attention).toHaveLength(1)
+
+      // Attaching a subscriber later receives the pending action and can answer it.
+      h.attachClient(id)
+      const [asked] = ofType(h, id, "QUESTIONS_ASKED")
+      h.answerQuestion(id, asked!.questionSetId, [{ id: "store", selection: "SQLite (Recommended)" }])
       await h.turnsEnded(id, 1)
-      const [refused] = ofType(h, id, "TOOL_CALL_RESULT")
-      expect(refused).toMatchObject({ outcome: "failed" })
-      expect(refused!.content).toContain("is not offered in this request")
-      expect(ofType(h, id, "ACTION_ASSIGNED")).toEqual([])
-      expect(ofType(h, id, "QUESTIONS_ASKED")).toEqual([])
+      expect(h.hub.observe(id).pendingActions).toEqual([])
+      expect(h.hub.observe(id).attention).toEqual([])
+      expect(ofType(h, id, "QUESTIONS_ANSWERED")).toHaveLength(1)
 
       const calls = h.model.calls.length
       h.attachClient(id)
@@ -44,56 +52,24 @@ describe("client capability offering", () => {
     }
   })
 
-  test("an ask without an executor fails safely and leaves server tools offered", async () => {
+  test("a permission request stays pending without a subscriber and settles from any owner connection", async () => {
     const h = new AgentHarness({ clientActions: false, permission: { edit: "ask" } })
     try {
       const id = h.create()
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("continued"))
       h.input(id, "go")
-      await h.turnsEnded(id, 1)
-      const [result] = ofType(h, id, "TOOL_CALL_RESULT")
-      expect(result).toMatchObject({ outcome: "failed" })
-      expect(result!.content).toContain("unavailable")
+      const pending = await waitFor("pending permission action", () => {
+        const list = h.hub.observe(id).pendingActions
+        return list.length === 1 ? list[0] : undefined
+      })
+      expect(pending.name).toBe("permission.decide")
       expect(ofType(h, id, "TOOL_EXECUTION_STARTED")).toEqual([])
-      expect(ofType(h, id, "PERMISSION_WITHDRAWN")).toHaveLength(1)
-      expect(h.model.calls).toHaveLength(2)
-    } finally {
-      await h.cleanup()
-    }
-  })
 
-  test("support lost between model offering and dispatch yields an unavailable result", async () => {
-    const pause = gate()
-    const waiting = builtinTool({
-      name: "pause",
-      permission: null,
-      description: "Waits until the test releases it.",
-      args: Schema.Struct({}),
-      run: async () => {
-        await pause.promise
-        return { outcome: "success", content: "released" }
-      },
-    })
-    const h = new AgentHarness({ tools: [waiting] })
-    try {
-      const id = h.create()
-      h.model.next(
-        callTools([
-          { name: "pause", args: {} },
-          { name: "context_ask_question", args: { questions } },
-        ]),
-        say("continued"),
-      )
-      h.input(id, "go")
-      await h.calls(1)
-      h.withdrawActionSupport(id)
-      pause.open()
+      // Complete statelessly via another owner connection without subscribing first.
+      h.hub.actions.complete("stateless-cli", { kind: "token", tokenId: "tok-1", name: "aa" }, id, pending.actionId, { answer: "once" })
       await h.turnsEnded(id, 1)
-      const results = ofType(h, id, "TOOL_CALL_RESULT")
-      expect(results.map((result) => result.outcome)).toEqual(["success", "failed"])
-      expect(results[1]!.content).toContain("unavailable")
-      expect(ofType(h, id, "ACTION_ASSIGNED")).toEqual([])
-      expect(ofType(h, id, "QUESTIONS_ASKED")).toEqual([])
+      expect(ofType(h, id, "PERMISSION_RESOLVED")).toHaveLength(1)
+      expect(ofType(h, id, "TOOL_EXECUTION_STARTED")).toHaveLength(1)
     } finally {
       await h.cleanup()
     }

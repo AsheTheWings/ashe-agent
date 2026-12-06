@@ -16004,6 +16004,45 @@
             ],
             "additionalProperties": false
           }
+        },
+        "pendingActions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "actionId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "runId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "arguments": {},
+              "needsHumanInput": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "actionId",
+              "name",
+              "runId",
+              "arguments",
+              "needsHumanInput"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
@@ -16018,7 +16057,8 @@
         "userTurnIds",
         "checkpointWindow",
         "providerUsage",
-        "attention"
+        "attention",
+        "pendingActions"
       ],
       "additionalProperties": false
     },

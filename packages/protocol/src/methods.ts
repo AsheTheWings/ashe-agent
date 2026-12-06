@@ -169,7 +169,7 @@ export const ExecutionEligibility = Schema.Struct({
 
 export type ExecutionEligibility = typeof ExecutionEligibility.Type
 
-/** A validated live assigned-action interaction hint in an owner snapshot. */
+/** A validated live action-interaction hint in an owner snapshot. */
 export const ActionAttentionFact = Schema.Struct({
   actionId: Id,
   name: Id,
@@ -178,6 +178,17 @@ export const ActionAttentionFact = Schema.Struct({
 })
 
 export type ActionAttentionFact = typeof ActionAttentionFact.Type
+
+/** A pending session-owned client action awaiting settlement by any owner connection. */
+export const PendingActionObservation = Schema.Struct({
+  actionId: Id,
+  name: Id,
+  runId: Schema.NullOr(Id),
+  arguments: Schema.Unknown,
+  needsHumanInput: Schema.Boolean,
+})
+
+export type PendingActionObservation = typeof PendingActionObservation.Type
 
 /** Live state of the session's active checkpoint window. */
 export const CheckpointWindowState = Schema.Struct({
@@ -220,6 +231,7 @@ export const SessionObservation = Schema.Struct({
   checkpointWindow: CheckpointWindowState,
   providerUsage: SessionProviderUsage,
   attention: Schema.Array(ActionAttentionFact),
+  pendingActions: Schema.Array(PendingActionObservation),
 })
 
 export type SessionObservation = typeof SessionObservation.Type
@@ -404,9 +416,9 @@ export const methods = {
   ),
   /** A coherent owner snapshot of ordered pending input and coordinated eligibility. */
   "session.observe": method(Schema.Struct({ sessionId: Id }), SessionObservation),
-  /** Completes the action assigned to this connection with its declared result. */
+  /** Completes a pending client action with its declared result. */
   "action.complete": method(Schema.Struct({ sessionId: Id, actionId: Id, result: Schema.Unknown }), Empty),
-  /** The assigned executor reports its live action's human-interaction need without completing it. */
+  /** Updates a live action's human-interaction attention hint without completing it. */
   "action.reportInteraction": method(
     Schema.Struct({ actionId: Id, needsHumanInput: Schema.Boolean }),
     Empty,

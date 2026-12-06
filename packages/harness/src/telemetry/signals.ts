@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 14
+export const SIGNAL_CATALOG_VERSION = 15
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -181,7 +181,7 @@ export const ATTRIBUTES = {
     description: "How a question wait ended: answered, ended by a steered user message, or canceled with its turn.",
   },
   "ashe_agent.action.name": { type: "string", description: "A declared client action's name." },
-  "ashe_agent.action.outcome": { type: "string", values: ACTION_OUTCOMES, description: "How an assigned client action settled." },
+  "ashe_agent.action.outcome": { type: "string", values: ACTION_OUTCOMES, description: "How a client action settled." },
   "ashe_agent.checkpoint_window.cause": {
     type: "string",
     values: CHECKPOINT_WINDOW_CAUSES,

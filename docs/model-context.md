@@ -296,24 +296,26 @@ and 2 or 3 options of a `label` of 1 to 40 characters and a
 characters, the agent's response to the answers of its previous call;
 a session that has asked no questions refuses it. The call is decided
 under the `context_ask_question` permission and emits `QUESTIONS_ASKED`.
-It then waits through the `questions.answer` client action, whose result
-carries each question's answer: an option's label, a note of 1 to 2,000
-characters, both, or neither, which skips it. The action is exclusively
-assigned to one capable session subscriber, and only its connection can
-complete it. The wait counts toward the shared elapsed tool budget; no
-separate question timeout applies.
+It then waits through the session-owned `questions.answer` action, whose
+result carries each question's answer: an option's label, a note of 1 to
+2,000 characters, both, or neither, which skips it. The server surfaces the
+pending action in `session.observe().pendingActions`, sends `action.execute`
+to every capable session subscriber (including late subscribers), keeps it
+alive across client disconnects, and accepts one valid completion via
+`action.complete` from any authenticated owner connection. The wait counts
+toward the shared elapsed tool budget; no separate question timeout applies.
 
-The first completion settles the question set with a tool-side
+The first valid completion settles the question set with a tool-side
 `QUESTIONS_ANSWERED` observation. Each answered question becomes an `answer`
 entry holding `Question`, `Selection` as the label and its description
 joined by `: `, and `UserNote`. The call's result holds those entries and
 a `Skipped:` line naming each skipped question.
 
-The assigned web client may complete a waiting call with the
+Any authenticated owner client may complete a waiting call with the
 `repliedByMessage` result when the user sends a steering message. That
 message remains ordinary input and joins the next UserTurn; the server
 does not infer completion from steering, and queued input leaves the
-action open. A cancel, timeout, disconnect, or server stop cancels the
+action open. A cancel, timeout, or server stop cancels the
 action and ends the call without entries. Context management refuses the
 call. The broker itself does not validate question semantics; the tool
 validates the argument and answer domains before writing timeline state.

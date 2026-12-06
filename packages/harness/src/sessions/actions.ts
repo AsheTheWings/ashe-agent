@@ -1,4 +1,12 @@
-import { ActionDeclaration, ErrorCode, builtinActions, type Sender, type SessionEventBody } from "@ashe-agent/protocol"
+import {
+  ActionDeclaration,
+  ErrorCode,
+  builtinActions,
+  type ActionOwnership,
+  type PendingActionObservation,
+  type Sender,
+  type SessionEventBody,
+} from "@ashe-agent/protocol"
 import { Schema } from "effect"
 import { IntegrityFailure } from "../agent/failure.ts"
 import { draft07, ToolTimedOut, type ToolClock } from "../agent/tools.ts"
@@ -19,13 +27,13 @@ export class ActionDisconnected extends Error {
 
 export class ActionCanceled extends Error {
   constructor(readonly action: string, readonly reason: string) {
-    super(`the assigned client canceled ${action}: ${reason}`)
+    super(`action ${action} was canceled: ${reason}`)
   }
 }
 
 export class ActionTimedOut extends Error {
   constructor(readonly action: string, readonly afterMs: number) {
-    super(`the assigned client did not complete ${action} within ${afterMs} ms`)
+    super(`action ${action} did not settle within ${afterMs} ms`)
   }
 }
 
@@ -34,6 +42,7 @@ export class ActionInvalid extends Error {}
 interface Definition {
   readonly name: string
   readonly description: string
+  readonly ownership: ActionOwnership
   readonly args: Schema.Top
   readonly result: Schema.Top
   readonly declaration: ActionDeclaration
@@ -52,9 +61,11 @@ interface Participant {
 interface Pending {
   readonly id: string
   readonly sessionId: string
-  readonly participantId: string
+  /** Assigned executor connection for connection-owned actions; null for session-owned actions. */
+  readonly participantId: string | null
   readonly definition: Definition
-  readonly resolve: (result: unknown) => void
+  readonly args: unknown
+  readonly resolve: (outcome: ActionOutcome<unknown>) => void
   readonly reject: (error: Error) => void
   readonly clock: ToolClock
   readonly timer: unknown
@@ -63,6 +74,7 @@ interface Pending {
   readonly span: ReturnType<typeof startSpan>
   readonly startedAt: number
   readonly runId: string | null
+  readonly deliveredTo: Set<string>
   attention: boolean
 }
 
@@ -84,7 +96,7 @@ const observationFailure = (error: unknown) =>
 
 export interface ActionRunOptions {
   readonly sessionId: string
-  /** The AgentTurn whose execution owns this assignment. */
+  /** The AgentTurn whose execution owns this pending action. */
   readonly runId?: string
   readonly clock: ToolClock
   readonly signal?: AbortSignal
@@ -105,6 +117,7 @@ const definitions = new Map<string, Definition>(
     {
       name,
       description: action.description,
+      ownership: action.ownership,
       args: action.args,
       result: action.result,
       declaration: { name, description: action.description, input: draft07(action.args), output: draft07(action.result) },
@@ -113,9 +126,17 @@ const definitions = new Map<string, Definition>(
 )
 
 /**
- * The exclusive client action broker: authenticated connections advertise
- * declared actions, subscribe to sessions, receive directed live commands,
- * and complete only their own live assignment.
+ * The client action broker.
+ *
+ * Session-owned owner actions (`permission.decide`, `questions.answer`) survive
+ * client disconnects, deliver to every subscribed connection advertising the
+ * action, surface in `session.observe`, and settle once when any authenticated
+ * owner connection completes them for the matching session.
+ *
+ * Connection-owned actions (`artifact.interact`) select the newest subscribed
+ * connection advertising the action, dispatch exclusively to that connection,
+ * and fail with `ActionUnavailable` or `ActionDisconnected` when no capable
+ * connection is present or the assigned connection drops.
  */
 export class ActionBroker {
   private readonly participants = new Map<string, Participant>()
@@ -128,7 +149,7 @@ export class ActionBroker {
     return [...definitions.values()].map((definition) => definition.declaration)
   }
 
-  /** Live validated human-interaction hints for one session's owner observation. */
+  /** Live human-interaction hints for one session's owner observation. */
   attentionForSession(sessionId: string) {
     return [...this.pending.values()]
       .filter((pending) => pending.sessionId === sessionId && pending.attention)
@@ -137,6 +158,19 @@ export class ActionBroker {
         name: pending.definition.name,
         runId: pending.runId,
         needsHumanInput: true as const,
+      }))
+  }
+
+  /** Pending session-owned actions awaiting settlement, with their declared arguments. */
+  pendingForSession(sessionId: string): ReadonlyArray<PendingActionObservation> {
+    return [...this.pending.values()]
+      .filter((pending) => pending.sessionId === sessionId && pending.definition.ownership === "session")
+      .map((pending) => ({
+        actionId: pending.id,
+        name: pending.definition.name,
+        runId: pending.runId,
+        arguments: pending.args,
+        needsHumanInput: pending.attention,
       }))
   }
 
@@ -150,38 +184,73 @@ export class ActionBroker {
     this.participants.set(connection.id, { id: connection.id, principal, send, actions: new Set(), sessions: new Map(), active: true })
   }
 
-  /** Replaces the connection's advertised action support. */
-  setCapabilities(connection: Connection, principal: Sender, actions: ReadonlyArray<string>, send: (message: unknown) => void) {
+  /**
+   * Replaces the connection's advertised action support and returns a callback
+   * that delivers any currently pending session-owned actions on its subscribed sessions.
+   */
+  setCapabilities(
+    connection: Connection,
+    principal: Sender,
+    actions: ReadonlyArray<string>,
+    send: (message: unknown) => void,
+  ): () => void {
     const unknown = actions.find((name) => !definitions.has(name))
     if (unknown !== undefined) throw new ProtocolError({ code: ErrorCode.invalidInput, message: `no declared action ${unknown}` })
     this.register(connection, principal, send)
     const participant = this.participants.get(connection.id)!
     participant.actions.clear()
     for (const name of actions) participant.actions.add(name)
+    return () => {
+      if (!participant.active) return
+      for (const sessionId of participant.sessions.keys()) this.deliverPendingTo(participant, sessionId)
+    }
   }
 
-  /** Records a server-owned subscription order; re-subscribing makes the connection newest again. */
-  subscribed(connection: Connection, principal: Sender, sessionId: string, send: (message: unknown) => void) {
+  /**
+   * Records a server-owned subscription order (re-subscribing makes the connection
+   * newest again) and returns a callback delivering any pending session-owned
+   * actions on `sessionId` that this connection handles.
+   */
+  subscribed(
+    connection: Connection,
+    principal: Sender,
+    sessionId: string,
+    send: (message: unknown) => void,
+  ): () => void {
     this.register(connection, principal, send)
-    this.participants.get(connection.id)!.sessions.set(sessionId, ++this.subscriptionOrder)
+    const participant = this.participants.get(connection.id)!
+    participant.sessions.set(sessionId, ++this.subscriptionOrder)
+    return () => {
+      if (!participant.active || !participant.sessions.has(sessionId)) return
+      this.deliverPendingTo(participant, sessionId)
+    }
   }
 
   unsubscribed(connection: Connection, sessionId: string) {
     this.participants.get(connection.id)?.sessions.delete(sessionId)
+    for (const action of this.pending.values()) {
+      if (action.sessionId === sessionId && action.definition.ownership === "session") {
+        action.deliveredTo.delete(connection.id)
+      }
+    }
   }
 
-  /** A dropped connection loses all capability and subscription state and fails its assignments. */
+  /**
+   * Drops the connection's subscriptions, failing any connection-owned actions
+   * exclusively assigned to it while keeping session-owned pending actions open.
+   */
   disconnect(connectionId: string) {
     const participant = this.participants.get(connectionId)
     if (participant !== undefined) participant.active = false
     this.participants.delete(connectionId)
     for (const action of [...this.pending.values()]) {
+      action.deliveredTo.delete(connectionId)
       if (action.participantId !== connectionId) continue
       this.pending.delete(action.id)
-      this.clearAttention(action)
+      const attentionFailure = this.clearAttention(action)
       this.detach(action)
-      const failure = this.recordSettlement(action, "disconnected", "interrupted")
-      action.reject(failure ?? new ActionDisconnected(action.definition.name))
+      const settlementFailure = this.recordSettlement(action, "disconnected", "interrupted")
+      action.reject(attentionFailure ?? settlementFailure ?? new ActionDisconnected(action.definition.name))
     }
   }
 
@@ -198,17 +267,56 @@ export class ActionBroker {
     return selected
   }
 
-  /** Whether a capable connected subscriber currently exists for a new assignment. */
+  /** Whether `name` can run now: always true for session-owned actions, subscriber-dependent for connection-owned ones. */
   available(sessionId: string, name: string): boolean {
-    return this.eligible(sessionId, name) !== null
+    const definition = definitions.get(name)
+    if (definition === undefined) return false
+    return definition.ownership === "session" ? true : this.eligible(sessionId, name) !== null
   }
 
-  /** Runs one action, assigning it once to the most recently subscribed capable connection. */
+  private deliverAction(participant: Participant, pending: Pending) {
+    if (!participant.active || !participant.actions.has(pending.definition.name)) return
+    if (pending.deliveredTo.has(participant.id)) return
+    pending.deliveredTo.add(participant.id)
+    try {
+      participant.send({
+        jsonrpc: "2.0",
+        method: "action.execute",
+        params: { actionId: pending.id, sessionId: pending.sessionId, name: pending.definition.name, arguments: pending.args },
+      })
+    } catch {
+      pending.deliveredTo.delete(participant.id)
+    }
+  }
+
+  private deliverPendingTo(participant: Participant, sessionId: string) {
+    for (const pending of this.pending.values()) {
+      if (pending.sessionId === sessionId && pending.definition.ownership === "session") {
+        this.deliverAction(participant, pending)
+      }
+    }
+  }
+
+  private notifyCanceled(pending: Pending, reason: string, skipConnectionId?: string) {
+    for (const participantId of [...pending.deliveredTo]) {
+      pending.deliveredTo.delete(participantId)
+      if (participantId === skipConnectionId) continue
+      const current = this.participants.get(participantId)
+      if (current?.active !== true) continue
+      try {
+        current.send({ jsonrpc: "2.0", method: "action.cancel", params: { actionId: pending.id, sessionId: pending.sessionId, reason } })
+      } catch {
+        // The observed settlement still closes the action and its caller.
+      }
+    }
+  }
+
+  /** Runs one declared action according to its ownership mode (`session` or `connection`). */
   run<A>(name: string, args: unknown, options: ActionRunOptions): Promise<ActionOutcome<A>> {
     const definition = definitions.get(name)
     if (definition === undefined) throw new Error(`no declared action ${name}`)
-    const participant = this.eligible(options.sessionId, name)
-    if (participant === null) throw new ActionUnavailable(name)
+    const selected = definition.ownership === "connection" ? this.eligible(options.sessionId, name) : null
+    if (definition.ownership === "connection" && selected === null) throw new ActionUnavailable(name)
     const decoded = Schema.decodeUnknownExit(definition.args as Schema.Codec<unknown, unknown>)(args, { onExcessProperty: "error" })
     if (decoded._tag === "Failure") throw new ActionInvalid(String(decoded.cause))
     const id = crypto.randomUUID()
@@ -221,31 +329,25 @@ export class ActionBroker {
       const span = startSpan("ashe_agent.action", { "ashe_agent.action.name": name })
       const startedAt = performance.now()
       let onAbort: (() => void) | null = null
-      const finish = (error?: Error) => {
+      const finish = (error?: Error, outcome: Settlement = "failed", errorClass: SettlementError = "internal") => {
         const pending = this.pending.get(id)
         if (pending === undefined) return
         this.pending.delete(id)
-        this.clearAttention(pending)
+        const attentionFailure = this.clearAttention(pending)
         this.detach(pending)
-        const failure = this.recordSettlement(pending, "failed", "internal")
-        pending.reject(failure ?? error ?? new Error(`action ${name} ended without a result`))
+        if (outcome === "failed") this.notifyCanceled(pending, "failed")
+        const settlementFailure = this.recordSettlement(pending, outcome, errorClass)
+        pending.reject(attentionFailure ?? settlementFailure ?? error ?? new Error(`action ${name} ended without a result`))
       }
       const cancel = (reason: string, error: Error, outcome: "canceled" | "timedOut" = "canceled") => {
         const pending = this.pending.get(id)
         if (pending === undefined) return
         this.pending.delete(id)
-        this.clearAttention(pending)
+        const attentionFailure = this.clearAttention(pending)
         this.detach(pending)
-        const current = this.participants.get(participant.id)
-        if (current?.active === true) {
-          try {
-            current.send({ jsonrpc: "2.0", method: "action.cancel", params: { actionId: id, sessionId: options.sessionId, reason } })
-          } catch {
-            // The observed settlement still closes the action and its caller.
-          }
-        }
-        const failure = this.recordSettlement(pending, outcome, "canceled")
-        pending.reject(failure ?? error)
+        this.notifyCanceled(pending, reason)
+        const settlementFailure = this.recordSettlement(pending, outcome, "canceled")
+        pending.reject(attentionFailure ?? settlementFailure ?? error)
       }
       const signal = options.signal
       if (signal?.aborted === true) {
@@ -270,12 +372,13 @@ export class ActionBroker {
         remaining === null
           ? null
           : options.clock.setTimeout(() => cancel("timed out", new ActionTimedOut(name, remaining), "timedOut"), remaining)
-      this.pending.set(id, {
+      const pending: Pending = {
         id,
         sessionId: options.sessionId,
-        participantId: participant.id,
+        participantId: selected?.id ?? null,
         definition,
-        resolve: (result) => resolve({ actionId: id, result: result as A, principal: participant.principal }),
+        args,
+        resolve: (outcome) => resolve(outcome as ActionOutcome<A>),
         reject,
         clock: options.clock,
         timer,
@@ -284,73 +387,102 @@ export class ActionBroker {
         span,
         startedAt,
         runId: options.runId ?? null,
+        deliveredTo: new Set(),
         attention: false,
-      })
+      }
+      this.pending.set(id, pending)
       try {
         options.onAssigned?.(id)
         this.observe(options.sessionId, { type: "ACTION_ASSIGNED", actionId: id, name })
-        participant.send({
-          jsonrpc: "2.0",
-          method: "action.execute",
-          params: { actionId: id, sessionId: options.sessionId, name, arguments: args },
-        })
+        if (definition.ownership === "session") {
+          this.observe(options.sessionId, {
+            type: "ACTION_ATTENTION",
+            actionId: id,
+            name,
+            runId: pending.runId,
+            needsHumanInput: true,
+          })
+          pending.attention = true
+          for (const participant of this.participants.values()) {
+            if (participant.sessions.has(options.sessionId)) this.deliverAction(participant, pending)
+          }
+        } else {
+          pending.deliveredTo.add(selected!.id)
+          try {
+            selected!.send({
+              jsonrpc: "2.0",
+              method: "action.execute",
+              params: { actionId: id, sessionId: options.sessionId, name, arguments: args },
+            })
+          } catch {
+            pending.deliveredTo.delete(selected!.id)
+            finish(new ActionDisconnected(name), "disconnected", "interrupted")
+            return
+          }
+        }
       } catch (error) {
-        finish(error instanceof Error ? error : new ActionDisconnected(name))
+        finish(error instanceof Error ? error : new Error(String(error)))
       }
     })
   }
 
-  /** Completes an assignment from its one authorized connection, validating its declared result. */
-  complete(connectionId: string, sessionId: string, actionId: string, result: unknown) {
+  /**
+   * Completes a pending action, validating its session scope, connection ownership
+   * (for connection-owned actions), and declared result schema.
+   * For session-owned actions, malformed results fail the RPC without closing the
+   * pending action; for connection-owned actions, malformed results settle as failed.
+   */
+  complete(connectionId: string, principal: Sender, sessionId: string, actionId: string, result: unknown) {
     const pending = this.pending.get(actionId)
     if (pending === undefined) throw new ProtocolError({ code: ErrorCode.alreadyResolved, message: `action ${actionId} is already settled` })
-    if (pending.participantId !== connectionId || pending.sessionId !== sessionId) {
-      throw new ProtocolError({ code: ErrorCode.conflict, message: `action ${actionId} is assigned to another connection or session` })
+    if (pending.sessionId !== sessionId) {
+      throw new ProtocolError({ code: ErrorCode.conflict, message: `action ${actionId} belongs to another session` })
+    }
+    if (pending.participantId !== null && pending.participantId !== connectionId) {
+      throw new ProtocolError({ code: ErrorCode.conflict, message: `action ${actionId} is assigned to another connection` })
     }
     const decoded = Schema.decodeUnknownExit(pending.definition.result as Schema.Codec<unknown, unknown>)(result, {
       onExcessProperty: "error",
     })
     if (decoded._tag === "Failure") {
-      this.pending.delete(actionId)
-      this.clearAttention(pending)
-      this.detach(pending)
       const message = `action ${actionId} returned an invalid result: ${String(decoded.cause)}`
-      const failure = this.recordSettlement(pending, "failed", "invalid_params")
-      if (failure !== null) {
-        pending.reject(failure)
-        throw failure
+      if (pending.definition.ownership === "connection") {
+        this.pending.delete(actionId)
+        const attentionFailure = this.clearAttention(pending)
+        this.detach(pending)
+        const settlementFailure = this.recordSettlement(pending, "failed", "invalid_params")
+        const failure = attentionFailure ?? settlementFailure
+        if (failure !== null) {
+          pending.reject(failure)
+          throw failure
+        }
+        pending.reject(new ActionInvalid(message))
       }
-      pending.reject(new ActionInvalid(message))
       throw new ProtocolError({ code: ErrorCode.invalidParams, message })
     }
     this.pending.delete(actionId)
-    this.clearAttention(pending)
+    const attentionFailure = this.clearAttention(pending)
     this.detach(pending)
-    const failure = this.recordSettlement(pending, "completed")
+    this.notifyCanceled(pending, "settled", connectionId)
+    const settlementFailure = this.recordSettlement(pending, "completed")
+    const failure = attentionFailure ?? settlementFailure
     if (failure !== null) {
       pending.reject(failure)
       throw failure
     }
-    pending.resolve(decoded.value)
+    pending.resolve({ actionId, result: decoded.value, principal })
   }
 
-  /** Cancels a live assignment, sending its executor a directed cancellation when connected. */
+  /** Cancels a live pending action, notifying every subscriber that received it. */
   cancel(actionId: string, reason: string, outcome: "canceled" | "timedOut" = "canceled") {
     const pending = this.pending.get(actionId)
     if (pending === undefined) return false
     this.pending.delete(actionId)
-    this.clearAttention(pending)
+    const attentionFailure = this.clearAttention(pending)
     this.detach(pending)
-    const participant = this.participants.get(pending.participantId)
-    if (participant?.active === true) {
-      try {
-        participant.send({ jsonrpc: "2.0", method: "action.cancel", params: { actionId, sessionId: pending.sessionId, reason } })
-      } catch {
-        // Cancellation settles even when the executor's socket already failed.
-      }
-    }
-    const failure = this.recordSettlement(pending, outcome, "canceled")
-    pending.reject(failure ?? new ActionCanceled(pending.definition.name, reason))
+    this.notifyCanceled(pending, reason)
+    const settlementFailure = this.recordSettlement(pending, outcome, "canceled")
+    pending.reject(attentionFailure ?? settlementFailure ?? new ActionCanceled(pending.definition.name, reason))
     return true
   }
 
@@ -370,17 +502,16 @@ export class ActionBroker {
     }
   }
 
-  /** Reports the assigned connection's human-interaction need for its live action. */
+  /** Updates a live action's human-interaction attention hint. */
   reportInteraction(connectionId: string, actionId: string, needsHumanInput: boolean) {
     const pending = this.pending.get(actionId)
     if (pending === undefined) {
       throw new ProtocolError({ code: ErrorCode.alreadyResolved, message: `action ${actionId} is already settled` })
     }
-    if (pending.participantId !== connectionId) {
+    if (pending.participantId !== null && pending.participantId !== connectionId) {
       throw new ProtocolError({ code: ErrorCode.conflict, message: `action ${actionId} is assigned to another connection` })
     }
     if (pending.attention === needsHumanInput) return
-    pending.attention = needsHumanInput
     this.observe(pending.sessionId, {
       type: "ACTION_ATTENTION",
       actionId: pending.id,
@@ -388,19 +519,25 @@ export class ActionBroker {
       runId: pending.runId,
       needsHumanInput,
     })
+    pending.attention = needsHumanInput
   }
 
-  /** Withdraws a live attention hint before its action settles or disconnects. */
-  private clearAttention(pending: Pending) {
-    if (!pending.attention) return
+  /** Withdraws a live attention hint before its action settles without escaping cleanup. */
+  private clearAttention(pending: Pending): IntegrityFailure | null {
+    if (!pending.attention) return null
     pending.attention = false
-    this.observe(pending.sessionId, {
-      type: "ACTION_ATTENTION",
-      actionId: pending.id,
-      name: pending.definition.name,
-      runId: pending.runId,
-      needsHumanInput: false,
-    })
+    try {
+      this.observe(pending.sessionId, {
+        type: "ACTION_ATTENTION",
+        actionId: pending.id,
+        name: pending.definition.name,
+        runId: pending.runId,
+        needsHumanInput: false,
+      })
+      return null
+    } catch (error) {
+      return observationFailure(error)
+    }
   }
 
   private detach(pending: Pending) {

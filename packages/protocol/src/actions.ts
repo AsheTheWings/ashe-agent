@@ -69,20 +69,26 @@ export const ArtifactInteractActionResult = Schema.Union([
 
 export type ArtifactInteractActionResult = typeof ArtifactInteractActionResult.Type
 
+/** Whether an action lives on the session for any owner connection or targets one mounted connection. */
+export type ActionOwnership = "session" | "connection"
+
 /** The actions the server registers by default, with the schemas its callers validate against. */
 export const builtinActions = {
   [QUESTIONS_ACTION]: {
     description: "Collect one answer set for the question set this execution names.",
+    ownership: "session" as ActionOwnership,
     args: QuestionsActionArgs,
     result: QuestionsActionResult,
   },
   [PERMISSION_ACTION]: {
     description: "Collect one permission decision for the request this execution names.",
+    ownership: "session" as ActionOwnership,
     args: PermissionActionArgs,
     result: PermissionActionResult,
   },
   [ARTIFACT_INTERACT_ACTION]: {
     description: "Invoke one declared interactive command on a mounted artifact instance.",
+    ownership: "connection" as ActionOwnership,
     args: ArtifactInteractActionArgs,
     result: ArtifactInteractActionResult,
   },

@@ -65,11 +65,14 @@ states how far that reach goes and what limits it.
   browser's `localStorage`.
 
 - The built-in web backend is trusted with its configured observer
-  credential, but not with browser execution credentials. It validates
-  access credentials online, stores only the verified harness binding and
-  shared organization, and never stores a browser refresh token or answers
-  an assigned action. A compromised backend can change organization and
-  read the organization it serves; it cannot complete a browser's action.
+  credential (an owner API token) and never stores browser refresh tokens
+  or browser execution credentials. It validates access credentials online,
+  stores only the verified harness binding and shared organization, and
+  uses its observer credential only for read-only observation. Because
+  that observer credential is an owner API token and live session actions
+  can be settled by any authenticated owner connection, a compromised
+  backend holds the same reach as that API token, including completing
+  pending session actions.
 - Browser drafts are sensitive local data. They are partitioned by
   verified harness identity and principal, are never synchronized as
   shared authority, and are not silently deleted when a format is

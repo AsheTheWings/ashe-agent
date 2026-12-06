@@ -107,6 +107,7 @@ const makeObservation = (sessionId: string): SessionObservation => ({
     cachedTokens: null,
   },
   attention: [],
+  pendingActions: [],
 })
 
 const withDom = async (url: string, body: (domWindow: Window) => Promise<void>) => {

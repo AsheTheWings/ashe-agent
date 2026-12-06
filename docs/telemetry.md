@@ -26,7 +26,7 @@ classes, under a version that changes with any of them.
   authentication is covered by its protocol request span and error class.
   The sign-in methods, owner identity, and retained content HTTP responses
   have no separate signal; their only output is the product response.
-- Each assigned client action has a span from assignment to settlement,
+- Each client action has a span from opening to settlement,
   with its name and bounded outcome; its duration is a histogram. Action
   arguments and results, question text, answer text, and permission notes
   are not attributes or span events.

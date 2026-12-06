@@ -3,7 +3,8 @@
 `packages/web` is the built-in browser application. It contains `client/`
 for browser code, `backend/` for the Bun backend, and `shared/` for the
 web-state wire format. The client talks to the harness directly for
-conversation and assigned actions and to the backend for shared
+conversation and client actions (session-owned owner prompts and live
+`artifact.interact` commands) and to the backend for shared
 organization. The backend serves the built client from one immutable
 asset root.
 
@@ -293,7 +294,7 @@ free of badges:
   `<n>/<n>` step indicator, previous/next stepping, toggleable option choices
   with descriptions, and a per-question note input.
 - Pending permission requests render inline with **Allow once**, **Always
-  allow**, and **Reject** actions when owned by the connected browser.
+  allow**, and **Reject** actions.
 - `PendingInputQueue` lists harness-backed waiting human inputs (with `Steer`
   pinned above `Queue`, drag/keyboard reordering, inline edit/delete controls,
   a collapsed editing bar while editing in the composer, a `Paused` indicator
@@ -346,10 +347,11 @@ keeps the edit and does not retarget another boundary. A fork opens an
 idle Chat view and copies neither the source draft nor synthetic input.
 
 Open questions and permission requests appear in `InputComposerBanner` above the
-composer. Only the browser whose connection owns the assigned action can answer.
-A steering message resolves that browser's question as replied-by-message after
-input acceptance; Queue leaves it open. Plain message text never approves a
-permission request.
+composer. Every subscribed browser receives live pending actions and can answer
+them; settling an action from any authenticated owner connection dismisses the
+prompt in other clients. A steering message resolves an open question as
+replied-by-message after input acceptance; Queue leaves it open. Plain message
+text never approves a permission request.
 
 Session permission grants are managed in the Secondary Window's **Title**
 tab, which shows the active title's instructions, preferred settings,
@@ -360,10 +362,10 @@ confirmed full reset. It does not edit configured permission rules.
 
 The sidebar separates **Working**, **Inbox**, and a collapsible **Filed**
 section using authoritative harness activity, eligible pending input,
-continuation, and assignment-validated human attention. A needs-human
+continuation, and live human-interaction attention. A needs-human
 hint never forces a view switch by itself; its indicator opens Chat and
-reveals the request. An interaction assigned to another browser says so
-and cannot be claimed or completed here.
+reveals the request. Any connected browser subscribed to the session—or a
+stateless CLI invocation—can complete a pending interaction.
 
 Organization supports pin, read/unread, snooze, filing/reopening, and
 conditional undo. Drag a session onto the **Filed** section or use the

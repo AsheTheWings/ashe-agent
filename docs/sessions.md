@@ -259,16 +259,20 @@ copies already published to recipients.
 session. It lists ordered pending user and developer input with requested
 selection and attachment references, active execution,
 continuation/rewind/fork eligibility, context and restore state,
-the applied selection, validated attention hints, and the latest successful boundary, with the last
+the applied selection, live session-owned `pendingActions`, validated
+attention hints, and the latest successful boundary, with the last
 persisted event cursor. `OBSERVATION_CHANGED` carries the canonical revision
-when pending membership, history or eligibility changes; no observation
-creates a UserTurn, model input, developer notification or agent wakeup.
+when pending membership, pending actions, history, or eligibility changes; no
+observation creates a UserTurn, model input, developer notification, or
+agent wakeup.
 
-An assigned client action can also report a human-interaction need through
-`action.reportInteraction`. The broker validates the reporting connection
-against the live assignment and publishes only a presentation hint;
-withdrawal, settlement and disconnect clear it. The report neither completes
-nor reassigns the action.
+Any authenticated owner connection can update a live session-owned action's
+human-interaction need through `action.reportInteraction`; connection-owned
+actions (`artifact.interact`) accept reports only from their assigned
+connection. The broker validates the live action and publishes only a
+presentation hint; settlement, turn cancellation, and assigned-connection
+disconnect (for connection-owned actions) clear it. The report does not
+complete the action.
 
 ## Database discovery
 

@@ -172,16 +172,18 @@ describe("telemetry", () => {
     for (const value of [marker.command, marker.prompt]) expect(exported).not.toContain(value)
   })
 
-  test("action unavailability and an owned integrity failure reach their operation spans", async () => {
+  test("a canceled pending action and an owned integrity failure reach their operation spans", async () => {
     const before = new Set(telemetry.spans())
-    const unavailable = new AgentHarness({ clientActions: false, permission: { edit: "ask" } })
+    const canceled = new AgentHarness({ clientActions: false, permission: { edit: "ask" } })
     try {
-      const id = unavailable.create()
-      unavailable.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("continued"))
-      unavailable.input(id, marker.prompt)
-      await unavailable.turnsEnded(id, 1)
+      const id = canceled.create()
+      canceled.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("continued"))
+      canceled.input(id, marker.prompt)
+      const pending = await waitFor("the pending permission action", () => canceled.hub.observe(id).pendingActions[0], 10_000)
+      canceled.hub.actions.cancel(pending.actionId, "canceled")
+      await canceled.turnsEnded(id, 1)
     } finally {
-      await unavailable.cleanup()
+      await canceled.cleanup()
     }
     const brittle = builtinTool({
       name: "brittle",
@@ -207,7 +209,7 @@ describe("telemetry", () => {
         "ashe_agent.tool.outcome"
       ],
     ).toBe("failed")
-    expect(spans.some((span) => span.name === "ashe_agent.action")).toBe(false)
+    expect(spans.find((span) => span.name === "ashe_agent.action")?.attributes["ashe_agent.action.outcome"]).toBe("canceled")
     expect(spans.some((span) => span.name === "ashe_agent.turn" && span.status.code === 2)).toBe(true)
     expect(await offCatalog(telemetry)).toEqual([])
     const exported = await exportedText(telemetry)

@@ -1546,6 +1546,9 @@ export class SessionHub {
           restore: this.fileState.pendingRestore(sessionId) !== null,
           context: this.store.contextWorkflow(sessionId)?.id ?? null,
           attention: this.actions.attentionForSession(sessionId),
+          pendingActions: this.actions
+            .pendingForSession(sessionId)
+            .map((action) => [action.actionId, action.name, action.runId, action.needsHumanInput]),
         }),
       )
       .digest("hex")
@@ -1661,6 +1664,7 @@ export class SessionHub {
       },
       providerUsage: this.conversation.sessionProviderUsage(sessionId),
       attention: this.actions.attentionForSession(sessionId),
+      pendingActions: this.actions.pendingForSession(sessionId),
     }
   }
 

@@ -103,6 +103,7 @@ beforeAll(async () => {
           checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
           providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
           attention: [],
+          pendingActions: [],
         })
         else respond({})
       },

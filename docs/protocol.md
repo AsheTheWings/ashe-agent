@@ -100,8 +100,9 @@ the next section explains, and then sends any of these:
   without touching newer execution.
 - `session.observe` returns a revision- and cursor-bound snapshot of ordered
   typed pending input, its attachment references and requested selection,
-  execution/history eligibility, and validated action-attention facts.
-  Developer pending work is typed, but its full content stays in Session.
+  execution/history eligibility, live session-owned `pendingActions`, and
+  validated action-attention facts. Developer pending work is typed, but its
+  full content stays in Session.
 - `session.semantics.page` returns bounded pages of `turns` or typed `entries`
   in ascending order, paging either `"forward"` (default) or `"backward"` from
   the tail; `revision` and `cursor` must agree, and a stale pair is an explicit
@@ -150,10 +151,15 @@ the next section explains, and then sends any of these:
   argument and result JSON schemas. `client.setActions` replaces the
   authenticated connection's advertised support with a list of declared
   names; disconnecting discards it.
-- `action.complete` settles the live action `actionId` in `sessionId` with
-  its declared `result`. Only the assigned, authenticated connection may
-  complete it. Stale, duplicate, cross-session, and unassigned completions
-  fail without settling it; an invalid result settles it as failed.
+- `action.complete` settles the live client action `actionId` in `sessionId`
+  with its declared `result`. Session-owned actions (`questions.answer`,
+  `permission.decide`) may be completed by any authenticated owner connection
+  (subscribed or stateless), and an invalid result returns `invalidParams`
+  without closing the pending action. Connection-owned actions
+  (`artifact.interact`) accept completion only from their assigned connection
+  (`conflict` otherwise), and an invalid result returns `invalidParams` and
+  settles the action as `failed`. Stale, duplicate, and cross-session
+  completions fail without settling the action.
 - `session.history.inspect` returns the boundary target and a
   harness-issued confirmation scope covering the retained-history
   revision, pending input and current eligibility. `session.fork` copies
@@ -195,10 +201,10 @@ the next section explains, and then sends any of these:
   `checkpointWindow` state (`position`, `checkpointWindowSize`,
   `maxCheckpointWindowSize`, `reserve`, `latestSnapshotId`), aggregated
   session `providerUsage` (`inputTokens`, `outputTokens`,
-  `reasoningTokens`, `cachedTokens`, each nullable), and validated live
-  attention hints. `OBSERVATION_CHANGED` names its canonical revision; any
-  session event is an invalidation, and the snapshot itself creates no model
-  input or agent wakeup.
+  `reasoningTokens`, `cachedTokens`, each nullable), live session-owned
+  `pendingActions`, and validated live attention hints. `OBSERVATION_CHANGED`
+  names its canonical revision; any session event is an invalidation, and the
+  snapshot itself creates no model input or agent wakeup.
 - `session.grants.list` returns persisted always-approval rules for a
   session across title scopes, `session.grants.revoke` removes one grant
   by `title` and `position`, and `session.grants.clear` removes all of one
@@ -310,32 +316,47 @@ foreign entries and removed entries are not accepted.
 
 ## Client actions
 
-Question, permission, and live artifact command (`artifact.interact`)
-interactions are client actions. The server
-declares their schemas; a client advertises the names its connection
-handles (dynamically adding `artifact.interact` only while a custom app
-iframe is mounted and ready). For each new action, the server selects only an authenticated
-connection currently subscribed to the session and supporting the name,
-choosing the connection whose server-recorded subscription is newest. It
-assigns one executor before sending that connection `action.execute` with
-the action id, name, session id, and arguments. Execution is never
-broadcast or replayed.
+Client actions have two ownership modes, declared by the server and
+advertised by clients with `client.setActions`:
+
+- **Session-owned owner actions** (`questions.answer`, `permission.decide`):
+  When a tool opens one, the server records it on the session, emits
+  `ACTION_ASSIGNED` and `ACTION_ATTENTION` (`needsHumanInput: true`),
+  exposes it in `session.observe().pendingActions`, and sends
+  `action.execute` with the action id, name, session id, and arguments to
+  every authenticated connection currently subscribed to the session and
+  supporting that name. A capable connection that subscribes or advertises
+  the action while it is open receives `action.execute` immediately after
+  its `session.subscribe` or `client.setActions` response. Pending actions
+  survive client disconnects and remain open inside the running turn until
+  settled, cancelled, or bounded by the tool budget. Any authenticated
+  owner connection—subscribed or stateless—may settle an open action once
+  through `action.complete`; valid settlement completes the action,
+  broadcasts `action.cancel` to other capable subscribers, emits
+  `ACTION_SETTLED`, and clears `ACTION_ATTENTION`. An invalid result fails
+  with `invalidParams` without closing the pending action; duplicate,
+  cross-session, or already-settled completions fail with `alreadyResolved`
+  or `conflict`.
+- **Connection-owned live artifact commands** (`artifact.interact`):
+  Clients dynamically advertise `artifact.interact` only while a custom app
+  iframe is mounted and ready. For each invocation, the server selects the
+  authenticated connection subscribed to the session whose server-recorded
+  subscription is newest among those supporting `artifact.interact` and
+  sends `action.execute` exclusively to that executor (never broadcast,
+  replayed, or exposed in `session.observe().pendingActions`). Only that
+  assigned connection may complete or report interaction for it; dropping
+  that connection settles the action as `disconnected`.
 
 `ACTION_ASSIGNED` and `ACTION_SETTLED` are ordinary session observations.
-Their settlement outcomes are `completed`, `canceled`, `timedOut`,
-`disconnected`, or `failed`. `action.cancel` is directed only to the
-assigned connection when its invocation ends. Unsubscribe and capability
-withdrawal do not invalidate an existing assignment; disconnect does, and
-the server does not reassign it. If no eligible executor exists, the tool
-call gets an unavailable failure immediately.
+Settlement outcomes are `completed`, `canceled`, `timedOut`, `disconnected`
+(for connection-owned actions), or `failed`.
 
-The assigned connection reports its live action's human-interaction need
-with `action.reportInteraction` and `needsHumanInput`. The broker derives
-the session and AgentTurn from the assignment, accepts only that
-connection's report, and publishes `ACTION_ATTENTION` to owner observers.
-Withdrawal, terminal settlement and disconnect clear the hint. The report
-creates no UserTurn, developer notification, model input, reassignment or
-completion, and observing another connection's hint grants no authority.
+Any authenticated owner connection may update a live session-owned action's
+human-interaction hint with `action.reportInteraction` and
+`needsHumanInput` (connection-owned actions accept reports only from their
+assigned executor), publishing `ACTION_ATTENTION` to owner observers.
+Terminal settlement and turn cancellation clear the hint. The report creates
+no UserTurn, developer notification, model input, or completion.
 
 [Model context](model-context.md#questions) owns question arguments and
 results; [permissions](permissions.md) owns permission decisions;
@@ -366,7 +387,7 @@ cover what AG-UI does not:
 | `INPUT_WAITING_REMOVED` | A waiting human input was deleted before admission, naming its `inputId`. |
 | `INPUT_RECEIVED` | A user message entering the conversation, with its sender and mode; a session sender records the source session identity and effective title and model. |
 | `OBSERVATION_CHANGED` | The canonical pending/history/eligibility revision changed; reread `session.observe`. |
-| `ACTION_ATTENTION` | The assigned executor reported or withdrew a live action's human-interaction need, with its action, name and AgentTurn. |
+| `ACTION_ATTENTION` | A live client action signaled or cleared its human-interaction need, with its action, name, and AgentTurn. |
 | `DEVELOPER_MESSAGE` | A developer message delivered into a run, with each component's type, heading, and text. |
 | `SESSION_ERROR` | An error that ends nothing, such as unreadable user instructions, with a code, a message, and the run it arose in. |
 | `TIMELINE_ENTRY` | A timeline entry recorded in a run: its number, kind, fields, and for a `done` entry the entries it resolves. |
@@ -375,7 +396,7 @@ cover what AG-UI does not:
 | `TOOL_RESULTS_CLEARED` | A context management clearing, its attempt from 1 to 3, and the estimated tokens it freed. |
 | `VALIDATION_FAILED` | A context management check of `research/` and `memory-draft/` found violations, with its attempt and each violation. |
 | `CHECKPOINT_WINDOW_FAILED` | Context management could not build the next checkpoint window, and the session keeps its current one. |
-| `ACTION_ASSIGNED` | A declared client action assigned to one executor, with its action id and name. |
+| `ACTION_ASSIGNED` | A live client action opened on the session (session-owned or assigned to a capable connection), with its action id and name. |
 | `ACTION_SETTLED` | That action's one terminal outcome. |
 | `QUESTIONS_ASKED` | A `context_ask_question` call's question set, with its id, the tool call, the questions, and `feedback` on the session's previous set. |
 | `QUESTIONS_ANSWERED` | The first answer to a question set, with its sender. |

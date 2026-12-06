@@ -1263,13 +1263,19 @@ export class SessionClient {
   }
 
   private async completeAction(action: PendingAction, result: unknown) {
+    let keepOpen = false
     try {
       await this.call("action.complete", { sessionId: action.sessionId, actionId: action.actionId, result })
+    } catch (error) {
+      if (error instanceof ProtocolError && error.code === ErrorCode.invalidParams) keepOpen = true
+      throw error
     } finally {
-      const key = `${action.sessionId}:${action.name}:${action.subjectId}`
-      if (this.pendingActions.get(key)?.actionId === action.actionId) this.pendingActions.delete(key)
-      const field = action.name === QUESTIONS_ACTION ? "questions" : "permissions"
-      this.set({ owned: { ...this.state.owned, [field]: this.state.owned[field].filter((id) => id !== action.subjectId) } })
+      if (!keepOpen) {
+        const key = `${action.sessionId}:${action.name}:${action.subjectId}`
+        if (this.pendingActions.get(key)?.actionId === action.actionId) this.pendingActions.delete(key)
+        const field = action.name === QUESTIONS_ACTION ? "questions" : "permissions"
+        this.set({ owned: { ...this.state.owned, [field]: this.state.owned[field].filter((id) => id !== action.subjectId) } })
+      }
     }
   }
 
