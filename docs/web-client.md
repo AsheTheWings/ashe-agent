@@ -1,15 +1,19 @@
 # Web client
 
-`packages/web` contains three nested workspace packages: `shared/`
-(`@ashe-agent/web-shared`) for wire contracts, `backend/`
+`packages/web` contains four nested workspace packages: `shared/`
+(`@ashe-agent/web-shared`) for wire contracts, `chess/`
+(`@ashe-agent/web-chess`) for the first-party Chess domain, Stockfish UCI
+engine pool, PNG snapshot compositor, and React board UI, `backend/`
 (`@ashe-agent/web-backend`) for the Bun Full BFF web server, and `client/`
 (`@ashe-agent/web-client`) for the React browser application. Browser tabs
 communicate exclusively with `web/backend` on their own origin: the web
 backend serves the built client from one immutable asset root, serves
-`/v1/web-state` (protocol version `2`) and `/v1/web/*` natively (including
-Artifacts, compiled bundle downloads, and Secondary Window state), connects to
+`/v1/web-state` (protocol version `3`) and `/v1/web/*` natively (including
+Artifacts, compiled bundle downloads, Secondary Window state, and authenticated
+`/v1/web/chess/*` game/analysis/asset endpoints), connects to
 the harness as a persistent Harness Client (`providerId: "ashe-agent-web"`) to
-observe sessions and register the eight `artifact_*` tools, and proxies harness
+observe sessions and register the `chess-mentor` title, the eight `artifact_*`
+tools, and the six scoped `chess_*` tools, and proxies harness
 HTTP (`/v1/auth/*`, `/v1/content/*`, `/v1/uploads/*`) and `/v1/ws` WebSocket
 connections over loopback to the harness.
 
@@ -27,27 +31,36 @@ traffic to the configured development web backend URL (defaulting to
 
 `bun run build:web-client` builds only the browser client assets into
 `packages/web/dist` (including the pre-bundled curated browser artifact
-runtime modules under `/artifact-runtime/`) without compiling the backend
+runtime modules under `/artifact-runtime/` and bundled BSD-3-Clause Chess
+assets and notices under `chess-assets/`, `LICENSE-chess-js`, and
+`LICENSE-chess-pieces-burnett`) without compiling the backend
 binary or requiring a clean commit, so a source-mode web backend can serve
-them directly.
+them directly. `web/backend` excludes `/chess-assets/` from unauthenticated
+static file serving and serves the catalog and assets exclusively through
+authenticated `/v1/web/chess/assets/*`.
 
 `bun run build:web` builds from a clean commit and writes to
 `packages/web/dist`: the Vite client at the root, the compiled backend at
-`bin/ashe-agent-web`, ordered web migrations under `migrations/`, and
+`bin/ashe-agent-web`, ordered web migrations under `migrations/`, Chess assets
+and notices, and
 `revision.txt` at the root. `bun run bundle` packages that directory under
 `web/` beside the harness binary and notices. The browser build cannot
 import backend sources or server-only inputs.
 
 The web image runs `/app/bin/ashe-agent-web serve` as UID 65532 with
-`/app` read-only and durable state mounted at the configured state
-directory. It listens on port 8080 in the reference image and contains no
-harness, organization state, or protected credential.
+`/app` read-only, native Stockfish 19 at `/usr/local/bin/stockfish` (with its
+GPL-3.0 notice and `sf_19` source reference at `/app/LICENSE-stockfish`), and
+durable state mounted at the configured state directory. It listens on port
+8080 in the reference image and contains no harness, organization state, or
+protected credential.
 
 ## Backend inputs and state
 
 The web backend is a `webServe` entry point; migrations and dumps use
 `webMigrate` and `webDb`. Their inputs come from the same machine-readable
-schema and layers as the harness. The state directory holds `web.sqlite`;
+schema and layers as the harness, with Chess and bounded Stockfish UCI inputs
+owned by `packages/web/chess` and composed into `packages/web/backend`. The
+state directory holds `web.sqlite` and `chess.sqlite`;
 the assets and migration directories name the built files explicitly. The
 observer credential is a protected file. [Configuration](configuration.md)
 owns the layers and [storage](storage.md) owns the database contract.

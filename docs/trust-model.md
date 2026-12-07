@@ -80,9 +80,17 @@ states how far that reach goes and what limits it.
   persisting browser refresh tokens, development passwords, or execution
   credentials. It validates access credentials online for `/v1/web-state` and
   `/v1/web/*`, stores the verified harness binding, shared organization,
-  custom TSX artifacts, and Secondary Window state in `web.sqlite`, registers
-  the `artifact_*` tools on the harness, and forwards custom-app wake-up
-  events via `session.notify`. Because both its Harness Client credential and
+  custom TSX artifacts, and Secondary Window state in `web.sqlite` and Chess
+  games, moves, and annotations in `chess.sqlite`, registers the `chess-mentor`
+  title plus the `artifact_*` and scoped `chess_*` tools on the harness, runs
+  bounded native Stockfish UCI child processes (with concurrency, queue, thread,
+  hash, depth, and move-time ceilings plus `SIGKILL` fallback), serves
+  catalog-allowlisted Chess assets exclusively over authenticated
+  `/v1/web/chess/assets/*` with symlink refusal, extension allowlisting,
+  `nosniff`, and a sandbox CSP (excluding `/chess-assets/` from unauthenticated
+  static serving), stores deterministic PNG board snapshots via `content.store`,
+  and forwards custom-app and Chess wake-up events via `session.notify`.
+  Because both its Harness Client credential and
   proxied browser traffic carry owner reach, a compromised web backend holds
   full owner reach over the harness.
 - Browser drafts are sensitive local data. They are partitioned by

@@ -176,7 +176,7 @@ startup. Changing them requires a restart.
 A turn's max checkpoint window size is its selected
 `maxCheckpointWindowSize`, else the model entry's `maxCheckpointWindowSize`,
 else `limit.context` capped at 480,000 tokens. After the seed's allowance of
-106,000 tokens, 8,000 for tool definitions, and a reserve of 40,000, every
+106,000 tokens, 10,000 for tool definitions, and a reserve of 40,000, every
 configured model and every title's `preferredSettings.maxCheckpointWindowSize`
 must leave a working margin of at least 100,000 tokens and must not exceed
 the model's `limit.context`. Startup stops on any violation, naming the
@@ -266,10 +266,12 @@ The schema names every input; these docs explain what each group does:
 - [Web client](web-client.md): the web backend's listen address and port,
   harness endpoint, allowed browser origins, assets and migration
   directories, durable state directory, observer credential file,
-  inactivity filing period, and the Vite development server's backend
-  proxy URL and allowed hosts. `devWeb`, `webServe`, `webMigrate`, and
-  `webDb` are separate entry points; each validates only the inputs it
-  reads.
+  inactivity filing period, bounded native Stockfish UCI engine ceilings
+  and optional Chess assets catalog directory (declared in
+  `packages/web/chess` and composed into `webServe`), and the Vite
+  development server's backend proxy URL and allowed hosts. `devWeb`,
+  `webServe`, `webMigrate`, and `webDb` are separate entry points; each
+  validates only the inputs it reads.
 
 The web backend uses the same layered input resolution as the harness.
 Its protected observer credential is read only from the file its path

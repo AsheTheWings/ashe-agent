@@ -238,8 +238,17 @@ The binding row records the first online-validated `harnessId` and is not
 rewritten. A different identity refuses reads and mutations while leaving
 the state untouched. Browser drafts are not in this database: they stay
 partitioned in browser storage and are never synchronized as shared
-authority. The public consistent-dump contract below applies separately to
-the web database; the companion operating docs own its schedule, repair,
+authority.
+
+Alongside `web.sqlite` under the same configured web state directory, the web
+backend owns a separate `STRICT` SQLite database, `chess.sqlite` (schema owned
+by embedded migrations in `packages/web/chess/migrations` and tracked in its
+`chess_schema_migrations` ledger), storing persistent multi-seat Chess games
+(`chess_games`), move histories and engine evaluations (`chess_moves`), and
+coaching annotations (`chess_annotations`).
+
+The public consistent-dump contract below applies separately to
+the web databases; the companion operating docs own their schedule, repair,
 and copy boundaries. [Authentication](authentication.md) owns identity
 validation.
 
@@ -265,10 +274,14 @@ An applied migration is never edited, renamed, or deleted; a change to the
 schema is a new migration.
 
 The web backend has its own ordered migration directory and
-`web_schema_migrations` ledger. Its runner refuses drift, gaps, duplicates
-and unknown recorded migrations, applies each pending file in one
-transaction, and reads status without writing. Startup only validates that
-every migration is current; it never synchronizes the schema.
+`web_schema_migrations` ledger, plus an embedded ordered migration suite for
+`chess.sqlite` (`packages/web/chess/migrations`, ledger
+`chess_schema_migrations`, checked by a conformance test). Both runners refuse
+drift, gaps, duplicates, and unknown recorded migrations, apply each pending
+file in one transaction, and read status without writing (`ashe-agent-web
+migrate` migrates both databases; `ashe-agent-web migrate status` reports
+both). Startup only validates that every migration is current; it never
+synchronizes the schema.
 
 ## Dumps
 
@@ -295,5 +308,9 @@ stale regular `*.db` files in `<dest-dir>` without a matching live source
 database removed.
 
 `ashe-agent-web db dump <path>` applies the same temporary-name and rename
-contract to `web.sqlite`. Its temporary file is in the destination's
-directory and only the run's own file is removed on failure.
+contract atomically to `web.sqlite` and, when `chess.sqlite` exists in the web
+state directory, stages and fsyncs a sibling `chess.sqlite` dump in the
+destination directory before renaming both into place at mode `0600` (refusing
+when `<path>` itself has basename `chess.sqlite`). Temporary files live in the
+destination's directory and are removed on failure without replacing existing
+dumps.
