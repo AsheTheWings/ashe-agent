@@ -184,7 +184,7 @@ describe("admission through a real WebSocket and loopback provider", () => {
       await view.client.request("session.input", {
         sessionId: id,
         text: `restart marker ${filler(220_000)}`,
-        selection: { model: { temperature: 0.7 }, maxCheckpointWindowSize: 254_000 },
+        selection: { model: { temperature: 0.7 }, maxCheckpointWindowSize: 256_000 },
       })
       await waitFor("the updated checkpoint window", () =>
         view.events.some((event) => event.event.type === "WORKFLOW_STARTED") ? true : undefined,

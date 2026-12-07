@@ -572,7 +572,7 @@ describe("the context limit", () => {
           ? {
               ...untitledTitle,
               key: "small",
-              preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 254_000 },
+              preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 256_000 },
             }
           : untitledTitle,
       userInstructions: () => null,
@@ -583,7 +583,7 @@ describe("the context limit", () => {
             key: "small",
             title: "Small",
             description: null,
-            preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 254_000 },
+            preferredSettings: { model: { id: wide.id }, maxCheckpointWindowSize: 256_000 },
             titleFile: { state: "absent" },
             builtin: true,
             providerId: null,

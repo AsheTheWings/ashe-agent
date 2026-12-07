@@ -114,7 +114,7 @@ describe("configuration readiness on real persistence", () => {
         say("unused"),
       )
       h.hub.input(id, filler(8_000), "steer", h.sender, {
-        selection: { model: { temperature: 0.7 }, maxCheckpointWindowSize: 254_000 },
+        selection: { model: { temperature: 0.7 }, maxCheckpointWindowSize: 256_000 },
       })
       await waitFor("the updated checkpoint window", () =>
         ofType(h.events(id), "WORKFLOW_STARTED").length > 0 ? true : undefined,
