@@ -1,6 +1,6 @@
 import { inspect } from "node:util"
-import { endSpan, recordDuration, startSpan, type ErrorClass } from "@ashe-agent/harness/telemetry/signals"
-import type { WorkerCommand } from "@ashe-agent/harness/worker"
+import type { WorkerCommand } from "@ashe-agent/platform/worker"
+import { endSpan, recordDuration, startSpan, type WebErrorClass as ErrorClass } from "../telemetry/signals.ts"
 
 /** The only modules custom TSX artifacts may import; provided at runtime by `packages/web/client`. */
 export const CURATED_ARTIFACT_MODULES = [

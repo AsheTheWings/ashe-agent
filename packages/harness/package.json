@@ -3,62 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": {
-    "./inputs": {
-      "types": "./src/inputs/bootstrap.ts",
-      "default": "./src/inputs/bootstrap.ts"
-    },
-    "./inputs/resolve": {
-      "types": "./src/inputs/resolve.ts",
-      "default": "./src/inputs/resolve.ts"
-    },
-    "./telemetry": {
-      "types": "./src/telemetry/sdk.ts",
-      "default": "./src/telemetry/sdk.ts"
-    },
-    "./telemetry/headers": {
-      "types": "./src/telemetry/headers.ts",
-      "default": "./src/telemetry/headers.ts"
-    },
-    "./telemetry/signals": {
-      "types": "./src/telemetry/signals.ts",
-      "default": "./src/telemetry/signals.ts"
-    },
-    "./store/database": {
-      "types": "./src/store/database.ts",
-      "default": "./src/store/database.ts"
-    },
-    "./store/dump": {
-      "types": "./src/store/dump.ts",
-      "default": "./src/store/dump.ts"
-    },
-    "./worker": {
-      "types": "./src/content/worker-limits.ts",
-      "default": "./src/content/worker-limits.ts"
-    }
-  },
   "dependencies": {
     "@ashe-agent/codemode": "workspace:*",
+    "@ashe-agent/platform": "workspace:*",
     "@ashe-agent/protocol": "workspace:*",
-    "@effect/opentelemetry": "4.1.0",
     "@firecrawl/anydoc": "0.2.4",
     "@hyzyla/pdfium": "3.0.0",
     "@langchain/core": "1.3.2",
     "@langchain/openai": "1.8.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/api-logs": "0.223.0",
-    "@opentelemetry/exporter-logs-otlp-http": "0.223.0",
-    "@opentelemetry/exporter-logs-otlp-proto": "0.223.0",
-    "@opentelemetry/exporter-metrics-otlp-http": "0.223.0",
-    "@opentelemetry/exporter-metrics-otlp-proto": "0.223.0",
-    "@opentelemetry/exporter-trace-otlp-http": "0.223.0",
-    "@opentelemetry/exporter-trace-otlp-proto": "0.223.0",
-    "@opentelemetry/resources": "2.12.0",
-    "@opentelemetry/sdk-logs": "0.223.0",
-    "@opentelemetry/sdk-metrics": "2.12.0",
-    "@opentelemetry/sdk-trace-base": "2.12.0",
-    "@opentelemetry/sdk-trace-node": "2.12.0",
     "ajv": "8.20.0",
     "diff": "9.0.0",
     "effect": "4.1.0",

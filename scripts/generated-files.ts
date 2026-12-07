@@ -1,11 +1,27 @@
+import { composeInputCatalogs, renderConfigJsonSchema, renderDotEnv } from "../packages/platform/src/inputs/index.ts"
+import { renderSignalCatalog } from "../packages/platform/src/telemetry/signals.ts"
 import { renderProtocolJsonSchema } from "../packages/protocol/src/json-schema.ts"
-import { renderConfigJsonSchema, renderDotEnv } from "../packages/harness/src/inputs/render.ts"
-import { renderSignalCatalog } from "../packages/harness/src/telemetry/signals.ts"
+import { catalog as harnessInputs } from "../packages/harness/src/inputs/catalog.ts"
+import { harnessSignalSlice } from "../packages/harness/src/telemetry/signals.ts"
+import { webCatalog } from "../packages/web/backend/src/inputs/catalog.ts"
+import { webSignalSlice } from "../packages/web/backend/src/telemetry/signals.ts"
+import { cliCatalog } from "../packages/cli/src/inputs/catalog.ts"
 
-/** Every tracked file generated from a source, with the content its source gives. */
-export const generatedFiles = (): ReadonlyArray<{ readonly path: string; readonly content: string }> => [
-  { path: ".env", content: renderDotEnv() },
-  { path: "schemas/config.schema.json", content: renderConfigJsonSchema() },
-  { path: "schemas/protocol.schema.json", content: renderProtocolJsonSchema() },
-  { path: "schemas/signals.json", content: renderSignalCatalog() },
-]
+/** Repository-wide signal catalog version; bump whenever any composed signal, attribute, unit, or error class changes. */
+export const SIGNAL_CATALOG_VERSION = 17
+
+export const composedInputCatalog = () =>
+  composeInputCatalogs([harnessInputs, webCatalog, cliCatalog])
+
+export const composedSignalSlices = () => [harnessSignalSlice, webSignalSlice] as const
+
+/** Every tracked file generated from package-owned sources, with the content those sources give. */
+export const generatedFiles = (): ReadonlyArray<{ readonly path: string; readonly content: string }> => {
+  const inputs = composedInputCatalog()
+  return [
+    { path: ".env", content: renderDotEnv(inputs) },
+    { path: "schemas/config.schema.json", content: renderConfigJsonSchema(inputs) },
+    { path: "schemas/protocol.schema.json", content: renderProtocolJsonSchema() },
+    { path: "schemas/signals.json", content: renderSignalCatalog(SIGNAL_CATALOG_VERSION, composedSignalSlices()) },
+  ]
+}

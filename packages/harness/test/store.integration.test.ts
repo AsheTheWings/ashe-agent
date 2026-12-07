@@ -7,7 +7,7 @@ import { SessionEventBody } from "@ashe-agent/protocol"
 import { Schema } from "effect"
 import { SessionStore } from "../src/sessions/store.ts"
 import { openDatabase, openDatabaseReadonly } from "../src/store/database.ts"
-import { dumpDatabase } from "../src/store/dump.ts"
+import { dumpDatabase } from "@ashe-agent/platform/store/dump"
 import { migrationFiles } from "../src/store/migration-files.ts"
 import { createApiToken } from "../src/auth/credentials.ts"
 import {

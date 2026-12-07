@@ -8,10 +8,12 @@ SDK through `@effect/opentelemetry`. Command output, such as the URL
 
 ## Signals
 
-`packages/harness/src/telemetry/signals.ts` is the signal catalog: every
-span, metric, and log record with its attributes, units, and error
-classes, under a version that changes with any of them.
-`schemas/signals.json` is generated from it with `bun run generate`.
+Each package defines its own signal slice (`packages/harness/src/telemetry/signals.ts`,
+`packages/web/backend/src/telemetry/signals.ts`, and shared emitter/composition
+helpers in `packages/platform/src/telemetry/`), and `scripts/generated-files.ts`
+composes them into one versioned catalog (`schemas/signals.json`) with
+`bun run generate`, failing closed on conflicting attributes or duplicate
+signal names.
 
 - A span covers each protocol request, authentication included, each turn
   admission, each turn, each model call, and each tool call. Each turn starts

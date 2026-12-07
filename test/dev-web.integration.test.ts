@@ -23,7 +23,7 @@ const start = (home: string, port: number) => Bun.spawn([process.execPath, "--ev
   cwd: home,
   env: {
     PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: tmpdir(), LANG: "C.UTF-8", TZ: "UTC",
-    ASHE_AGENT_CONFIG_FILE: join(home, "config.json"), ASHE_AGENT_PROFILE: "production",
+    ASHE_AGENT_WEB_CONFIG_FILE: join(home, "web.json"), ASHE_AGENT_PROFILE: "production",
     __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: "unexpected.example", NODE_ENV: "production",
   },
   stdin: "ignore", stdout: "pipe", stderr: "pipe",
@@ -54,7 +54,7 @@ describe("development web input boundary", () => {
   test("catalog hosts are admitted and inherited Vite host and mode overrides are suppressed", async () => {
     const home = mkdtempSync(join(tmpdir(), "ashe-agent-dev-web-"))
     writeFileSync(join(home, "index.html"), "<!doctype html><title>Development web test</title>")
-    writeFileSync(join(home, "config.json"), JSON.stringify({ devWebAllowedHosts: ["configured.example"] }))
+    writeFileSync(join(home, "web.json"), JSON.stringify({ devWebAllowedHosts: ["configured.example"] }))
     writeFileSync(join(home, "vite.config.js"), "export default { envDir: false, envPrefix: [] }")
     const child = start(home, 0)
     const errors = new Response(child.stderr).text()
@@ -94,7 +94,7 @@ describe("development web input boundary", () => {
     })
     const home = mkdtempSync(join(tmpdir(), "ashe-agent-dev-web-proxy-"))
     writeFileSync(join(home, "index.html"), "<!doctype html><title>Development web test</title>")
-    writeFileSync(join(home, "config.json"), JSON.stringify({ devWebBackendUrl: `http://127.0.0.1:${backend.port}` }))
+    writeFileSync(join(home, "web.json"), JSON.stringify({ devWebBackendUrl: `http://127.0.0.1:${backend.port}` }))
     writeFileSync(join(home, "vite.config.js"), "export default { envDir: false, envPrefix: [] }")
     const child = start(home, 0)
     const errors = new Response(child.stderr).text()
@@ -133,7 +133,7 @@ describe("development web input boundary", () => {
     const occupied = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") })
     const home = mkdtempSync(join(tmpdir(), "ashe-agent-dev-web-"))
     writeFileSync(join(home, "index.html"), "<!doctype html><title>Development web test</title>")
-    writeFileSync(join(home, "config.json"), "{}")
+    writeFileSync(join(home, "web.json"), "{}")
     const child = start(home, occupied.port!)
     const output = new Response(child.stdout).text()
     const errors = new Response(child.stderr).text()

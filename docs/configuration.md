@@ -1,14 +1,16 @@
 # Configuration
 
-Every value AsheAgent reads as configuration is an *input*. One schema,
-`packages/harness/src/inputs/catalog.ts`, declares every input: its name,
-its shape, whether it is configuration or protected, and its default in
-each profile. Two files are generated from that schema and tracked:
+Every value AsheAgent reads as configuration is an *input*. Each package
+declares only its own input catalog slice (with shared layering, telemetry,
+and bounded-worker primitives in `packages/platform/src/inputs/`), and
+`scripts/generated-files.ts` composes them into one repository-wide schema
+and `.env` (failing closed on duplicate keys or environment variables):
 
 - [`.env`](../.env) lists every process input with its development
   default, for reading. No process or tool loads it.
 - [`schemas/config.schema.json`](../schemas/config.schema.json) describes
-  the config file.
+  the composed config-file keys across binaries (each binary validates its
+  own config file against only its own slice).
 
 These two files own each input's name, shape, and default; the docs
 explain how the inputs behave.
@@ -50,11 +52,13 @@ no input is reported missing.
 
 ## The config file
 
-The config file is a JSON object whose keys are input names. The config-file
-input names its path, which lies under the XDG configuration directory by
-default. A missing file is skipped. A key that is not an input or names a
-protected input makes the file invalid, and so does a value the input's
-shape refuses. The profile, `ASHE_AGENT_HOME`, and the config file's own path come only
+The config file is a JSON object whose keys are input names for that binary
+(`config.json` for `ashe-agent`, `web.json` for `ashe-agent-web`, and
+`cli.json` for `aa`). Each binary's config-file input names its path, which
+lies under the XDG configuration directory by default. A missing file is
+skipped. A key that is not an input of that binary or names a protected
+input makes the file invalid, and so does a value the input's shape refuses.
+The profile, `ASHE_AGENT_HOME`, and the config file's own path come only
 from process input or their defaults, so the file cannot set them either.
 
 Values that are structured, such as the providers or the permission
@@ -79,8 +83,8 @@ and cache under `$XDG_CACHE_HOME`, falling back to `~/.config`,
 `~/.local/state`, and `~/.cache`.
 
 When `ASHE_AGENT_HOME` is set to an absolute directory, every default
-path resolves under that root instead: `config.json`, `AGENTS.md`,
-`titles/`, `skills/` as the sole default skill root, `state/`,
+path resolves under that root instead: `config.json`, `web.json`, `cli.json`,
+`AGENTS.md`, `titles/`, `skills/` as the sole default skill root, `state/`,
 `cache/scratch/`, `web/`, and `cli/`. Setting any individual path input
 still overrides that scoped default.
 

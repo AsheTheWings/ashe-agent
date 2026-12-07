@@ -231,18 +231,6 @@
       "type": "string",
       "description": "Base URL of GitHub's REST API."
     },
-    "devWebAllowedHosts": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      },
-      "description": "Host names the development web server answers besides its loopback address."
-    },
-    "devWebBackendUrl": {
-      "type": "string",
-      "description": "HTTP origin of the web backend the development web server proxies /v1 HTTP and WebSocket traffic to."
-    },
     "permission": {
       "anyOf": [
         {
@@ -669,18 +657,6 @@
       "maximum": 9007199254740991,
       "description": "RLIMIT_CPU seconds for one bounded worker."
     },
-    "conversionWallMs": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Milliseconds after launch when the parent terminates a conversion worker."
-    },
-    "conversionOutputBytes": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Largest result bytes one conversion worker may return."
-    },
     "conversionActiveWorkers": {
       "type": "integer",
       "minimum": 1,
@@ -693,29 +669,17 @@
       "maximum": 9007199254740991,
       "description": "Bounded worker jobs the process queues."
     },
-    "artifactBundleWallMs": {
+    "conversionWallMs": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Milliseconds after launch when the parent terminates an artifact compiler worker."
+      "description": "Milliseconds after launch when the parent terminates a conversion worker."
     },
-    "artifactMaxSourceBytes": {
+    "conversionOutputBytes": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Largest UTF-8 source byte length accepted for a custom interactive artifact."
-    },
-    "artifactMaxBundleBytes": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Largest compiled ES module byte length accepted for a custom interactive artifact."
-    },
-    "artifactMaxStateBytes": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Largest UTF-8 JSON byte length accepted for an interactive artifact's durable state."
+      "description": "Largest result bytes one conversion worker may return."
     },
     "agentDbMaxDatabases": {
       "type": "integer",
@@ -845,6 +809,42 @@
       "type": "string",
       "minLength": 1,
       "description": "Value of the deployment.environment.name telemetry attribute."
+    },
+    "devWebAllowedHosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Host names the development web server answers besides its loopback address."
+    },
+    "devWebBackendUrl": {
+      "type": "string",
+      "description": "HTTP origin of the web backend the development web server proxies /v1 HTTP and WebSocket traffic to."
+    },
+    "artifactBundleWallMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Milliseconds after launch when the parent terminates an artifact compiler worker."
+    },
+    "artifactMaxSourceBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest UTF-8 source byte length accepted for a custom interactive artifact."
+    },
+    "artifactMaxBundleBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest compiled ES module byte length accepted for a custom interactive artifact."
+    },
+    "artifactMaxStateBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Largest UTF-8 JSON byte length accepted for an interactive artifact's durable state."
     },
     "webStateDir": {
       "type": "string",

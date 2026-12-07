@@ -7,9 +7,7 @@ import { basename, dirname, join } from "node:path"
  * `VACUUM INTO` a temporary file beside the destination, flush it, then
  * rename it into place and flush the directory. Every step that can fail
  * runs before the rename, so a failure removes the temporary file and
- * leaves an existing destination unchanged. Only flushing the directory
- * follows the rename; if it fails, the complete copy is in place but the
- * rename may not survive a crash, and the error says so.
+ * leaves an existing destination unchanged.
  */
 export const dumpDatabase = (source: string, destination: string): void => {
   const temporary = join(dirname(destination), `.${basename(destination)}.tmp-${crypto.randomUUID()}`)

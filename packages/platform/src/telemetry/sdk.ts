@@ -15,9 +15,9 @@ import { BatchSpanProcessor, ConsoleSpanExporter, type SpanExporter } from "@ope
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node"
 import { Layer, Redacted } from "effect"
 import type { ExporterSelection, OtlpProtocol } from "../inputs/shapes.ts"
+import { resetInstruments } from "./signals.ts"
 
 type Selection = typeof ExporterSelection.Type
-import { resetInstruments } from "./signals.ts"
 
 export interface TelemetryOptions {
   readonly traces: Selection

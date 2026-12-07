@@ -365,7 +365,7 @@ usage: aa [global options] <command> [options]
 
 global options:
   --home <dir>              Scope config, state, and local server under <dir> (ASHE_AGENT_HOME)
-  --config <path>           Config file path (ASHE_AGENT_CONFIG_FILE)
+  --config <path>           CLI config file path (ASHE_AGENT_CLI_CONFIG_FILE)
   --server <url>            Harness WebSocket or HTTP URL (ASHE_AGENT_CLI_SERVER_URL)
   --origin <url>            Origin header for development-password sign-in (ASHE_AGENT_CLI_ORIGIN)
   --token-file <path>       Protected 0600 file holding an API token (ASHE_AGENT_CLI_TOKEN_FILE)

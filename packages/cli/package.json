@@ -7,7 +7,7 @@
     ".": "./src/main.ts"
   },
   "dependencies": {
-    "@ashe-agent/harness": "workspace:*",
+    "@ashe-agent/platform": "workspace:*",
     "@ashe-agent/protocol": "workspace:*",
     "effect": "4.1.0"
   }

@@ -1,5 +1,5 @@
 import { Redacted } from "effect"
-import { endSpan, startSpan, type ErrorClass } from "@ashe-agent/harness/telemetry/signals"
+import { endSpan, startSpan, type WebErrorClass as ErrorClass } from "../telemetry/signals.ts"
 import { validateArtifactNetworkAllowlist } from "@ashe-agent/web-shared/artifact-network"
 import {
   parseSessionWindowTarget,

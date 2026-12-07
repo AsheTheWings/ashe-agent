@@ -1,10 +1,17 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Redacted } from "effect"
-import { processSources, readDiskFile } from "@ashe-agent/harness/inputs"
-import { readProtectedFile, resolveInputs, type Inputs, type Sources } from "@ashe-agent/harness/inputs/resolve"
+import {
+  processSources,
+  readDiskFile,
+  readProtectedFile,
+  type Sources,
+} from "@ashe-agent/platform/inputs"
 import type { Sender } from "@ashe-agent/protocol"
 import { normalizeServerUrl, type GlobalOptions } from "./args.ts"
+import { resolveCliProcessInputs, type CliInputs } from "./inputs/resolve.ts"
+
+export type { CliInputs }
 
 export class InputValidationError extends Error {
   readonly code = 2
@@ -12,8 +19,6 @@ export class InputValidationError extends Error {
     super(`invalid inputs\n${lines.join("\n")}`)
   }
 }
-
-export type CliInputs = Inputs<"cli">
 
 export interface StoredAuth {
   readonly serverUrl: string
@@ -25,9 +30,9 @@ export interface StoredAuth {
 }
 
 /**
- * Resolves `cli` inputs through the repository's input schema, layering
- * global CLI flags above process input so every flag honors `ASHE_AGENT_HOME`,
- * `config.json`, schema validation, and owner-only protected file checks.
+ * Resolves `cli` inputs through the CLI input schema, layering global CLI
+ * flags above process input so every flag honors `ASHE_AGENT_HOME`,
+ * `cli.json`, schema validation, and owner-only protected file checks.
  */
 export const resolveCliInputs = (
   global: GlobalOptions,
@@ -35,12 +40,12 @@ export const resolveCliInputs = (
 ): CliInputs => {
   const env: Record<string, string | undefined> = { ...base.env }
   if (global.home !== undefined) env.ASHE_AGENT_HOME = global.home
-  if (global.config !== undefined) env.ASHE_AGENT_CONFIG_FILE = global.config
+  if (global.config !== undefined) env.ASHE_AGENT_CLI_CONFIG_FILE = global.config
   if (global.server !== undefined) env.ASHE_AGENT_CLI_SERVER_URL = normalizeServerUrl(global.server)
   if (global.origin !== undefined) env.ASHE_AGENT_CLI_ORIGIN = global.origin
   if (global.tokenFile !== undefined) env.ASHE_AGENT_CLI_TOKEN_FILE = global.tokenFile
 
-  const resolution = resolveInputs("cli", { ...base, env })
+  const resolution = resolveCliProcessInputs("cli", { ...base, env })
   if (!resolution.ok) {
     throw new InputValidationError(resolution.issues.map((issue) => `  ${issue.input}: ${issue.problem}`))
   }

@@ -1,4 +1,4 @@
-import { verifyWorkerLimits } from "@ashe-agent/harness/worker"
+import { verifyWorkerLimits } from "@ashe-agent/platform/worker"
 import {
   CURATED_ARTIFACT_MODULES,
   type ArtifactCompileDiagnostic,
