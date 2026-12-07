@@ -139,6 +139,10 @@ export class Client {
   onActionExecute: ((params: any) => void) | null = null
   /** Receives only this connection's directed cancellation commands. */
   onActionCancel: ((params: any) => void) | null = null
+  /** Receives directed client tool invocations dispatched to this connection. */
+  onClientToolInvoke: ((params: any) => void) | null = null
+  /** Receives directed client tool cancellations dispatched to this connection. */
+  onClientToolCancel: ((params: any) => void) | null = null
   private nextId = 1
 
   private constructor(private readonly socket: WebSocket) {
@@ -148,6 +152,8 @@ export class Client {
       if (message.method === "session.event") this.onNotification?.(message)
       else if (message.method === "action.execute") this.onActionExecute?.(message.params)
       else if (message.method === "action.cancel") this.onActionCancel?.(message.params)
+      else if (message.method === "client.tool.invoke") this.onClientToolInvoke?.(message.params)
+      else if (message.method === "client.tool.cancel") this.onClientToolCancel?.(message.params)
     }
     socket.onclose = (event) => {
       this.closed = { code: event.code }

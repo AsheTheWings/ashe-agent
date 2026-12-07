@@ -136,6 +136,31 @@ export const ActionCancelNotification = Schema.Struct({
   id: Absent,
 })
 
+/** Dispatches an authorized Harness-Client registered tool invocation to its owning connection. */
+export const ClientToolInvokeNotification = Schema.Struct({
+  jsonrpc: JsonRpc,
+  method: Schema.Literal("client.tool.invoke"),
+  params: Schema.Struct({
+    invocationId: Id,
+    sessionId: Id,
+    tool: Id,
+    arguments: Schema.Unknown,
+  }),
+  id: Absent,
+})
+
+/** Cancels an in-flight `client.tool.invoke` call on its owning connection. */
+export const ClientToolCancelNotification = Schema.Struct({
+  jsonrpc: JsonRpc,
+  method: Schema.Literal("client.tool.cancel"),
+  params: Schema.Struct({
+    invocationId: Id,
+    sessionId: Id,
+    reason: Schema.String,
+  }),
+  id: Absent,
+})
+
 /** Every message a server sends. */
 export const ServerMessage = Schema.Union([
   SuccessResponse,
@@ -143,6 +168,8 @@ export const ServerMessage = Schema.Union([
   SessionEventNotification,
   ActionExecuteNotification,
   ActionCancelNotification,
+  ClientToolInvokeNotification,
+  ClientToolCancelNotification,
 ])
 
 export type ServerMessage = typeof ServerMessage.Type

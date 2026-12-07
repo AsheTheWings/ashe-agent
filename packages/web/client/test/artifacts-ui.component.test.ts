@@ -626,7 +626,7 @@ describe("Artifacts UI and SessionClient dynamic artifact.interact capability", 
             } else if (msg.method === "session.timelines.get") {
               reply({ currentCheckpointWindowPosition: 1, secondaryTimelines: [], primaryTimeline: [], trimmedOpenCount: 0 })
             } else if (msg.method === "session.title.get") {
-              reply({ title: "untitled", displayTitle: "Untitled", description: null, preferredSettings: null, instructions: { source: "none", text: null }, rules: [], grants: [], hasGrants: false })
+              reply({ title: "untitled", displayTitle: "Untitled", description: null, preferredSettings: null, builtin: true, providerId: null, toolsets: [], instructions: { source: "none", text: null }, rules: [], grants: [], hasGrants: false })
             } else {
               reply({})
             }

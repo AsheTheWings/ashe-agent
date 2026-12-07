@@ -20,6 +20,11 @@ import {
 } from "./shared.ts"
 import { ActionDeclaration } from "./actions.ts"
 import { ArtifactDetail, ArtifactSummary, SessionWindowState, SessionWindowTarget } from "./artifacts.ts"
+import {
+  ClientTitleRegistration,
+  ClientToolDeclaration,
+  ClientToolOutcome,
+} from "./client-primitives.ts"
 import { SessionEvent } from "./events.ts"
 import {
   ApprovalGrant,
@@ -252,6 +257,9 @@ export const SessionTitleView = Schema.Struct({
   displayTitle: Schema.String,
   description: Schema.NullOr(Schema.String),
   preferredSettings: Schema.NullOr(PreferredSettings),
+  builtin: Schema.Boolean,
+  providerId: Schema.NullOr(Id),
+  toolsets: Schema.Array(Id),
   instructions: TitleInstructions,
   rules: Schema.Array(ResolvedPermissionRule),
   grants: Schema.Array(ApprovalGrant),
@@ -326,6 +334,65 @@ export const methods = {
   "actions.list": method(Empty, Schema.Struct({ actions: Schema.Array(ActionDeclaration) })),
   /** Replaces the action names this authenticated connection supports. */
   "client.setActions": method(Schema.Struct({ actions: Schema.Array(Id) }), Empty),
+  /** Registers dynamic titles owned by `providerId` on this authenticated Harness Client connection. */
+  "client.registerTitles": method(
+    Schema.Struct({
+      providerId: Id,
+      titles: Schema.Array(ClientTitleRegistration),
+    }),
+    Schema.Struct({ registered: Schema.Array(Id) }),
+  ),
+  /** Registers direct-only tools owned by `providerId` under one namespace and permission name. */
+  "client.registerTools": method(
+    Schema.Struct({
+      providerId: Id,
+      namespace: Id,
+      permission: Id,
+      toolset: Schema.NullOr(Id),
+      tools: Schema.Array(ClientToolDeclaration),
+    }),
+    Schema.Struct({ registered: Schema.Array(Id) }),
+  ),
+  /** Settles one dispatched `client.tool.invoke` call from the owning Harness Client connection. */
+  "client.tool.respond": method(
+    Schema.Struct({
+      invocationId: Id,
+      outcome: ClientToolOutcome,
+      content: Schema.String,
+    }),
+    Empty,
+  ),
+  /** Enqueues a rate-limited, idempotent developer notification component into a session. */
+  "session.notify": method(
+    Schema.Struct({
+      sessionId: Id,
+      notificationId: Id,
+      heading: Schema.NonEmptyString,
+      body: Schema.String,
+      source: Schema.optionalKey(Id),
+    }),
+    Schema.Struct({
+      inputId: Id,
+      notificationId: Id,
+      deduplicated: Schema.Boolean,
+    }),
+  ),
+  /** Stores one validated raster image for `sessionId` with optional opaque metadata and returns its unique `storedContentId`. */
+  "content.store": method(
+    Schema.Struct({
+      sessionId: Id,
+      mediaType: Id,
+      dataBase64: Schema.NonEmptyString,
+      name: Schema.NonEmptyString,
+      metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+    Schema.Struct({
+      storedContentId: Id,
+      contentId: Id,
+      mediaType: Id,
+      byteLength: Count,
+    }),
+  ),
   /** The configured models and the one sessions start with by default. */
   "models.list": method(Empty, Schema.Struct({ models: Schema.Array(Model), defaultModel: Id })),
   /** The configured titles and the default title new sessions start with, if any. */

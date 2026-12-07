@@ -175,6 +175,8 @@ export class FileState {
         UNION SELECT content_sha256 FROM content_references
         UNION SELECT source_content_sha256 FROM artifact_revisions
         UNION SELECT bundle_content_sha256 FROM artifact_revisions WHERE bundle_content_sha256 IS NOT NULL
+        UNION SELECT content_sha256 FROM session_title_snapshots
+        UNION SELECT content_sha256 FROM session_stored_contents
       )`,
     )
   }

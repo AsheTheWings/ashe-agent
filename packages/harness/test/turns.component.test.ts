@@ -53,6 +53,9 @@ describe("turn admission ownership", () => {
                 description: null,
                 preferredSettings: null,
                 titleFile: { state: "absent" },
+                builtin: true,
+                providerId: null,
+                toolsets: [],
               },
             ]
           : [],

@@ -58,6 +58,39 @@ export const sessionHandlers = (hub: SessionHub) => {
       context.afterResponse(deliverPending)
       return {}
     },
+    "client.registerTitles": async (params, context) => ({
+      registered: [...hub.registerClientTitles(params.providerId, context.connection.id, params.titles)],
+    }),
+    "client.registerTools": async (params, context) => ({
+      registered: [
+        ...hub.registerClientTools(params.providerId, context.connection.id, context.notify, {
+          namespace: params.namespace,
+          permission: params.permission,
+          toolset: params.toolset,
+          tools: params.tools,
+        }),
+      ],
+    }),
+    "client.tool.respond": async (params, context) => {
+      hub.respondClientTool(context.connection.id, params.invocationId, params.outcome, params.content)
+      return {}
+    },
+    "session.notify": async (params) =>
+      hub.notifySession({
+        sessionId: params.sessionId,
+        notificationId: params.notificationId,
+        heading: params.heading,
+        body: params.body,
+        ...(params.source === undefined ? {} : { source: params.source }),
+      }),
+    "content.store": async (params) =>
+      hub.storeSessionContent({
+        sessionId: params.sessionId,
+        mediaType: params.mediaType,
+        dataBase64: params.dataBase64,
+        name: params.name,
+        ...(params.metadata === undefined ? {} : { metadata: params.metadata }),
+      }),
     "models.list": async () => {
       const { models, defaultModel } = hub.models()
       return { models: [...models], defaultModel }
@@ -302,6 +335,7 @@ export const sessionHandlers = (hub: SessionHub) => {
     for (const unsubscribe of subscriptions.get(connection.id)?.values() ?? []) unsubscribe()
     subscriptions.delete(connection.id)
     hub.actions.disconnect(connection.id)
+    hub.disconnectClient(connection.id)
     hub.clearArtifactRateLimitsForConnection(connection.id)
   }
 

@@ -11,6 +11,9 @@ import {
   type ArtifactDetail,
   type ArtifactInteractActionResult,
   type ArtifactSummary,
+  type ClientTitleRegistration,
+  type ClientToolDeclaration,
+  type ClientToolOutcome,
   ErrorCode,
   type HistoryTarget,
   type InputMode,
@@ -56,13 +59,14 @@ import { ArtifactCompileError, type ArtifactCompilerPort } from "../artifacts/co
 import { ArtifactRateLimiter } from "../artifacts/rate-limit.ts"
 import { ArtifactStoreError } from "../artifacts/store.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
-import type { SessionTitle } from "../titles/registry.ts"
+import { TitleRegistry, untitledTitle, type SessionTitle } from "../titles/registry.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
-import { readHostNonTextFile, snapshotMarkdownImagesSync } from "../content/local-files.ts"
+import { parseMarkdownContentImages, readHostNonTextFile, snapshotMarkdownImagesSync, sniffImageMediaType } from "../content/local-files.ts"
 import { completeHostPaths } from "./path-completion.ts"
-import { InstructionsUnreadable, type KnownInstructions } from "../titles/setup.ts"
+import { clientTitleInstructionsPath, clientTitleMetadata, InstructionsUnreadable, sha256, type KnownInstructions } from "../titles/setup.ts"
 import { displayTitle, type FileMetadata } from "../titles/titles.ts"
 import {
+  clientNotification,
   currentDates,
   abnormalIdle,
   subscriptionTimeout,
@@ -109,7 +113,16 @@ import { ContextManagement } from "./context-management.ts"
 import { ActionBroker, ActionCanceled, ActionDisconnected, ActionTimedOut, ActionUnavailable } from "./actions.ts"
 import { CommunicationStore, type Delivery, type Publication, type Reaction } from "./communication.ts"
 import { IntegrityFailure } from "../agent/failure.ts"
-import type { Item, NewWaitingEntry, WaitingEntry } from "./conversation.ts"
+import { ClientToolRegistry } from "../tools/client-tools.ts"
+import {
+  MAX_NOTIFY_BODY_BYTES,
+  MAX_NOTIFY_HEADING_CHARS,
+  MAX_NOTIFY_SOURCE_CHARS,
+  MAX_STORED_CONTENT_METADATA_BYTES,
+  MAX_STORED_CONTENTS_PER_SESSION,
+  SlidingWindowRateLimiter,
+} from "./client-primitives.ts"
+import type { EmbeddedAgentImage, Item, NewWaitingEntry, WaitingEntry } from "./conversation.ts"
 import type { FileRef } from "./file-state.ts"
 import { SessionFiles, type StoredFile } from "./files.ts"
 import {
@@ -336,6 +349,8 @@ export interface SessionSetup {
   readonly catalogs: (rules: ReadonlyArray<Rule>) => Catalogs
   /** The configured titles and the default one. */
   readonly titles: () => { readonly titles: ReadonlyArray<Title>; readonly defaultTitle: string | null }
+  /** Backing title registry for dynamic Harness-Client title registration when available. */
+  readonly titleRegistry?: TitleRegistry
 }
 
 export interface HubOptions {
@@ -354,6 +369,8 @@ export interface HubOptions {
   readonly files: SessionFiles
   /** The tools available now, before a session's rules withhold any. */
   readonly tools?: () => ReadonlyArray<Tool>
+  /** Configured and active MCP server namespaces, used to reject colliding client tool namespaces. */
+  readonly mcpNamespaces?: () => ReadonlySet<string>
   /** The global permission rules. */
   readonly permission?: Permission
   /** The home directory `~` and `$HOME` patterns expand to. */
@@ -384,6 +401,11 @@ export interface HubOptions {
     readonly stateMinIntervalMs?: number
     readonly stateWindowMs?: number
     readonly stateMaxInWindow?: number
+  }
+  readonly notifyRateLimits?: {
+    readonly minIntervalMs?: number
+    readonly windowMs?: number
+    readonly maxInWindow?: number
   }
   readonly contentMediaOptions?: {
     readonly dpi: number
@@ -453,6 +475,10 @@ export class SessionHub {
   readonly contentReferences: ContentReferences
   readonly attachmentMedia: AttachmentMedia
   readonly agentDbs: AgentDbStore
+  readonly clientTools: ClientToolRegistry
+  private readonly titleRegistry: TitleRegistry
+  private readonly ownTitleRegistry: boolean
+  private readonly notifyLimiter: SlidingWindowRateLimiter
   private readonly sessionTools: ReadonlyArray<Tool>
   private readonly artifactTools: ReadonlyArray<Tool>
   private readonly dbTools: ReadonlyArray<Tool>
@@ -508,6 +534,15 @@ export class SessionHub {
         ...options.agentDbOptions,
       })
     this.dbTools = dbTools(this.agentDbs)
+    this.titleRegistry = options.setup.titleRegistry ?? new TitleRegistry({}, null, "")
+    this.ownTitleRegistry = options.setup.titleRegistry === undefined
+    this.clientTools = new ClientToolRegistry(options.mcpNamespaces)
+    this.notifyLimiter = new SlidingWindowRateLimiter({
+      minIntervalMs: options.notifyRateLimits?.minIntervalMs ?? 500,
+      windowMs: options.notifyRateLimits?.windowMs ?? 30_000,
+      maxInWindow: options.notifyRateLimits?.maxInWindow ?? 10,
+      now: () => this.now(),
+    })
     this.toolPolicy = options.toolPolicy ?? defaultToolPolicy()
     this.context = new ContextManagement(
       {
@@ -546,8 +581,14 @@ export class SessionHub {
       contentReferences: this.contentReferences,
       session: (sessionId) => this.session(sessionId),
       titles: () => this.titles(),
-      configuredTitle: (key) => this.configuredTitle(key),
-      readUserInstructions: (title) => options.setup.userInstructions(title),
+      configuredTitle: (key, sessionId) => this.resolveSessionTitle(sessionId, key),
+      titleFileDescription: (key) => {
+        if (this.ownTitleRegistry) return null
+        const file = this.titleRegistry.titleFile(key)
+        return file.state === "present" ? file.description : null
+      },
+      readUserInstructions: (title) => this.readInstructions(title),
+      explicitAskPermissions: () => this.clientTools.explicitAskPermissions(),
       basePermission: options.permission,
       home: options.home ?? "/",
     })
@@ -1689,20 +1730,89 @@ export class SessionHub {
 
 
   /**
-   * The tools `rules` leave offered: every available tool and `context`
-   * tool they do not wholly deny, and `context_append` and
-   * `context_get_open_items` under any rules.
+   * The tools `rules` leave offered: every available tool, direct-only client
+   * tools matching the active title's toolsets, and `context` tools they do not
+   * wholly deny, plus `context_append` and `context_get_open_items` under any rules.
    */
-  private offeredTools(rules: ReadonlyArray<Rule>, sessionId?: string): ReadonlyArray<Tool> {
+  private offeredTools(rules: ReadonlyArray<Rule>, sessionId?: string, titleKey?: string): ReadonlyArray<Tool> {
+    const resolvedTitleKey = titleKey ?? (sessionId === undefined ? UNTITLED_TITLE : (this.store.getSession(sessionId)?.titleKey ?? UNTITLED_TITLE))
+    const resolvedTitle = this.resolveSessionTitle(sessionId, resolvedTitleKey)
+    const activeToolsets = new Set(resolvedTitle?.toolsets ?? [])
     return [
       ...(this.options.tools?.() ?? []),
       ...this.sessionTools,
       ...this.artifactTools,
       ...this.dbTools,
+      ...this.clientTools.toolsForToolsets(activeToolsets),
       ...this.context.tools,
     ].filter((tool) => {
       if (!UNCHECKED_CONTEXT_TOOLS.includes(tool.spec.name) && whollyDenied(rules, withholdingName(tool))) return false
       return tool.actions === undefined || (sessionId !== undefined && tool.actions.every((name) => this.actions.available(sessionId, name)))
+    })
+  }
+
+  private readInstructions(title: SessionTitle, known?: KnownInstructions): UserInstructions | null | "unchanged" {
+    const fromSetup = this.options.setup.userInstructions(title, known)
+    if (!this.ownTitleRegistry || fromSetup !== null) return fromSetup
+    if (title.key !== null && title.instructions !== undefined && title.instructions !== null) {
+      return {
+        source: "title",
+        path: clientTitleInstructionsPath(title.key),
+        text: title.instructions,
+        sha256: sha256(title.instructions),
+        metadata: clientTitleMetadata(title.instructions),
+      }
+    }
+    return null
+  }
+
+  private resolveLiveTitle(key: string): SessionTitle | null {
+    if (key === UNTITLED_TITLE) return untitledTitle
+    try {
+      return this.options.setup.resolve(key)
+    } catch {
+      return this.ownTitleRegistry ? this.titleRegistry.resolve(key) : null
+    }
+  }
+
+  private resolveSessionTitle(sessionId: string | undefined, key: string): SessionTitle | null {
+    if (key === UNTITLED_TITLE) return untitledTitle
+    const live = this.resolveLiveTitle(key)
+    if (live !== null && live.providerId !== undefined && live.providerId !== null) return live
+    if (sessionId !== undefined) {
+      const snapshot = this.store.clientPrimitives.titleSnapshot(sessionId, key)
+      if (snapshot !== null) {
+        const instructions = this.conversation.content(snapshot.contentSha256) ?? ""
+        const server = this.titleRegistry.serverEntry(key)
+        return {
+          key,
+          displayTitle: snapshot.displayTitle,
+          description: snapshot.description,
+          providerId: snapshot.providerId,
+          instructions,
+          toolsets: snapshot.toolsets,
+          preferredSettings: live?.preferredSettings ?? server?.preferredSettings ?? null,
+          permission: live?.permission ?? server?.permission ?? null,
+        }
+      }
+    }
+    return live
+  }
+
+  private persistTitleSnapshot(sessionId: string, title: SessionTitle | null, at: number) {
+    if (title === null || title.key === null || title.providerId === undefined || title.providerId === null) return
+    const text = title.instructions ?? ""
+    const digest = sha256(text)
+    this.conversation.putContent(digest, text)
+    this.store.clientPrimitives.upsertTitleSnapshot({
+      sessionId,
+      titleKey: title.key,
+      displayTitle: title.displayTitle ?? displayTitle(title.key),
+      description: title.description ?? null,
+      providerId: title.providerId,
+      toolsets: title.toolsets ?? [],
+      contentSha256: digest,
+      updatedAt: at,
     })
   }
 
@@ -1721,14 +1831,15 @@ export class SessionHub {
    */
   private laterSeedSources(session: SessionRecord, window: number) {
     const errors: Array<{ readonly code: string; readonly message: string }> = []
-    const title: SessionTitle = {
+    const resolved = this.resolveSessionTitle(session.id, session.titleKey)
+    const title: SessionTitle = resolved ?? {
       key: session.titleKey === UNTITLED_TITLE ? null : session.titleKey,
       preferredSettings: null,
       permission: session.permission,
     }
     let instructions: UserInstructions | null
     try {
-      const read = this.options.setup.userInstructions(title)
+      const read = this.readInstructions(title)
       instructions = read === "unchanged" ? this.knownInstructions(session.id, window) : read
     } catch (error) {
       if (!(error instanceof InstructionsUnreadable)) throw error
@@ -1740,7 +1851,7 @@ export class SessionHub {
       sources: {
         harness: harnessInstructions(this.store.sessionsDir),
         instructions,
-        title: session.titleKey === UNTITLED_TITLE ? null : displayTitle(session.titleKey),
+        title: session.titleKey === UNTITLED_TITLE ? null : (title.displayTitle ?? displayTitle(session.titleKey)),
         catalogs: this.options.setup.catalogs(this.rules(session)),
         sessionId: session.id,
         dates: this.dates(),
@@ -1755,17 +1866,12 @@ export class SessionHub {
     return currentDates(this.now(), this.options.userTimeZone ?? "UTC", this.options.serverTimeZone)
   }
 
-  private configuredTitle(title: string): SessionTitle | null {
-    if (title === UNTITLED_TITLE) return { key: null, preferredSettings: null, permission: null }
-    try {
-      return this.options.setup.resolve(title)
-    } catch {
-      return null
-    }
+  private configuredTitle(title: string, sessionId?: string): SessionTitle | null {
+    return this.resolveSessionTitle(sessionId, title)
   }
 
-  private selectionFailure(turn: TurnRecord): { readonly message: string; readonly code: string } | undefined {
-    if (turn.title !== UNTITLED_TITLE && this.configuredTitle(turn.title) === null) {
+  private selectionFailure(sessionId: string, turn: TurnRecord): { readonly message: string; readonly code: string } | undefined {
+    if (turn.title !== UNTITLED_TITLE && this.resolveSessionTitle(sessionId, turn.title) === null) {
       return { message: `the title ${turn.title} is not configured`, code: "title_unavailable" }
     }
     if (turn.model === null) return { message: "the session has no model selected", code: "model_unavailable" }
@@ -1821,7 +1927,7 @@ export class SessionHub {
         reasoningEffort = saved.model.reasoningEffort
         maxWindow = saved.maxCheckpointWindowSize
       } else {
-        const listing = this.options.setup.titles().titles.find((candidate) => candidate.key === title)
+        const listing = this.titles().titles.find((candidate) => candidate.key === title)
         const preferred = listing?.preferredSettings ?? null
         if (preferred !== null) {
           if (preferred.model !== undefined) {
@@ -1873,7 +1979,7 @@ export class SessionHub {
       }
       steps.push({ inputId: entry.inputId, selection, before })
     }
-    const configured = this.configuredTitle(selection.title)
+    const configured = this.configuredTitle(selection.title, session.id)
     const effective: SessionRecord = {
       ...session,
       titleKey: selection.title,
@@ -1912,8 +2018,14 @@ export class SessionHub {
   }): SessionSummary {
     const resolvedTitle =
       params.title === UNTITLED_TITLE
-        ? { key: null, preferredSettings: null, permission: null }
-        : this.options.setup.resolve(params.title ?? null)
+        ? untitledTitle
+        : params.title === undefined
+          ? this.options.setup.resolve(null)
+          : (() => {
+              const live = this.resolveLiveTitle(params.title)
+              if (live === null) throw invalid(`no title ${params.title}`)
+              return live
+            })()
     const titleKey = resolvedTitle.key ?? UNTITLED_TITLE
     const preferred = resolvedTitle.preferredSettings
     const modelExplicit = params.model !== undefined
@@ -1967,7 +2079,7 @@ export class SessionHub {
     const { instructions, seed } = traced("ashe_agent.checkpoint_window_construction", cause, otelContext.active(), failure, () => {
       let instructions: UserInstructions | null
       try {
-        const read = this.options.setup.userInstructions(resolvedTitle)
+        const read = this.readInstructions(resolvedTitle)
         instructions = read === "unchanged" ? null : read
       } catch (error) {
         unreadable = invalid(error instanceof Error ? error.message : String(error))
@@ -1976,13 +2088,13 @@ export class SessionHub {
       const seed = renderSeed({
         harness,
         instructions,
-        title: resolvedTitle.key === null ? null : displayTitle(resolvedTitle.key),
+        title: resolvedTitle.key === null ? null : (resolvedTitle.displayTitle ?? displayTitle(resolvedTitle.key)),
         catalogs: this.options.setup.catalogs(rules),
         sessionId: id,
         dates: this.dates(),
         scratchGeneration: 0,
         memoryRestoreGeneration: 0,
-        tools: this.offeredTools(rules, id).map((tool) => tool.spec),
+        tools: this.offeredTools(rules, id, titleKey).map((tool) => tool.spec),
       })
       if (!seed.ok) throw invalid(`the session's first checkpoint window cannot be built: ${allowanceMessage(seed.issue)}`)
       return { instructions, seed }
@@ -2006,6 +2118,7 @@ export class SessionHub {
           null,
         )
         this.fileState.recordGeneration(id, 1, memory, createdAt)
+        this.persistTitleSnapshot(id, resolvedTitle, createdAt)
         if (instructions !== null) this.conversation.putContent(instructions.sha256, instructions.text)
         const window = this.conversation.insertWindow(id, null, harness, createdAt)
         for (const component of seed.components) this.conversation.appendItem(id, window.position, null, { kind: "component", component })
@@ -2098,9 +2211,14 @@ export class SessionHub {
     return { session, events, unsubscribe: () => listeners.delete(listener) }
   }
 
-  /** The configured titles, each with its display title, title file state, and preferredSettings, and the default title. */
+  /** The configured and live client-registered titles, each with metadata and preferredSettings, and the default title. */
   titles() {
     const configured = this.options.setup.titles()
+    const merged = new Map<string, Title>()
+    for (const item of configured.titles) merged.set(item.key, item)
+    if (this.ownTitleRegistry) {
+      for (const item of this.titleRegistry.list()) merged.set(item.key, item)
+    }
     return {
       titles: [
         {
@@ -2109,8 +2227,11 @@ export class SessionHub {
           description: null,
           preferredSettings: null,
           titleFile: { state: "absent" as const },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
         },
-        ...configured.titles,
+        ...merged.values(),
       ],
       defaultTitle: configured.defaultTitle,
     }
@@ -3253,7 +3374,7 @@ export class SessionHub {
         )
         const nextSelection =
           selection === undefined ? before : this.nextAdmissionSelection(before, selection, this.store.titleSettings(sessionId))
-        const configured = this.configuredTitle(nextSelection.title)
+        const configured = this.configuredTitle(nextSelection.title, sessionId)
         const effective: SessionRecord = {
           ...current,
           titleKey: nextSelection.title,
@@ -3270,6 +3391,7 @@ export class SessionHub {
             this.store.setSettings(sessionId, nextSelection, effective.permission)
           }
           const admitted = this.session(sessionId)
+          this.persistTitleSnapshot(sessionId, this.resolveLiveTitle(admitted.titleKey), this.now())
           const turn = this.store.insertTurn(
             sessionId,
             {
@@ -3310,7 +3432,7 @@ export class SessionHub {
           }
         })
         this.wakePublished(published)
-        const readiness = this.selectionFailure(turn)
+        const readiness = this.selectionFailure(sessionId, turn)
         if (readiness !== undefined) {
           this.failBeforeRun(sessionId, turn.runId, readiness.message, readiness.code)
           return
@@ -3427,15 +3549,17 @@ export class SessionHub {
   private reconcileSources(session: SessionRecord, known: SourceStates) {
     const components: Array<Component> = []
     const errors: Array<{ readonly code: string; readonly message: string }> = []
-    const titleLabel = session.titleKey === UNTITLED_TITLE ? null : displayTitle(session.titleKey)
-    const titleRecord: SessionTitle = {
+    const resolved = this.resolveSessionTitle(session.id, session.titleKey)
+    const titleLabel =
+      session.titleKey === UNTITLED_TITLE ? null : (resolved?.displayTitle ?? displayTitle(session.titleKey))
+    const titleRecord: SessionTitle = resolved ?? {
       key: session.titleKey === UNTITLED_TITLE ? null : session.titleKey,
       preferredSettings: null,
       permission: session.permission,
     }
     const knownInstructions = known.userInstructions ?? { kind: "none" as const }
     try {
-      const read = this.options.setup.userInstructions(
+      const read = this.readInstructions(
         titleRecord,
         knownInstructions.kind === "none" ? undefined : { path: knownInstructions.path, metadata: knownInstructions.metadata },
       )
@@ -3620,10 +3744,11 @@ export class SessionHub {
       const revisions = new Map<string, string>()
       for (const step of admission.steps) {
         if (sameSelection(step.before, step.selection)) continue
-        const stepTitle = this.configuredTitle(step.selection.title)
+        const stepTitle = this.configuredTitle(step.selection.title, sessionId)
         revisions.set(step.inputId, this.store.setSettings(sessionId, step.selection, stepTitle?.permission ?? null))
       }
       const admitted = this.session(sessionId)
+      this.persistTitleSnapshot(sessionId, this.resolveLiveTitle(admitted.titleKey), this.now())
       const userMessageIds = taken.flatMap((entry) => (entry.kind === "user" ? [entry.inputId] : []))
       const cause = takeCause(taken)
       const turn = this.store.insertTurn(
@@ -3667,7 +3792,7 @@ export class SessionHub {
       }
     })
     this.wakePublished(published)
-    const readiness = this.selectionFailure(turn)
+    const readiness = this.selectionFailure(sessionId, turn)
     if (readiness !== undefined) {
       this.failBeforeRun(sessionId, turn.runId, readiness.message, readiness.code)
       return
@@ -3716,7 +3841,7 @@ export class SessionHub {
         }
       },
       tools: () => {
-        const tools = this.offeredTools(rules(), sessionId)
+        const tools = this.offeredTools(rules(), sessionId, turn.title)
         return this.context.isContextManagement(turn.runId)
           ? tools.filter((tool) => CONTEXT_MANAGEMENT_TOOLS.includes(tool.spec.name))
           : tools
@@ -3743,6 +3868,34 @@ export class SessionHub {
                 decide(activeRules, { permission: "read", subjects: [resolvedPath] }).action === "deny",
             })
           : []
+        const embeddedImages: Array<EmbeddedAgentImage> = embeddedSnapshots.map((snapshot) => ({
+          source: snapshot.source,
+          name: snapshot.name,
+          content: snapshot.content,
+        }))
+        if (text.includes("![") && embeddedImages.length < 20) {
+          const seenContentSources = new Set<string>(embeddedImages.map((img) => img.source))
+          for (const ref of parseMarkdownContentImages(text)) {
+            if (embeddedImages.length >= 20) break
+            if (seenContentSources.has(ref.source)) continue
+            seenContentSources.add(ref.source)
+            const stored = this.store.clientPrimitives.storedContent(sessionId, ref.storedContentId)
+            if (stored === null) continue
+            embeddedImages.push({
+              source: ref.source,
+              name: stored.name,
+              referenceId: stored.storedContentId,
+              ...(stored.metadata === null ? {} : { metadata: stored.metadata }),
+              content: {
+                representationId: `stored-content:${stored.storedContentId}`,
+                contentId: stored.contentSha256,
+                mediaType: stored.mediaType,
+                digest: stored.contentSha256,
+                transformation: "stored-content",
+              },
+            })
+          }
+        }
         const result = this.commit(sessionId, (append) => {
           const window = this.conversation.currentWindow(sessionId)!
           this.conversation.commitModelCall(sessionId, modelCallId, message, this.now())
@@ -3755,11 +3908,7 @@ export class SessionHub {
             owner,
             message,
             modelCallId,
-            embeddedSnapshots.map((snapshot) => ({
-              source: snapshot.source,
-              name: snapshot.name,
-              content: snapshot.content,
-            })),
+            embeddedImages,
           )
           const occurrences = new Map<string, Array<string>>()
           for (const [index, call] of (message.tool_calls ?? []).entries()) {
@@ -4846,6 +4995,244 @@ export class SessionHub {
       return { artifactId, deleted: result.deleted }
     } catch (error) {
       endSpan(span, {}, "internal")
+      throw error
+    }
+  }
+
+  /** Registers dynamic titles owned by `providerId` on `connectionId`. */
+  registerClientTitles(
+    providerId: string,
+    connectionId: string,
+    titles: ReadonlyArray<ClientTitleRegistration>,
+  ): ReadonlyArray<string> {
+    return this.titleRegistry.registerClientTitles(providerId, connectionId, titles)
+  }
+
+  /** Registers direct-only tools owned by `providerId` under one namespace on `connectionId`. */
+  registerClientTools(
+    providerId: string,
+    connectionId: string,
+    send: (message: unknown) => void,
+    input: {
+      readonly namespace: string
+      readonly permission: string
+      readonly toolset: string | null
+      readonly tools: ReadonlyArray<ClientToolDeclaration>
+    },
+  ): ReadonlyArray<string> {
+    return this.clientTools.register(providerId, connectionId, send, input)
+  }
+
+  /** Settles one dispatched `client.tool.invoke` call from its owning Harness Client connection. */
+  respondClientTool(connectionId: string, invocationId: string, outcome: ClientToolOutcome, content: string) {
+    this.clientTools.respond(connectionId, invocationId, outcome, content)
+  }
+
+  /** Cleans up live title and tool registrations bound to a disconnected Harness Client connection. */
+  disconnectClient(connectionId: string) {
+    this.titleRegistry.unregisterConnection(connectionId)
+    this.clientTools.disconnect(connectionId)
+  }
+
+  /** Enqueues a bounded, idempotent, rate-limited developer notification component into `sessionId`. */
+  notifySession(input: {
+    readonly sessionId: string
+    readonly notificationId: string
+    readonly heading: string
+    readonly body: string
+    readonly source?: string
+  }): { readonly inputId: string; readonly notificationId: string; readonly deduplicated: boolean } {
+    const span = startSpan("ashe_agent.client.operation", { "ashe_agent.client.operation": "notify" })
+    let spanEnded = false
+    try {
+      this.session(input.sessionId)
+      const notificationId = input.notificationId.trim()
+      if (notificationId === "") {
+        throw invalid("notificationId must be non-empty")
+      }
+      const heading = input.heading.trim()
+      if (heading === "" || [...heading].length > MAX_NOTIFY_HEADING_CHARS) {
+        throw invalid(`notification heading must be between 1 and ${MAX_NOTIFY_HEADING_CHARS} characters`)
+      }
+      if (Buffer.byteLength(input.body, "utf8") > MAX_NOTIFY_BODY_BYTES) {
+        throw invalid(`notification body exceeds the ${MAX_NOTIFY_BODY_BYTES} byte limit`)
+      }
+      const source = input.source === undefined ? undefined : input.source.trim()
+      if (
+        source !== undefined &&
+        (source === "" || [...source].length > MAX_NOTIFY_SOURCE_CHARS || /[\0\r\n]/.test(source))
+      ) {
+        throw invalid(`notification source must be 1 to ${MAX_NOTIFY_SOURCE_CHARS} characters without control characters`)
+      }
+
+      // Check durable deduplication BEFORE consuming a per-session rate-limit slot.
+      const existing = this.store.clientPrimitives.notification(input.sessionId, notificationId)
+      if (existing !== null) {
+        endSpan(span, { "ashe_agent.client.outcome": "deduplicated" })
+        spanEnded = true
+        return { inputId: existing.inputId, notificationId, deduplicated: true }
+      }
+
+      if (this.stopping) throw conflict("the server is stopping")
+      if (this.state(input.sessionId).controlled) throw conflict("the session's history is being changed")
+      const rate = this.notifyLimiter.check(input.sessionId)
+      if (!rate.allowed) {
+        endSpan(span, { "ashe_agent.client.outcome": "rate_limited" }, "conflict")
+        spanEnded = true
+        throw conflict(`session notification rate limit exceeded; retry after ${rate.retryAfterMs} ms`)
+      }
+
+      const component = clientNotification(heading, input.body, source)
+      const inputId = crypto.randomUUID()
+      const now = this.now()
+      let deduplicated = false
+      let resolvedInputId: string = inputId
+
+      this.commit(input.sessionId, () => {
+        const inside = this.store.clientPrimitives.notification(input.sessionId, notificationId)
+        if (inside !== null) {
+          deduplicated = true
+          resolvedInputId = inside.inputId
+          return
+        }
+        this.store.clientPrimitives.insertNotification({
+          sessionId: input.sessionId,
+          notificationId,
+          inputId,
+          source: source ?? null,
+          createdAt: now,
+        })
+        this.conversation.addWaiting(
+          input.sessionId,
+          {
+            kind: "notification",
+            inputId,
+            component,
+            trigger: "notification",
+          },
+          now,
+        )
+      })
+      if (!deduplicated && !this.stopping) this.startNext(input.sessionId)
+      endSpan(span, { "ashe_agent.client.outcome": deduplicated ? "deduplicated" : "ok" })
+      spanEnded = true
+      return { inputId: resolvedInputId, notificationId, deduplicated }
+    } catch (error) {
+      if (!spanEnded) {
+        if (error instanceof ProtocolError) {
+          const code = error.error.code
+          if (code === ErrorCode.notFound) endSpan(span, { "ashe_agent.client.outcome": "failed" }, "not_found")
+          else if (code === ErrorCode.conflict) endSpan(span, { "ashe_agent.client.outcome": "conflict" }, "conflict")
+          else endSpan(span, { "ashe_agent.client.outcome": "invalid" }, "invalid_input")
+        } else {
+          endSpan(span, { "ashe_agent.client.outcome": "failed" }, "internal")
+        }
+      }
+      throw error
+    }
+  }
+
+  /** Validates and stores one session-scoped raster image with optional opaque metadata. */
+  storeSessionContent(input: {
+    readonly sessionId: string
+    readonly mediaType: string
+    readonly dataBase64: string
+    readonly name: string
+    readonly metadata?: Readonly<Record<string, unknown>>
+  }): {
+    readonly storedContentId: string
+    readonly contentId: string
+    readonly mediaType: string
+    readonly byteLength: number
+  } {
+    const span = startSpan("ashe_agent.client.operation", { "ashe_agent.client.operation": "content_store" })
+    let spanEnded = false
+    try {
+      this.session(input.sessionId)
+      const name = input.name.trim()
+      if (name === "" || name.length > 256 || /[\0\r\n]/.test(name)) {
+        throw invalid("content name must be 1 to 256 characters without control characters")
+      }
+      let metadata: Readonly<Record<string, unknown>> | null = null
+      if (input.metadata !== undefined) {
+        if (input.metadata === null || typeof input.metadata !== "object" || Array.isArray(input.metadata)) {
+          throw invalid("content metadata must be a JSON object")
+        }
+        let encoded: string | undefined
+        try {
+          encoded = JSON.stringify(input.metadata)
+        } catch {
+          throw invalid("content metadata must be JSON-serializable")
+        }
+        if (typeof encoded !== "string") throw invalid("content metadata must be JSON-serializable")
+        if (Buffer.byteLength(encoded, "utf8") > MAX_STORED_CONTENT_METADATA_BYTES) {
+          throw invalid(`content metadata exceeds the ${MAX_STORED_CONTENT_METADATA_BYTES} byte limit`)
+        }
+        metadata = JSON.parse(encoded) as Record<string, unknown>
+      }
+
+      const cleaned = input.dataBase64.replace(/\s+/g, "")
+      if (cleaned.length === 0 || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+        throw invalid("dataBase64 must be valid standard base64")
+      }
+      const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0
+      const estimatedBytes = Math.floor((cleaned.length * 3) / 4) - padding
+      const maxImageBytes = this.attachments.limits.maxImageBytes
+      if (estimatedBytes <= 0 || estimatedBytes > maxImageBytes) {
+        throw invalid(`image payload must be between 1 and ${maxImageBytes} bytes`)
+      }
+      const bytes = new Uint8Array(Buffer.from(cleaned, "base64"))
+      if (bytes.byteLength === 0 || bytes.byteLength > maxImageBytes) {
+        throw invalid(`image payload must be between 1 and ${maxImageBytes} bytes`)
+      }
+      const detectedMediaType = sniffImageMediaType(bytes)
+      if (detectedMediaType === null) {
+        throw invalid("content must be a valid PNG, JPEG, GIF, or WebP raster image")
+      }
+      const declaredMediaType = input.mediaType.trim().toLowerCase()
+      if (declaredMediaType !== detectedMediaType) {
+        throw invalid(`declared mediaType ${JSON.stringify(input.mediaType)} does not match image magic bytes (${detectedMediaType})`)
+      }
+
+      const contentSha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+      const storedContentId = crypto.randomUUID()
+      const now = this.now()
+      this.store.db.transaction(() => {
+        const count = this.store.clientPrimitives.storedContentCount(input.sessionId)
+        if (count >= MAX_STORED_CONTENTS_PER_SESSION) {
+          throw conflict(`session stored content limit of ${MAX_STORED_CONTENTS_PER_SESSION} entries reached`)
+        }
+        this.conversation.putContent(contentSha256, bytes, detectedMediaType)
+        this.store.clientPrimitives.insertStoredContent({
+          sessionId: input.sessionId,
+          storedContentId,
+          contentSha256,
+          mediaType: detectedMediaType,
+          name,
+          byteLength: bytes.byteLength,
+          metadata,
+          createdAt: now,
+        })
+      })()
+      endSpan(span, { "ashe_agent.client.outcome": "ok" })
+      spanEnded = true
+      return {
+        storedContentId,
+        contentId: contentSha256,
+        mediaType: detectedMediaType,
+        byteLength: bytes.byteLength,
+      }
+    } catch (error) {
+      if (!spanEnded) {
+        if (error instanceof ProtocolError) {
+          const code = error.error.code
+          if (code === ErrorCode.notFound) endSpan(span, { "ashe_agent.client.outcome": "failed" }, "not_found")
+          else if (code === ErrorCode.conflict) endSpan(span, { "ashe_agent.client.outcome": "conflict" }, "conflict")
+          else endSpan(span, { "ashe_agent.client.outcome": "invalid" }, "invalid_input")
+        } else {
+          endSpan(span, { "ashe_agent.client.outcome": "failed" }, "internal")
+        }
+      }
       throw error
     }
   }

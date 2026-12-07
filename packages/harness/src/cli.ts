@@ -255,6 +255,7 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
             codeMode: sessionCodeModeCatalog(() => mcp.tools(false)),
           }),
           tools,
+          mcpNamespaces: () => mcp.namespaces(),
           permission: inputs.permission,
           home: sources.dirs.home,
           userTimeZone: inputs.userTimeZone,

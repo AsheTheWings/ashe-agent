@@ -293,6 +293,422 @@
             "method": {
               "type": "string",
               "enum": [
+                "client.registerTitles"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "providerId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "titles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "instructions": {
+                        "type": "string"
+                      },
+                      "toolsets": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "title",
+                      "description",
+                      "instructions",
+                      "toolsets"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "providerId",
+                "titles"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "client.registerTools"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "providerId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "permission": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "toolset": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "inputSchema": {
+                        "type": "object"
+                      },
+                      "subjectField": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "extraPermissions": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "permission": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "argArrayField": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "explicitAsk": {
+                              "type": "boolean"
+                            },
+                            "format": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "public_https_origin"
+                                  ]
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "permission",
+                            "argArrayField"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "description",
+                      "inputSchema"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "providerId",
+                "namespace",
+                "permission",
+                "toolset",
+                "tools"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "client.tool.respond"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "invocationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "success",
+                    "failed"
+                  ]
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "invocationId",
+                "outcome",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.notify"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "notificationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "heading": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "body": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId",
+                "notificationId",
+                "heading",
+                "body"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "content.store"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "mediaType": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "dataBase64": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "metadata": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "sessionId",
+                "mediaType",
+                "dataBase64",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "models.list"
               ]
             },
@@ -6692,6 +7108,105 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "client.tool.invoke"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "invocationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tool": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "arguments": {}
+              },
+              "required": [
+                "invocationId",
+                "sessionId",
+                "tool",
+                "arguments"
+              ],
+              "additionalProperties": false
+            },
+            "id": {
+              "not": {}
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "client.tool.cancel"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "invocationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "invocationId",
+                "sessionId",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            "id": {
+              "not": {}
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -9882,6 +10397,328 @@
     "client.setActions.result": {
       "type": "object"
     },
+    "client.registerTitles.params": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "titles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string"
+              },
+              "instructions": {
+                "type": "string"
+              },
+              "toolsets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "description",
+              "instructions",
+              "toolsets"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "providerId",
+        "titles"
+      ],
+      "additionalProperties": false
+    },
+    "client.registerTitles.result": {
+      "type": "object",
+      "properties": {
+        "registered": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "registered"
+      ],
+      "additionalProperties": false
+    },
+    "client.registerTools.params": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "permission": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toolset": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string"
+              },
+              "inputSchema": {
+                "type": "object"
+              },
+              "subjectField": {
+                "type": "string",
+                "minLength": 1
+              },
+              "extraPermissions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "argArrayField": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "explicitAsk": {
+                      "type": "boolean"
+                    },
+                    "format": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "public_https_origin"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "argArrayField"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "inputSchema"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "providerId",
+        "namespace",
+        "permission",
+        "toolset",
+        "tools"
+      ],
+      "additionalProperties": false
+    },
+    "client.registerTools.result": {
+      "type": "object",
+      "properties": {
+        "registered": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "registered"
+      ],
+      "additionalProperties": false
+    },
+    "client.tool.respond.params": {
+      "type": "object",
+      "properties": {
+        "invocationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "success",
+            "failed"
+          ]
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "invocationId",
+        "outcome",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "client.tool.respond.result": {
+      "type": "object"
+    },
+    "session.notify.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notificationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "heading": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "notificationId",
+        "heading",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "session.notify.result": {
+      "type": "object",
+      "properties": {
+        "inputId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notificationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deduplicated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inputId",
+        "notificationId",
+        "deduplicated"
+      ],
+      "additionalProperties": false
+    },
+    "content.store.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "sessionId",
+        "mediaType",
+        "dataBase64",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "content.store.result": {
+      "type": "object",
+      "properties": {
+        "storedContentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "storedContentId",
+        "contentId",
+        "mediaType",
+        "byteLength"
+      ],
+      "additionalProperties": false
+    },
     "models.list.params": {
       "type": "object"
     },
@@ -10094,6 +10931,27 @@
                     "additionalProperties": false
                   }
                 ]
+              },
+              "builtin": {
+                "type": "boolean"
+              },
+              "providerId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "toolsets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             },
             "required": [
@@ -10101,7 +10959,10 @@
               "title",
               "description",
               "preferredSettings",
-              "titleFile"
+              "titleFile",
+              "builtin",
+              "providerId",
+              "toolsets"
             ],
             "additionalProperties": false
           }
@@ -17385,6 +18246,13 @@
                             },
                             "source": {
                               "type": "string"
+                            },
+                            "referenceId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "metadata": {
+                              "type": "object"
                             }
                           },
                           "required": [
@@ -20030,6 +20898,13 @@
                                     },
                                     "source": {
                                       "type": "string"
+                                    },
+                                    "referenceId": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "metadata": {
+                                      "type": "object"
                                     }
                                   },
                                   "required": [
@@ -21778,6 +22653,13 @@
                           },
                           "source": {
                             "type": "string"
+                          },
+                          "referenceId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "metadata": {
+                            "type": "object"
                           }
                         },
                         "required": [
@@ -23764,6 +24646,27 @@
             }
           ]
         },
+        "builtin": {
+          "type": "boolean"
+        },
+        "providerId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolsets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "instructions": {
           "anyOf": [
             {
@@ -23924,6 +24827,9 @@
         "displayTitle",
         "description",
         "preferredSettings",
+        "builtin",
+        "providerId",
+        "toolsets",
         "instructions",
         "rules",
         "grants",

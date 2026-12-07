@@ -351,6 +351,18 @@ export const subscriptionTimeout = (sourceSessionId: string): Component =>
     `No activity was published by subscribed session \`${escapeTags(sourceSessionId)}\` before the notification timeout elapsed. The subscription remains active.`,
   )
 
+/** A developer notification submitted by an authenticated Harness Client via `session.notify`. */
+export const clientNotification = (heading: string, body: string, source?: string): Component => {
+  const safeHeading = lowerHeadings(escapeTags(heading.replace(/[\r\n]+/g, " ").trim()))
+  const safeBody = body.trim() === "" ? "" : content(body)
+  const safeSource = source === undefined ? undefined : escapeTags(source.replace(/[\0\r\n`]+/g, " ").trim())
+  const parts = [
+    ...(safeSource === undefined || safeSource === "" ? [] : [`Source: \`${safeSource}\``]),
+    ...(safeBody === "" ? [] : [safeBody]),
+  ]
+  return component("notification", "client_notification", safeHeading, parts.join("\n\n"))
+}
+
 /** The rewind notification component. */
 export const rewindComponent = (): Component =>
   component(

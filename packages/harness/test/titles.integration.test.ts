@@ -49,14 +49,29 @@ describe("title files", () => {
           description: "Reviews code",
           preferredSettings: { model: { id: "test/alpha" } },
           titleFile: { state: "present" },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
         },
-        { key: "plain", title: "Plain", description: null, preferredSettings: null, titleFile: { state: "absent" } },
+        {
+          key: "plain",
+          title: "Plain",
+          description: null,
+          preferredSettings: null,
+          titleFile: { state: "absent" },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
+        },
         {
           key: "extra",
           title: "Extra",
           description: null,
           preferredSettings: null,
           titleFile: { state: "refused", reason: 'its frontmatter holds "model", not only description' },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
         },
         {
           key: "linked",
@@ -64,6 +79,9 @@ describe("title files", () => {
           description: null,
           preferredSettings: null,
           titleFile: { state: "refused", reason: "it is a symlink" },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
         },
       ])
       expect(listed.titles.map((item) => item.key)).not.toContain("stray")
@@ -82,7 +100,16 @@ describe("title files", () => {
       expect(made.exitCode).toBe(0)
       const setup = fileSetup({ titles: new TitleRegistry({ piped: {} }, null, titlesDir), instructionsFile: join(config, "AGENTS.md"), skillRoots: [] })
       expect(setup.titles().titles).toEqual([
-        { key: "piped", title: "Piped", description: null, preferredSettings: null, titleFile: { state: "refused", reason: "it is not a regular file" } },
+        {
+          key: "piped",
+          title: "Piped",
+          description: null,
+          preferredSettings: null,
+          titleFile: { state: "refused", reason: "it is not a regular file" },
+          builtin: true,
+          providerId: null,
+          toolsets: [],
+        },
       ])
       expect(() => setup.userInstructions(setup.resolve("piped"))).toThrow("it is not a regular file")
     })

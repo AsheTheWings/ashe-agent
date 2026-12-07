@@ -22,6 +22,18 @@ const invalid = (message: string) => new ProtocolError({ code: ErrorCode.invalid
 
 export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 
+/** Deterministic synthetic path for client-registered title instructions (both live and snapshotted). */
+export const clientTitleInstructionsPath = (key: string) => `client-title:${key}`
+
+/** Deterministic synthetic metadata for client-registered title instructions. */
+export const clientTitleMetadata = (text: string): FileMetadata => ({
+  dev: 0,
+  ino: 0,
+  size: Buffer.byteLength(text, "utf8"),
+  mtimeMs: 0,
+  ctimeMs: 0,
+})
+
 /** Why the user instructions cannot be read: the file and the reason. */
 export class InstructionsUnreadable extends Error {
   constructor(
@@ -39,11 +51,12 @@ export interface KnownInstructions {
 }
 
 /**
- * The user instructions of a session using `title`, read now: its title file
- * while that file exists, else the global instructions file; null when neither
- * exists, and "unchanged", unread, when the chosen file is `known`'s with the
- * same metadata. A title file that exists but is refused, or a chosen file that
- * cannot be read, throws `InstructionsUnreadable`.
+ * The user instructions of a session using `title`, read now:
+ * 1. `<titlesDir>/<key>.md` when present (overrides client-registered instructions too);
+ * 2. client-registered instructions (`title.instructions`, live or snapshotted) when `<titlesDir>/<key>.md` is absent;
+ * 3. the global instructions file when neither exists;
+ * null when none exist, and "unchanged", unread, when a chosen disk file matches `known`.
+ * A title file that exists but is refused, or a chosen file that cannot be read, throws `InstructionsUnreadable`.
  */
 export const readUserInstructions = (
   title: SessionTitle,
@@ -59,6 +72,16 @@ export const readUserInstructions = (
     if (file.state === "present") {
       return { source: "title", path: file.path, text: file.body, sha256: sha256(file.body), metadata: file.metadata }
     }
+    if (title.instructions !== undefined && title.instructions !== null) {
+      const path = clientTitleInstructionsPath(title.key)
+      return {
+        source: "title",
+        path,
+        text: title.instructions,
+        sha256: sha256(title.instructions),
+        metadata: clientTitleMetadata(title.instructions),
+      }
+    }
   }
   const unchangedFrom = gate(globalFile)
   const global = readFileText(globalFile, unchangedFrom === undefined ? {} : { unchangedFrom })
@@ -69,8 +92,8 @@ export const readUserInstructions = (
 }
 
 /**
- * Session setup from the configured titles, their title files, the global
- * instructions file, and the skill roots, all read when they are needed.
+ * Session setup from the configured and dynamically registered titles, their title files,
+ * the global instructions file, and the skill roots, all read when they are needed.
  * Nothing is read from a session's directory.
  */
 export const fileSetup = (options: FileSetupOptions): SessionSetup => {
@@ -87,5 +110,6 @@ export const fileSetup = (options: FileSetupOptions): SessionSetup => {
       codeMode: options.codeMode?.(rules) ?? null,
     }),
     titles: () => ({ titles: options.titles.list(), defaultTitle: options.titles.defaultTitle }),
+    titleRegistry: options.titles,
   }
 }

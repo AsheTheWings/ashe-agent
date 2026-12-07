@@ -15,6 +15,7 @@ import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import type { Permission } from "../inputs/shapes.ts"
 import { effectiveReasoningEffort, effectiveTemperature, type ConfiguredModel } from "../models/registry.ts"
 import { ArtifactStore } from "../artifacts/store.ts"
+import { ClientPrimitiveStore } from "./client-primitives.ts"
 import { Conversation } from "./conversation.ts"
 import { FileState } from "./file-state.ts"
 import { Timeline } from "./timeline.ts"
@@ -275,6 +276,7 @@ export class SessionStore {
   readonly files: FileState
   readonly timeline: Timeline
   readonly artifacts: ArtifactStore
+  readonly clientPrimitives: ClientPrimitiveStore
 
   /** `sessionsDir` holds each session's directory, named by its id. */
   constructor(
@@ -285,6 +287,7 @@ export class SessionStore {
     this.files = new FileState(db, this.conversation)
     this.timeline = new Timeline(db)
     this.artifacts = new ArtifactStore(db, this.files)
+    this.clientPrimitives = new ClientPrimitiveStore(db)
   }
 
   /** Every session, oldest first. */
@@ -1113,6 +1116,7 @@ export class SessionStore {
       const kept = keptTurns.map((turn) => turn.runId)
       this.conversation.copy(source.id, target.id, kept)
       this.timeline.copy(source.id, target.id, kept)
+      this.clientPrimitives.copyForFork(source.id, target.id)
       this.artifacts.copyForFork(source.id, target.id)
       this.artifacts.clearDanglingDocumentTarget(
         target.id,

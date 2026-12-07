@@ -53,6 +53,9 @@ const titleSetup = (
               description: null,
               preferredSettings: preferred(),
               titleFile: { state: "absent" as const },
+              builtin: true,
+              providerId: null,
+              toolsets: [],
             },
           ]
         : [],
