@@ -6,6 +6,7 @@
   "dependencies": {
     "@ashe-agent/platform": "workspace:*",
     "@ashe-agent/protocol": "workspace:*",
+    "@ashe-agent/web-chess": "workspace:*",
     "@ashe-agent/web-shared": "workspace:*",
     "@opentelemetry/api-logs": "0.223.0",
     "effect": "4.1.0"

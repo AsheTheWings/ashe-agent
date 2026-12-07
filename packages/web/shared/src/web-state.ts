@@ -4,7 +4,7 @@ import type { ArtifactCommandResult, ArtifactSummary, SessionWindowState } from 
  * The built-in web state protocol. Versions guard saved browser data and
  * the WebSocket handshake; the harness protocol remains separately owned.
  */
-export const WEB_PROTOCOL_VERSION = 2 as const
+export const WEB_PROTOCOL_VERSION = 3 as const
 export const WEB_STATE_PATH = "/v1/web-state"
 export const WEB_IDENTITY_PATH = "/v1/web/identity"
 export const WEB_HEALTH_PATH = "/v1/web/health"
@@ -149,6 +149,15 @@ export type WebArtifactCommandCancel = {
   readonly reason: string
 }
 
+export type WebChessUpdated = {
+  readonly type: "web.chess.updated"
+  readonly gameId: string
+  readonly sessionId: string | null
+  readonly revision: number
+  readonly updatedAt: number
+  readonly reason: string
+}
+
 /** Browser messages: authenticate first, then send commands, mount presence, or command results. */
 export type WebClientMessage =
   | { readonly type: "web.authenticate"; readonly token: string; readonly protocolVersion: number }
@@ -172,6 +181,7 @@ export type WebServerMessage =
   | WebWindowUpdated
   | WebArtifactCommand
   | WebArtifactCommandCancel
+  | WebChessUpdated
 
 export type WebIdentity = {
   readonly principal: string

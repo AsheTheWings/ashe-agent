@@ -3,6 +3,7 @@ import { Glob } from "bun"
 import { dirname, join } from "node:path"
 import { generatedFiles } from "../scripts/generated-files.ts"
 import { migrationFiles } from "../packages/harness/src/store/migration-files.ts"
+import { chessMigrationFiles } from "../packages/web/chess/src/server/migration-files.ts"
 
 const root = join(import.meta.dir, "..")
 const read = (path: string) => Bun.file(join(root, path)).text()
@@ -63,6 +64,17 @@ describe("migrations", () => {
       expect(name).toMatch(/^(\d{4})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$/)
       expect(Number(name.slice(0, 4))).toBe(index + 1)
     })
+  })
+
+  test("the embedded chess migration list is the chess migration directory", async () => {
+    const directory: Array<string> = []
+    for await (const path of new Glob("*").scan(join(root, "packages/web/chess/migrations"))) directory.push(path)
+    directory.sort()
+    expect(directory.length).toBeGreaterThan(0)
+    expect(chessMigrationFiles.map((file) => file.file)).toEqual(directory)
+    for (const file of chessMigrationFiles) {
+      expect(file.sql).toBe(await read(`packages/web/chess/migrations/${file.file}`))
+    }
   })
 })
 
@@ -153,6 +165,61 @@ describe("package boundaries", () => {
     const harnessSignalsText = await read("packages/harness/src/telemetry/signals.ts")
     expect(harnessCatalogText).not.toMatch(/\b(?:devWeb|webServe|webMigrate|webDb|webStateDir|cliServerUrl|artifactBundleWallMs)\b/)
     expect(harnessSignalsText).not.toMatch(/["'](?:web\.|ashe_agent\.artifact\.)/)
+  })
+
+  test("packages/harness contains zero chess runtime code, dependencies, or imports", async () => {
+    const harnessDeps = manifestDependencies(await readJson("packages/harness/package.json"))
+    expect(harnessDeps).not.toContain("chess.js")
+    expect(harnessDeps).not.toContain("@ashe-agent/web-chess")
+
+    const violations: Array<string> = []
+    for await (const path of new Glob("packages/harness/src/**/*.{ts,tsx}").scan(root)) {
+      const text = await read(path)
+      if (/["'](?:chess\.js|@ashe-agent\/web-chess(?:\/[^"']*)?)["']/.test(text) || /\bstockfish\b/i.test(text) || /\bchess[-_]mentor\b/i.test(text) || /\bchess\b/i.test(text)) {
+        violations.push(path)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  test("packages/web/chess keeps strict shared, server, and client subpath isolation and notices", async () => {
+    const chessManifest = await readJson("packages/web/chess/package.json")
+    const directDeps = Object.keys((chessManifest.dependencies ?? {}) as Record<string, string>)
+    const peerDeps = Object.keys((chessManifest.peerDependencies ?? {}) as Record<string, string>)
+    for (const uiDep of ["react", "react-dom", "lucide-react"]) {
+      expect(directDeps).not.toContain(uiDep)
+      expect(peerDeps).toContain(uiDep)
+    }
+
+    const sharedViolations: Array<string> = []
+    for await (const path of new Glob("packages/web/chess/src/shared/**/*.ts").scan(root)) {
+      const text = await read(path)
+      if (/["'](?:bun:[^"']+|node:[^"']+|react|react-dom|lucide-react)["']/.test(text)) {
+        sharedViolations.push(path)
+      }
+    }
+    expect(sharedViolations).toEqual([])
+
+    const serverViolations: Array<string> = []
+    for await (const path of new Glob("packages/web/chess/src/server/**/*.ts").scan(root)) {
+      const text = await read(path)
+      if (/["'](?:react|react-dom|lucide-react)["']/.test(text)) {
+        serverViolations.push(path)
+      }
+    }
+    expect(serverViolations).toEqual([])
+
+    const clientViolations: Array<string> = []
+    for await (const path of new Glob("packages/web/chess/src/client/**/*.{ts,tsx}").scan(root)) {
+      const text = await read(path)
+      if (/["'](?:bun:[^"']+|node:[^"']+|@ashe-agent\/harness(?:\/[^"']*)?|@ashe-agent\/web-backend(?:\/[^"']*)?)["']/.test(text)) {
+        clientViolations.push(path)
+      }
+    }
+    expect(clientViolations).toEqual([])
+
+    expect(await read("packages/web/chess/LICENSE-chess-js")).toContain("BSD")
+    expect(await read("packages/web/chess/LICENSE-chess-pieces-burnett")).toContain("Colin M.L. Burnett")
   })
 })
 

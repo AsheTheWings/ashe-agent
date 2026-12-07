@@ -1,13 +1,39 @@
-import type { ComponentType } from "react"
+import { createContext, useContext, type ComponentType, type ReactNode } from "react"
 import { AppWindowIcon } from "lucide-react"
 import type { WindowBuiltinTarget } from "@ashe-agent/web-shared/artifacts"
+import type { WebStateClient } from "../web-state-client.ts"
 
 export type BuiltinAppProps = {
   readonly sessionId: string
   readonly target: WindowBuiltinTarget
+  readonly onOpenTarget?: ((target: WindowBuiltinTarget) => void) | undefined
+  readonly webClient?: WebStateClient | null | undefined
 }
 
 export type BuiltinAppComponent = ComponentType<BuiltinAppProps>
+
+export type BuiltinAppHostContextValue = {
+  readonly webClient: WebStateClient | null
+  readonly onOpenTarget?: ((target: WindowBuiltinTarget) => void) | undefined
+}
+
+const BuiltinAppHostContext = createContext<BuiltinAppHostContextValue>({ webClient: null })
+
+export const BuiltinAppHostContextProvider = ({
+  webClient,
+  onOpenTarget,
+  children,
+}: {
+  readonly webClient: WebStateClient | null
+  readonly onOpenTarget?: ((target: WindowBuiltinTarget) => void) | undefined
+  readonly children: ReactNode
+}) => (
+  <BuiltinAppHostContext.Provider value={{ webClient, onOpenTarget }}>
+    {children}
+  </BuiltinAppHostContext.Provider>
+)
+
+export const useBuiltinAppHostContext = (): BuiltinAppHostContextValue => useContext(BuiltinAppHostContext)
 
 /**
  * Registry mapping generic `{ kind: "builtin", app, ref, title, focus? }` Secondary Window
@@ -39,11 +65,19 @@ export const BuiltinAppHost = ({
   registry = defaultBuiltinAppRegistry,
   sessionId,
   target,
+  onOpenTarget,
+  webClient,
 }: {
   readonly registry?: BuiltinAppRegistry | undefined
   readonly sessionId: string
   readonly target: WindowBuiltinTarget
+  readonly onOpenTarget?: ((target: WindowBuiltinTarget) => void) | undefined
+  readonly webClient?: WebStateClient | null | undefined
 }) => {
+  const hostCtx = useBuiltinAppHostContext()
+  const resolvedWebClient = webClient ?? hostCtx.webClient
+  const resolvedOnOpenTarget = onOpenTarget ?? hostCtx.onOpenTarget
+
   const Component = registry.get(target.app)
   if (Component === undefined) {
     return (
@@ -68,7 +102,12 @@ export const BuiltinAppHost = ({
       data-builtin-ref={target.ref}
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <Component sessionId={sessionId} target={target} />
+      <Component
+        sessionId={sessionId}
+        target={target}
+        onOpenTarget={resolvedOnOpenTarget}
+        webClient={resolvedWebClient}
+      />
     </div>
   )
 }

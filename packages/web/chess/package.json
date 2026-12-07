@@ -1,0 +1,36 @@
+{
+  "name": "@ashe-agent/web-chess",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared": {
+      "types": "./src/shared/index.ts",
+      "default": "./src/shared/index.ts"
+    },
+    "./server": {
+      "types": "./src/server/index.ts",
+      "default": "./src/server/index.ts"
+    },
+    "./client": {
+      "types": "./src/client/index.ts",
+      "default": "./src/client/index.ts"
+    }
+  },
+  "dependencies": {
+    "@ashe-agent/platform": "workspace:*",
+    "@ashe-agent/protocol": "workspace:*",
+    "@ashe-agent/web-shared": "workspace:*",
+    "chess.js": "1.4.0",
+    "effect": "4.1.0",
+    "pngjs": "7.0.0"
+  },
+  "peerDependencies": {
+    "lucide-react": "1.65.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0"
+  }
+}

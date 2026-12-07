@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
@@ -32,6 +32,8 @@ let observerSocket: import("bun").ServerWebSocket<unknown> | null = null
 let observerToolsRegistered = false
 const toolResponses = new Map<string, { outcome: string; content: string }>()
 let webPort = 0
+let loadedImage = ""
+let containerEnv: Array<string> = []
 
 const podman = (...args: Array<string>) => {
   const base = [
@@ -105,6 +107,10 @@ beforeAll(async () => {
           respond({ principal: { kind: "token", tokenId: "observer", name: "observer" } })
         }
         else if (request.method === "client.setActions") respond({})
+        else if (request.method === "client.registerTitles") {
+          const titles = Array.isArray(request.params.titles) ? (request.params.titles as Array<{ key: string }>) : []
+          respond({ registered: titles.map((title) => title.key) })
+        }
         else if (request.method === "client.registerTools") {
           const namespace = String(request.params.namespace ?? "")
           const tools = Array.isArray(request.params.tools) ? (request.params.tools as Array<{ name: string }>) : []
@@ -141,6 +147,7 @@ beforeAll(async () => {
   })
   webPort = freePort()
   const image = podmanOk("pull", "--quiet", `oci:${layout}:${layoutTag}`)
+  loadedImage = image
   const environment = [
     "--env", "ASHE_AGENT_PROFILE=production",
     "--env", "ASHE_AGENT_WEB_STATE_DIR=/data",
@@ -158,6 +165,7 @@ beforeAll(async () => {
     "--env", "OTEL_METRICS_EXPORTER=none",
     "--env", "OTEL_LOGS_EXPORTER=none",
   ]
+  containerEnv = environment
   podmanOk(
     "run", "--rm", "--network", "host",
     "--volume", `${data}:/data:rw,z`, "--volume", `${credentials}:/run/credentials:ro,z`,
@@ -317,4 +325,75 @@ describe("the web image", () => {
     expect(bundleResp.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox")
     expect(await bundleResp.text()).toContain("@ashe-agent/artifact-sdk")
   }, 30_000)
+
+  test("ships Stockfish 19 + GPL notice, runs Chess MultiPV analysis, blocks unauthenticated /chess-assets, and dumps both web.sqlite and chess.sqlite", async () => {
+    const licenseText = podmanOk("exec", name, "/bin/cat", "/app/LICENSE-stockfish")
+    expect(licenseText).toContain("Stockfish 19")
+    expect(licenseText).toContain("sf_19")
+
+    // Unauthenticated /chess-assets/ static fallthrough is refused; authenticated /v1/web/chess/assets/ serves catalog
+    expect((await fetch(`${base()}/chess-assets/catalog.json`)).status).toBe(404)
+    const catalogResp = await fetch(`${base()}/v1/web/chess/assets/catalog.json`, {
+      headers: { Authorization: "Bearer user-token", Origin: base() },
+    })
+    expect(catalogResp.status).toBe(200)
+    const catalog = (await catalogResp.json()) as { boards: Array<unknown>; pieces: Array<unknown> }
+    expect(catalog.boards.length).toBeGreaterThanOrEqual(6)
+    expect(catalog.pieces.length).toBeGreaterThanOrEqual(1)
+
+    // Native /usr/local/bin/stockfish executes MultiPV analysis inside the read-only container
+    const analyzeResp = await fetch(`${base()}/v1/web/chess/analyze`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer user-token",
+        Origin: base(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        depth: 6,
+        moveTimeMs: 1500,
+        multiPv: 2,
+      }),
+    })
+    expect(analyzeResp.status).toBe(200)
+    const analyzed = (await analyzeResp.json()) as {
+      analysis: { bestMoveUci: string | null; lines: Array<{ pvSan: Array<string> }> }
+    }
+    expect(analyzed.analysis.bestMoveUci).toMatch(/^[a-h][1-8][a-h][1-8][qrbn]?$/)
+    expect(analyzed.analysis.lines.length).toBeGreaterThanOrEqual(2)
+    expect(analyzed.analysis.lines[0]!.pvSan.length).toBeGreaterThanOrEqual(1)
+
+    // Create a persistent chess game so chess.sqlite has data, then run atomic dual dump
+    const createResp = await fetch(`${base()}/v1/web/chess/games`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer user-token",
+        Origin: base(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Container Qualification Game",
+        seats: { white: { kind: "human" }, black: { kind: "human" } },
+      }),
+    })
+    expect(createResp.status).toBe(201)
+
+    const dumps = join(data, "dumps")
+    mkdirSync(dumps, { recursive: true, mode: 0o777 })
+    chmodSync(dumps, 0o777)
+    const dumpOut = podmanOk(
+      "run", "--rm", "--read-only", "--network", "none",
+      "--tmpfs", "/tmp:rw,size=128m",
+      "--volume", `${data}:/data:rw,z`,
+      "--cap-drop", "all", "--security-opt", "no-new-privileges",
+      ...containerEnv, loadedImage, "db", "dump", "/data/dumps/web.sqlite",
+    )
+    expect(dumpOut).toContain("wrote /data/dumps/web.sqlite")
+    expect(dumpOut).toContain("wrote /data/dumps/chess.sqlite")
+    expect(existsSync(join(dumps, "web.sqlite"))).toBe(true)
+    expect(existsSync(join(dumps, "chess.sqlite"))).toBe(true)
+    expect(statSync(join(dumps, "web.sqlite")).size).toBeGreaterThan(0)
+    expect(statSync(join(dumps, "chess.sqlite")).size).toBeGreaterThan(0)
+  }, 60_000)
 })

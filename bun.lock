@@ -83,9 +83,30 @@
       "dependencies": {
         "@ashe-agent/platform": "workspace:*",
         "@ashe-agent/protocol": "workspace:*",
+        "@ashe-agent/web-chess": "workspace:*",
         "@ashe-agent/web-shared": "workspace:*",
         "@opentelemetry/api-logs": "0.223.0",
         "effect": "4.1.0",
+      },
+    },
+    "packages/web/chess": {
+      "name": "@ashe-agent/web-chess",
+      "version": "0.0.0",
+      "dependencies": {
+        "@ashe-agent/platform": "workspace:*",
+        "@ashe-agent/protocol": "workspace:*",
+        "@ashe-agent/web-shared": "workspace:*",
+        "chess.js": "1.4.0",
+        "effect": "4.1.0",
+        "pngjs": "7.0.0",
+      },
+      "devDependencies": {
+        "@types/react": "19.3.0",
+      },
+      "peerDependencies": {
+        "lucide-react": "1.65.0",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
       },
     },
     "packages/web/client": {
@@ -93,6 +114,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@ashe-agent/protocol": "workspace:*",
+        "@ashe-agent/web-chess": "workspace:*",
         "@ashe-agent/web-shared": "workspace:*",
         "@base-ui/react": "1.9.0",
         "@fontsource-variable/geist": "5.3.0",
@@ -143,6 +165,8 @@
     "@ashe-agent/protocol": ["@ashe-agent/protocol@workspace:packages/protocol"],
 
     "@ashe-agent/web-backend": ["@ashe-agent/web-backend@workspace:packages/web/backend"],
+
+    "@ashe-agent/web-chess": ["@ashe-agent/web-chess@workspace:packages/web/chess"],
 
     "@ashe-agent/web-client": ["@ashe-agent/web-client@workspace:packages/web/client"],
 
@@ -527,6 +551,8 @@
     "character-entities-legacy": ["character-entities-legacy@3.0.0", "", {}, "sha512-RpPp0asT/6ufRm//AJVwpViZbGM/MkjQFxJccQRHmISF/22NBtsHqAWmL+/pmkPWoIUJdWyeVleTl1wydHATVQ=="],
 
     "character-reference-invalid": ["character-reference-invalid@2.0.1", "", {}, "sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw=="],
+
+    "chess.js": ["chess.js@1.4.0", "", {}, "sha512-BBJgrrtKQOzFLonR0l+k64A98NLemPwNsCskwb+29bRwobUa4iTm51E1kwGPbWXAcfdDa18nad6vpPPKPWarqw=="],
 
     "class-variance-authority": ["class-variance-authority@0.7.1", "", { "dependencies": { "clsx": "^2.1.1" } }, "sha512-Ka+9Trutv7G8M6WT6SeiRWz792K5qEqIGEGzXKhAE6xOWAY6pPH8U+9IY3oCMv6kqTmLsv7Xh/2w2RigkePMsg=="],
 
