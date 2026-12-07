@@ -107,13 +107,12 @@ const readFirstWsUrlLine = async (
 /**
  * Runs `ashe-agent migrate`, mints an ephemeral API token, and starts a
  * loopback API-token-only `ashe-agent serve` on port 0 scoped to the active
- * `ASHE_AGENT_HOME` and config inputs. `stop()` shares one teardown promise
- * so concurrent callers await process termination and token revocation.
+ * `ASHE_AGENT_HOME`. `stop()` shares one teardown promise so concurrent
+ * callers await process termination and token revocation.
  */
 export const startLocalHarnessServer = async (opts: {
   readonly harnessBin: string | null
   readonly home: string | null
-  readonly configFile: string
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly startupTimeoutMs?: number
 }): Promise<LocalServerHandle> => {
@@ -123,7 +122,6 @@ export const startLocalHarnessServer = async (opts: {
     ...sourceEnv,
     ASHE_AGENT_PROFILE: "development",
     ASHE_AGENT_API_TOKEN_ONLY: "true",
-    ASHE_AGENT_CONFIG_FILE: opts.configFile,
     ASHE_AGENT_LISTEN_HOST: "127.0.0.1",
     ASHE_AGENT_LISTEN_PORT: "0",
   }

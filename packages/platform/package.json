@@ -1,0 +1,61 @@
+{
+  "name": "@ashe-agent/platform",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./inputs": {
+      "types": "./src/inputs/index.ts",
+      "default": "./src/inputs/index.ts"
+    },
+    "./telemetry": {
+      "types": "./src/telemetry/index.ts",
+      "default": "./src/telemetry/index.ts"
+    },
+    "./telemetry/headers": {
+      "types": "./src/telemetry/headers.ts",
+      "default": "./src/telemetry/headers.ts"
+    },
+    "./telemetry/sdk": {
+      "types": "./src/telemetry/sdk.ts",
+      "default": "./src/telemetry/sdk.ts"
+    },
+    "./telemetry/signals": {
+      "types": "./src/telemetry/signals.ts",
+      "default": "./src/telemetry/signals.ts"
+    },
+    "./telemetry/testing": {
+      "types": "./src/telemetry/testing.ts",
+      "default": "./src/telemetry/testing.ts"
+    },
+    "./store/database": {
+      "types": "./src/store/database.ts",
+      "default": "./src/store/database.ts"
+    },
+    "./store/dump": {
+      "types": "./src/store/dump.ts",
+      "default": "./src/store/dump.ts"
+    },
+    "./worker": {
+      "types": "./src/worker/limits.ts",
+      "default": "./src/worker/limits.ts"
+    }
+  },
+  "dependencies": {
+    "@effect/opentelemetry": "4.1.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/api-logs": "0.223.0",
+    "@opentelemetry/exporter-logs-otlp-http": "0.223.0",
+    "@opentelemetry/exporter-logs-otlp-proto": "0.223.0",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.223.0",
+    "@opentelemetry/exporter-metrics-otlp-proto": "0.223.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.223.0",
+    "@opentelemetry/resources": "2.12.0",
+    "@opentelemetry/sdk-logs": "0.223.0",
+    "@opentelemetry/sdk-metrics": "2.12.0",
+    "@opentelemetry/sdk-trace-base": "2.12.0",
+    "@opentelemetry/sdk-trace-node": "2.12.0",
+    "effect": "4.1.0"
+  }
+}

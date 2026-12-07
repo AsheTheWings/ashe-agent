@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Result } from "effect"
-import { parseOtlpHeaders } from "../src/telemetry/headers.ts"
+import { parseOtlpHeaders } from "@ashe-agent/platform/telemetry/headers"
 
 describe("OTLP headers file", () => {
   test("parses name=value lines, percent-decoding values while skipping blanks and comments", () => {

@@ -1,5 +1,5 @@
 import { logs, SeverityNumber } from "@opentelemetry/api-logs"
-import { ATTRIBUTES, LOGS, SCOPE } from "@ashe-agent/harness/telemetry/signals"
+import { SCOPE, WEB_ATTRIBUTES, WEB_LOGS } from "./telemetry/signals.ts"
 import type { DiagnosticRecord } from "@ashe-agent/web-shared/web-state"
 
 export const diagnosticNames = ["web.sync", "web.interaction", "web.render_failure", "web.draft", "web.auth"] as const
@@ -23,7 +23,7 @@ export class DiagnosticError extends Error {
 const NANO_TIMESTAMP = /^\d{1,20}$/
 
 const validAttribute = (key: string, item: unknown): item is string | number | boolean => {
-  const spec = (ATTRIBUTES as Record<string, { readonly type: string; readonly values?: ReadonlyArray<string> }>)[key]
+  const spec = (WEB_ATTRIBUTES as Record<string, { readonly type: string; readonly values?: ReadonlyArray<string> }>)[key]
   if (spec === undefined) return false
   if (spec.type === "boolean") return typeof item === "boolean"
   if (spec.type === "int") {
@@ -71,7 +71,7 @@ export const parseDiagnostics = (body: unknown): ReadonlyArray<DiagnosticRecord>
 export const exportDiagnostics = (records: ReadonlyArray<DiagnosticRecord>) => {
   const logger = logs.getLogger(SCOPE)
   for (const record of records) {
-    const severity = LOGS[record.name as DiagnosticName].severity
+    const severity = WEB_LOGS[record.name as DiagnosticName].severity
     const attributes: Record<string, string | number | boolean> = { ...record.attributes }
     logger.emit({
       eventName: record.name,

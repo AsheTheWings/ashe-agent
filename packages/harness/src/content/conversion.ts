@@ -1,6 +1,6 @@
 import { inspect } from "node:util"
 import { endSpan, recordDuration, startSpan, type ErrorClass } from "../telemetry/signals.ts"
-import { softLimit, verifyWorkerLimits as verifyRawWorkerLimits, type WorkerCommand } from "./worker-limits.ts"
+import { softLimit, verifyWorkerLimits as verifyRawWorkerLimits, type WorkerCommand } from "@ashe-agent/platform/worker"
 
 export { softLimit, type WorkerCommand }
 

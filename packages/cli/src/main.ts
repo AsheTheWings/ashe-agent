@@ -90,7 +90,7 @@ const resolveTextInput = async (flags: ParsedFlags, startIndex: number): Promise
 const requireServerUrl = (inputs: CliInputs): string => {
   if (inputs.cliServerUrl === null) {
     throw new InputValidationError([
-      "  ASHE_AGENT_CLI_SERVER_URL: is required (set --server, ASHE_AGENT_CLI_SERVER_URL, or cliServerUrl in config.json)",
+      "  ASHE_AGENT_CLI_SERVER_URL: is required (set --server, ASHE_AGENT_CLI_SERVER_URL, or cliServerUrl in cli.json)",
     ])
   }
   return inputs.cliServerUrl
@@ -538,7 +538,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       if (f.positionals.length > 0) throw new UsageError("check takes no positional arguments")
       const info = {
         home: inputs.home,
-        configFile: inputs.configFile,
+        configFile: inputs.cliConfigFile,
         cliStateDir: inputs.cliStateDir,
         serverUrl: inputs.cliServerUrl,
         origin: inputs.cliServerUrl !== null ? deriveOrigin(inputs.cliServerUrl, inputs.cliOrigin) : inputs.cliOrigin,
@@ -1424,7 +1424,6 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
           localHandle = await startLocalHarnessServer({
             harnessBin,
             home: inputs.home,
-            configFile: inputs.configFile,
           })
           wsUrl = localHandle.wsUrl
           token = localHandle.token

@@ -1,7 +1,7 @@
 import { Redacted, Result } from "effect"
-import { processSources } from "@ashe-agent/harness/inputs"
-import { resolveInputs, type Inputs, type Sources } from "@ashe-agent/harness/inputs/resolve"
-import { parseOtlpHeaders } from "@ashe-agent/harness/telemetry/headers"
+import { processSources, type Sources } from "@ashe-agent/platform/inputs"
+import { parseOtlpHeaders } from "@ashe-agent/platform/telemetry/headers"
+import { resolveWebInputs, type WebInputs } from "./inputs/resolve.ts"
 
 export class WebInputError extends Error {
   constructor(readonly issues: ReadonlyArray<{ readonly input: string; readonly problem: string }>) {
@@ -12,13 +12,13 @@ export class WebInputError extends Error {
 
 export type WebConfig = {
   readonly profile: "development" | "production"
-  readonly inputs: Inputs<"webServe">
+  readonly inputs: WebInputs<"webServe">
   readonly observerToken: Redacted.Redacted<string>
   readonly otlpHeaders: Redacted.Redacted<Record<string, string>>
 }
 
 export const loadWebConfig = (sources: Sources = processSources()): WebConfig => {
-  const resolution = resolveInputs("webServe", sources)
+  const resolution = resolveWebInputs("webServe", sources)
   if (!resolution.ok) throw new WebInputError(resolution.issues)
   const { inputs, profile } = resolution
   if (inputs.webObserverCredential === null) {

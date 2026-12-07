@@ -1,16 +1,16 @@
 import { existsSync, mkdirSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { processSources } from "@ashe-agent/harness/inputs"
-import { resolveInputs } from "@ashe-agent/harness/inputs/resolve"
-import { openDatabase, openDatabaseReadonly } from "@ashe-agent/harness/store/database"
-import { dumpDatabase } from "@ashe-agent/harness/store/dump"
-import { startTelemetry } from "@ashe-agent/harness/telemetry"
+import { processSources } from "@ashe-agent/platform/inputs"
+import { openDatabase, openDatabaseReadonly } from "@ashe-agent/platform/store/database"
+import { dumpDatabase } from "@ashe-agent/platform/store/dump"
+import { startTelemetry } from "@ashe-agent/platform/telemetry/sdk"
 import type { WebSessionState } from "@ashe-agent/web-shared/web-state"
 import { BoundedArtifactCompiler } from "./artifacts/compiler.ts"
 import { WebArtifactService } from "./artifacts/service.ts"
 import { WebArtifactStore } from "./artifacts/store.ts"
 import { createArtifactToolHandler } from "./artifacts/tools.ts"
 import { loadWebConfig, WebInputError, type WebConfig } from "./config.ts"
+import { resolveWebInputs } from "./inputs/resolve.ts"
 import { applyMigrations, discoverMigrations, MigrationError, readMigrationStatus } from "./migrations.ts"
 import { WebObserver } from "./observer.ts"
 import { WebServer } from "./server.ts"
@@ -38,7 +38,7 @@ const usageError = (message: string): never => fail(`${message}\n\n${usage}`, 64
 const databasePath = (stateDir: string) => join(stateDir, "web.sqlite")
 
 const commandMigrate = (statusOnly: boolean) => {
-  const resolution = resolveInputs("webMigrate", processSources())
+  const resolution = resolveWebInputs("webMigrate", processSources())
   if (!resolution.ok) {
     const message = resolution.issues.map((issue) => `  ${issue.input}: ${issue.problem}`).join("\n")
     return fail(`invalid inputs\n${message}`, 2)
@@ -71,7 +71,7 @@ const commandMigrate = (statusOnly: boolean) => {
 }
 
 const commandDump = (given: string) => {
-  const resolution = resolveInputs("webDb", processSources())
+  const resolution = resolveWebInputs("webDb", processSources())
   if (!resolution.ok) {
     const message = resolution.issues.map((issue) => `  ${issue.input}: ${issue.problem}`).join("\n")
     return fail(`invalid inputs\n${message}`, 2)

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { SeverityNumber } from "@opentelemetry/api-logs"
-import { memoryTelemetry, offCatalog } from "../../../harness/test/support/telemetry.ts"
+import { memoryTelemetry, offCatalogFor } from "@ashe-agent/platform/telemetry/testing"
 import { DiagnosticError, diagnosticNames, exportDiagnostics, parseDiagnostics } from "../src/diagnostics.ts"
+import { webSignalSlice } from "../src/telemetry/signals.ts"
 
 test("web diagnostics expose catalog bodies, severities, and scope to the real log SDK", async () => {
   const telemetry = memoryTelemetry()
@@ -19,7 +20,7 @@ test("web diagnostics expose catalog bodies, severities, and scope to the real l
       expect(record.severityNumber).toBe(warning ? SeverityNumber.WARN : SeverityNumber.INFO)
       expect(record.attributes).toEqual({})
     }
-    expect(await offCatalog(telemetry)).toEqual([])
+    expect(await offCatalogFor(telemetry, webSignalSlice)).toEqual([])
   } finally {
     await telemetry.stop()
   }

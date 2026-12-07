@@ -1,17 +1,8 @@
-import { context, isSpanContextValid, metrics, ROOT_CONTEXT, trace, SpanStatusCode, type Attributes, type Context, type Span } from "@opentelemetry/api"
-import { logs, SeverityNumber } from "@opentelemetry/api-logs"
+import { createSignalEmitter, SCOPE, type SignalSlice, type SpanNotes as GenericSpanNotes } from "@ashe-agent/platform/telemetry/signals"
 
-/**
- * The signal catalog: every span, metric, and log record the server emits,
- * with its attributes, units, and error classes. Bump the version whenever
- * a name, attribute, unit, or error class changes.
- */
-export const SIGNAL_CATALOG_VERSION = 17
+export { SCOPE }
 
-/** The instrumentation scope of every signal. */
-export const SCOPE = "ashe-agent"
-
-/** Stable error classes, carried as `error.type`. */
+/** Stable harness error classes, carried as `error.type`. */
 export const ERROR_CLASSES = [
   "invalid_request",
   "method_not_found",
@@ -56,12 +47,6 @@ export const ERROR_CLASSES = [
   "upload_invalid",
   "upload_quota",
   "title_generation_failed",
-  "artifact_bundle_failed",
-  "artifact_bundle_timeout",
-  "artifact_bundle_limit",
-  "artifact_state_conflict",
-  "artifact_network_denied",
-  "artifact_rate_limited",
   "agent_db_invalid_name",
   "agent_db_not_found",
   "agent_db_forbidden_sql",
@@ -74,9 +59,6 @@ export const ERROR_CLASSES = [
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
 
-/** Whether `code`, such as a turn failure's code, is one of the stable error classes. */
-export const isErrorClass = (code: string): code is ErrorClass => (ERROR_CLASSES as ReadonlyArray<string>).includes(code)
-
 export const TURN_STATUSES = ["finished", "failed", "canceled", "interrupted"] as const
 export const TOOL_OUTCOMES = ["success", "failed", "canceled", "declined", "interrupted"] as const
 export const WORKFLOW_KINDS = ["context_management"] as const
@@ -86,67 +68,7 @@ export const QUESTION_OUTCOMES = ["answered", "message", "canceled"] as const
 export const ACTION_OUTCOMES = ["completed", "canceled", "timedOut", "disconnected", "failed"] as const
 export const CHECKPOINT_WINDOW_CAUSES = ["creation", "context_management"] as const
 export const SIGN_IN_OUTCOMES = ["signed_in", "denied", "not_owner", "github_failed", "unknown_state", "wrong_password", "sign_in_throttled"] as const
-export const WEB_OPERATIONS = [
-  "sync",
-  "renew",
-  "command",
-  "snapshot",
-  "reconcile",
-  "validate",
-  "read",
-  "filing",
-  "save",
-  "restore",
-  "organization.set",
-  "read.set",
-  "file.manual",
-  "undo",
-] as const
-export const WEB_OUTCOMES = [
-  "ok",
-  "confirmed",
-  "rejected",
-  "uncertain",
-  "unavailable",
-  "unauthenticated",
-  "unauthorized",
-  "expired",
-  "binding",
-  "unsupported_version",
-  "stale",
-  "conflict",
-  "not_found",
-  "invalid",
-  "internal",
-] as const
-export const WEB_ERROR_TYPES = ["component_error", "render_error", "content_error"] as const
 export const SUBSCRIPTION_SUPPRESSION_REASONS = ["reentry"] as const
-export const ARTIFACT_BUNDLE_OUTCOMES = [
-  "success",
-  "invalid",
-  "compile",
-  "limit",
-  "timeout",
-  "output",
-  "queue",
-  "canceled",
-  "unsupported",
-  "failed",
-] as const
-export const ARTIFACT_OPERATIONS = [
-  "create",
-  "update",
-  "get",
-  "list",
-  "link",
-  "unlink",
-  "delete",
-  "window",
-  "state",
-  "interact",
-  "event",
-  "network_permission",
-] as const
 export const AGENT_DB_OPERATIONS = ["list", "schema", "query", "execute", "delete"] as const
 export const CLIENT_PRIMITIVE_OPERATIONS = [
   "register_titles",
@@ -167,7 +89,6 @@ export const CLIENT_PRIMITIVE_OUTCOMES = [
   "failed",
 ] as const
 
-/** Every attribute a signal may carry, with its type and, when bounded by a list, its values. */
 export const ATTRIBUTES = {
   "rpc.method": { type: "string", description: "The protocol method, or `unknown` for a method the protocol does not define." },
   "error.type": { type: "string", values: ERROR_CLASSES, description: "The error class of a failed operation." },
@@ -254,26 +175,6 @@ export const ATTRIBUTES = {
     values: ["message", "subscribe", "unsubscribe", "fork", "list", "set_title"] as const,
     description: "The session communication operation.",
   },
-  "ashe_agent.artifact.operation": {
-    type: "string",
-    values: ARTIFACT_OPERATIONS,
-    description: "The artifact lifecycle, state, window, or interaction operation.",
-  },
-  "ashe_agent.artifact.bundle.outcome": {
-    type: "string",
-    values: ARTIFACT_BUNDLE_OUTCOMES,
-    description: "How a bounded artifact compiler worker job ended.",
-  },
-  "ashe_agent.artifact.kind": {
-    type: "string",
-    values: ["app"] as const,
-    description: "The kind of interactive artifact operated on.",
-  },
-  "ashe_agent.artifact.source": {
-    type: "string",
-    values: ["custom", "builtin"] as const,
-    description: "Whether the interactive artifact is custom TSX or built-in.",
-  },
   "ashe_agent.agent_db.operation": {
     type: "string",
     values: AGENT_DB_OPERATIONS,
@@ -289,30 +190,10 @@ export const ATTRIBUTES = {
     values: CLIENT_PRIMITIVE_OUTCOMES,
     description: "How a Harness-Client primitive operation ended.",
   },
-  "web.operation": {
-    type: "string",
-    values: WEB_OPERATIONS,
-    description: "A built-in web operation: sync, renew, command, snapshot, reconcile, validate, read, filing, save, restore, or organization command.",
-  },
-  "web.outcome": {
-    type: "string",
-    values: WEB_OUTCOMES,
-    description: "The bounded outcome class of a built-in web operation.",
-  },
-  "web.view": { type: "string", values: ["chat", "session", "window-snapshots"] as const, description: "The selected built-in web view." },
-  "web.error_type": {
-    type: "string",
-    values: WEB_ERROR_TYPES,
-    description: "A bounded renderer or content failure class.",
-  },
-  "web.revision_gap": { type: "boolean", description: "Whether a web-state update required snapshot reconciliation." },
-  "web.queue_depth": { type: "int", description: "The bounded number of queued browser diagnostics." },
-  "web.protocol_version": { type: "int", description: "The built-in web-state protocol version." },
 } as const
 
 export type AttributeName = keyof typeof ATTRIBUTES
-type AttributeValue = string | boolean | number
-type SignalAttributes = Partial<Record<AttributeName, AttributeValue>>
+export type SpanNotes = GenericSpanNotes<AttributeName, ErrorClass>
 
 export const SPANS = {
   "ashe_agent.request": { description: "One protocol request, authentication included.", attributes: ["rpc.method", "error.type"] },
@@ -399,14 +280,6 @@ export const SPANS = {
     description: "One background auxiliary call generating or updating a session display title.",
     attributes: ["ashe_agent.model", "error.type"],
   },
-  "ashe_agent.artifact.bundle": {
-    description: "One bounded custom artifact TSX compilation worker job.",
-    attributes: ["ashe_agent.artifact.bundle.outcome", "error.type"],
-  },
-  "ashe_agent.artifact.operation": {
-    description: "One artifact lifecycle, state, window, or wake-up event operation.",
-    attributes: ["ashe_agent.artifact.operation", "ashe_agent.artifact.kind", "ashe_agent.artifact.source", "error.type"],
-  },
   "ashe_agent.agent_db.operation": {
     description: "One named agent SQLite database operation.",
     attributes: ["ashe_agent.agent_db.operation", "error.type"],
@@ -460,12 +333,6 @@ export const METRICS = {
     description: "Duration of one bounded PDF or image conversion worker job.",
     attributes: ["ashe_agent.conversion.outcome"],
   },
-  "ashe_agent.artifact.bundle.duration": {
-    kind: "histogram",
-    unit: "s",
-    description: "Duration of one bounded custom artifact TSX compilation worker job.",
-    attributes: ["ashe_agent.artifact.bundle.outcome"],
-  },
   "ashe_agent.agent_db.duration": {
     kind: "histogram",
     unit: "s",
@@ -503,193 +370,28 @@ export const LOGS = {
     description: "Full captured output could not be retained; the tool outcome is preserved with explicit loss.",
     attributes: ["ashe_agent.content.operation", "error.type"],
   },
-  "web.sync": {
-    severity: "INFO",
-    description: "A built-in web synchronization operation completed or failed.",
-    attributes: ["web.operation", "web.outcome", "web.revision_gap", "web.protocol_version"],
-  },
-  "web.interaction": {
-    severity: "INFO",
-    description: "A built-in web composer, history, or attention interaction completed or failed.",
-    attributes: ["web.operation", "web.outcome", "web.view"],
-  },
-  "web.render_failure": {
-    severity: "WARN",
-    description: "A typed web renderer failed and its block used the generic fallback.",
-    attributes: ["web.error_type", "web.view"],
-  },
-  "web.draft": {
-    severity: "WARN",
-    description: "A browser draft operation could not persist or restore its local state.",
-    attributes: ["web.operation", "web.outcome"],
-  },
-  "web.auth": {
-    severity: "INFO",
-    description: "A built-in web credential validation or same-socket renewal completed.",
-    attributes: ["web.operation", "web.outcome"],
-  },
 } as const satisfies Record<string, { severity: "ERROR" | "WARN" | "INFO"; description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export type SpanName = keyof typeof SPANS
-type MetricName = keyof typeof METRICS
-type HistogramName = { [Name in MetricName]: (typeof METRICS)[Name]["kind"] extends "histogram" ? Name : never }[MetricName]
-type CounterName = { [Name in MetricName]: (typeof METRICS)[Name]["kind"] extends "counter" ? Name : never }[MetricName]
-type LogName = keyof typeof LOGS
 
-const tracer = () => trace.getTracer(SCOPE)
-
-const histograms = new Map<HistogramName, ReturnType<ReturnType<typeof metrics.getMeter>["createHistogram"]>>()
-const histogram = (name: HistogramName) => {
-  let instrument = histograms.get(name)
-  if (instrument === undefined) {
-    instrument = metrics.getMeter(SCOPE).createHistogram(name, { unit: METRICS[name].unit, description: METRICS[name].description })
-    histograms.set(name, instrument)
-  }
-  return instrument
-}
-
-const counters = new Map<CounterName, ReturnType<ReturnType<typeof metrics.getMeter>["createCounter"]>>()
-const counter = (name: CounterName) => {
-  let instrument = counters.get(name)
-  if (instrument === undefined) {
-    instrument = metrics.getMeter(SCOPE).createCounter(name, { unit: METRICS[name].unit, description: METRICS[name].description })
-    counters.set(name, instrument)
-  }
-  return instrument
-}
-
-/** Drops the cached instruments, so the next records use the meter provider registered now. */
-export const resetInstruments = () => {
-  histograms.clear()
-  counters.clear()
-}
-
-/** Records `value`, such as a duration in seconds, on the histogram `name`. */
-export const recordDuration = (name: HistogramName, value: number, attributes: SignalAttributes) => histogram(name).record(value, attributes as Attributes)
-
-/** Adds one to the counter `name`. */
-export const countOne = (name: CounterName, attributes: SignalAttributes) => counter(name).add(1, attributes as Attributes)
-
-/** Starts the span `name`, a child of `parent` or of the active context. */
-export const startSpan = (name: SpanName, attributes: SignalAttributes, parent: Context = context.active()): Span =>
-  tracer().startSpan(name, { attributes: attributes as Attributes }, parent)
-
-/** Starts a root span for asynchronous work, linking it to any active span in `origin`. */
-export const startLinkedRootSpan = (name: SpanName, attributes: SignalAttributes, origin: Context = context.active()): Span => {
-  const link = trace.getSpanContext(origin)
-  return tracer().startSpan(
-    name,
-    {
-      attributes: attributes as Attributes,
-      ...(link !== undefined && isSpanContextValid(link) ? { links: [{ context: link }] } : {}),
-    },
-    ROOT_CONTEXT,
-  )
-}
-
-/** Ends `span`, marking it failed with `errorClass` when one is given. */
-export const endSpan = (span: Span, attributes: SignalAttributes = {}, errorClass?: ErrorClass) => {
-  span.setAttributes(attributes as Attributes)
-  if (errorClass !== undefined) {
-    span.setAttribute("error.type", errorClass)
-    span.setStatus({ code: SpanStatusCode.ERROR })
-  }
-  span.end()
-}
-
-/** What a traced operation may add to its span before it ends. */
-export interface SpanNotes {
-  readonly set: (attributes: SignalAttributes) => void
-  /** Marks the span failed with `errorClass`, though the operation goes on. */
-  readonly fail: (errorClass: ErrorClass) => void
-}
-
-const notesOf = (span: Span) => {
-  let failed: ErrorClass | undefined
-  const notes: SpanNotes = { set: (attributes) => span.setAttributes(attributes as Attributes), fail: (errorClass) => (failed = errorClass) }
-  return { notes, failed: () => failed }
-}
-
-/**
- * Runs `work` inside the span `name`, a child of `parent`. A throw ends the
- * span as `failure`, or the class `failure` gives the thrown error, or as
- * `canceled` when `signal`, or the abort `work` threw, says the work was
- * canceled, and rethrows.
- */
-export const traced = <A>(
-  name: SpanName,
-  attributes: SignalAttributes,
-  parent: Context,
-  failure: Failure,
-  work: (notes: SpanNotes) => A,
-  signal?: AbortSignal,
-): A => {
-  const span = startSpan(name, attributes, parent)
-  const { notes, failed } = notesOf(span)
-  try {
-    const result = otelContextWith(span, parent, () => work(notes))
-    endSpan(span, {}, failed())
-    return result
-  } catch (error) {
-    endSpan(span, {}, canceled(error, signal) ? "canceled" : classOf(failure, error))
-    throw error
-  }
-}
-
-/** `traced` for asynchronous work. */
-export const tracedAsync = async <A>(
-  name: SpanName,
-  attributes: SignalAttributes,
-  parent: Context,
-  failure: Failure,
-  work: (notes: SpanNotes) => Promise<A>,
-  signal?: AbortSignal,
-): Promise<A> => {
-  const span = startSpan(name, attributes, parent)
-  const { notes, failed } = notesOf(span)
-  try {
-    const result = await otelContextWith(span, parent, () => work(notes))
-    endSpan(span, {}, failed())
-    return result
-  } catch (error) {
-    endSpan(span, {}, canceled(error, signal) ? "canceled" : classOf(failure, error))
-    throw error
-  }
-}
-
-/** The error class of a traced operation's throw: one class, or one per thrown error. */
-export type Failure = ErrorClass | ((error: unknown) => ErrorClass)
-
-const classOf = (failure: Failure, error: unknown) => (typeof failure === "function" ? failure(error) : failure)
-
-const otelContextWith = <A>(span: Span, parent: Context, work: () => A): A => context.with(trace.setSpan(parent, span), work)
-
-const canceled = (error: unknown, signal: AbortSignal | undefined) =>
-  signal?.aborted === true || (error instanceof DOMException && error.name === "AbortError")
-
-/** The context with `span` active under `parent`. */
-export const withSpan = (span: Span, parent: Context = context.active()) => trace.setSpan(parent, span)
-
-/** Emits the log record `name`; its body is the catalog's description, never event data. */
-export const emitLog = (name: LogName, attributes: Partial<Record<AttributeName, string | Array<string>>>) =>
-  logs.getLogger(SCOPE).emit({
-    eventName: name,
-    body: LOGS[name].description,
-    severityNumber: LOGS[name].severity === "ERROR" ? SeverityNumber.ERROR : LOGS[name].severity === "WARN" ? SeverityNumber.WARN : SeverityNumber.INFO,
-    severityText: LOGS[name].severity,
-    attributes,
-  })
-
-/** The catalog as data, for `schemas/signals.json`. */
-export const signalCatalog = () => ({
-  version: SIGNAL_CATALOG_VERSION,
-  scope: SCOPE,
-  attributes: ATTRIBUTES,
+export const harnessSignalSlice = {
   errorClasses: ERROR_CLASSES,
+  attributes: ATTRIBUTES,
   spans: SPANS,
   metrics: METRICS,
   logs: LOGS,
-})
+} as const satisfies SignalSlice
 
-/** `schemas/signals.json`: the signal catalog, rendered. */
-export const renderSignalCatalog = () => `${JSON.stringify(signalCatalog(), null, 2)}\n`
+const emitter = createSignalEmitter(harnessSignalSlice)
+
+export const isErrorClass = emitter.isErrorClass
+export const resetInstruments = emitter.resetInstruments
+export const recordDuration = emitter.recordDuration
+export const countOne = emitter.countOne
+export const startSpan = emitter.startSpan
+export const startLinkedRootSpan = emitter.startLinkedRootSpan
+export const endSpan = emitter.endSpan
+export const traced = emitter.traced
+export const tracedAsync = emitter.tracedAsync
+export const withSpan = emitter.withSpan
+export const emitLog = emitter.emitLog

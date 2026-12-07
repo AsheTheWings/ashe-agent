@@ -62,7 +62,7 @@ invalid inputs, and `64` on usage errors.
 Global options accepted before or after the subcommand (until `--`):
 
 - `--home <dir>`: scope config and state under `<dir>` (`ASHE_AGENT_HOME`).
-- `--config <path>`: explicit config file path.
+- `--config <path>`: explicit CLI config file path (`ASHE_AGENT_CLI_CONFIG_FILE`).
 - `--server <url>`: server WebSocket or HTTP URL (HTTP/HTTPS URLs normalize to `/v1/ws`).
 - `--origin <url>`: `Origin` header for development-password sign-in.
 - `--token-file <path>`: owner-only (`0600`) file holding an API token.
@@ -71,7 +71,7 @@ Global options accepted before or after the subcommand (until `--`):
 
 | Command | What it does |
 | --- | --- |
-| `exec [opts] [prompt...]` | Creates a session, submits a prompt (positional, `--file`, `--stdin`, and repeatable `--attach`), handles live actions (`--auto-approve once\|always\|reject`, defaulting to `reject`; `--on-question skip\|fail`, defaulting to `skip`), streams output until idle, and optionally writes session artifacts to `--out <dir>`. Passing `--local` (with optional `--harness-bin <abs-path>`) migrates, mints an ephemeral API token, starts a loopback API-token-only `ashe-agent serve` on port `0` scoped to the active home and config, runs the turn, stops the server, and revokes the token. |
+| `exec [opts] [prompt...]` | Creates a session, submits a prompt (positional, `--file`, `--stdin`, and repeatable `--attach`), handles live actions (`--auto-approve once\|always\|reject`, defaulting to `reject`; `--on-question skip\|fail`, defaulting to `skip`), streams output until idle, and optionally writes session artifacts to `--out <dir>`. Passing `--local` (with optional `--harness-bin <abs-path>`) migrates, mints an ephemeral API token, starts a loopback API-token-only `ashe-agent serve` on port `0` scoped to the active home, runs the turn, stops the server, and revokes the token. |
 | `login --password-file <path>` | Exchanges a development password from an owner-only file over PKCE and saves `0600` credentials under the CLI state directory. |
 | `logout` | Deletes stored development sign-in credentials from the CLI state directory. |
 | `check` | Validates CLI inputs and prints the resolved config path, state directory, and server URL. |

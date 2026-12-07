@@ -18,10 +18,12 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of seven packages. `packages/harness`
-holds the server's input layer, store, WebSocket server, turn loop, and
-the `ashe-agent` command; `packages/protocol` the protocol's message
-schemas; `packages/codemode` the interpreter that runs code mode
+The repository is a Bun workspace of eight packages. `packages/platform`
+holds the shared input layering, OpenTelemetry SDK and signal-catalog
+primitives, SQLite open/dump helpers, and bounded worker-limit utilities;
+`packages/harness` holds the harness input slice, store, WebSocket server,
+turn loop, and the `ashe-agent` command; `packages/protocol` the protocol's
+message schemas; `packages/codemode` the interpreter that runs code mode
 programs; `packages/cli` the stateless `aa` CLI client; and nested
 `packages/web/shared`, `packages/web/backend`, and `packages/web/client`
 hold the web wire contracts, the Bun Full BFF web backend, and the

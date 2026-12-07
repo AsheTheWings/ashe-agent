@@ -547,7 +547,7 @@ describe("the bundle", () => {
       expect(check.exitCode).toBe(0)
       expect(JSON.parse(check.stdout.toString())).toMatchObject({
         home: homeDir,
-        configFile: join(homeDir, "config.json"),
+        configFile: join(homeDir, "cli.json"),
         cliStateDir: join(homeDir, "cli"),
       })
 

@@ -84,10 +84,28 @@ describe("package boundaries", () => {
     expect(violations).toEqual([])
   })
 
-  test("nested web packages keep strict dependency and runtime isolation", async () => {
+  test("nested web, cli, platform, and harness packages keep strict dependency and runtime isolation", async () => {
+    const platformDeps = manifestDependencies(await readJson("packages/platform/package.json"))
+    const harnessDeps = manifestDependencies(await readJson("packages/harness/package.json"))
+    const cliDeps = manifestDependencies(await readJson("packages/cli/package.json"))
     const sharedDeps = manifestDependencies(await readJson("packages/web/shared/package.json"))
     const backendDeps = manifestDependencies(await readJson("packages/web/backend/package.json"))
     const clientDeps = manifestDependencies(await readJson("packages/web/client/package.json"))
+
+    // packages/platform has zero dependency on any other workspace package
+    for (const dep of platformDeps) {
+      expect(dep.startsWith("@ashe-agent/")).toBe(false)
+    }
+
+    // packages/cli and packages/web/* never depend on @ashe-agent/harness
+    for (const deps of [cliDeps, sharedDeps, backendDeps, clientDeps]) {
+      expect(deps).not.toContain("@ashe-agent/harness")
+    }
+
+    // packages/harness never depends on cli or web packages
+    for (const forbidden of ["@ashe-agent/cli", "@ashe-agent/web-shared", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
+      expect(harnessDeps).not.toContain(forbidden)
+    }
 
     const forbiddenUi = ["react", "react-dom", "vite", "@vitejs/plugin-react", "@tailwindcss/vite", "tailwindcss", "happy-dom", "@types/react", "@types/react-dom"]
     for (const name of [...forbiddenUi, "@ashe-agent/harness", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
@@ -115,12 +133,26 @@ describe("package boundaries", () => {
     }
     expect(clientForbiddenImports).toEqual([])
 
+    const nonHarnessImportsOfHarness: Array<string> = []
+    for (const pattern of ["packages/cli/src/**/*.ts", "packages/web/backend/src/**/*.ts", "packages/web/shared/src/**/*.ts"]) {
+      for await (const path of new Glob(pattern).scan(root)) {
+        const text = await read(path)
+        if (/["']@ashe-agent\/harness(?:\/[^"']*)?["']/.test(text)) nonHarnessImportsOfHarness.push(path)
+      }
+    }
+    expect(nonHarnessImportsOfHarness).toEqual([])
+
     const sharedForbiddenImports: Array<string> = []
     for await (const path of new Glob("packages/web/shared/src/**/*.ts").scan(root)) {
       const text = await read(path)
       if (/["']bun:[^"']+["']/.test(text)) sharedForbiddenImports.push(path)
     }
     expect(sharedForbiddenImports).toEqual([])
+
+    const harnessCatalogText = await read("packages/harness/src/inputs/catalog.ts")
+    const harnessSignalsText = await read("packages/harness/src/telemetry/signals.ts")
+    expect(harnessCatalogText).not.toMatch(/\b(?:devWeb|webServe|webMigrate|webDb|webStateDir|cliServerUrl|artifactBundleWallMs)\b/)
+    expect(harnessSignalsText).not.toMatch(/["'](?:web\.|ashe_agent\.artifact\.)/)
   })
 })
 
