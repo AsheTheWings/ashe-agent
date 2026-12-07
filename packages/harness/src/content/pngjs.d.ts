@@ -1,7 +1,14 @@
 declare module "pngjs" {
+  export interface PngImage {
+    readonly width: number
+    readonly height: number
+    readonly data: Uint8Array
+  }
+
   export const PNG: {
     readonly sync: {
-      readonly write: (image: { readonly width: number; readonly height: number; readonly data: Uint8Array }) => Buffer
+      readonly read: (buffer: Uint8Array) => PngImage
+      readonly write: (image: PngImage) => Buffer
     }
   }
 }

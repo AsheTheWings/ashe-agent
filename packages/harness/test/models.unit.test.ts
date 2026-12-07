@@ -175,19 +175,19 @@ describe("checkpoint window sizes and the working margin", () => {
   })
 
   test("the working margin is the size less the seed, tool definitions, and reserve allowances", () => {
-    expect(workingMargin(254_000)).toBe(WORKING_MARGIN)
-    expect(workingMargin(480_000)).toBe(326_000)
+    expect(workingMargin(256_000)).toBe(WORKING_MARGIN)
+    expect(workingMargin(480_000)).toBe(324_000)
   })
 
   test("each model and title preferred maxCheckpointWindowSize needs the working margin", () => {
     const small = (context: number) => ({ providers: { main: { ...config().providers.main, models: { thinker: { ...reasoning, limit: { context } } } } } })
-    expect(problems(small(254_000))).toEqual([])
-    expect(problems(small(253_999))).toEqual([
+    expect(problems(small(256_000))).toEqual([])
+    expect(problems(small(255_999))).toEqual([
       "ASHE_AGENT_PROVIDERS: the model main/thinker leaves a working margin of 99999 tokens, below 100000",
     ])
     expect(
       problems({
-        titles: { helper: { preferredSettings: { model: { id: "main/sampler" }, maxCheckpointWindowSize: 253_000 } } },
+        titles: { helper: { preferredSettings: { model: { id: "main/sampler" }, maxCheckpointWindowSize: 255_000 } } },
       }),
     ).toEqual([
       "ASHE_AGENT_TITLES: the title helper sets a maxCheckpointWindowSize that leaves a working margin of 99000 tokens, below 100000",

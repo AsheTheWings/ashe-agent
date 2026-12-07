@@ -243,7 +243,7 @@ instructions, 4,000 each for the skill and code mode catalogs, 2,000 for the
 session facts, and 80,000 for the session checkpoint, of which 60,000 are its
 timelines allowance and 20,000 its recent transcript allowance. The tool
 definitions a model call offers, names, descriptions, and parameter schemas,
-have an allowance of 8,000. The reserve, 40,000, is the part of
+have an allowance of 10,000. The reserve, 40,000, is the part of
 `maxCheckpointWindowSize` whose shortfall starts the context management
 workflow. Each image in a call's input is estimated at 1,500 tokens by default;
 a native PDF is estimated at 2,000 with provider page expansion recorded as
