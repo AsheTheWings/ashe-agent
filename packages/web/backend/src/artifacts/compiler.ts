@@ -1,8 +1,8 @@
 import { inspect } from "node:util"
-import { endSpan, recordDuration, startSpan, type ErrorClass } from "../telemetry/signals.ts"
-import type { WorkerCommand } from "../content/conversion.ts"
+import { endSpan, recordDuration, startSpan, type ErrorClass } from "@ashe-agent/harness/telemetry/signals"
+import type { WorkerCommand } from "@ashe-agent/harness/worker"
 
-/** The only modules custom TSX artifacts may import; provided at runtime by `packages/web`. */
+/** The only modules custom TSX artifacts may import; provided at runtime by `packages/web/client`. */
 export const CURATED_ARTIFACT_MODULES = [
   "react",
   "react/jsx-runtime",
@@ -37,6 +37,7 @@ export class ArtifactCompileError extends Error {
     readonly diagnostics: ReadonlyArray<ArtifactCompileDiagnostic> = [],
   ) {
     super(message)
+    this.name = "ArtifactCompileError"
   }
 }
 

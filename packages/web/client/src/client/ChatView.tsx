@@ -10,6 +10,7 @@ import {
   RotateCcwIcon,
 } from "lucide-react"
 import type { SessionObservation } from "@ashe-agent/protocol"
+import { parseSessionWindowTarget, type SessionWindowTarget } from "@ashe-agent/web-shared/artifacts"
 import { cn } from "cn"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
@@ -51,11 +52,13 @@ const AgentBlock = memo(({
   now,
   modHeld,
   onInspectModelCall,
+  onOpenWindowTarget,
 }: {
   readonly item: AgentTurnItem
   readonly now: number
   readonly modHeld: boolean
   readonly onInspectModelCall?: ((modelCallId: string) => void) | undefined
+  readonly onOpenWindowTarget?: ((target: SessionWindowTarget) => void) | undefined
 }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
   const visibleParts = item.parts.filter((part) => part.type === "text")
@@ -76,13 +79,24 @@ const AgentBlock = memo(({
   }
 
   const renderEmbeddedImage = useCallback(
-    (image: EmbeddedMarkdownImage, alt: string) => (
-      <RetainedMedia
-        entry={{ content: image.content, name: alt || image.name }}
-        referenceId={image.referenceId}
-      />
-    ),
-    [],
+    (image: EmbeddedMarkdownImage, alt: string) => {
+      const target = parseSessionWindowTarget(image.metadata?.windowTarget)
+      return (
+        <RetainedMedia
+          entry={{ content: image.content, name: alt || image.name }}
+          referenceId={image.referenceId}
+          onPrimaryClick={
+            target !== null && onOpenWindowTarget !== undefined
+              ? () => onOpenWindowTarget(target)
+              : undefined
+          }
+          primaryActionLabel={
+            target !== null ? `Open ${alt || image.name} in Secondary Window` : undefined
+          }
+        />
+      )
+    },
+    [onOpenWindowTarget],
   )
 
   return (
@@ -596,6 +610,7 @@ export const ChatView = ({
   onInspectModelCall,
   onOpenParentSession,
   onOpenArtifact,
+  onOpenWindowTarget,
   elasticRoomPx = 0,
   scrollerRef,
   runProgrammaticScroll,
@@ -613,6 +628,7 @@ export const ChatView = ({
   readonly onInspectModelCall?: (modelCallId: string) => void
   readonly onOpenParentSession?: (target: ParentSessionNavigation) => void
   readonly onOpenArtifact?: (artifact: ArtifactItem) => void
+  readonly onOpenWindowTarget?: (target: SessionWindowTarget) => void
   readonly elasticRoomPx?: number
   readonly scrollerRef?: RefObject<HTMLDivElement | null>
   readonly runProgrammaticScroll?: (fn: (el: HTMLDivElement) => void) => void
@@ -722,7 +738,16 @@ export const ChatView = ({
             )
           }
           if (item.kind === "agent") {
-            return <AgentBlock key={item.id} item={item} now={now} modHeld={modHeld} onInspectModelCall={onInspectModelCall} />
+            return (
+              <AgentBlock
+                key={item.id}
+                item={item}
+                now={now}
+                modHeld={modHeld}
+                onInspectModelCall={onInspectModelCall}
+                onOpenWindowTarget={onOpenWindowTarget}
+              />
+            )
           }
           return null
         })}

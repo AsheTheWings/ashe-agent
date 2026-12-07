@@ -21,7 +21,8 @@ import type {
   ArtifactCommandDeclaration,
   ArtifactSummary,
   SessionWindowTarget,
-} from "@ashe-agent/protocol"
+  WindowBuiltinTarget,
+} from "@ashe-agent/web-shared/artifacts"
 import type { PDFDocumentProxy } from "pdfjs-dist"
 import { toast } from "sonner"
 import { cn } from "cn"
@@ -47,6 +48,7 @@ import {
 } from "@/components/ui/dropdown-menu.tsx"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip.tsx"
 import { ArtifactAppViewer } from "./artifacts/ArtifactAppViewer.tsx"
+import { BuiltinAppHost } from "./artifacts/builtin-registry.tsx"
 import { AttachmentFallbackBody } from "./attachment-artwork.tsx"
 import {
   PDF_CSS_UNITS,
@@ -77,8 +79,6 @@ export type PdfArtifactSource =
 export type AppArtifactItem = {
   readonly id: string
   readonly kind: "app"
-  readonly source: "custom" | "builtin"
-  readonly builtinType: string | null
   readonly title: string
   readonly description: string
   readonly currentRevision: number
@@ -86,6 +86,15 @@ export type AppArtifactItem = {
   readonly commands: ReadonlyArray<ArtifactCommandDeclaration>
   readonly networkAllowlist: ReadonlyArray<string>
   readonly updatedAt: number
+}
+
+export type BuiltinArtifactItem = {
+  readonly id: string
+  readonly kind: "builtin"
+  readonly app: string
+  readonly ref: string
+  readonly title: string
+  readonly focus?: Readonly<Record<string, unknown>> | undefined
 }
 
 export type DocumentArtifactItem = {
@@ -101,13 +110,11 @@ export type DocumentArtifactItem = {
  * Discriminated artifact descriptor rendered in the Secondary Window's Artifacts tab
  * and expandable into the full-viewport modal viewer.
  */
-export type ArtifactItem = AppArtifactItem | DocumentArtifactItem
+export type ArtifactItem = AppArtifactItem | BuiltinArtifactItem | DocumentArtifactItem
 
 export const artifactItemFromSummary = (summary: ArtifactSummary): AppArtifactItem => ({
   id: summary.id,
   kind: "app",
-  source: summary.source,
-  builtinType: summary.builtinType,
   title: summary.title,
   description: summary.description,
   currentRevision: summary.currentRevision,
@@ -117,9 +124,27 @@ export const artifactItemFromSummary = (summary: ArtifactSummary): AppArtifactIt
   updatedAt: summary.updatedAt,
 })
 
+export const builtinArtifactItemFromTarget = (target: WindowBuiltinTarget): BuiltinArtifactItem => ({
+  id: `builtin:${target.app}:${target.ref}`,
+  kind: "builtin",
+  app: target.app,
+  ref: target.ref,
+  title: target.title,
+  ...(target.focus === undefined ? {} : { focus: target.focus }),
+})
+
 export const windowTargetFromArtifact = (artifact: ArtifactItem | null): SessionWindowTarget | null => {
   if (artifact === null) return null
   if (artifact.kind === "app") return { kind: "app", artifactId: artifact.id }
+  if (artifact.kind === "builtin") {
+    return {
+      kind: "builtin",
+      app: artifact.app,
+      ref: artifact.ref,
+      title: artifact.title,
+      ...(artifact.focus === undefined ? {} : { focus: artifact.focus }),
+    }
+  }
   if (artifact.source.kind !== "retained") return null
   return {
     kind: "document",
@@ -636,7 +661,7 @@ export const ArtifactViewerHeader = ({
 }) => (
   <div data-slot="artifact-viewer-header" className="flex min-w-0 flex-1 items-center justify-between gap-2">
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
-      {artifact.kind === "app" ? (
+      {artifact.kind === "app" || artifact.kind === "builtin" ? (
         <AppWindowIcon className="text-muted-foreground size-4 shrink-0" />
       ) : (
         <FileTextIcon className="text-muted-foreground size-4 shrink-0" />
@@ -668,27 +693,25 @@ export const ArtifactViewerHeader = ({
             <TooltipContent>Download</TooltipContent>
           </Tooltip>
         </>
-      ) : (
-        onReloadArtifact !== undefined && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Reload ${artifact.title}`}
-                  data-slot="artifact-reload"
-                  onClick={onReloadArtifact}
-                />
-              }
-            >
-              <RotateCwIcon className="size-4" />
-            </TooltipTrigger>
-            <TooltipContent>Reload app</TooltipContent>
-          </Tooltip>
-        )
-      )}
+      ) : artifact.kind === "app" && onReloadArtifact !== undefined ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Reload ${artifact.title}`}
+                data-slot="artifact-reload"
+                onClick={onReloadArtifact}
+              />
+            }
+          >
+            <RotateCwIcon className="size-4" />
+          </TooltipTrigger>
+          <TooltipContent>Reload app</TooltipContent>
+        </Tooltip>
+      ) : null}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1091,9 +1114,12 @@ export const ArtifactPreviewModal = ({
 
   const subtitle = (() => {
     if (artifact.kind === "app") {
-      const parts = [artifact.source === "builtin" ? "Built-in app" : "Custom app", `rev ${artifact.currentRevision}`]
+      const parts = ["Custom app", `rev ${artifact.currentRevision}`]
       if (artifact.description.trim() !== "") parts.push(artifact.description.trim())
       return parts.join(" · ")
+    }
+    if (artifact.kind === "builtin") {
+      return `Built-in app · ${artifact.app}`
     }
     const effectiveMeta: ArtifactPdfMeta =
       viewer.meta !== null && viewer.meta.artifactId === artifact.id
@@ -1163,7 +1189,7 @@ export const ArtifactPreviewModal = ({
                   <TooltipContent>Download</TooltipContent>
                 </Tooltip>
               </>
-            ) : (
+            ) : artifact.kind === "app" ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -1180,7 +1206,7 @@ export const ArtifactPreviewModal = ({
                 </TooltipTrigger>
                 <TooltipContent>Reload app</TooltipContent>
               </Tooltip>
-            )}
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -1201,6 +1227,18 @@ export const ArtifactPreviewModal = ({
             artifact={artifact}
             reloadSeq={modalReloadSeq}
             onRequestReload={() => setModalReloadSeq((n) => n + 1)}
+          />
+        ) : artifact.kind === "builtin" && sessionId !== undefined && sessionId !== null ? (
+          <BuiltinAppHost
+            key={artifact.id}
+            sessionId={sessionId}
+            target={{
+              kind: "builtin",
+              app: artifact.app,
+              ref: artifact.ref,
+              title: artifact.title,
+              ...(artifact.focus === undefined ? {} : { focus: artifact.focus }),
+            }}
           />
         ) : artifact.kind === "document" ? (
           <PdfArtifactViewerBody
@@ -1342,7 +1380,7 @@ const AppArtifactPickerCard = ({
         <div className="pointer-events-none flex shrink-0 items-center justify-between gap-1 pt-1">
           <span className="bg-card inline-flex rounded-full shadow-xs">
             <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[11px] font-medium uppercase tracking-wide">
-              {artifact.source === "builtin" ? "Built-in" : "App"}
+              App
             </span>
           </span>
           {artifact.networkAllowlist.length > 0 && (
@@ -1477,9 +1515,9 @@ export const ArtifactsTab = ({
                   onUnlink={onUnlinkArtifact}
                   onRequestDelete={onDeleteArtifact === undefined ? undefined : setConfirmDelete}
                 />
-              ) : (
+              ) : artifact.kind === "document" ? (
                 <DocumentArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
-              ),
+              ) : null,
             )}
           </div>
         </div>
@@ -1518,6 +1556,18 @@ export const ArtifactsTab = ({
           artifact={activeArtifact}
           reloadSeq={reloadSeq}
           onRequestReload={onReloadArtifact}
+        />
+      ) : activeArtifact.kind === "builtin" && sessionId !== undefined && sessionId !== null ? (
+        <BuiltinAppHost
+          key={activeArtifact.id}
+          sessionId={sessionId}
+          target={{
+            kind: "builtin",
+            app: activeArtifact.app,
+            ref: activeArtifact.ref,
+            title: activeArtifact.title,
+            ...(activeArtifact.focus === undefined ? {} : { focus: activeArtifact.focus }),
+          }}
         />
       ) : activeArtifact.kind === "document" ? (
         <PdfArtifactViewerBody

@@ -4,9 +4,6 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js"
 import {
-  ARTIFACT_BUNDLE_PATH,
-  ARTIFACT_INTERACT_ACTION,
-  ArtifactInteractActionArgs,
   AUTH_METHODS_PATH,
   ErrorCode,
   PASSWORD_SIGN_IN_PATH,
@@ -17,16 +14,11 @@ import {
   PROTOCOL_VERSION,
   STAGED_UPLOAD_CONTENT_PATH,
   type ApprovalGrant,
-  type ArtifactDetail,
-  type ArtifactInteractActionResult,
-  type ArtifactSummary,
   type InputMode,
   type InputReceipt,
   type PathCompletionResult,
   type SessionObservation,
   type SessionTitleView,
-  type SessionWindowState,
-  type SessionWindowTarget,
   type SemanticEntry,
   type SemanticPageEntry,
   type StagePathResult,
@@ -49,6 +41,23 @@ import {
   type SessionSummary,
   type Title,
 } from "@ashe-agent/protocol"
+import {
+  WEB_ARTIFACTS_PATH,
+  WEB_SESSIONS_PATH,
+  webArtifactBundlePath,
+  type ArtifactCommandResult,
+  type ArtifactDetail,
+  type ArtifactSummary,
+  type SessionWindowState,
+  type SessionWindowTarget,
+} from "@ashe-agent/web-shared/artifacts"
+import type {
+  WebArtifactLinked,
+  WebArtifactStateUpdated,
+  WebArtifactUnlinked,
+  WebArtifactUpdated,
+  WebWindowUpdated,
+} from "@ashe-agent/web-shared/web-state"
 import { Schema } from "effect"
 import { createStore, type StoreApi } from "zustand/vanilla"
 import { Connection, ConnectionClosed, ProtocolError } from "./connection.ts"
@@ -77,7 +86,20 @@ export type ArtifactRuntimeState = {
 export type MountedArtifactCommandHandler = (
   command: string,
   args: unknown,
-) => Promise<ArtifactInteractActionResult>
+) => Promise<ArtifactCommandResult>
+
+export type MountedArtifactHostBridge = (
+  sessionId: string,
+  artifactId: string,
+  execute: MountedArtifactCommandHandler,
+) => () => void
+
+export type WebArtifactSyncMessage =
+  | WebArtifactLinked
+  | WebArtifactUnlinked
+  | WebArtifactUpdated
+  | WebArtifactStateUpdated
+  | WebWindowUpdated
 
 /**
  * Applies a `SessionWindowState` update only when its revision strictly exceeds
@@ -259,13 +281,14 @@ export class SessionClient {
   private readonly titleViewSeq = new Map<string, number>()
   private readonly artifactsSeq = new Map<string, number>()
   private readonly windowSeq = new Map<string, number>()
-  private readonly canceledArtifactActions = new Set<string>()
   private serverSupportedActions: ReadonlyArray<string> = []
   private advertisedActionsKey: string | null = null
+  private mountedArtifactHostBridge: MountedArtifactHostBridge | null = null
   private mountedArtifactHosts: Array<{
     readonly sessionId: string
     readonly artifactId: string
     readonly execute: MountedArtifactCommandHandler
+    bridgeCleanup: (() => void) | null
   }> = []
   /** Bounded in-memory cache of compiled artifact module bytes keyed by `${artifactId}:${revision}`. */
   private readonly artifactBundleCache = new Map<string, Uint8Array>()
@@ -499,7 +522,6 @@ export class SessionClient {
     this.pendingDeltas.length = 0
     this.access = null
     this.pendingActions.clear()
-    this.canceledArtifactActions.clear()
     this.serverSupportedActions = []
     this.advertisedActionsKey = null
     this.set({ owned: { questions: [], permissions: [] } })
@@ -712,9 +734,6 @@ export class SessionClient {
         sessions,
         projections: { ...this.state.projections, [sessionId]: nextProjection },
       })
-      for (const event of events) {
-        this.applyArtifactOrWindowEvent(event)
-      }
     } else {
       this.set({ sessions })
     }
@@ -1021,41 +1040,33 @@ export class SessionClient {
     if (["SELECTION_CHANGED", "PERMISSION_RESOLVED"].includes(event.event.type)) {
       this.scheduleTitleViewRefresh(event.sessionId)
     }
-    this.applyArtifactOrWindowEvent(event)
   }
 
-  private applyArtifactOrWindowEvent(event: SessionEvent) {
-    const body = event.event
-    if (body.type === "SESSION_WINDOW_UPDATED") {
-      const current = this.state.windowStates[event.sessionId]
-      const incoming: SessionWindowState = {
-        sessionId: event.sessionId,
-        isOpen: body.isOpen,
-        activeTarget: body.activeTarget,
-        revision: body.revision,
-        updatedAt: body.updatedAt,
-      }
-      const next = applySessionWindowUpdate(current, incoming)
+  /** Applies live Artifact and Secondary Window broadcasts received over `/v1/web-state`. */
+  applyWebArtifactMessage(message: WebArtifactSyncMessage) {
+    if (message.type === "web.window.updated") {
+      const current = this.state.windowStates[message.window.sessionId]
+      const next = applySessionWindowUpdate(current, message.window)
       if (next !== current) {
-        this.set({ windowStates: { ...this.state.windowStates, [event.sessionId]: next } })
+        this.set({ windowStates: { ...this.state.windowStates, [message.window.sessionId]: next } })
       }
       return
     }
-    if (body.type === "ARTIFACT_LINKED") {
-      const artifact = body.artifact
-      const existingList = this.state.artifactsBySession[event.sessionId] ?? []
+    if (message.type === "web.artifact.linked") {
+      const artifact = message.artifact
+      const existingList = this.state.artifactsBySession[message.sessionId] ?? []
       const nextList = [artifact, ...existingList.filter((item) => item.id !== artifact.id)].sort(
         (a, b) => b.updatedAt - a.updatedAt,
       )
       this.set({
         artifactsById: { ...this.state.artifactsById, [artifact.id]: artifact },
-        artifactsBySession: { ...this.state.artifactsBySession, [event.sessionId]: nextList },
+        artifactsBySession: { ...this.state.artifactsBySession, [message.sessionId]: nextList },
       })
       return
     }
-    if (body.type === "ARTIFACT_UNLINKED") {
-      const artifactId = body.artifactId
-      if (body.reason === "deleted") {
+    if (message.type === "web.artifact.unlinked") {
+      const artifactId = message.artifactId
+      if (message.reason === "deleted") {
         const nextById = { ...this.state.artifactsById }
         delete nextById[artifactId]
         const nextStates = { ...this.state.artifactStatesById }
@@ -1070,18 +1081,18 @@ export class SessionClient {
           artifactsBySession: nextBySession,
         })
       } else {
-        const existingList = this.state.artifactsBySession[event.sessionId] ?? []
+        const existingList = this.state.artifactsBySession[message.sessionId] ?? []
         this.set({
           artifactsBySession: {
             ...this.state.artifactsBySession,
-            [event.sessionId]: existingList.filter((item) => item.id !== artifactId),
+            [message.sessionId]: existingList.filter((item) => item.id !== artifactId),
           },
         })
       }
       return
     }
-    if (body.type === "ARTIFACT_UPDATED") {
-      const artifact = body.artifact
+    if (message.type === "web.artifact.updated") {
+      const artifact = message.artifact
       const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
       for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
         nextBySession[sid] = list.some((item) => item.id === artifact.id)
@@ -1094,52 +1105,45 @@ export class SessionClient {
       })
       return
     }
-    if (body.type === "ARTIFACT_STATE_UPDATED") {
-      const existingState = this.state.artifactStatesById[body.artifactId]
-      if (existingState !== undefined && body.stateVersion < existingState.stateVersion) return
+    if (message.type === "web.artifact.state") {
+      const existingState = this.state.artifactStatesById[message.artifactId]
+      if (existingState !== undefined && message.stateVersion < existingState.stateVersion) return
       const nextStates: Record<string, ArtifactRuntimeState> = {
         ...this.state.artifactStatesById,
-        [body.artifactId]: {
-          state: body.state,
-          stateVersion: body.stateVersion,
-          updatedAt: body.updatedAt,
+        [message.artifactId]: {
+          state: message.state,
+          stateVersion: message.stateVersion,
+          updatedAt: message.updatedAt,
         },
       }
-      const existingSummary = this.state.artifactsById[body.artifactId]
+      const existingSummary = this.state.artifactsById[message.artifactId]
       if (existingSummary === undefined) {
         this.set({ artifactStatesById: nextStates })
         return
       }
       const updatedSummary: ArtifactSummary = {
         ...existingSummary,
-        stateVersion: Math.max(existingSummary.stateVersion, body.stateVersion),
-        updatedAt: Math.max(existingSummary.updatedAt, body.updatedAt),
+        stateVersion: Math.max(existingSummary.stateVersion, message.stateVersion),
+        updatedAt: Math.max(existingSummary.updatedAt, message.updatedAt),
       }
       const nextBySession: Record<string, ReadonlyArray<ArtifactSummary>> = {}
       for (const [sid, list] of Object.entries(this.state.artifactsBySession)) {
-        nextBySession[sid] = list.some((item) => item.id === body.artifactId)
-          ? list.map((item) => (item.id === body.artifactId ? updatedSummary : item))
+        nextBySession[sid] = list.some((item) => item.id === message.artifactId)
+          ? list.map((item) => (item.id === message.artifactId ? updatedSummary : item))
           : list
       }
       this.set({
         artifactStatesById: nextStates,
-        artifactsById: { ...this.state.artifactsById, [body.artifactId]: updatedSummary },
+        artifactsById: { ...this.state.artifactsById, [message.artifactId]: updatedSummary },
         artifactsBySession: nextBySession,
       })
     }
   }
 
   private desiredActions(): ReadonlyArray<string> {
-    const base = this.serverSupportedActions.filter(
+    return this.serverSupportedActions.filter(
       (name) => name === QUESTIONS_ACTION || name === PERMISSION_ACTION,
     )
-    if (
-      this.mountedArtifactHosts.length > 0 &&
-      this.serverSupportedActions.includes(ARTIFACT_INTERACT_ACTION)
-    ) {
-      return [...base, ARTIFACT_INTERACT_ACTION]
-    }
-    return base
   }
 
   private async syncAdvertisedActions(connection: Connection | null = this.connection): Promise<void> {
@@ -1155,33 +1159,48 @@ export class SessionClient {
     }
   }
 
+  /** Attaches the `/v1/web-state` mount presence bridge owned by `WebStateClient`. */
+  setMountedArtifactHostBridge(bridge: MountedArtifactHostBridge | null) {
+    for (const host of this.mountedArtifactHosts) {
+      host.bridgeCleanup?.()
+      host.bridgeCleanup = null
+    }
+    this.mountedArtifactHostBridge = bridge
+    if (bridge !== null) {
+      for (const host of this.mountedArtifactHosts) {
+        host.bridgeCleanup = bridge(host.sessionId, host.artifactId, host.execute)
+      }
+    }
+  }
+
   /**
-   * Registers the currently mounted, ready custom app iframe host so this connection
-   * dynamically advertises `artifact.interact` ONLY while an app iframe is mounted and ready.
+   * Registers the currently mounted, ready custom app iframe host so `/v1/web-state`
+   * advertises mount presence and routes live `artifact_interact mode="client"` commands.
    */
   registerMountedArtifactHost(
     sessionId: string,
     artifactId: string,
     execute: MountedArtifactCommandHandler,
   ): () => void {
-    const entry = { sessionId, artifactId, execute }
+    const entry = {
+      sessionId,
+      artifactId,
+      execute,
+      bridgeCleanup: this.mountedArtifactHostBridge?.(sessionId, artifactId, execute) ?? null,
+    }
     this.mountedArtifactHosts.push(entry)
-    if (this.state.status === "connected") void this.syncAdvertisedActions()
     return () => {
+      entry.bridgeCleanup?.()
+      entry.bridgeCleanup = null
       const idx = this.mountedArtifactHosts.indexOf(entry)
       if (idx >= 0) {
         this.mountedArtifactHosts.splice(idx, 1)
-        if (this.state.status === "connected") void this.syncAdvertisedActions()
       }
     }
   }
 
   /** Records a declared action so the UI's answer can complete this exact assignment. */
   private receiveAction(action: { actionId: string; sessionId: string; name: string; arguments: unknown }) {
-    if (action.name === ARTIFACT_INTERACT_ACTION) {
-      void this.handleArtifactInteractAction(action)
-      return
-    }
     let subjectId: string
     if (action.name === QUESTIONS_ACTION) {
       const decoded = Schema.decodeUnknownResult(QuestionsActionArgs)(action.arguments)
@@ -1204,56 +1223,7 @@ export class SessionClient {
     this.set({ owned: { questions, permissions } })
   }
 
-  private async handleArtifactInteractAction(action: {
-    readonly actionId: string
-    readonly sessionId: string
-    readonly name: string
-    readonly arguments: unknown
-  }) {
-    const decoded = Schema.decodeUnknownResult(ArtifactInteractActionArgs)(action.arguments)
-    const complete = async (result: ArtifactInteractActionResult) => {
-      if (this.canceledArtifactActions.delete(action.actionId)) return
-      await this.call("action.complete", {
-        sessionId: action.sessionId,
-        actionId: action.actionId,
-        result,
-      }).catch(() => {})
-    }
-    if (decoded._tag === "Failure") {
-      await complete({ ok: false, code: "command_failed", message: "invalid artifact.interact arguments" })
-      return
-    }
-    const { artifactId, command, args } = decoded.success
-    let host: { readonly execute: MountedArtifactCommandHandler } | null = null
-    for (let i = this.mountedArtifactHosts.length - 1; i >= 0; i -= 1) {
-      const candidate = this.mountedArtifactHosts[i]!
-      if (candidate.sessionId === action.sessionId && candidate.artifactId === artifactId) {
-        host = candidate
-        break
-      }
-    }
-    if (host === null) {
-      await complete({
-        ok: false,
-        code: "not_mounted",
-        message: `artifact ${artifactId} is not mounted in this tab`,
-      })
-      return
-    }
-    try {
-      const result = await host.execute(command, args)
-      await complete(result)
-    } catch (error) {
-      await complete({
-        ok: false,
-        code: "command_failed",
-        message: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
   private cancelAction(actionId: string) {
-    this.canceledArtifactActions.add(actionId)
     for (const [key, action] of this.pendingActions) {
       if (action.actionId !== actionId) continue
       this.pendingActions.delete(key)
@@ -2203,67 +2173,116 @@ export class SessionClient {
     this.artifactBundleInFlight.clear()
   }
 
+  private webApiUrl(pathname: string, query?: Readonly<Record<string, string | undefined>>): URL {
+    const url = new URL(this.state.serverUrl)
+    url.protocol = url.protocol === "wss:" ? "https:" : "http:"
+    url.pathname = pathname
+    url.search = ""
+    url.hash = ""
+    if (query !== undefined) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined) url.searchParams.set(key, value)
+      }
+    }
+    return url
+  }
+
+  private async webApiJson<T>(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    pathname: string,
+    options?: {
+      readonly query?: Readonly<Record<string, string | undefined>>
+      readonly body?: unknown
+    },
+  ): Promise<T> {
+    const token = this.access?.token
+    if (token === undefined) throw new Error("not signed in")
+    const headers: Record<string, string> = { authorization: `Bearer ${token}`, accept: "application/json" }
+    if (options?.body !== undefined) headers["content-type"] = "application/json"
+    const response = await fetch(this.webApiUrl(pathname, options?.query), {
+      method,
+      headers,
+      ...(options?.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    })
+    let parsed: unknown = null
+    try {
+      parsed = await response.json()
+    } catch {
+      parsed = null
+    }
+    if (!response.ok) {
+      const obj = parsed !== null && typeof parsed === "object" ? (parsed as { code?: unknown; message?: unknown }) : null
+      const code = typeof obj?.code === "string" ? obj.code : response.status === 409 ? "conflict" : undefined
+      const message =
+        typeof obj?.message === "string"
+          ? obj.message
+          : response.status === 401
+            ? "sign in again"
+            : `web request failed (${response.status})`
+      throw Object.assign(new Error(message), code === undefined ? {} : { code })
+    }
+    return parsed as T
+  }
+
   async refreshSessionArtifacts(sessionId: string): Promise<ReadonlyArray<ArtifactSummary>> {
-    const connection = this.connection
-    if (connection === null || this.state.status !== "connected") return []
+    if (this.access === null || this.state.status !== "connected") return []
     const seq = (this.artifactsSeq.get(sessionId) ?? 0) + 1
     this.artifactsSeq.set(sessionId, seq)
-    try {
-      const { artifacts } = await connection.request("artifact.list", { sessionId, scope: "session" })
-      if (this.connection !== connection || this.state.status !== "connected" || this.artifactsSeq.get(sessionId) !== seq) {
-        return artifacts
-      }
-      const nextById = { ...this.state.artifactsById }
-      const staleHydratedIds: Array<string> = []
-      for (const item of artifacts) {
-        nextById[item.id] = item
-        const hydrated = this.state.artifactStatesById[item.id]
-        if (hydrated !== undefined && item.stateVersion > hydrated.stateVersion) {
-          staleHydratedIds.push(item.id)
-        }
-      }
-      const sorted = [...artifacts].sort((a, b) => b.updatedAt - a.updatedAt)
-      this.set({
-        artifactsById: nextById,
-        artifactsBySession: { ...this.state.artifactsBySession, [sessionId]: sorted },
-      })
-      for (const staleId of staleHydratedIds) {
-        void this.getArtifactDetail(staleId).catch(() => {})
-      }
-      return sorted
-    } catch (error) {
-      if (error instanceof ConnectionClosed) return []
-      throw error
+    const generation = this.generation
+    const { artifacts } = await this.webApiJson<{ readonly artifacts: ReadonlyArray<ArtifactSummary> }>(
+      "GET",
+      WEB_ARTIFACTS_PATH,
+      { query: { sessionId, scope: "session" } },
+    )
+    if (this.generation !== generation || this.state.status !== "connected" || this.artifactsSeq.get(sessionId) !== seq) {
+      return artifacts
     }
+    const nextById = { ...this.state.artifactsById }
+    const staleHydratedIds: Array<string> = []
+    for (const item of artifacts) {
+      nextById[item.id] = item
+      const hydrated = this.state.artifactStatesById[item.id]
+      if (hydrated !== undefined && item.stateVersion > hydrated.stateVersion) {
+        staleHydratedIds.push(item.id)
+      }
+    }
+    const sorted = [...artifacts].sort((a, b) => b.updatedAt - a.updatedAt)
+    this.set({
+      artifactsById: nextById,
+      artifactsBySession: { ...this.state.artifactsBySession, [sessionId]: sorted },
+    })
+    for (const staleId of staleHydratedIds) {
+      void this.getArtifactDetail(staleId).catch(() => {})
+    }
+    return sorted
   }
 
   async refreshSessionWindow(sessionId: string): Promise<SessionWindowState | null> {
-    const connection = this.connection
-    if (connection === null || this.state.status !== "connected") return null
+    if (this.access === null || this.state.status !== "connected") return null
     const seq = (this.windowSeq.get(sessionId) ?? 0) + 1
     this.windowSeq.set(sessionId, seq)
-    try {
-      const { window } = await connection.request("session.window.get", { sessionId })
-      if (this.connection !== connection || this.state.status !== "connected" || this.windowSeq.get(sessionId) !== seq) {
-        return window
-      }
-      const current = this.state.windowStates[sessionId]
-      const next = applySessionWindowUpdate(current, window)
-      if (next !== current) {
-        this.set({ windowStates: { ...this.state.windowStates, [sessionId]: next } })
-      }
-      return next
-    } catch (error) {
-      if (error instanceof ConnectionClosed) return null
-      throw error
+    const generation = this.generation
+    const { window } = await this.webApiJson<{ readonly window: SessionWindowState }>(
+      "GET",
+      `${WEB_SESSIONS_PATH}/${encodeURIComponent(sessionId)}/window`,
+    )
+    if (this.generation !== generation || this.state.status !== "connected" || this.windowSeq.get(sessionId) !== seq) {
+      return window
     }
+    const current = this.state.windowStates[sessionId]
+    const next = applySessionWindowUpdate(current, window)
+    if (next !== current) {
+      this.set({ windowStates: { ...this.state.windowStates, [sessionId]: next } })
+    }
+    return next
   }
 
   async getArtifactDetail(artifactId: string, includeSource = false): Promise<ArtifactDetail> {
-    const { artifact } = await this.call("artifact.get", {
-      artifactId,
-      ...(includeSource ? { includeSource: true } : {}),
-    })
+    const { artifact } = await this.webApiJson<{ readonly artifact: ArtifactDetail }>(
+      "GET",
+      `${WEB_ARTIFACTS_PATH}/${encodeURIComponent(artifactId)}`,
+      includeSource ? { query: { includeSource: "true" } } : undefined,
+    )
     const { state, sourceCode: _source, ...summary } = artifact
     const existingState = this.state.artifactStatesById[artifact.id]
     const nextState: ArtifactRuntimeState =
@@ -2282,7 +2301,11 @@ export class SessionClient {
     isOpen: boolean,
     activeTarget: SessionWindowTarget | null,
   ): Promise<SessionWindowState> {
-    const { window } = await this.call("session.window.set", { sessionId, isOpen, activeTarget })
+    const { window } = await this.webApiJson<{ readonly window: SessionWindowState }>(
+      "PUT",
+      `${WEB_SESSIONS_PATH}/${encodeURIComponent(sessionId)}/window`,
+      { body: { isOpen, activeTarget } },
+    )
     const current = this.state.windowStates[sessionId]
     const next = applySessionWindowUpdate(current, window)
     if (next !== current) {
@@ -2297,11 +2320,17 @@ export class SessionClient {
     state: unknown,
     expectedStateVersion?: number,
   ): Promise<{ readonly artifactId: string; readonly state: unknown; readonly stateVersion: number; readonly updatedAt: number }> {
-    const updated = await this.call("artifact.state.set", {
-      artifactId,
-      mode,
-      state,
-      ...(expectedStateVersion === undefined ? {} : { expectedStateVersion }),
+    const updated = await this.webApiJson<{
+      readonly artifactId: string
+      readonly state: unknown
+      readonly stateVersion: number
+      readonly updatedAt: number
+    }>("PUT", `${WEB_ARTIFACTS_PATH}/${encodeURIComponent(artifactId)}/state`, {
+      body: {
+        mode,
+        state,
+        ...(expectedStateVersion === undefined ? {} : { expectedStateVersion }),
+      },
     })
     const existingState = this.state.artifactStatesById[artifactId]
     if (existingState === undefined || updated.stateVersion >= existingState.stateVersion) {
@@ -2326,22 +2355,27 @@ export class SessionClient {
     readonly eventType: string
     readonly summary: string
     readonly payload: unknown
-    readonly delivery?: InputMode
-  }): Promise<InputReceipt> {
-    const { receipt } = await this.call("artifact.event.emit", {
-      sessionId: input.sessionId,
-      artifactId: input.artifactId,
-      submissionId: input.submissionId,
-      eventType: input.eventType,
-      summary: input.summary,
-      payload: input.payload,
-      ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+  }): Promise<{ readonly inputId: string; readonly notificationId: string; readonly deduplicated: boolean }> {
+    return await this.webApiJson<{
+      readonly inputId: string
+      readonly notificationId: string
+      readonly deduplicated: boolean
+    }>("POST", `${WEB_ARTIFACTS_PATH}/${encodeURIComponent(input.artifactId)}/events`, {
+      body: {
+        sessionId: input.sessionId,
+        submissionId: input.submissionId,
+        eventType: input.eventType,
+        summary: input.summary,
+        payload: input.payload,
+      },
     })
-    return receipt
   }
 
   async linkArtifact(sessionId: string, artifactId: string): Promise<ArtifactSummary> {
-    const { artifact } = await this.call("artifact.link", { sessionId, artifactId })
+    const { artifact } = await this.webApiJson<{ readonly artifact: ArtifactSummary; readonly newlyLinked: boolean }>(
+      "POST",
+      `${WEB_SESSIONS_PATH}/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/link`,
+    )
     const existingList = this.state.artifactsBySession[sessionId] ?? []
     const nextList = [artifact, ...existingList.filter((item) => item.id !== artifact.id)].sort(
       (a, b) => b.updatedAt - a.updatedAt,
@@ -2354,7 +2388,10 @@ export class SessionClient {
   }
 
   async unlinkArtifact(sessionId: string, artifactId: string): Promise<boolean> {
-    const { unlinked } = await this.call("artifact.unlink", { sessionId, artifactId })
+    const { unlinked } = await this.webApiJson<{ readonly artifactId: string; readonly unlinked: boolean }>(
+      "DELETE",
+      `${WEB_SESSIONS_PATH}/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/link`,
+    )
     const existingList = this.state.artifactsBySession[sessionId] ?? []
     this.set({
       artifactsBySession: {
@@ -2366,7 +2403,10 @@ export class SessionClient {
   }
 
   async deleteArtifact(artifactId: string): Promise<boolean> {
-    const { deleted } = await this.call("artifact.delete", { artifactId })
+    const { deleted } = await this.webApiJson<{ readonly artifactId: string; readonly deleted: boolean }>(
+      "DELETE",
+      `${WEB_ARTIFACTS_PATH}/${encodeURIComponent(artifactId)}`,
+    )
     const nextById = { ...this.state.artifactsById }
     delete nextById[artifactId]
     const nextStates = { ...this.state.artifactStatesById }
@@ -2397,10 +2437,7 @@ export class SessionClient {
     const token = this.access?.token
     if (token === undefined) throw new Error("not signed in")
     const generation = this.generation
-    const url = new URL(this.state.serverUrl)
-    url.protocol = url.protocol === "wss:" ? "https:" : "http:"
-    url.pathname = `${ARTIFACT_BUNDLE_PATH}/${encodeURIComponent(artifactId)}/revisions/${encodeURIComponent(String(revision))}/bundle`
-    url.search = ""
+    const url = this.webApiUrl(webArtifactBundlePath(artifactId, revision))
     const pending = fetch(url, { headers: { authorization: `Bearer ${token}` } })
       .then(async (response) => {
         if (!response.ok) {

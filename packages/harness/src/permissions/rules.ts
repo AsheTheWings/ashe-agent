@@ -89,7 +89,7 @@ export const wildcardsIntersect = (left: string, right: string): boolean => {
 }
 
 /** Permissions whose unmatched default is `ask` and that ignore catch-all wildcard permission names. */
-export const EXPLICIT_ASK_PERMISSIONS: ReadonlyArray<string> = ["artifact_network"]
+export const EXPLICIT_ASK_PERMISSIONS: ReadonlyArray<string> = []
 
 const isExplicitAskPermission = (permission: string): boolean => EXPLICIT_ASK_PERMISSIONS.includes(permission)
 

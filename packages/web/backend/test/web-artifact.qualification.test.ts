@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { WEB_PROTOCOL_VERSION } from "@ashe-agent/web-shared/web-state"
 
 /*
  * Qualifies the exact bundle `bun run test:qualification` names: its web
@@ -148,6 +149,11 @@ beforeAll(async () => {
         else if (request.method === "titles.list") respond({ titles: [], defaultTitle: null })
         else if (request.method === "actions.list") respond({ actions: [] })
         else if (request.method === "client.setActions") respond({})
+        else if (request.method === "client.registerTools") {
+          const namespace = String(request.params.namespace ?? "")
+          const tools = Array.isArray(request.params.tools) ? (request.params.tools as Array<{ name: string }>) : []
+          respond({ registered: tools.map((tool) => `${namespace}_${tool.name}`) })
+        }
         else if (request.method === "session.list") respond({ sessions: [summary] })
         else if (request.method === "session.subscribe") {
           respond({ session: summary, events: [] })
@@ -195,27 +201,13 @@ beforeAll(async () => {
             displayTitle: "Untitled",
             description: null,
             preferredSettings: null,
+            builtin: true,
+            providerId: null,
+            toolsets: [],
             instructions: { source: "none", text: null },
             rules: [],
             grants: [],
             hasGrants: false,
-          })
-        }
-        else if (request.method === "artifact.list") {
-          respond({ artifacts: [] })
-        }
-        else if (request.method === "session.window.get") {
-          respond({ window: { sessionId: summary.id, isOpen: false, activeTarget: null, revision: 0, updatedAt: 1 } })
-        }
-        else if (request.method === "session.window.set") {
-          respond({
-            window: {
-              sessionId: summary.id,
-              isOpen: Boolean(request.params.isOpen),
-              activeTarget: (request.params.activeTarget as unknown) ?? null,
-              revision: 1,
-              updatedAt: Date.now(),
-            },
           })
         }
         else respond({})
@@ -261,7 +253,7 @@ class WebSocketClient {
     const client = new WebSocketClient(socket)
     await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error("web state did not open")) })
     socket.onmessage = (event) => { if (typeof event.data === "string") client.messages.push(JSON.parse(event.data)) }
-    client.socket.send(JSON.stringify({ type: "web.authenticate", token: "user-token", protocolVersion: 1 }))
+    client.socket.send(JSON.stringify({ type: "web.authenticate", token: "user-token", protocolVersion: WEB_PROTOCOL_VERSION }))
     return client
   }
   async snapshot() { return waitFor("a web snapshot", async () => this.messages.find((message) => message.type === "web.snapshot")) }
@@ -418,11 +410,103 @@ describe("the exact web artifact", () => {
     expect((await fetch(`http://127.0.0.1:${webPort}/web.sqlite`)).status).toBe(404)
   })
 
-  test("observes without a browser, commits shared organization, and survives backend replacement", async () => {
+  test("the exact standalone web binary compiles custom React/TSX artifacts via prlimit without node_modules and rejects unbounded starts", async () => {
+    const widgetSource = `
+      import { useState } from "react"
+      import { Sun } from "lucide-react"
+      import { useArtifact } from "@ashe-agent/artifact-sdk"
+
+      export default function WeatherCard() {
+        const [unit, setUnit] = useState("C")
+        const art = useArtifact()
+        return <section onClick={() => setUnit(unit === "C" ? "F" : "C")}><Sun /><span>{art.title} {unit}</span></section>
+      }
+    `
+    const request = JSON.stringify({ sourceCode: widgetSource, maxBundleBytes: 64 * 1024 })
+    const expected = JSON.stringify({ dataBytes: 4 * 1024 ** 3, stackBytes: 8 * 1024 ** 2, cpuSeconds: 20 })
+
+    // Run from extracted dir where no node_modules exists.
+    const unbounded = Bun.spawnSync([binary, "artifact-bundle-worker", expected], {
+      cwd: extracted,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      stdin: Buffer.from(request),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(unbounded.exitCode).not.toBe(0)
+    expect(unbounded.stderr.toString()).toContain("RLIMIT_DATA")
+
+    const bounded = Bun.spawnSync(
+      [
+        "/usr/bin/prlimit",
+        `--data=${4 * 1024 ** 3}`,
+        `--stack=${8 * 1024 ** 2}`,
+        "--cpu=20",
+        "--core=0",
+        "--",
+        binary,
+        "artifact-bundle-worker",
+        expected,
+      ],
+      {
+        cwd: extracted,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        stdin: Buffer.from(request),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    expect(bounded.stderr.toString()).toBe("")
+    expect(bounded.exitCode).toBe(0)
+    const compiled = JSON.parse(bounded.stdout.toString()) as {
+      ok: boolean
+      bundleBase64?: string
+      byteLength?: number
+    }
+    expect(compiled.ok).toBe(true)
+    const js = Buffer.from(compiled.bundleBase64 ?? "", "base64").toString("utf8")
+    expect(js).toContain("react/jsx-runtime")
+    expect(js).not.toContain("react/jsx-dev-runtime")
+    expect(js).toContain("lucide-react")
+    expect(js).toContain("@ashe-agent/artifact-sdk")
+
+    const disallowed = Bun.spawnSync(
+      [
+        "/usr/bin/prlimit",
+        `--data=${4 * 1024 ** 3}`,
+        `--stack=${8 * 1024 ** 2}`,
+        "--cpu=20",
+        "--core=0",
+        "--",
+        binary,
+        "artifact-bundle-worker",
+        expected,
+      ],
+      {
+        cwd: extracted,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        stdin: Buffer.from(JSON.stringify({ sourceCode: `import fs from "node:fs"\nexport default () => fs`, maxBundleBytes: 64 * 1024 })),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    expect(disallowed.exitCode).toBe(0)
+    const rejected = JSON.parse(disallowed.stdout.toString()) as { ok: boolean; kind?: string }
+    expect(rejected.ok).toBe(false)
+    expect(rejected.kind).toBe("compile")
+  }, 60_000)
+
+  test("observes without a browser, registers artifact tools, commits shared organization, and survives backend replacement", async () => {
     const socket = await WebSocketClient.open()
     try {
       await socket.snapshot()
-      await waitFor("observer discovery", async () => observerMethods.includes("session.subscribe") && observerMethods.includes("session.observe") ? true : undefined)
+      await waitFor("observer discovery", async () =>
+        observerMethods.includes("client.registerTools") &&
+        observerMethods.includes("session.subscribe") &&
+        observerMethods.includes("session.observe")
+          ? true
+          : undefined,
+      )
       expect(observerMethods).not.toContain("session.input")
       expect(observerMethods).not.toContain("session.retry")
       socket.send({ type: "web.command", command: { kind: "organization.set", operationId: "artifact-pin", sessionId: summary.id, patch: { pinned: true } } })

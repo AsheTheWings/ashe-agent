@@ -8,7 +8,6 @@ import { PERMISSION_ACTION, QUESTIONS_ACTION, type SessionEvent } from "@ashe-ag
 import { Effect, Schema } from "effect"
 import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
 import type { ConversionPort, ImagePolicy } from "../../src/content/conversion.ts"
-import type { ArtifactCompilerPort } from "../../src/artifacts/compiler.ts"
 import type { AgentDbStoreOptions } from "../../src/agent-dbs/store.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
@@ -314,17 +313,7 @@ export class AgentHarness {
       /** Elapsed-time limits for tool invocations. */
       readonly toolPolicy?: import("../../src/agent/tools.ts").ToolExecutionPolicy
       readonly conversion?: ConversionPort | null
-      readonly artifactCompiler?: ArtifactCompilerPort | null
-      readonly artifactMaxStateBytes?: number
       readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
-      readonly artifactRateLimits?: {
-        readonly eventMinIntervalMs?: number
-        readonly eventWindowMs?: number
-        readonly eventMaxInWindow?: number
-        readonly stateMinIntervalMs?: number
-        readonly stateWindowMs?: number
-        readonly stateMaxInWindow?: number
-      }
       readonly notifyRateLimits?: {
         readonly minIntervalMs?: number
         readonly windowMs?: number
@@ -380,10 +369,7 @@ export class AgentHarness {
       ...(this.options.toolPolicy === undefined ? {} : { toolPolicy: this.options.toolPolicy }),
       ...(this.options.sqlite3Path === undefined ? {} : { sqlite3Path: this.options.sqlite3Path }),
       ...(this.options.conversion === undefined ? {} : { conversion: this.options.conversion }),
-      ...(this.options.artifactCompiler === undefined ? {} : { artifactCompiler: this.options.artifactCompiler }),
-      ...(this.options.artifactMaxStateBytes === undefined ? {} : { artifactMaxStateBytes: this.options.artifactMaxStateBytes }),
       ...(this.options.agentDbOptions === undefined ? {} : { agentDbOptions: this.options.agentDbOptions }),
-      ...(this.options.artifactRateLimits === undefined ? {} : { artifactRateLimits: this.options.artifactRateLimits }),
       ...(this.options.notifyRateLimits === undefined ? {} : { notifyRateLimits: this.options.notifyRateLimits }),
       ...(this.options.contentMediaOptions === undefined ? {} : { contentMediaOptions: this.options.contentMediaOptions }),
       ...(this.options.contentReferences === undefined ? {} : { contentReferences: this.options.contentReferences }),

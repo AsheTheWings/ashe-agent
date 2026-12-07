@@ -1,6 +1,4 @@
 export * from "./actions.ts"
-export * from "./artifact-network.ts"
-export * from "./artifacts.ts"
 export * from "./client-primitives.ts"
 export * from "./estimator.ts"
 export * from "./events.ts"

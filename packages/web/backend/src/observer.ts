@@ -1,7 +1,19 @@
-import { SessionEvent, SessionObservation, methods, type MethodName, type ParamsOf, type ResultOf } from "@ashe-agent/protocol"
+import {
+  SessionEvent,
+  SessionObservation,
+  methods,
+  type ClientToolDeclaration,
+  type ClientToolOutcome,
+  type MethodName,
+  type ParamsOf,
+  type ResultOf,
+} from "@ashe-agent/protocol"
 import { Redacted, Schema } from "effect"
 import type { WebSessionState } from "@ashe-agent/web-shared/web-state"
+import { WebArtifactServiceError } from "./artifacts/service.ts"
 import type { WebStore } from "./store.ts"
+
+const MAX_TOOL_RESPONSE_BYTES = 1024 * 1024
 
 type Pending = {
   readonly method: MethodName
@@ -9,17 +21,63 @@ type Pending = {
   readonly reject: (error: Error) => void
 }
 
-/** A small server-side harness client; it advertises no client actions. */
+type ToolInvokeParams = {
+  readonly invocationId: string
+  readonly sessionId: string
+  readonly tool: string
+  readonly arguments: unknown
+}
+
+type ToolCancelParams = {
+  readonly invocationId: string
+  readonly sessionId: string
+  readonly reason: string
+}
+
+export type RegisteredToolHandler = {
+  readonly providerId: string
+  readonly namespace: string
+  readonly permission: string
+  readonly toolset: string | null
+  readonly declarations: ReadonlyArray<ClientToolDeclaration>
+  readonly execute: (
+    toolName: string,
+    sessionId: string,
+    args: unknown,
+    signal: AbortSignal,
+  ) => Promise<{ readonly outcome: ClientToolOutcome; readonly content: string }>
+}
+
+export const truncateUtf8 = (text: string, maxBytes: number): string => {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text
+  const suffix = "\n… [truncated]"
+  const suffixBytes = Buffer.byteLength(suffix, "utf8")
+  if (maxBytes <= suffixBytes) {
+    let end = Math.max(0, maxBytes)
+    const suffixBuf = Buffer.from(suffix, "utf8")
+    while (end > 0 && (suffixBuf[end]! & 0xc0) === 0x80) end -= 1
+    return suffixBuf.subarray(0, end).toString("utf8")
+  }
+  const buf = Buffer.from(text, "utf8")
+  let end = maxBytes - suffixBytes
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1
+  return `${buf.subarray(0, end).toString("utf8")}${suffix}`
+}
+
+/** A server-side Harness Client connection used by `packages/web/backend`. */
 class HarnessConnection {
   private readonly pending = new Map<number, Pending>()
   private nextId = 1
   private closed = false
   private readonly opened: Promise<void>
+  private readonly socket: WebSocket
 
   constructor(
     url: string,
     private readonly onEvent: (event: SessionEvent) => void,
     private readonly onClose: () => void,
+    private readonly onToolInvoke?: (params: ToolInvokeParams) => void,
+    private readonly onToolCancel?: (params: ToolCancelParams) => void,
   ) {
     let resolveOpen = () => {}
     let rejectOpen = (_error: Error) => {}
@@ -46,12 +104,48 @@ class HarnessConnection {
         if (event._tag === "Success") this.onEvent(event.success)
         return
       }
+      if (envelope.method === "client.tool.invoke") {
+        const params = envelope.params as Record<string, unknown> | null
+        if (
+          params !== null &&
+          typeof params === "object" &&
+          typeof params.invocationId === "string" &&
+          typeof params.sessionId === "string" &&
+          typeof params.tool === "string"
+        ) {
+          this.onToolInvoke?.({
+            invocationId: params.invocationId,
+            sessionId: params.sessionId,
+            tool: params.tool,
+            arguments: params.arguments,
+          })
+        }
+        return
+      }
+      if (envelope.method === "client.tool.cancel") {
+        const params = envelope.params as Record<string, unknown> | null
+        if (
+          params !== null &&
+          typeof params === "object" &&
+          typeof params.invocationId === "string" &&
+          typeof params.sessionId === "string"
+        ) {
+          this.onToolCancel?.({
+            invocationId: params.invocationId,
+            sessionId: params.sessionId,
+            reason: typeof params.reason === "string" ? params.reason : "canceled",
+          })
+        }
+        return
+      }
       if (typeof envelope.id !== "number") return
       const request = this.pending.get(envelope.id)
       if (request === undefined) return
       this.pending.delete(envelope.id)
       if (envelope.error !== undefined) {
-        request.reject(new Error(`the harness refused ${request.method}`))
+        const errObj = envelope.error as { message?: unknown } | null
+        const detail = errObj !== null && typeof errObj === "object" && typeof errObj.message === "string" ? `: ${errObj.message}` : ""
+        request.reject(new Error(`the harness refused ${request.method}${detail}`))
         return
       }
       const decoded = Schema.decodeUnknownResult(methods[request.method].result as Schema.Codec<unknown, unknown>)(envelope.result)
@@ -70,8 +164,6 @@ class HarnessConnection {
     }
     this.socket = socket
   }
-
-  private readonly socket: WebSocket
 
   async call<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
     await this.opened
@@ -95,11 +187,15 @@ export type ObserverOptions = {
   readonly now: () => number
   readonly onChange: (changed: ReadonlyArray<WebSessionState>) => void
   readonly onStatus?: (connected: boolean) => void
+  readonly toolHandler?: RegisteredToolHandler
+  readonly onSessionRewound?: (sessionId: string) => void | Promise<void>
 }
 
 /**
- * Discovers every harness session and reconciles revision-bound owner
- * snapshots. It never sends model input, resumes work, or accepts actions.
+ * The persistent Web Backend Harness Client: discovers and reconciles harness
+ * sessions, registers Web-owned tools (`artifact_*`) on connect and reconnect,
+ * executes dispatched `client.tool.invoke` calls, and forwards `session.notify`
+ * wake-up notifications. It never sends model input or accepts interactive UI actions.
  */
 export class WebObserver {
   private stopped = false
@@ -112,6 +208,7 @@ export class WebObserver {
   private readonly working = new Map<string, boolean>()
   private readonly needsHuman = new Map<string, boolean>()
   private readonly available = new Map<string, boolean>()
+  private readonly invocations = new Map<string, AbortController>()
 
   constructor(private readonly options: ObserverOptions) {}
 
@@ -126,6 +223,7 @@ export class WebObserver {
     if (this.discovery !== null) clearInterval(this.discovery)
     this.timer = null
     this.discovery = null
+    this.abortAllInvocations()
     this.connection?.close()
     this.connection = null
     this.subscribed.clear()
@@ -133,12 +231,44 @@ export class WebObserver {
     this.options.onStatus?.(false)
   }
 
+  /** Sends an idempotent developer notification to a Harness session over the persistent connection. */
+  async notifySession(params: {
+    readonly sessionId: string
+    readonly notificationId: string
+    readonly heading: string
+    readonly body: string
+    readonly source?: string
+  }): Promise<{ readonly inputId: string; readonly notificationId: string; readonly deduplicated: boolean }> {
+    const connection = this.connection
+    if (connection === null || this.stopped) {
+      throw new WebArtifactServiceError("unavailable", "the web backend is not connected to the harness")
+    }
+    try {
+      return await connection.call("session.notify", params)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes("connection closed")) {
+        throw new WebArtifactServiceError("unavailable", message)
+      }
+      throw new WebArtifactServiceError("invalid", message)
+    }
+  }
+
+  private abortAllInvocations() {
+    for (const controller of this.invocations.values()) {
+      controller.abort()
+    }
+    this.invocations.clear()
+  }
+
   private connect() {
     if (this.stopped) return
     const connection = new HarnessConnection(
       this.options.harnessUrl,
       (event) => void this.event(event),
-      () => this.lost(),
+      () => this.lost(connection),
+      (params) => void this.handleToolInvoke(connection, params),
+      (params) => this.handleToolCancel(params),
     )
     this.connection = connection
     void (async () => {
@@ -146,6 +276,15 @@ export class WebObserver {
         const token = typeof this.options.token === "string" ? this.options.token : Redacted.value(this.options.token)
         await connection.call("auth.authenticate", { token, protocolVersion: 1 })
         await connection.call("client.setActions", { actions: [] })
+        if (this.options.toolHandler !== undefined) {
+          await connection.call("client.registerTools", {
+            providerId: this.options.toolHandler.providerId,
+            namespace: this.options.toolHandler.namespace,
+            permission: this.options.toolHandler.permission,
+            toolset: this.options.toolHandler.toolset,
+            tools: [...this.options.toolHandler.declarations],
+          })
+        }
         if (this.stopped || this.connection !== connection) return
         this.retry = 1_000
         this.options.store.setObserverConnected(true, this.options.now())
@@ -163,10 +302,11 @@ export class WebObserver {
     })()
   }
 
-  private lost() {
-    if (this.connection === null) return
+  private lost(connection: HarnessConnection) {
+    if (this.connection !== connection) return
     this.connection = null
     this.subscribed.clear()
+    this.abortAllInvocations()
     if (this.discovery !== null) clearInterval(this.discovery)
     this.discovery = null
     this.options.store.setObserverConnected(false, this.options.now())
@@ -174,6 +314,39 @@ export class WebObserver {
     if (this.stopped) return
     this.timer = setTimeout(() => this.connect(), this.retry)
     this.retry = Math.min(this.retry * 2, 30_000)
+  }
+
+  private async handleToolInvoke(connection: HarnessConnection, params: ToolInvokeParams) {
+    const handler = this.options.toolHandler
+    if (handler === undefined || this.stopped || this.connection !== connection) return
+    const controller = new AbortController()
+    this.invocations.set(params.invocationId, controller)
+    let result: { readonly outcome: ClientToolOutcome; readonly content: string }
+    try {
+      result = await handler.execute(params.tool, params.sessionId, params.arguments, controller.signal)
+    } catch (error) {
+      result = {
+        outcome: "failed",
+        content: error instanceof Error ? error.message : String(error),
+      }
+    } finally {
+      this.invocations.delete(params.invocationId)
+    }
+    if (controller.signal.aborted || this.stopped || this.connection !== connection) return
+    await connection
+      .call("client.tool.respond", {
+        invocationId: params.invocationId,
+        outcome: result.outcome,
+        content: truncateUtf8(result.content, MAX_TOOL_RESPONSE_BYTES),
+      })
+      .catch(() => {})
+  }
+
+  private handleToolCancel(params: ToolCancelParams) {
+    const controller = this.invocations.get(params.invocationId)
+    if (controller === undefined) return
+    this.invocations.delete(params.invocationId)
+    controller.abort(new Error(params.reason))
   }
 
   private discover(connection: HarnessConnection): Promise<void> {
@@ -258,6 +431,9 @@ export class WebObserver {
       ...(type === "INPUT_WAITING" ? { senderKind: event.event.sender.kind } : {}),
     })
     if (changed.length > 0) this.options.onChange(changed)
+    if (type === "SESSION_REWOUND" && this.options.onSessionRewound !== undefined) {
+      void Promise.resolve(this.options.onSessionRewound(sessionId)).catch(() => {})
+    }
     if (
       [
         "OBSERVATION_CHANGED",

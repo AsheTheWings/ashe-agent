@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
-import type { ArtifactSummary, SessionWindowState } from "@ashe-agent/protocol"
+import type { ArtifactSummary, SessionWindowState } from "@ashe-agent/web-shared/artifacts"
 import type { SessionClient } from "@/session/client.ts"
-import { artifactItemFromSummary, type ArtifactItem } from "../ArtifactsPanel.tsx"
+import { artifactItemFromSummary, builtinArtifactItemFromTarget, type ArtifactItem } from "../ArtifactsPanel.tsx"
 import { retainedPdfThumbnailCacheKey } from "../pdf-preview.ts"
 
 export type SyncedSessionWindowOptions = {
@@ -16,8 +16,8 @@ export type SyncedSessionWindowOptions = {
 
 /**
  * Applies authoritative `session_window_state` updates for the active session
- * without dropping an `app` target when `session.window.get` resolves before
- * `artifact.list` or `artifact.get` hydrates `artifactsById`.
+ * without dropping an `app` target when `/v1/web/sessions/:id/window` resolves
+ * before `/v1/web/artifacts` hydrates `artifactsById`.
  */
 export const useSyncedSessionWindow = ({
   activeSessionId,
@@ -82,6 +82,11 @@ export const useSyncedSessionWindow = ({
         }
         void client.getArtifactDetail(target.artifactId).catch(() => {})
       }
+      return
+    }
+    if (target.kind === "builtin") {
+      pendingAppTargetRef.current = null
+      callbacksRef.current.onSetActiveArtifact(activeSessionId, builtinArtifactItemFromTarget(target))
       return
     }
     pendingAppTargetRef.current = null

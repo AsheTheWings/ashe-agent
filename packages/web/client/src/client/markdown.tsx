@@ -8,6 +8,7 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard.ts"
 import { highlightCode } from "./code-highlight.tsx"
 
 const SAFE_URL = /^https?:\/\//i
+const CONTENT_SCHEME = /^content:\/\/\S+$/i
 const BLOCKED_SCHEME = /^(?:data:|javascript:|vbscript:|mailto:|tel:|blob:)/i
 
 export type EmbeddedMarkdownImage = {
@@ -19,6 +20,7 @@ export type EmbeddedMarkdownImage = {
     readonly mediaType: string
   }
   readonly referenceId: string
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined
 }
 
 const safeDecodeUrl = (value: string): string => {
@@ -37,10 +39,10 @@ const isLocalPathCandidate = (src: string): boolean => {
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
 }
 
-const safeMarkdownUrlTransform = (url: string, key: string): string => {
+export const safeMarkdownUrlTransform = (url: string, key: string): string => {
   const trimmed = url.trim()
   if (SAFE_URL.test(trimmed)) return trimmed
-  if (key === "src" && isLocalPathCandidate(trimmed)) return trimmed
+  if (key === "src" && (CONTENT_SCHEME.test(trimmed) || isLocalPathCandidate(trimmed))) return trimmed
   return ""
 }
 
@@ -299,7 +301,7 @@ const createMarkdownComponents = (
       if (SAFE_URL.test(src)) {
         return <ExternalImage alt={alt ?? ""} url={src} />
       }
-      if (isLocalPathCandidate(src)) {
+      if (CONTENT_SCHEME.test(src) || isLocalPathCandidate(src)) {
         return (
           <span
             data-slot={options?.streaming ? "local-image-pending" : "local-image-unavailable"}

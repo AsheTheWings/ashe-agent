@@ -15,6 +15,14 @@
     "./artifact-sandbox-shell": {
       "types": "./src/artifact-sandbox-shell.ts",
       "default": "./src/artifact-sandbox-shell.ts"
+    },
+    "./artifacts": {
+      "types": "./src/artifacts.ts",
+      "default": "./src/artifacts.ts"
+    },
+    "./artifact-network": {
+      "types": "./src/artifact-network.ts",
+      "default": "./src/artifact-network.ts"
     }
   },
   "dependencies": {

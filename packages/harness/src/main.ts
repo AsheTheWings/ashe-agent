@@ -18,14 +18,6 @@ if (name === "conversion-worker") {
     process.stderr.write(`ashe-agent: conversion worker failed: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exit(1)
   }
-} else if (name === "artifact-bundle-worker") {
-  const { runArtifactBundleWorker } = await import("./artifacts/worker.ts")
-  try {
-    await runArtifactBundleWorker()
-  } catch (error) {
-    process.stderr.write(`ashe-agent: artifact compiler worker failed: ${error instanceof Error ? error.message : String(error)}\n`)
-    process.exit(1)
-  }
 } else if (name === "--version" || name === "version") {
   process.stdout.write(`AsheAgent ${revision}\n`)
 } else {

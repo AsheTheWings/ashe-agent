@@ -28,10 +28,10 @@ describe("web store", () => {
     try {
       const db = new Database(path, { create: true })
       expect(readMigrationStatus(db, migrations).applied).toHaveLength(0)
-      expect(applyMigrations(db, migrations)).toBe(1)
+      expect(applyMigrations(db, migrations)).toBe(migrations.length)
       expect(applyMigrations(db, migrations)).toBe(0)
       expect(readMigrationStatus(db, migrations).pending).toHaveLength(0)
-      expect(db.query("SELECT count(*) AS n FROM web_schema_migrations").get()).toEqual({ n: 1 })
+      expect(db.query("SELECT count(*) AS n FROM web_schema_migrations").get()).toEqual({ n: migrations.length })
       db.close()
     } finally {
       rmSync(dir, { recursive: true, force: true })

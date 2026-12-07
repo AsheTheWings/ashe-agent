@@ -14,7 +14,6 @@ export type ActionDeclaration = typeof ActionDeclaration.Type
 
 export const QUESTIONS_ACTION = "questions.answer" as const
 export const PERMISSION_ACTION = "permission.decide" as const
-export const ARTIFACT_INTERACT_ACTION = "artifact.interact" as const
 
 export const QuestionsActionArgs = Schema.Struct({
   questionSetId: Id,
@@ -47,28 +46,6 @@ export const PermissionActionResult = Schema.Struct({
 
 export type PermissionActionResult = typeof PermissionActionResult.Type
 
-export const ArtifactInteractActionArgs = Schema.Struct({
-  artifactId: Id,
-  command: Id,
-  args: Schema.Unknown,
-})
-
-export type ArtifactInteractActionArgs = typeof ArtifactInteractActionArgs.Type
-
-export const ArtifactInteractActionResult = Schema.Union([
-  Schema.Struct({
-    ok: Schema.Literal(true),
-    value: Schema.Unknown,
-  }),
-  Schema.Struct({
-    ok: Schema.Literal(false),
-    code: Schema.Literals(["not_mounted", "unknown_command", "command_failed", "timeout"]),
-    message: Schema.String,
-  }),
-])
-
-export type ArtifactInteractActionResult = typeof ArtifactInteractActionResult.Type
-
 /** Whether an action lives on the session for any owner connection or targets one mounted connection. */
 export type ActionOwnership = "session" | "connection"
 
@@ -85,11 +62,5 @@ export const builtinActions = {
     ownership: "session" as ActionOwnership,
     args: PermissionActionArgs,
     result: PermissionActionResult,
-  },
-  [ARTIFACT_INTERACT_ACTION]: {
-    description: "Invoke one declared interactive command on a mounted artifact instance.",
-    ownership: "connection" as ActionOwnership,
-    args: ArtifactInteractActionArgs,
-    result: ArtifactInteractActionResult,
   },
 } as const

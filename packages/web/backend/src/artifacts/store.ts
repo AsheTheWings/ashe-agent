@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite"
-import type {
-  ArtifactCommandDeclaration,
-  ArtifactDetail,
-  ArtifactSummary,
-  SessionWindowState,
-  SessionWindowTarget,
-} from "@ashe-agent/protocol"
-import type { FileState } from "../sessions/file-state.ts"
+import {
+  parseSessionWindowTarget,
+  type ArtifactCommandDeclaration,
+  type ArtifactDetail,
+  type ArtifactSummary,
+  type SessionWindowState,
+  type SessionWindowTarget,
+} from "@ashe-agent/web-shared/artifacts"
 
 export type ArtifactStoreErrorCode = "not_found" | "conflict" | "invalid" | "limit"
 
@@ -16,14 +16,13 @@ export class ArtifactStoreError extends Error {
     message: string,
   ) {
     super(message)
+    this.name = "ArtifactStoreError"
   }
 }
 
 interface ArtifactRow {
   readonly id: string
   readonly kind: "app"
-  readonly source: "custom" | "builtin"
-  readonly builtin_type: string | null
   readonly title: string
   readonly description: string
   readonly current_revision: number
@@ -77,8 +76,6 @@ const parseJson = <T>(raw: string, fallback: T): T => {
 const toSummary = (row: ArtifactRow, includeLinked = false): ArtifactSummary => ({
   id: row.id,
   kind: row.kind,
-  source: row.source,
-  builtinType: row.builtin_type,
   title: row.title,
   description: row.description,
   currentRevision: row.current_revision,
@@ -93,7 +90,8 @@ const toSummary = (row: ArtifactRow, includeLinked = false): ArtifactSummary => 
 const toWindowState = (row: WindowRow): SessionWindowState => ({
   sessionId: row.session_id,
   isOpen: row.is_open === 1,
-  activeTarget: row.active_target_json === null ? null : parseJson<SessionWindowTarget | null>(row.active_target_json, null),
+  activeTarget:
+    row.active_target_json === null ? null : parseSessionWindowTarget(parseJson<unknown>(row.active_target_json, null)),
   revision: row.revision,
   updatedAt: row.updated_at,
 })
@@ -143,37 +141,39 @@ export interface ArtifactBundleLookup {
 }
 
 /**
- * Persistence boundary for owner-scoped interactive artifacts, immutable compiled
- * revisions, session links, and per-session synced Secondary Window state.
+ * Persistence boundary in `web.sqlite` for owner-scoped custom TSX artifacts,
+ * immutable compiled revisions, content-addressed blobs, session links, and
+ * per-session synced Secondary Window state.
  */
-export class ArtifactStore {
-  constructor(
-    private readonly db: Database,
-    private readonly files: FileState,
-  ) {}
+export class WebArtifactStore {
+  constructor(private readonly db: Database) {}
 
   private putContent(bytes: Uint8Array, format: string): string {
     const digest = sha256Bytes(bytes)
     this.db
-      .query("INSERT INTO contents (sha256, data, format) VALUES (?, ?, ?) ON CONFLICT (sha256) DO NOTHING")
+      .query("INSERT INTO artifact_contents (sha256, data, format) VALUES (?, ?, ?) ON CONFLICT (sha256) DO NOTHING")
       .run(digest, bytes, format)
     return digest
+  }
+
+  private gcContents() {
+    this.db.run(
+      `DELETE FROM artifact_contents WHERE sha256 NOT IN (
+        SELECT source_content_sha256 FROM artifact_revisions
+        UNION SELECT bundle_content_sha256 FROM artifact_revisions WHERE bundle_content_sha256 IS NOT NULL
+      )`,
+    )
   }
 
   private getRow(artifactId: string): ArtifactRow | null {
     return this.db
       .query<ArtifactRow, [string]>(
-        `SELECT id, kind, source, builtin_type, title, description, current_revision,
+        `SELECT id, kind, title, description, current_revision,
                 state_json, state_version, commands_json, network_allowlist_json,
                 created_at, updated_at
            FROM artifacts WHERE id = ?`,
       )
       .get(artifactId)
-  }
-
-  private assertSessionExists(sessionId: string) {
-    const row = this.db.query<{ id: string }, [string]>("SELECT id FROM sessions WHERE id = ?").get(sessionId)
-    if (row === null) throw new ArtifactStoreError("not_found", `no session ${sessionId}`)
   }
 
   createCustom(input: CreateCustomArtifactInput): ArtifactSummary {
@@ -189,15 +189,14 @@ export class ArtifactStore {
     const id = input.id ?? `art_${crypto.randomUUID().replace(/-/g, "")}`
     const sourceBytes = Buffer.from(input.sourceCode, "utf8")
     return this.db.transaction(() => {
-      if (input.linkSessionId !== undefined) this.assertSessionExists(input.linkSessionId)
       const sourceSha = this.putContent(sourceBytes, "text/typescript")
       const bundleSha = this.putContent(input.bundleBytes, "text/javascript")
       this.db
         .query(
           `INSERT INTO artifacts
-            (id, kind, source, builtin_type, title, description, current_revision,
+            (id, kind, title, description, current_revision,
              state_json, state_version, commands_json, network_allowlist_json, created_at, updated_at)
-           VALUES (?, 'app', 'custom', NULL, ?, ?, 1, ?, 0, ?, ?, ?, ?)`,
+           VALUES (?, 'app', ?, ?, 1, ?, 0, ?, ?, ?, ?)`,
         )
         .run(id, title, input.description, stateJson, commandsJson, allowlistJson, input.now, input.now)
       this.db
@@ -207,7 +206,7 @@ export class ArtifactStore {
            VALUES (?, 1, ?, ?, 'tsx', ?)`,
         )
         .run(id, sourceSha, bundleSha, input.now)
-      if (input.linkSessionId !== undefined) {
+      if (input.linkSessionId !== undefined && input.linkSessionId !== "") {
         this.db
           .query("INSERT OR IGNORE INTO session_artifacts (session_id, artifact_id, linked_at) VALUES (?, ?, ?)")
           .run(input.linkSessionId, id, input.now)
@@ -268,7 +267,7 @@ export class ArtifactStore {
       const rev = this.db
         .query<{ data: Uint8Array }, [string, number]>(
           `SELECT c.data FROM artifact_revisions r
-             JOIN contents c ON c.sha256 = r.source_content_sha256
+             JOIN artifact_contents c ON c.sha256 = r.source_content_sha256
             WHERE r.artifact_id = ? AND r.revision = ?`,
         )
         .get(artifactId, row.current_revision)
@@ -288,13 +287,12 @@ export class ArtifactStore {
   list(options: { readonly sessionId?: string; readonly scope?: "session" | "all" } = {}): ReadonlyArray<ArtifactSummary> {
     const scope = options.scope ?? (options.sessionId === undefined ? "all" : "session")
     if (scope === "session") {
-      if (options.sessionId === undefined) {
+      if (options.sessionId === undefined || options.sessionId === "") {
         throw new ArtifactStoreError("invalid", "sessionId is required when scope is session")
       }
-      this.assertSessionExists(options.sessionId)
       const rows = this.db
         .query<ArtifactRow, [string]>(
-          `SELECT a.id, a.kind, a.source, a.builtin_type, a.title, a.description, a.current_revision,
+          `SELECT a.id, a.kind, a.title, a.description, a.current_revision,
                   a.state_json, a.state_version, a.commands_json, a.network_allowlist_json,
                   a.created_at, a.updated_at, 1 AS linked
              FROM artifacts a
@@ -305,11 +303,10 @@ export class ArtifactStore {
         .all(options.sessionId)
       return rows.map((row) => toSummary(row, true))
     }
-    if (options.sessionId !== undefined) {
-      this.assertSessionExists(options.sessionId)
+    if (options.sessionId !== undefined && options.sessionId !== "") {
       const rows = this.db
         .query<ArtifactRow, [string]>(
-          `SELECT a.id, a.kind, a.source, a.builtin_type, a.title, a.description, a.current_revision,
+          `SELECT a.id, a.kind, a.title, a.description, a.current_revision,
                   a.state_json, a.state_version, a.commands_json, a.network_allowlist_json,
                   a.created_at, a.updated_at,
                   CASE WHEN sa.session_id IS NULL THEN 0 ELSE 1 END AS linked
@@ -322,7 +319,7 @@ export class ArtifactStore {
     }
     const rows = this.db
       .query<ArtifactRow, []>(
-        `SELECT id, kind, source, builtin_type, title, description, current_revision,
+        `SELECT id, kind, title, description, current_revision,
                 state_json, state_version, commands_json, network_allowlist_json,
                 created_at, updated_at
            FROM artifacts
@@ -333,8 +330,8 @@ export class ArtifactStore {
   }
 
   link(sessionId: string, artifactId: string, now: number): { readonly artifact: ArtifactSummary; readonly newlyLinked: boolean } {
+    if (sessionId === "") throw new ArtifactStoreError("invalid", "sessionId must not be empty")
     return this.db.transaction(() => {
-      this.assertSessionExists(sessionId)
       const row = this.getRow(artifactId)
       if (row === null) throw new ArtifactStoreError("not_found", `no artifact ${artifactId}`)
       const result = this.db
@@ -345,8 +342,8 @@ export class ArtifactStore {
   }
 
   unlink(sessionId: string, artifactId: string, now: number): { readonly unlinked: boolean; readonly updatedWindow: SessionWindowState | null } {
+    if (sessionId === "") throw new ArtifactStoreError("invalid", "sessionId must not be empty")
     return this.db.transaction(() => {
-      this.assertSessionExists(sessionId)
       const result = this.db
         .query("DELETE FROM session_artifacts WHERE session_id = ? AND artifact_id = ?")
         .run(sessionId, artifactId)
@@ -357,7 +354,7 @@ export class ArtifactStore {
         )
         .get(sessionId)
       if (current !== null && current.active_target_json !== null) {
-        const target = parseJson<SessionWindowTarget | null>(current.active_target_json, null)
+        const target = parseSessionWindowTarget(parseJson<unknown>(current.active_target_json, null))
         if (target?.kind === "app" && target.artifactId === artifactId) {
           updatedWindow = this.setWindowState(sessionId, current.is_open === 1, null, now)
         }
@@ -439,7 +436,7 @@ export class ArtifactStore {
         .all()
       const updatedWindows: Array<SessionWindowState> = []
       for (const row of windowRows) {
-        const target = parseJson<SessionWindowTarget | null>(row.active_target_json!, null)
+        const target = parseSessionWindowTarget(parseJson<unknown>(row.active_target_json!, null))
         if (target?.kind === "app" && target.artifactId === artifactId) {
           const nextRevision = row.revision + 1
           this.db
@@ -457,13 +454,13 @@ export class ArtifactStore {
         }
       }
       this.db.query("DELETE FROM artifacts WHERE id = ?").run(artifactId)
-      this.files.deleteUnreferencedContents()
+      this.gcContents()
       return { deleted: true, unlinkedSessionIds, updatedWindows }
     })()
   }
 
   windowState(sessionId: string): SessionWindowState {
-    this.assertSessionExists(sessionId)
+    if (sessionId === "") throw new ArtifactStoreError("invalid", "sessionId must not be empty")
     const row = this.db
       .query<WindowRow, [string]>(
         "SELECT session_id, is_open, active_target_json, revision, updated_at FROM session_window_state WHERE session_id = ?",
@@ -481,8 +478,8 @@ export class ArtifactStore {
     activeTarget: SessionWindowTarget | null,
     now: number,
   ): SessionWindowState {
+    if (sessionId === "") throw new ArtifactStoreError("invalid", "sessionId must not be empty")
     return this.db.transaction(() => {
-      this.assertSessionExists(sessionId)
       const existing = this.db
         .query<WindowRow, [string]>(
           "SELECT session_id, is_open, active_target_json, revision, updated_at FROM session_window_state WHERE session_id = ?",
@@ -511,37 +508,25 @@ export class ArtifactStore {
     })()
   }
 
-  copyForFork(sourceSessionId: string, targetSessionId: string) {
-    this.db
-      .query(
-        `INSERT INTO session_artifacts (session_id, artifact_id, linked_at)
-         SELECT ?, artifact_id, linked_at FROM session_artifacts WHERE session_id = ?`,
-      )
-      .run(targetSessionId, sourceSessionId)
-    this.db
-      .query(
-        `INSERT INTO session_window_state (session_id, is_open, active_target_json, revision, updated_at)
-         SELECT ?, is_open, active_target_json, revision, updated_at FROM session_window_state WHERE session_id = ?`,
-      )
-      .run(targetSessionId, sourceSessionId)
-  }
-
-  /** Clears a dangling `document` window target after `session.rewind` removed its backing retained content. */
-  clearDanglingDocumentTarget(
+  /** Clears a dangling `document` window target only if its revision still matches `expectedRevision`. */
+  clearDocumentTargetIfRevisionMatches(
     sessionId: string,
-    hasDocument: (contentId: string, referenceId: string) => boolean,
+    expectedRevision: number,
     now: number,
   ): SessionWindowState | null {
-    const existing = this.db
-      .query<WindowRow, [string]>(
-        "SELECT session_id, is_open, active_target_json, revision, updated_at FROM session_window_state WHERE session_id = ?",
-      )
-      .get(sessionId)
-    if (existing === null || existing.active_target_json === null) return null
-    const target = parseJson<SessionWindowTarget | null>(existing.active_target_json, null)
-    if (target?.kind !== "document") return null
-    if (hasDocument(target.contentId, target.referenceId)) return null
-    return this.setWindowState(sessionId, existing.is_open === 1, null, now)
+    return this.db.transaction(() => {
+      const existing = this.db
+        .query<WindowRow, [string]>(
+          "SELECT session_id, is_open, active_target_json, revision, updated_at FROM session_window_state WHERE session_id = ?",
+        )
+        .get(sessionId)
+      if (existing === null || existing.revision !== expectedRevision || existing.active_target_json === null) {
+        return null
+      }
+      const target = parseSessionWindowTarget(parseJson<unknown>(existing.active_target_json, null))
+      if (target?.kind !== "document") return null
+      return this.setWindowState(sessionId, existing.is_open === 1, null, now)
+    })()
   }
 
   bundleBytes(
@@ -554,7 +539,7 @@ export class ArtifactStore {
     const row = this.db
       .query<{ data: Uint8Array }, [string, number]>(
         `SELECT c.data FROM artifact_revisions r
-           JOIN contents c ON c.sha256 = r.bundle_content_sha256
+           JOIN artifact_contents c ON c.sha256 = r.bundle_content_sha256
           WHERE r.artifact_id = ? AND r.revision = ? AND r.bundle_content_sha256 IS NOT NULL`,
       )
       .get(artifactId, revision)

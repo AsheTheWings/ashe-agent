@@ -675,14 +675,15 @@ export const SemanticEntryContent = ({
           source: part.source,
           name: part.name,
           content: part.content,
-          referenceId: entry.id,
+          referenceId: part.referenceId ?? entry.id,
+          metadata: part.metadata,
         })
       } else {
         const mediaItem: RetainedMediaItem = {
           key: `${part.content.contentId}:${index}`,
           content: part.content,
           name: part.name,
-          referenceId: entry.id,
+          referenceId: part.referenceId ?? entry.id,
         }
         const last = segments.at(-1)
         if (last?.kind === "media") last.items.push(mediaItem)

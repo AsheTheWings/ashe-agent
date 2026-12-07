@@ -9,6 +9,7 @@ import {
   PaperclipIcon,
   ShieldAlertIcon,
   XIcon,
+  ZoomInIcon,
 } from "lucide-react"
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react"
 import { createPortal } from "react-dom"
@@ -650,10 +651,14 @@ const RetainedImageView = ({
   item,
   variant,
   onOpen,
+  onPrimaryClick,
+  primaryActionLabel,
 }: {
   readonly item: RetainedMediaItem
   readonly variant: "single" | "grid"
   readonly onOpen: () => void
+  readonly onPrimaryClick?: (() => void) | undefined
+  readonly primaryActionLabel?: string | undefined
 }) => {
   const { url, error } = useRetainedImageUrl(item.content.contentId, item.referenceId, true)
 
@@ -697,6 +702,41 @@ const RetainedImageView = ({
       />
     )
   }
+  if (onPrimaryClick !== undefined) {
+    return (
+      <span className="group/media-target relative inline-flex max-w-full self-start">
+        <button
+          type="button"
+          data-slot="media-image-single"
+          data-window-target="true"
+          title={primaryActionLabel ?? `Open ${item.name} in Secondary Window`}
+          aria-label={primaryActionLabel ?? `Open ${item.name} in Secondary Window`}
+          onClick={onPrimaryClick}
+          className="focus-visible:ring-ring inline-flex max-w-full self-start rounded-lg outline-none focus-visible:ring-2"
+        >
+          <img
+            src={url}
+            alt={item.name}
+            style={transparentImageBackingStyle(8)}
+            className="max-h-96 max-w-full cursor-pointer rounded-lg border object-contain"
+          />
+        </button>
+        <button
+          type="button"
+          data-slot="media-image-zoom"
+          title={`Zoom ${item.name}`}
+          aria-label={`Zoom ${item.name}`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpen()
+          }}
+          className="bg-background/85 text-foreground hover:bg-background border-border/80 focus-visible:ring-ring absolute right-2 bottom-2 inline-flex size-7 items-center justify-center rounded-md border shadow-xs backdrop-blur-xs transition-opacity outline-none focus-visible:ring-2"
+        >
+          <ZoomInIcon className="size-3.5" />
+        </button>
+      </span>
+    )
+  }
   return (
     <button
       type="button"
@@ -720,6 +760,8 @@ export const RetainedMedia = ({
   entry,
   referenceId,
   onOpenArtifact,
+  onPrimaryClick,
+  primaryActionLabel,
 }: {
   readonly entry: {
     readonly content: { readonly contentId: string; readonly representationId: string; readonly mediaType: string }
@@ -727,6 +769,8 @@ export const RetainedMedia = ({
   }
   readonly referenceId: string
   readonly onOpenArtifact?: ((artifact: ArtifactItem) => void) | undefined
+  readonly onPrimaryClick?: (() => void) | undefined
+  readonly primaryActionLabel?: string | undefined
 }) => {
   const [lightboxOpen, setLightboxOpen] = useState(false)
   if (!isDisplayableImage(entry.content.mediaType)) {
@@ -740,7 +784,13 @@ export const RetainedMedia = ({
   }
   return (
     <>
-      <RetainedImageView item={item} variant="single" onOpen={() => setLightboxOpen(true)} />
+      <RetainedImageView
+        item={item}
+        variant="single"
+        onOpen={() => setLightboxOpen(true)}
+        onPrimaryClick={onPrimaryClick}
+        primaryActionLabel={primaryActionLabel}
+      />
       {lightboxOpen && (
         <ImageLightbox
           images={[item]}

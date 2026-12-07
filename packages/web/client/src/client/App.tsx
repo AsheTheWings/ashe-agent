@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowDownIcon } from "lucide-react"
 import { Toaster, toast } from "sonner"
 import type { CheckpointWindowSnapshot, SemanticPageEntry } from "@ashe-agent/protocol"
+import type { SessionWindowTarget } from "@ashe-agent/web-shared/artifacts"
 import { useClient, useClientState } from "../app/client-context.tsx"
 import { SIGN_IN_RETURN_PATH_KEY, SignIn } from "../app/sign-in.tsx"
 import { useTheme } from "../app/theme/useTheme.ts"
@@ -29,6 +30,7 @@ import {
   ArtifactPreviewModal,
   ArtifactViewerHeader,
   artifactItemFromSummary,
+  builtinArtifactItemFromTarget,
   useArtifactViewerState,
   windowTargetFromArtifact,
   type ArtifactItem,
@@ -580,6 +582,44 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     [active, persistSessionWindow],
   )
 
+  const openWindowTarget = useCallback(
+    (target: SessionWindowTarget) => {
+      if (active === null) return
+      if (target.kind === "builtin") {
+        openArtifact(builtinArtifactItemFromTarget(target))
+        return
+      }
+      if (target.kind === "document") {
+        openArtifact({
+          id: retainedPdfThumbnailCacheKey(active, target.contentId, target.referenceId),
+          kind: "document",
+          title: target.title,
+          mediaType: target.mediaType,
+          source: {
+            kind: "retained",
+            sessionId: active,
+            contentId: target.contentId,
+            referenceId: target.referenceId,
+          },
+        })
+        return
+      }
+      const summary = artifactsById[target.artifactId]
+      if (summary !== undefined) {
+        openArtifact(artifactItemFromSummary(summary))
+        return
+      }
+      setInspectorTab("artifacts")
+      secondaryWindowOpenRef.current = true
+      setSecondaryWindowOpen(true)
+      void client
+        .setSessionWindow(active, true, target)
+        .then(() => client.getArtifactDetail(target.artifactId))
+        .catch(() => {})
+    },
+    [active, artifactsById, client, openArtifact],
+  )
+
   const syncedWindow = active === null ? undefined : windowStates[active]
   useSyncedSessionWindow({
     activeSessionId: active,
@@ -911,7 +951,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
           if (part.kind !== "text") {
             refs.push({
               contentId: part.content.contentId,
-              referenceId: entry.id,
+              referenceId: part.referenceId ?? entry.id,
               mediaType: part.content.mediaType,
             })
           }
@@ -2940,6 +2980,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
                         onInspectModelCall={inspectModelCall}
                         onOpenParentSession={openParentSession}
                         onOpenArtifact={openArtifact}
+                        onOpenWindowTarget={openWindowTarget}
                       />
                     )}
                     {currentView === "session" && (
@@ -3218,8 +3259,18 @@ export const App = () => {
         new URL("/v1/web-state", typeof window === "undefined" ? "http://localhost" : window.location.origin).href,
         () => client.accessToken(),
         () => client.renewAccessToken(),
+        10_000,
+        {
+          onArtifactOrWindowMessage: (message) => client.applyWebArtifactMessage(message),
+        },
       ),
   )
+  useEffect(() => {
+    client.setMountedArtifactHostBridge((sessionId, artifactId, execute) =>
+      webClient.registerMountedArtifactHost(sessionId, artifactId, execute),
+    )
+    return () => client.setMountedArtifactHostBridge(null)
+  }, [client, webClient])
   useEffect(() => {
     if (!signedIn) {
       webClient.stop()

@@ -3,14 +3,9 @@ import type { AIMessage } from "@langchain/core/messages"
 import { context as otelContext, ROOT_CONTEXT, type Context as TraceContext, type Span } from "@opentelemetry/api"
 import { Context, Effect, Exit, Fiber, Layer } from "effect"
 import {
-  ARTIFACT_INTERACT_ACTION,
   type ActiveWorkflow,
   type Agent,
   type AgentSender,
-  type ArtifactCommandDeclaration,
-  type ArtifactDetail,
-  type ArtifactInteractActionResult,
-  type ArtifactSummary,
   type ClientTitleRegistration,
   type ClientToolDeclaration,
   type ClientToolOutcome,
@@ -37,8 +32,6 @@ import {
   type SessionSummary,
   type SessionTitleSource,
   type SessionTitleView,
-  type SessionWindowState,
-  type SessionWindowTarget,
   type StagePathResult,
   type Title,
   type TitleSettings,
@@ -52,12 +45,8 @@ import type { ConversionPort, ImagePolicy } from "../content/conversion.ts"
 import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type ProjectedPart } from "../content/media.ts"
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
-import { artifactTools, type ArtifactToolsHub } from "../tools/artifact/index.ts"
 import { dbTools } from "../tools/db/index.ts"
 import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
-import { ArtifactCompileError, type ArtifactCompilerPort } from "../artifacts/compiler.ts"
-import { ArtifactRateLimiter } from "../artifacts/rate-limit.ts"
-import { ArtifactStoreError } from "../artifacts/store.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
 import { TitleRegistry, untitledTitle, type SessionTitle } from "../titles/registry.ts"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../content/attachments.ts"
@@ -389,19 +378,9 @@ export interface HubOptions {
   readonly contentPolicy?: ContentPolicy
   readonly contentReferences?: ContentReferences
   readonly conversion?: ConversionPort | null
-  readonly artifactCompiler?: ArtifactCompilerPort | null
-  readonly artifactMaxStateBytes?: number
   readonly agentDbs?: AgentDbStore
   readonly agentDbsDir?: string
   readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
-  readonly artifactRateLimits?: {
-    readonly eventMinIntervalMs?: number
-    readonly eventWindowMs?: number
-    readonly eventMaxInWindow?: number
-    readonly stateMinIntervalMs?: number
-    readonly stateWindowMs?: number
-    readonly stateMaxInWindow?: number
-  }
   readonly notifyRateLimits?: {
     readonly minIntervalMs?: number
     readonly windowMs?: number
@@ -480,12 +459,7 @@ export class SessionHub {
   private readonly ownTitleRegistry: boolean
   private readonly notifyLimiter: SlidingWindowRateLimiter
   private readonly sessionTools: ReadonlyArray<Tool>
-  private readonly artifactTools: ReadonlyArray<Tool>
   private readonly dbTools: ReadonlyArray<Tool>
-  private readonly artifactCompiler: ArtifactCompilerPort | null
-  private readonly artifactMaxStateBytes: number
-  private readonly artifactEventLimiter: ArtifactRateLimiter
-  private readonly artifactStateLimiter: ArtifactRateLimiter
   private stopping = false
   private starting = true
   private readonly context: ContextManagement
@@ -512,21 +486,6 @@ export class SessionHub {
       now: () => this.now(),
     })
     this.sessionTools = sessionTools(this)
-    this.artifactCompiler = options.artifactCompiler ?? null
-    this.artifactMaxStateBytes = options.artifactMaxStateBytes ?? 256 * 1024
-    this.artifactEventLimiter = new ArtifactRateLimiter({
-      minIntervalMs: options.artifactRateLimits?.eventMinIntervalMs ?? 1_500,
-      windowMs: options.artifactRateLimits?.eventWindowMs ?? 30_000,
-      maxInWindow: options.artifactRateLimits?.eventMaxInWindow ?? 5,
-      now: () => this.now(),
-    })
-    this.artifactStateLimiter = new ArtifactRateLimiter({
-      minIntervalMs: options.artifactRateLimits?.stateMinIntervalMs ?? 50,
-      windowMs: options.artifactRateLimits?.stateWindowMs ?? 10_000,
-      maxInWindow: options.artifactRateLimits?.stateMaxInWindow ?? 40,
-      now: () => this.now(),
-    })
-    this.artifactTools = artifactTools(this)
     this.agentDbs =
       options.agentDbs ??
       new AgentDbStore({
@@ -1119,14 +1078,6 @@ export class SessionHub {
     const decision = decide(rules, check)
     if (decision.action === "allow") return Promise.resolve()
     if (decision.action === "deny") {
-      if (check.permission === "artifact_network") {
-        const span = startSpan("ashe_agent.artifact.operation", {
-          "ashe_agent.artifact.operation": "network_permission",
-          "ashe_agent.artifact.kind": "app",
-          "ashe_agent.artifact.source": "custom",
-        })
-        endSpan(span, {}, "artifact_network_denied")
-      }
       return Promise.reject(new PermissionDenied(decision.denied))
     }
     signal.throwIfAborted()
@@ -1144,14 +1095,6 @@ export class SessionHub {
           asks.delete(requestId)
           if (outcome.kind === "allowed") resolve()
           else {
-            if (check.permission === "artifact_network") {
-              const span = startSpan("ashe_agent.artifact.operation", {
-                "ashe_agent.artifact.operation": "network_permission",
-                "ashe_agent.artifact.kind": "app",
-                "ashe_agent.artifact.source": "custom",
-              })
-              endSpan(span, {}, "artifact_network_denied")
-            }
             reject(new PermissionRejected(outcome.message))
           }
         },
@@ -1741,7 +1684,6 @@ export class SessionHub {
     return [
       ...(this.options.tools?.() ?? []),
       ...this.sessionTools,
-      ...this.artifactTools,
       ...this.dbTools,
       ...this.clientTools.toolsForToolsets(activeToolsets),
       ...this.context.tools,
@@ -4413,20 +4355,6 @@ export class SessionHub {
         const cleared = this.conversation.clearWaiting(sessionId)
         this.communication.removeCleared(sessionId, [...cleared])
         append({ type: "SESSION_REWOUND", runId: turn.runId, firstRemovedSeq: turn.firstSeq, clearedInputIds: [...cleared] })
-        const clearedWindow = this.store.artifacts.clearDanglingDocumentTarget(
-          sessionId,
-          (contentId, referenceId) => this.conversation.retainedContent(sessionId, contentId, referenceId)?.available === true,
-          this.now(),
-        )
-        if (clearedWindow !== null) {
-          append({
-            type: "SESSION_WINDOW_UPDATED",
-            isOpen: clearedWindow.isOpen,
-            activeTarget: clearedWindow.activeTarget,
-            revision: clearedWindow.revision,
-            updatedAt: clearedWindow.updatedAt,
-          })
-        }
         const rewoundSession = this.store.getSession(sessionId)
         if (
           rewoundSession !== null &&
@@ -4494,509 +4422,6 @@ export class SessionHub {
   clearGrants(sessionId: string, title: string): number {
     this.session(sessionId)
     return this.store.clearGrants(sessionId, title)
-  }
-
-  private async compileCustomArtifactSource(sourceCode: string, signal: AbortSignal) {
-    if (this.artifactCompiler === null) {
-      throw new ArtifactCompileError("unsupported", "artifact compiler worker is not configured")
-    }
-    return await this.artifactCompiler.compile({ sourceCode, signal })
-  }
-
-  async createCustomArtifact(
-    sessionId: string,
-    input: {
-      readonly title: string
-      readonly description: string
-      readonly sourceCode: string
-      readonly initialState: unknown
-      readonly commands: ReadonlyArray<ArtifactCommandDeclaration>
-      readonly networkAllowlist: ReadonlyArray<string>
-      readonly open: boolean
-    },
-    signal: AbortSignal,
-  ): Promise<{ readonly artifact: ArtifactSummary; readonly window: SessionWindowState | null }> {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "create",
-      "ashe_agent.artifact.kind": "app",
-      "ashe_agent.artifact.source": "custom",
-    })
-    try {
-      this.session(sessionId)
-      const compiled = await this.compileCustomArtifactSource(input.sourceCode, signal)
-      const now = this.now()
-      const artifact = this.store.artifacts.createCustom({
-        title: input.title,
-        description: input.description,
-        sourceCode: input.sourceCode,
-        bundleBytes: compiled.bytes,
-        initialState: input.initialState,
-        commands: input.commands,
-        networkAllowlist: input.networkAllowlist,
-        linkSessionId: sessionId,
-        maxStateBytes: this.artifactMaxStateBytes,
-        now,
-      })
-      this.emit(sessionId, { type: "ARTIFACT_LINKED", artifact })
-      let window: SessionWindowState | null = null
-      if (input.open) {
-        window = this.store.artifacts.setWindowState(sessionId, true, { kind: "app", artifactId: artifact.id }, this.now())
-        this.emit(sessionId, {
-          type: "SESSION_WINDOW_UPDATED",
-          isOpen: window.isOpen,
-          activeTarget: window.activeTarget,
-          revision: window.revision,
-          updatedAt: window.updatedAt,
-        })
-      }
-      endSpan(span, {})
-      return { artifact, window }
-    } catch (error) {
-      const errorClass: ErrorClass =
-        error instanceof ArtifactCompileError
-          ? error.kind === "timeout"
-            ? "artifact_bundle_timeout"
-            : error.kind === "limit" || error.kind === "output"
-              ? "artifact_bundle_limit"
-              : error.kind === "canceled"
-                ? "canceled"
-                : "artifact_bundle_failed"
-          : error instanceof ArtifactStoreError
-            ? error.code === "not_found"
-              ? "not_found"
-              : error.code === "conflict"
-                ? "conflict"
-                : "invalid_input"
-            : error instanceof ProtocolError
-              ? this.protocolErrorClass(error)
-              : "internal"
-      endSpan(span, {}, errorClass)
-      throw error
-    }
-  }
-
-  async updateArtifactDefinition(
-    input: {
-      readonly artifactId: string
-      readonly title?: string
-      readonly description?: string
-      readonly sourceCode?: string
-      readonly commands?: ReadonlyArray<ArtifactCommandDeclaration>
-      readonly networkAllowlist?: ReadonlyArray<string>
-    },
-    signal: AbortSignal,
-  ): Promise<{
-    readonly artifact: ArtifactSummary
-    readonly revisionChanged: boolean
-    readonly networkAllowlistChanged: boolean
-  }> {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "update",
-      "ashe_agent.artifact.kind": "app",
-      "ashe_agent.artifact.source": "custom",
-    })
-    try {
-      // Verify the artifact exists before spending worker time compiling.
-      this.store.artifacts.get(input.artifactId)
-      const compiled =
-        input.sourceCode === undefined ? undefined : await this.compileCustomArtifactSource(input.sourceCode, signal)
-      const updated = this.store.artifacts.updateDefinition({
-        artifactId: input.artifactId,
-        ...(input.title === undefined ? {} : { title: input.title }),
-        ...(input.description === undefined ? {} : { description: input.description }),
-        ...(input.sourceCode === undefined ? {} : { sourceCode: input.sourceCode }),
-        ...(compiled === undefined ? {} : { bundleBytes: compiled.bytes }),
-        ...(input.commands === undefined ? {} : { commands: input.commands }),
-        ...(input.networkAllowlist === undefined ? {} : { networkAllowlist: input.networkAllowlist }),
-        now: this.now(),
-      })
-      for (const linkedSessionId of this.store.artifacts.linkedSessions(input.artifactId)) {
-        this.emit(linkedSessionId, {
-          type: "ARTIFACT_UPDATED",
-          artifact: updated.artifact,
-          revisionChanged: updated.revisionChanged,
-          networkAllowlistChanged: updated.networkAllowlistChanged,
-        })
-      }
-      endSpan(span, {})
-      return updated
-    } catch (error) {
-      const errorClass: ErrorClass =
-        error instanceof ArtifactCompileError
-          ? error.kind === "timeout"
-            ? "artifact_bundle_timeout"
-            : error.kind === "limit" || error.kind === "output"
-              ? "artifact_bundle_limit"
-              : error.kind === "canceled"
-                ? "canceled"
-                : "artifact_bundle_failed"
-          : error instanceof ArtifactStoreError
-            ? error.code === "not_found"
-              ? "not_found"
-              : "invalid_input"
-            : error instanceof ProtocolError
-              ? this.protocolErrorClass(error)
-              : "internal"
-      endSpan(span, {}, errorClass)
-      throw error
-    }
-  }
-
-  getArtifact(artifactId: string, includeSource = false): ArtifactDetail {
-    return this.store.artifacts.get(artifactId, { includeSource })
-  }
-
-  listArtifacts(options: { readonly sessionId?: string; readonly scope?: "session" | "all" } = {}): ReadonlyArray<ArtifactSummary> {
-    if (options.sessionId !== undefined) this.session(options.sessionId)
-    return this.store.artifacts.list(options)
-  }
-
-  linkArtifact(sessionId: string, artifactId: string): { readonly artifact: ArtifactSummary; readonly newlyLinked: boolean } {
-    this.session(sessionId)
-    const result = this.store.artifacts.link(sessionId, artifactId, this.now())
-    if (result.newlyLinked) {
-      this.emit(sessionId, { type: "ARTIFACT_LINKED", artifact: result.artifact })
-    }
-    return result
-  }
-
-  unlinkArtifact(sessionId: string, artifactId: string): { readonly artifactId: string; readonly unlinked: boolean } {
-    this.session(sessionId)
-    const result = this.store.artifacts.unlink(sessionId, artifactId, this.now())
-    if (result.unlinked) {
-      this.emit(sessionId, { type: "ARTIFACT_UNLINKED", artifactId, reason: "unlinked" })
-    }
-    if (result.updatedWindow !== null) {
-      this.emit(sessionId, {
-        type: "SESSION_WINDOW_UPDATED",
-        isOpen: result.updatedWindow.isOpen,
-        activeTarget: result.updatedWindow.activeTarget,
-        revision: result.updatedWindow.revision,
-        updatedAt: result.updatedWindow.updatedAt,
-      })
-    }
-    return { artifactId, unlinked: result.unlinked }
-  }
-
-  getSessionWindow(sessionId: string): SessionWindowState {
-    this.session(sessionId)
-    return this.store.artifacts.windowState(sessionId)
-  }
-
-  setSessionWindow(
-    sessionId: string,
-    isOpen: boolean,
-    activeTarget: SessionWindowTarget | null,
-    options: { readonly autoLinkApp?: boolean } = {},
-  ): SessionWindowState {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "window",
-      "ashe_agent.artifact.kind": "app",
-    })
-    try {
-      this.session(sessionId)
-      if (activeTarget !== null) {
-        if (activeTarget.kind === "app") {
-          const artifact = this.store.artifacts.get(activeTarget.artifactId)
-          if (!this.store.artifacts.isLinked(sessionId, artifact.id)) {
-            if (options.autoLinkApp === true) {
-              const linked = this.store.artifacts.link(sessionId, artifact.id, this.now())
-              if (linked.newlyLinked) {
-                this.emit(sessionId, { type: "ARTIFACT_LINKED", artifact: linked.artifact })
-              }
-            } else {
-              throw new ProtocolError({
-                code: ErrorCode.invalidInput,
-                message: `artifact ${artifact.id} is not linked to session ${sessionId}`,
-              })
-            }
-          }
-        } else {
-          const content = this.conversation.retainedContent(sessionId, activeTarget.contentId, activeTarget.referenceId)
-          if (content === null || !content.available) {
-            throw new ArtifactStoreError(
-              "not_found",
-              `no available retained document ${activeTarget.contentId} (${activeTarget.referenceId}) in session ${sessionId}`,
-            )
-          }
-        }
-      }
-      const window = this.store.artifacts.setWindowState(sessionId, isOpen, activeTarget, this.now())
-      this.emit(sessionId, {
-        type: "SESSION_WINDOW_UPDATED",
-        isOpen: window.isOpen,
-        activeTarget: window.activeTarget,
-        revision: window.revision,
-        updatedAt: window.updatedAt,
-      })
-      endSpan(span, {})
-      return window
-    } catch (error) {
-      const errorClass: ErrorClass =
-        error instanceof ArtifactStoreError
-          ? error.code === "not_found"
-            ? "not_found"
-            : "invalid_input"
-          : error instanceof ProtocolError
-            ? this.protocolErrorClass(error)
-            : "internal"
-      endSpan(span, {}, errorClass)
-      throw error
-    }
-  }
-
-  clearArtifactRateLimitsForConnection(connectionId: string) {
-    const prefix = `${connectionId}:`
-    this.artifactStateLimiter.deleteMatching((key) => key.startsWith(prefix))
-  }
-
-  private protocolErrorClass(error: ProtocolError): ErrorClass {
-    switch (error.error.code) {
-      case ErrorCode.notFound:
-        return "not_found"
-      case ErrorCode.conflict:
-        return "conflict"
-      case ErrorCode.invalidInput:
-        return "invalid_input"
-      case ErrorCode.alreadyResolved:
-        return "already_resolved"
-      case ErrorCode.unauthenticated:
-        return "unauthenticated"
-      case ErrorCode.unsupportedVersion:
-        return "unsupported_version"
-      default:
-        return "internal"
-    }
-  }
-
-  updateArtifactState(
-    input: {
-      readonly artifactId: string
-      readonly mode: "replace" | "patch"
-      readonly state: unknown
-      readonly expectedStateVersion?: number
-    },
-    options: { readonly rateLimitKey?: string } = {},
-  ): { readonly artifactId: string; readonly state: unknown; readonly stateVersion: number; readonly updatedAt: number } {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "state",
-      "ashe_agent.artifact.kind": "app",
-    })
-    let spanEnded = false
-    try {
-      if (options.rateLimitKey !== undefined) {
-        const rate = this.artifactStateLimiter.check(options.rateLimitKey)
-        if (!rate.allowed) {
-          endSpan(span, {}, "artifact_rate_limited")
-          spanEnded = true
-          throw new ProtocolError({
-            code: ErrorCode.conflict,
-            message: `artifact state update rate limit exceeded; retry after ${rate.retryAfterMs} ms`,
-          })
-        }
-      }
-      const updated = this.store.artifacts.updateState({
-        artifactId: input.artifactId,
-        mode: input.mode,
-        state: input.state,
-        ...(input.expectedStateVersion === undefined ? {} : { expectedStateVersion: input.expectedStateVersion }),
-        maxStateBytes: this.artifactMaxStateBytes,
-        now: this.now(),
-      })
-      for (const linkedSessionId of this.store.artifacts.linkedSessions(input.artifactId)) {
-        this.emit(linkedSessionId, {
-          type: "ARTIFACT_STATE_UPDATED",
-          artifactId: updated.artifactId,
-          state: updated.state,
-          stateVersion: updated.stateVersion,
-          updatedAt: updated.updatedAt,
-        })
-      }
-      endSpan(span, {})
-      spanEnded = true
-      return updated
-    } catch (error) {
-      if (!spanEnded) {
-        const errorClass: ErrorClass =
-          error instanceof ProtocolError
-            ? this.protocolErrorClass(error)
-            : error instanceof ArtifactStoreError
-              ? error.code === "conflict"
-                ? "artifact_state_conflict"
-                : error.code === "not_found"
-                  ? "not_found"
-                  : "invalid_input"
-              : "internal"
-        endSpan(span, {}, errorClass)
-      }
-      throw error
-    }
-  }
-
-  async interactArtifactClient(
-    sessionId: string,
-    input: { readonly artifactId: string; readonly command: string; readonly args: unknown },
-    run: ToolRun,
-  ): Promise<ArtifactInteractActionResult> {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "interact",
-      "ashe_agent.artifact.kind": "app",
-    })
-    try {
-      this.session(sessionId)
-      this.store.artifacts.get(input.artifactId)
-      const outcome = await this.actions.run<ArtifactInteractActionResult>(
-        ARTIFACT_INTERACT_ACTION,
-        { artifactId: input.artifactId, command: input.command, args: input.args },
-        {
-          sessionId,
-          runId: run.runId,
-          clock: run.clock,
-          signal: run.signal,
-          deadline: run.deadline,
-        },
-      )
-      endSpan(span, {})
-      return outcome.result
-    } catch (error) {
-      const errorClass: ErrorClass =
-        error instanceof ArtifactStoreError && error.code === "not_found"
-          ? "not_found"
-          : error instanceof ActionCanceled
-            ? "canceled"
-            : error instanceof ActionDisconnected
-              ? "interrupted"
-              : error instanceof ActionUnavailable || error instanceof ActionTimedOut
-                ? "conflict"
-                : error instanceof ProtocolError
-                  ? this.protocolErrorClass(error)
-                  : "internal"
-      endSpan(span, {}, errorClass)
-      throw error
-    }
-  }
-
-  emitArtifactEvent(
-    input: {
-      readonly sessionId: string
-      readonly artifactId: string
-      readonly submissionId: string
-      readonly eventType: string
-      readonly summary: string
-      readonly payload: unknown
-      readonly delivery?: InputMode
-    },
-    sender: Sender,
-  ): InputReceipt {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "event",
-      "ashe_agent.artifact.kind": "app",
-    })
-    let spanEnded = false
-    try {
-      this.session(input.sessionId)
-      const artifact = this.store.artifacts.get(input.artifactId)
-      if (!this.store.artifacts.isLinked(input.sessionId, input.artifactId)) {
-        throw new ProtocolError({
-          code: ErrorCode.invalidInput,
-          message: `artifact ${input.artifactId} is not linked to session ${input.sessionId}`,
-        })
-      }
-      const eventType = input.eventType.trim()
-      if (eventType === "" || eventType.length > 128) {
-        throw new ProtocolError({
-          code: ErrorCode.invalidInput,
-          message: "artifact eventType must be between 1 and 128 characters",
-        })
-      }
-      const summary = input.summary.trim()
-      if (summary === "" || summary.length > 512) {
-        throw new ProtocolError({
-          code: ErrorCode.invalidInput,
-          message: "artifact event summary must be between 1 and 512 characters",
-        })
-      }
-      let payloadJson: string | undefined
-      try {
-        payloadJson = JSON.stringify(input.payload === undefined ? null : input.payload)
-      } catch {
-        throw new ProtocolError({ code: ErrorCode.invalidInput, message: "artifact event payload must be JSON-serializable" })
-      }
-      if (typeof payloadJson !== "string") {
-        throw new ProtocolError({ code: ErrorCode.invalidInput, message: "artifact event payload must be JSON-serializable" })
-      }
-      if (Buffer.byteLength(payloadJson, "utf8") > 16 * 1024) {
-        throw new ProtocolError({
-          code: ErrorCode.invalidInput,
-          message: "artifact event payload exceeds the 16 KiB limit",
-        })
-      }
-      // Idempotent retries of an already-observed submissionId bypass the rate limiter.
-      const existingReceipt = this.inputReceipt(input.sessionId, input.submissionId)
-      if (existingReceipt === null) {
-        const rate = this.artifactEventLimiter.check(`${input.sessionId}:${input.artifactId}`)
-        if (!rate.allowed) {
-          endSpan(span, {}, "artifact_rate_limited")
-          spanEnded = true
-          throw new ProtocolError({
-            code: ErrorCode.conflict,
-            message: `artifact wake-up event rate limit exceeded; retry after ${rate.retryAfterMs} ms`,
-          })
-        }
-      }
-      const text = `[Artifact event: ${artifact.title} (${artifact.id}) · ${eventType}]\nSummary: ${summary}\nPayload:\n${payloadJson}`
-      const accepted = this.input(input.sessionId, text, input.delivery, sender, {
-        submissionId: input.submissionId,
-      })
-      const receipt = this.inputReceipt(input.sessionId, accepted.submissionId)
-      if (receipt === null) {
-        throw new ProtocolError({ code: ErrorCode.conflict, message: "the accepted artifact event has no receipt" })
-      }
-      endSpan(span, {})
-      spanEnded = true
-      return receipt
-    } catch (error) {
-      if (!spanEnded) {
-        const errorClass: ErrorClass =
-          error instanceof ProtocolError
-            ? this.protocolErrorClass(error)
-            : error instanceof ArtifactStoreError && error.code === "not_found"
-              ? "not_found"
-              : "invalid_input"
-        endSpan(span, {}, errorClass)
-      }
-      throw error
-    }
-  }
-
-  deleteArtifact(artifactId: string): { readonly artifactId: string; readonly deleted: boolean } {
-    const span = startSpan("ashe_agent.artifact.operation", {
-      "ashe_agent.artifact.operation": "delete",
-      "ashe_agent.artifact.kind": "app",
-    })
-    try {
-      const result = this.store.artifacts.delete(artifactId, this.now())
-      const suffix = `:${artifactId}`
-      this.artifactEventLimiter.deleteMatching((key) => key.endsWith(suffix))
-      this.artifactStateLimiter.deleteMatching((key) => key.endsWith(suffix))
-      for (const sessionId of result.unlinkedSessionIds) {
-        this.emit(sessionId, { type: "ARTIFACT_UNLINKED", artifactId, reason: "deleted" })
-      }
-      for (const window of result.updatedWindows) {
-        this.emit(window.sessionId, {
-          type: "SESSION_WINDOW_UPDATED",
-          isOpen: window.isOpen,
-          activeTarget: window.activeTarget,
-          revision: window.revision,
-          updatedAt: window.updatedAt,
-        })
-      }
-      endSpan(span, {})
-      return { artifactId, deleted: result.deleted }
-    } catch (error) {
-      endSpan(span, {}, "internal")
-      throw error
-    }
   }
 
   /** Registers dynamic titles owned by `providerId` on `connectionId`. */
