@@ -2,6 +2,7 @@ import {
   SessionEvent,
   SessionObservation,
   methods,
+  type ClientTitleRegistration,
   type ClientToolDeclaration,
   type ClientToolOutcome,
   type MethodName,
@@ -180,6 +181,11 @@ class HarnessConnection {
   }
 }
 
+export type RegisteredTitleBatch = {
+  readonly providerId: string
+  readonly titles: ReadonlyArray<ClientTitleRegistration>
+}
+
 export type ObserverOptions = {
   readonly harnessUrl: string
   readonly token: string | Redacted.Redacted<string>
@@ -187,15 +193,16 @@ export type ObserverOptions = {
   readonly now: () => number
   readonly onChange: (changed: ReadonlyArray<WebSessionState>) => void
   readonly onStatus?: (connected: boolean) => void
-  readonly toolHandler?: RegisteredToolHandler
+  readonly toolHandlers?: ReadonlyArray<RegisteredToolHandler>
+  readonly titleRegistrations?: ReadonlyArray<RegisteredTitleBatch>
   readonly onSessionRewound?: (sessionId: string) => void | Promise<void>
 }
 
 /**
  * The persistent Web Backend Harness Client: discovers and reconciles harness
- * sessions, registers Web-owned tools (`artifact_*`) on connect and reconnect,
- * executes dispatched `client.tool.invoke` calls, and forwards `session.notify`
- * wake-up notifications. It never sends model input or accepts interactive UI actions.
+ * sessions, registers Web-owned titles and tools on connect and reconnect,
+ * executes dispatched `client.tool.invoke` calls, stores images via `content.store`,
+ * and forwards `session.notify` wake-up notifications.
  */
 export class WebObserver {
   private stopped = false
@@ -209,8 +216,17 @@ export class WebObserver {
   private readonly needsHuman = new Map<string, boolean>()
   private readonly available = new Map<string, boolean>()
   private readonly invocations = new Map<string, AbortController>()
+  private readonly handlers: ReadonlyArray<RegisteredToolHandler>
+  private readonly toolMap = new Map<string, RegisteredToolHandler>()
 
-  constructor(private readonly options: ObserverOptions) {}
+  constructor(private readonly options: ObserverOptions) {
+    this.handlers = options.toolHandlers ?? []
+    for (const handler of this.handlers) {
+      for (const decl of handler.declarations) {
+        this.toolMap.set(`${handler.namespace}_${decl.name}`, handler)
+      }
+    }
+  }
 
   start() {
     this.stopped = false
@@ -254,6 +270,35 @@ export class WebObserver {
     }
   }
 
+  /** Stores a validated raster image on the Harness via `content.store` with optional opaque metadata. */
+  async storeContent(params: {
+    readonly sessionId: string
+    readonly mediaType: string
+    readonly filename?: string
+    readonly bytes: Uint8Array
+    readonly metadata?: Readonly<Record<string, unknown>>
+  }): Promise<{ readonly storedContentId: string; readonly contentId: string; readonly mediaType: string; readonly byteLength: number }> {
+    const connection = this.connection
+    if (connection === null || this.stopped) {
+      throw new WebArtifactServiceError("unavailable", "the web backend is not connected to the harness")
+    }
+    try {
+      return await connection.call("content.store", {
+        sessionId: params.sessionId,
+        mediaType: params.mediaType,
+        name: params.filename ?? "attachment.png",
+        dataBase64: Buffer.from(params.bytes).toString("base64"),
+        ...(params.metadata === undefined ? {} : { metadata: { ...params.metadata } }),
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes("connection closed")) {
+        throw new WebArtifactServiceError("unavailable", message)
+      }
+      throw new WebArtifactServiceError("invalid", message)
+    }
+  }
+
   private abortAllInvocations() {
     for (const controller of this.invocations.values()) {
       controller.abort()
@@ -276,13 +321,20 @@ export class WebObserver {
         const token = typeof this.options.token === "string" ? this.options.token : Redacted.value(this.options.token)
         await connection.call("auth.authenticate", { token, protocolVersion: 1 })
         await connection.call("client.setActions", { actions: [] })
-        if (this.options.toolHandler !== undefined) {
+        for (const batch of this.options.titleRegistrations ?? []) {
+          if (batch.titles.length === 0) continue
+          await connection.call("client.registerTitles", {
+            providerId: batch.providerId,
+            titles: [...batch.titles],
+          })
+        }
+        for (const handler of this.handlers) {
           await connection.call("client.registerTools", {
-            providerId: this.options.toolHandler.providerId,
-            namespace: this.options.toolHandler.namespace,
-            permission: this.options.toolHandler.permission,
-            toolset: this.options.toolHandler.toolset,
-            tools: [...this.options.toolHandler.declarations],
+            providerId: handler.providerId,
+            namespace: handler.namespace,
+            permission: handler.permission,
+            toolset: handler.toolset,
+            tools: [...handler.declarations],
           })
         }
         if (this.stopped || this.connection !== connection) return
@@ -317,7 +369,7 @@ export class WebObserver {
   }
 
   private async handleToolInvoke(connection: HarnessConnection, params: ToolInvokeParams) {
-    const handler = this.options.toolHandler
+    const handler = this.toolMap.get(params.tool)
     if (handler === undefined || this.stopped || this.connection !== connection) return
     const controller = new AbortController()
     this.invocations.set(params.invocationId, controller)

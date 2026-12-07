@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@ashe-agent/protocol": "workspace:*",
+    "@ashe-agent/web-chess": "workspace:*",
     "@ashe-agent/web-shared": "workspace:*",
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/geist": "5.3.0",

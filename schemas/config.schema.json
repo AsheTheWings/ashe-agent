@@ -894,6 +894,66 @@
       "maximum": 3650,
       "description": "Days without observed work before the web inbox files an unpinned session; 0 disables filing."
     },
+    "webStockfishPath": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\/"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional absolute path to the native Stockfish UCI executable; unset searches PATH for stockfish."
+    },
+    "webStockfishThreads": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64,
+      "description": "UCI Threads option configured on each spawned Stockfish process."
+    },
+    "webStockfishHashMb": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2048,
+      "description": "UCI Hash table size in MiB configured on each spawned Stockfish process."
+    },
+    "webStockfishMaxMoveTimeMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum milliseconds a single Stockfish search or analysis may run."
+    },
+    "webStockfishMaxDepth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64,
+      "description": "Maximum search depth allowed for a single Stockfish search or analysis."
+    },
+    "webStockfishMaxProcesses": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "Maximum concurrent native Stockfish UCI child processes the web backend runs."
+    },
+    "webStockfishMultiPvMax": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Maximum MultiPV principal variations returned by a Stockfish analysis request."
+    },
+    "webChessAssetsDir": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\/"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional absolute path to an operator-supplied read-only Chess asset catalog directory."
+    },
     "cliServerUrl": {
       "anyOf": [
         {

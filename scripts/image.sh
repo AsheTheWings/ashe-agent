@@ -62,6 +62,34 @@ build)
 			echo "packages/web/dist is not the web build of $revision; run bun run build:web" >&2
 			exit 1
 		fi
+		stockfish_url="https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz"
+		stockfish_sha="9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f"
+		stockfish_tgz="$context/stockfish.tar.gz"
+		curl -fsSL "$stockfish_url" -o "$stockfish_tgz"
+		printf '%s  %s\n' "$stockfish_sha" "$stockfish_tgz" | sha256sum -c - >&2
+		sf_extract="$context/sf-extract"
+		mkdir -p "$sf_extract"
+		tar -xzf "$stockfish_tgz" -C "$sf_extract"
+		sf_bin=$(find "$sf_extract" -type f -name 'stockfish*' ! -name '*.tar*' ! -name '*.txt' ! -name '*.md' -perm -111 | head -n 1)
+		if [ -z "$sf_bin" ]; then
+			sf_bin=$(find "$sf_extract" -type f -name 'stockfish*' ! -name '*.tar*' ! -name '*.txt' ! -name '*.md' | head -n 1)
+		fi
+		sf_license=$(find "$sf_extract" -type f -iname 'copying*' | head -n 1)
+		if [ -z "$sf_bin" ] || [ -z "$sf_license" ]; then
+			echo "failed to locate Stockfish binary or Copying.txt in verified sf_19 archive" >&2
+			exit 1
+		fi
+		cp "$sf_bin" "$context/stockfish"
+		chmod 0755 "$context/stockfish"
+		{
+			printf 'Stockfish 19 (tag sf_19)\n'
+			printf 'Corresponding Source: https://github.com/official-stockfish/Stockfish/tree/sf_19\n'
+			printf 'Release Archive: %s\n' "$stockfish_url"
+			printf 'Archive SHA-256: %s\n\n' "$stockfish_sha"
+			cat "$sf_license"
+		} >"$context/LICENSE-stockfish"
+		chmod 0644 "$context/LICENSE-stockfish"
+		rm -rf "$sf_extract" "$stockfish_tgz"
 		cp packages/web/backend/image/Containerfile "$context/"
 		cp -R packages/web/dist "$context/site"
 		;;

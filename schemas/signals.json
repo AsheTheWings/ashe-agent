@@ -1,5 +1,5 @@
 {
-  "version": 17,
+  "version": 18,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -65,7 +65,15 @@
         "artifact_bundle_limit",
         "artifact_state_conflict",
         "artifact_network_denied",
-        "artifact_rate_limited"
+        "artifact_rate_limited",
+        "engine_unavailable",
+        "engine_busy",
+        "engine_timeout",
+        "engine_failed",
+        "chess_invalid_move",
+        "chess_wrong_seat",
+        "chess_not_found",
+        "chess_invalid_state"
       ],
       "description": "The error class of a failed operation."
     },
@@ -432,6 +440,62 @@
     "web.protocol_version": {
       "type": "int",
       "description": "The built-in web-state protocol version."
+    },
+    "ashe_agent.chess.engine.operation": {
+      "type": "string",
+      "values": [
+        "bestmove",
+        "analyze"
+      ],
+      "description": "The Stockfish UCI operation executed."
+    },
+    "ashe_agent.chess.engine.outcome": {
+      "type": "string",
+      "values": [
+        "ok",
+        "unavailable",
+        "busy",
+        "timeout",
+        "canceled",
+        "failed"
+      ],
+      "description": "How a bounded Stockfish UCI search or analysis ended."
+    },
+    "ashe_agent.chess.operation": {
+      "type": "string",
+      "values": [
+        "create_game",
+        "play_move",
+        "resign",
+        "draw",
+        "takeback",
+        "analyze",
+        "hint",
+        "annotate",
+        "import_fen",
+        "import_pgn",
+        "render_snapshot",
+        "history",
+        "pause",
+        "resume",
+        "step",
+        "ask_coach",
+        "asset_read"
+      ],
+      "description": "The web-owned Chess operation executed."
+    },
+    "ashe_agent.chess.outcome": {
+      "type": "string",
+      "values": [
+        "ok",
+        "invalid",
+        "not_found",
+        "conflict",
+        "unavailable",
+        "rate_limited",
+        "failed"
+      ],
+      "description": "How a web-owned Chess operation ended."
     }
   },
   "errorClasses": [
@@ -491,7 +555,15 @@
     "artifact_bundle_limit",
     "artifact_state_conflict",
     "artifact_network_denied",
-    "artifact_rate_limited"
+    "artifact_rate_limited",
+    "engine_unavailable",
+    "engine_busy",
+    "engine_timeout",
+    "engine_failed",
+    "chess_invalid_move",
+    "chess_wrong_seat",
+    "chess_not_found",
+    "chess_invalid_state"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -727,6 +799,22 @@
         "ashe_agent.artifact.source",
         "error.type"
       ]
+    },
+    "ashe_agent.chess.engine": {
+      "description": "One bounded Stockfish UCI search or analysis operation.",
+      "attributes": [
+        "ashe_agent.chess.engine.operation",
+        "ashe_agent.chess.engine.outcome",
+        "error.type"
+      ]
+    },
+    "ashe_agent.chess.operation": {
+      "description": "One web-owned Chess game, move, annotation, snapshot, history, or asset operation.",
+      "attributes": [
+        "ashe_agent.chess.operation",
+        "ashe_agent.chess.outcome",
+        "error.type"
+      ]
     }
   },
   "metrics": {
@@ -824,6 +912,15 @@
       "description": "Duration of one bounded custom artifact TSX compilation worker job.",
       "attributes": [
         "ashe_agent.artifact.bundle.outcome"
+      ]
+    },
+    "ashe_agent.chess.engine.duration": {
+      "kind": "histogram",
+      "unit": "s",
+      "description": "Duration of one bounded Stockfish UCI search or analysis operation.",
+      "attributes": [
+        "ashe_agent.chess.engine.operation",
+        "ashe_agent.chess.engine.outcome"
       ]
     }
   },

@@ -149,6 +149,10 @@ beforeAll(async () => {
         else if (request.method === "titles.list") respond({ titles: [], defaultTitle: null })
         else if (request.method === "actions.list") respond({ actions: [] })
         else if (request.method === "client.setActions") respond({})
+        else if (request.method === "client.registerTitles") {
+          const titles = Array.isArray(request.params.titles) ? (request.params.titles as Array<{ key: string }>) : []
+          respond({ registered: titles.map((title) => title.key) })
+        }
         else if (request.method === "client.registerTools") {
           const namespace = String(request.params.namespace ?? "")
           const tools = Array.isArray(request.params.tools) ? (request.params.tools as Array<{ name: string }>) : []

@@ -84,6 +84,9 @@ const typecheck = async () => {
   const codes = await Promise.all([
     run([tsc, "-p", "tsconfig.json"]),
     run([tsc, "-p", "packages/web/shared/tsconfig.json"]),
+    run([tsc, "-p", "packages/web/chess/tsconfig.shared.json"]),
+    run([tsc, "-p", "packages/web/chess/tsconfig.server.json"]),
+    run([tsc, "-p", "packages/web/chess/tsconfig.client.json"]),
     run([tsc, "-p", "packages/web/backend/tsconfig.json"]),
     run([tsc, "-p", "packages/web/client/tsconfig.json"]),
     run([tsc, "-p", "packages/web/client/tsconfig.test.json"]),
@@ -112,7 +115,13 @@ const bundleName = "ashe-agent-linux-x64.tar"
 /** Builds the browser client assets into `packages/web/dist` without compiling the backend. */
 const buildWebClient = async () => {
   process.stdout.write("\n== web client build ==\n")
-  return await run([process.execPath, join(root, "packages/web/client/scripts/build-client.ts")])
+  const code = await run([process.execPath, join(root, "packages/web/client/scripts/build-client.ts")])
+  if (code !== 0) return code
+  const webDist = join(root, "packages/web/dist")
+  cpSync(join(root, "packages/web/chess/assets"), join(webDist, "chess-assets"), { recursive: true })
+  cpSync(join(root, "packages/web/chess/LICENSE-chess-js"), join(webDist, "LICENSE-chess-js"))
+  cpSync(join(root, "packages/web/chess/LICENSE-chess-pieces-burnett"), join(webDist, "LICENSE-chess-pieces-burnett"))
+  return 0
 }
 
 /** Builds the web client and compiled backend into `packages/web/dist`, stamping its revision. */
@@ -124,8 +133,11 @@ const buildWeb = async () => {
   if (clientCode !== 0) return clientCode
   const webDist = join(root, "packages/web/dist")
   mkdirSync(join(webDist, "bin"), { recursive: true })
+  cpSync(join(root, "packages/web/chess/assets"), join(webDist, "chess-assets"), { recursive: true })
   cpSync(join(root, "packages/web/backend/migrations"), join(webDist, "migrations"), { recursive: true })
   cpSync(join(root, "packages/web/client/NOTICE-t3"), join(webDist, "NOTICE-t3"))
+  cpSync(join(root, "packages/web/chess/LICENSE-chess-js"), join(webDist, "LICENSE-chess-js"))
+  cpSync(join(root, "packages/web/chess/LICENSE-chess-pieces-burnett"), join(webDist, "LICENSE-chess-pieces-burnett"))
   cpSync(join(root, "packages/harness/src/tools/shell/NOTICE"), join(webDist, "NOTICE-codex"))
   cpSync(join(root, "packages/harness/src/tools/shell/LICENSE"), join(webDist, "LICENSE-codex"))
   const compiled = await run([

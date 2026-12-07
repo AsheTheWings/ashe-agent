@@ -8,6 +8,7 @@ import {
   type WebArtifactStateUpdated,
   type WebArtifactUnlinked,
   type WebArtifactUpdated,
+  type WebChessUpdated,
   type WebClientMessage,
   type WebCommand,
   type WebReceipt,
@@ -82,6 +83,7 @@ export class WebStateClient {
     pending: {},
   }
   private readonly listeners = new Set<() => void>()
+  private readonly chessListeners = new Set<(event: WebChessUpdated) => void>()
   private socket: WebSocket | null = null
   private retry = 1_000
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -103,6 +105,14 @@ export class WebStateClient {
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** Subscribes to live `web.chess.updated` broadcasts arriving over `/v1/web-state`. */
+  readonly subscribeChessUpdates = (listener: (event: WebChessUpdated) => void): (() => void) => {
+    this.chessListeners.add(listener)
+    return () => {
+      this.chessListeners.delete(listener)
+    }
   }
 
   readonly snapshot = () => this.view
@@ -260,6 +270,10 @@ export class WebStateClient {
       message.type === "web.window.updated"
     ) {
       this.callbacks.onArtifactOrWindowMessage?.(message)
+      return
+    }
+    if (message.type === "web.chess.updated") {
+      for (const listener of this.chessListeners) listener(message)
       return
     }
     if (message.type === "web.artifact.command") {

@@ -16,6 +16,7 @@ import {
   type Input,
   type ProtectedInput,
 } from "@ashe-agent/platform/inputs"
+import { chessInputs } from "@ashe-agent/web-chess/server"
 
 export type WebProcess = "devWeb" | "webServe" | "webMigrate" | "webDb"
 
@@ -161,6 +162,7 @@ export const webCatalog = {
     processes: webServe,
     defaults: both(() => 3),
   }),
+  ...chessInputs(webServe),
 } as const satisfies Record<string, Input<WebProcess>>
 
 export type WebCatalog = typeof webCatalog

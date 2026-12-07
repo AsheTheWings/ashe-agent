@@ -1,15 +1,30 @@
-import { existsSync, mkdirSync } from "node:fs"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { existsSync } from "node:fs"
+import { isAbsolute, join, resolve } from "node:path"
 import { processSources } from "@ashe-agent/platform/inputs"
 import { openDatabase, openDatabaseReadonly } from "@ashe-agent/platform/store/database"
-import { dumpDatabase } from "@ashe-agent/platform/store/dump"
 import { startTelemetry } from "@ashe-agent/platform/telemetry/sdk"
+import {
+  CHESS_MENTOR_TITLE,
+  CHESS_PROVIDER_ID,
+  ChessAssetCatalogLoader,
+  ChessAssetError,
+  ChessMigrationError,
+  ChessService,
+  ChessStore,
+  StockfishPool,
+  applyChessMigrations,
+  createChessToolHandler,
+  defaultBundledChessAssetsDir,
+  embeddedChessMigrations,
+  readChessMigrationStatus,
+} from "@ashe-agent/web-chess/server"
 import type { WebSessionState } from "@ashe-agent/web-shared/web-state"
 import { BoundedArtifactCompiler } from "./artifacts/compiler.ts"
 import { WebArtifactService } from "./artifacts/service.ts"
 import { WebArtifactStore } from "./artifacts/store.ts"
 import { createArtifactToolHandler } from "./artifacts/tools.ts"
 import { loadWebConfig, WebInputError, type WebConfig } from "./config.ts"
+import { dumpWebDatabases } from "./dump.ts"
 import { resolveWebInputs } from "./inputs/resolve.ts"
 import { applyMigrations, discoverMigrations, MigrationError, readMigrationStatus } from "./migrations.ts"
 import { WebObserver } from "./observer.ts"
@@ -36,6 +51,7 @@ const fail = (message: string, code = 1): never => {
 const usageError = (message: string): never => fail(`${message}\n\n${usage}`, 64)
 
 const databasePath = (stateDir: string) => join(stateDir, "web.sqlite")
+const chessDatabasePath = (stateDir: string) => join(stateDir, "chess.sqlite")
 
 const commandMigrate = (statusOnly: boolean) => {
   const resolution = resolveWebInputs("webMigrate", processSources())
@@ -44,21 +60,38 @@ const commandMigrate = (statusOnly: boolean) => {
     return fail(`invalid inputs\n${message}`, 2)
   }
   const migrations = discoverMigrations(resolution.inputs.webMigrationsDir)
+  const chessMigrations = embeddedChessMigrations()
   const path = databasePath(resolution.inputs.webStateDir)
+  const chessPath = chessDatabasePath(resolution.inputs.webStateDir)
   if (statusOnly) {
     const db = openDatabaseReadonly(path)
     if (db === null) {
       process.stdout.write(`applied: 0\npending:\n${migrations.map((migration) => `  ${migration.name}`).join("\n")}\n`)
+    } else {
+      try {
+        const status = readMigrationStatus(db, migrations)
+        process.stdout.write(
+          `applied: ${status.applied.length}\n${status.applied.map((row) => `  ${row.name}`).join("\n")}\npending: ${status.pending.length}\n${status.pending.map((name) => `  ${name}`).join("\n")}\n`,
+        )
+      } finally {
+        db.close()
+      }
+    }
+    const chessDb = openDatabaseReadonly(chessPath)
+    if (chessDb === null) {
+      process.stdout.write(
+        `chess applied: 0\nchess pending:\n${chessMigrations.map((migration) => `  ${migration.name}`).join("\n")}\n`,
+      )
       return
     }
     try {
-      const status = readMigrationStatus(db, migrations)
+      const status = readChessMigrationStatus(chessDb, chessMigrations)
       process.stdout.write(
-        `applied: ${status.applied.length}\n${status.applied.map((row) => `  ${row.name}`).join("\n")}\npending: ${status.pending.length}\n${status.pending.map((name) => `  ${name}`).join("\n")}\n`,
+        `chess applied: ${status.applied.length}\n${status.applied.map((row) => `  ${row.name}`).join("\n")}\nchess pending: ${status.pending.length}\n${status.pending.map((name) => `  ${name}`).join("\n")}\n`,
       )
       return
     } finally {
-      db.close()
+      chessDb.close()
     }
   }
   const db = openDatabase(path)
@@ -67,6 +100,13 @@ const commandMigrate = (statusOnly: boolean) => {
     process.stdout.write(`applied ${applied} web migration(s) to ${path}\n`)
   } finally {
     db.close()
+  }
+  const chessDb = openDatabase(chessPath)
+  try {
+    const applied = applyChessMigrations(chessDb, chessMigrations)
+    process.stdout.write(`applied ${applied} chess migration(s) to ${chessPath}\n`)
+  } finally {
+    chessDb.close()
   }
 }
 
@@ -77,25 +117,61 @@ const commandDump = (given: string) => {
     return fail(`invalid inputs\n${message}`, 2)
   }
   const path = databasePath(resolution.inputs.webStateDir)
+  const chessPath = chessDatabasePath(resolution.inputs.webStateDir)
   if (!existsSync(path)) fail(`no web database at ${path}; run migrate`)
   const destination = isAbsolute(given) ? given : resolve(given)
-  mkdirSync(dirname(destination), { recursive: true, mode: 0o700 })
-  dumpDatabase(path, destination)
-  process.stdout.write(`wrote ${destination}\n`)
+  const dumped = dumpWebDatabases(path, chessPath, destination)
+  process.stdout.write(`wrote ${dumped.webDestination}\n`)
+  if (dumped.chessDestination !== null) {
+    process.stdout.write(`wrote ${dumped.chessDestination}\n`)
+  }
 }
 
 const commandServe = async (revision: string) => {
   const config: WebConfig = loadWebConfig(processSources())
   const migrations = discoverMigrations(config.inputs.webMigrationsDir)
+  const chessMigrations = embeddedChessMigrations()
   const path = databasePath(config.inputs.webStateDir)
+  const chessPath = chessDatabasePath(config.inputs.webStateDir)
   if (!existsSync(path)) fail(`no web database at ${path}; run ashe-agent-web migrate`)
+  if (!existsSync(chessPath)) fail(`no chess database at ${chessPath}; run ashe-agent-web migrate`)
   const db = openDatabase(path)
   const status = readMigrationStatus(db, migrations)
   if (status.pending.length > 0) {
     db.close()
     fail(`${status.pending.length} web migration(s) pending; run ashe-agent-web migrate`)
   }
+  const chessDb = openDatabase(chessPath)
+  try {
+    const chessStatus = readChessMigrationStatus(chessDb, chessMigrations)
+    if (chessStatus.pending.length > 0) {
+      chessDb.close()
+      db.close()
+      fail(`${chessStatus.pending.length} chess migration(s) pending; run ashe-agent-web migrate`)
+    }
+  } catch (error) {
+    chessDb.close()
+    db.close()
+    throw error
+  }
   const store = new WebStore(db)
+  const chessStore = new ChessStore(chessDb)
+  const chessAssetsRoot =
+    config.inputs.webChessAssetsDir !== null
+      ? config.inputs.webChessAssetsDir
+      : existsSync(join(config.inputs.webAssetsDir, "chess-assets", "catalog.json"))
+        ? join(config.inputs.webAssetsDir, "chess-assets")
+        : defaultBundledChessAssetsDir()
+  const chessAssets = new ChessAssetCatalogLoader(chessAssetsRoot)
+  const stockfish = new StockfishPool({
+    binaryPath: config.inputs.webStockfishPath,
+    threads: config.inputs.webStockfishThreads,
+    hashMb: config.inputs.webStockfishHashMb,
+    maxMoveTimeMs: config.inputs.webStockfishMaxMoveTimeMs,
+    maxDepth: config.inputs.webStockfishMaxDepth,
+    maxProcesses: config.inputs.webStockfishMaxProcesses,
+    multiPvMax: config.inputs.webStockfishMultiPvMax,
+  })
   const telemetry = startTelemetry({
     traces: config.inputs.tracesExporter,
     metrics: config.inputs.metricsExporter,
@@ -149,13 +225,33 @@ const commandServe = async (revision: string) => {
     },
   })
 
+  const chess = new ChessService({
+    store: chessStore,
+    engine: stockfish,
+    assets: chessAssets,
+    now: Date.now,
+    broadcast: (message) => server?.broadcastMessage(message),
+    notifySession: async (params) => {
+      if (observer === null) throw new Error("observer is not initialized")
+      return await observer.notifySession(params)
+    },
+    storeContent: async (params) => {
+      if (observer === null) throw new Error("observer is not initialized")
+      return await observer.storeContent(params)
+    },
+    openWindow: async (sessionId, target) => {
+      await artifacts.setWindow(sessionId, true, target)
+    },
+  })
+
   observer = new WebObserver({
     harnessUrl: config.inputs.webHarnessUrl,
     token: config.observerToken,
     store,
     now: Date.now,
     onChange: (changed: ReadonlyArray<WebSessionState>) => server?.broadcast(changed),
-    toolHandler: createArtifactToolHandler(artifacts),
+    titleRegistrations: [{ providerId: CHESS_PROVIDER_ID, titles: [CHESS_MENTOR_TITLE] }],
+    toolHandlers: [createArtifactToolHandler(artifacts), createChessToolHandler(chess)],
     onSessionRewound: async (sessionId) => {
       await artifacts.reconcileRewoundWindow(sessionId)
     },
@@ -171,6 +267,10 @@ const commandServe = async (revision: string) => {
     revision,
     now: Date.now,
     artifacts,
+    chess,
+    chessAssets,
+    chessStore,
+    chessMigrations,
   })
   observer.start()
   const filing = setInterval(() => {
@@ -182,10 +282,12 @@ const commandServe = async (revision: string) => {
     shuttingDown = true
     process.stdout.write(`ashe-agent-web: ${signal}; stopping\n`)
     clearInterval(filing)
+    chess.stop()
     artifactCompiler.stop()
     observer?.stop()
     server?.stop()
     await telemetry.shutdown()
+    chessStore.close()
     store.close()
     process.exit(0)
   }
@@ -204,7 +306,9 @@ export const runWebCli = async (revision: string, command: string | undefined, r
     else usageError(command === undefined ? "a command is required" : `unknown command ${command}`)
   } catch (error) {
     if (error instanceof WebInputError) fail(error.message, 2)
-    if (error instanceof MigrationError) fail(error.message, 1)
+    if (error instanceof MigrationError || error instanceof ChessMigrationError || error instanceof ChessAssetError) {
+      fail(error.message, 1)
+    }
     fail(error instanceof Error ? error.message : String(error), 1)
   }
 }

@@ -281,7 +281,7 @@ describe("Web Backend Harness-Client artifacts end-to-end", () => {
       onStatus: (connected) => {
         observerConnected = connected
       },
-      toolHandler: createArtifactToolHandler(artifacts),
+      toolHandlers: [createArtifactToolHandler(artifacts)],
       onSessionRewound: async (sessionId) => {
         await artifacts.reconcileRewoundWindow(sessionId)
       },

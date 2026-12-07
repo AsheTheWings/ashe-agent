@@ -35,6 +35,8 @@ import {
   windowTargetFromArtifact,
   type ArtifactItem,
 } from "./ArtifactsPanel.tsx"
+import { BuiltinAppHostContextProvider } from "./artifacts/builtin-registry.tsx"
+import "./artifacts/chess-builtin.tsx"
 import { useSyncedSessionWindow } from "./artifacts/window-sync.ts"
 import { ChatView, type ParentSessionNavigation, type PendingUploadMessage } from "./ChatView.tsx"
 import { WindowSnapshotsView } from "./WindowSnapshotsView.tsx"
@@ -586,7 +588,9 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     (target: SessionWindowTarget) => {
       if (active === null) return
       if (target.kind === "builtin") {
-        openArtifact(builtinArtifactItemFromTarget(target))
+        const nextBuiltin = builtinArtifactItemFromTarget(target)
+        openArtifact(nextBuiltin)
+        setExpandedArtifact((current) => (current !== null ? nextBuiltin : null))
         return
       }
       if (target.kind === "document") {
@@ -2468,6 +2472,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
   return (
     <TooltipProvider delay={300}>
+      <BuiltinAppHostContextProvider webClient={webClient} onOpenTarget={openWindowTarget}>
       <div className="bg-background text-foreground relative flex h-svh min-h-0 overflow-hidden">
         {sidebarPinned ? (
           <>
@@ -3215,6 +3220,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
 
         <Toaster theme={theme.resolvedTheme} position="bottom-right" />
       </div>
+      </BuiltinAppHostContextProvider>
     </TooltipProvider>
   )
 }

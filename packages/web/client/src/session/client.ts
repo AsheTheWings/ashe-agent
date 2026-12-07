@@ -2187,6 +2187,21 @@ export class SessionClient {
     return url
   }
 
+  /** Performs an authenticated same-origin HTTP fetch against the web backend using the active owner token. */
+  async fetchAuthed(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = this.access?.token
+    if (token === undefined) throw new Error("not signed in")
+    const base = new URL(this.state.serverUrl)
+    base.protocol = base.protocol === "wss:" ? "https:" : "http:"
+    const target = new URL(path, base.origin)
+    if (target.origin !== base.origin) {
+      throw new Error("cross-origin authenticated request refused")
+    }
+    const headers = new Headers(init.headers)
+    headers.set("authorization", `Bearer ${token}`)
+    return await fetch(target.href, { ...init, headers })
+  }
+
   private async webApiJson<T>(
     method: "GET" | "POST" | "PUT" | "DELETE",
     pathname: string,

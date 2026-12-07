@@ -282,7 +282,7 @@ const MiddleTruncatedFilename = ({
       data-slot="artifact-filename"
       className={cn("inline-flex min-w-0 max-w-full items-baseline text-[13px] font-medium text-foreground", className)}
     >
-      <span className="min-w-0 truncate">{prefix}</span>
+      <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">{prefix}</span>
       {suffix !== "" && <span className="shrink-0 whitespace-pre">{suffix}</span>}
     </span>
   )
@@ -1483,43 +1483,93 @@ export const ArtifactsTab = ({
   const [confirmDelete, setConfirmDelete] = useState<AppArtifactItem | null>(null)
 
   if (activeArtifact === null) {
-    if (sessionArtifacts.length === 0) {
-      return (
-        <div
-          data-slot="artifacts-empty"
-          className="flex min-h-full flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
-        >
-          <p className="text-muted-foreground text-xs">
-            No artifacts open. Ask the agent to build an app or click a PDF document to inspect it side by side.
-          </p>
+    const chessLauncherCard = (
+      <button
+        type="button"
+        data-slot="builtin-app-launcher"
+        data-builtin-app="chess"
+        onClick={() =>
+          onSelectArtifact({
+            id: "builtin:chess:lobby",
+            kind: "builtin",
+            app: "chess",
+            ref: "lobby",
+            title: "Chess",
+          })
+        }
+        className="group/artifact focus-visible:ring-ring flex flex-col gap-1.5 rounded-xl text-start outline-none focus-visible:ring-2"
+      >
+        <div className="bg-card border-border/80 group-hover/artifact:border-ring/60 relative flex h-[120px] w-full flex-col justify-between overflow-hidden rounded-[10px] border p-2.5 shadow-xs transition-colors">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-1 pt-1">
+            <div className="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-lg text-lg leading-none">
+              ♞
+            </div>
+            <p className="text-muted-foreground line-clamp-2 text-center text-[11px] leading-snug">
+              Play Stockfish, play your agent, or analyze positions
+            </p>
+          </div>
+          <div className="pointer-events-none flex shrink-0 items-center justify-between gap-1 pt-1">
+            <span className="bg-card inline-flex rounded-full shadow-xs">
+              <span className="bg-muted text-muted-foreground inline-flex h-[18px] items-center rounded-full px-2 text-[11px] font-medium uppercase tracking-wide">
+                Built-in
+              </span>
+            </span>
+          </div>
         </div>
-      )
-    }
+        <div className="min-w-0 px-0.5">
+          <p className="truncate text-xs font-medium text-foreground">Chess</p>
+          <p className="text-muted-foreground text-[11px]">Board &amp; Stockfish</p>
+        </div>
+      </button>
+    )
 
     return (
       <>
-        <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold text-foreground">Content</h4>
-            <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
-              {sessionArtifacts.length}
-            </span>
-          </div>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
-            {sessionArtifacts.map((artifact) =>
-              artifact.kind === "app" ? (
-                <AppArtifactPickerCard
-                  key={artifact.id}
-                  artifact={artifact}
-                  onSelect={onSelectArtifact}
-                  onUnlink={onUnlinkArtifact}
-                  onRequestDelete={onDeleteArtifact === undefined ? undefined : setConfirmDelete}
-                />
-              ) : artifact.kind === "document" ? (
-                <DocumentArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
-              ) : null,
-            )}
-          </div>
+        <div data-slot="artifacts-list" className="scrollbar-compact flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold text-foreground">Built-in Apps</h4>
+              <span className="text-muted-foreground font-mono text-[11px] tabular-nums">1</span>
+            </div>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
+              {chessLauncherCard}
+            </div>
+          </section>
+
+          {sessionArtifacts.length > 0 ? (
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-foreground">Content</h4>
+                <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+                  {sessionArtifacts.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(8.5rem,100%),1fr))] gap-3">
+                {sessionArtifacts.map((artifact) =>
+                  artifact.kind === "app" ? (
+                    <AppArtifactPickerCard
+                      key={artifact.id}
+                      artifact={artifact}
+                      onSelect={onSelectArtifact}
+                      onUnlink={onUnlinkArtifact}
+                      onRequestDelete={onDeleteArtifact === undefined ? undefined : setConfirmDelete}
+                    />
+                  ) : artifact.kind === "document" ? (
+                    <DocumentArtifactPickerCard key={artifact.id} artifact={artifact} onSelect={onSelectArtifact} />
+                  ) : null,
+                )}
+              </div>
+            </section>
+          ) : (
+            <div
+              data-slot="artifacts-empty"
+              className="border-border/70 bg-muted/20 rounded-xl border border-dashed p-4 text-center"
+            >
+              <p className="text-muted-foreground text-xs">
+                No session artifacts yet. Ask the agent to build an app or click a PDF document to inspect it side by side.
+              </p>
+            </div>
+          )}
         </div>
         <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => { if (!open) setConfirmDelete(null) }}>
           <AlertDialogContent>

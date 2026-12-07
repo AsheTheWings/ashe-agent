@@ -33,6 +33,28 @@ import {
   validateArtifactSandboxAllowlist,
 } from "@ashe-agent/web-shared/artifact-sandbox-shell"
 import {
+  WEB_CHESS_ASSETS_PATH,
+  WEB_CHESS_PATH,
+  type ChessArrow,
+  type ChessGameMode,
+  type ChessGameStatus,
+  type ChessGlyph,
+  type ChessHighlight,
+  type ChessMoveClassification,
+  type ChessSeats,
+  type ChessSide,
+} from "@ashe-agent/web-chess/shared"
+import {
+  ChessServiceError,
+  endChessSpan,
+  readChessMigrationStatus,
+  startChessSpan,
+  type ChessAssetCatalogLoader,
+  type ChessMigration,
+  type ChessService,
+  type ChessStore,
+} from "@ashe-agent/web-chess/server"
+import {
   WEB_DIAGNOSTICS_PATH,
   WEB_HEALTH_PATH,
   WEB_IDENTITY_PATH,
@@ -148,6 +170,10 @@ export type WebServerOptions = {
   readonly proxyLimits?: ProxyLimits
   readonly artifacts?: WebArtifactService
   readonly artifactCommandTimeoutMs?: number
+  readonly chess?: ChessService
+  readonly chessAssets?: ChessAssetCatalogLoader
+  readonly chessStore?: ChessStore
+  readonly chessMigrations?: ReadonlyArray<ChessMigration>
 }
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -224,6 +250,27 @@ const artifactErrorResponse = (error: unknown): Response => {
   return json({ code: "internal", message: error instanceof Error ? error.message : "internal error" }, 500)
 }
 
+const chessErrorResponse = (error: unknown): Response => {
+  if (error instanceof ChessServiceError) {
+    const status =
+      error.code === "not_found"
+        ? 404
+        : error.code === "conflict" || error.code === "wrong_seat"
+          ? 409
+          : error.code === "rate_limited"
+            ? 429
+            : error.code === "engine_unavailable" || error.code === "engine_busy" || error.code === "unavailable"
+              ? 503
+              : error.code === "engine_timeout"
+                ? 504
+                : error.code === "engine_failed"
+                  ? 502
+                  : 400
+    return json({ code: error.code, message: error.message }, status)
+  }
+  return json({ code: "internal", message: error instanceof Error ? error.message : "internal error" }, 500)
+}
+
 export class WebServer {
   readonly server: ReturnType<typeof Bun.serve<SocketData>>
   private readonly sockets = new Set<ServerWebSocket<WebStateSocketData>>()
@@ -267,19 +314,39 @@ export class WebServer {
           return proxyHarnessHttpRequest(request, options.harnessUrl, options.origins)
         }
         if (url.pathname === WEB_HEALTH_PATH) {
-          const status = readMigrationStatus(this.options.store.database(), options.migrations)
+          let webState: "current" | "pending" | "drifted" = "current"
+          try {
+            const status = readMigrationStatus(this.options.store.database(), options.migrations)
+            webState = status.pending.length === 0 ? "current" : "pending"
+          } catch {
+            webState = "drifted"
+          }
+          let chessState: "current" | "pending" | "drifted" = "current"
+          if (options.chessStore !== undefined) {
+            try {
+              const chessStatus = readChessMigrationStatus(options.chessStore.database(), options.chessMigrations)
+              chessState = chessStatus.pending.length === 0 ? "current" : "pending"
+            } catch {
+              chessState = "drifted"
+            }
+          }
+          const ready = webState === "current" && chessState === "current"
           return json(
             {
-              ready: status.pending.length === 0,
-              database: status.pending.length === 0 ? "current" : "pending",
+              ready,
+              database: webState,
+              chessDatabase: chessState,
               protocolVersion: WEB_PROTOCOL_VERSION,
               revision: options.revision,
             },
-            status.pending.length === 0 ? 200 : 503,
+            ready ? 200 : 503,
           )
         }
         if (url.pathname === WEB_IDENTITY_PATH) return this.identity(request)
         if (url.pathname === WEB_DIAGNOSTICS_PATH) return this.diagnostics(request)
+        if (url.pathname === WEB_CHESS_PATH || url.pathname.startsWith(`${WEB_CHESS_PATH}/`)) {
+          return this.handleChessHttp(request, url)
+        }
         if (
           url.pathname === WEB_ARTIFACTS_PATH ||
           url.pathname.startsWith(`${WEB_ARTIFACTS_PATH}/`) ||
@@ -727,6 +794,300 @@ export class WebServer {
     }
   }
 
+  private async handleChessHttp(request: Request, url: URL): Promise<Response> {
+    const auth = await this.authenticateHttp(request)
+    if (!auth.ok) return auth.response
+
+    const pathname = url.pathname
+    // Authenticated Chess assets & catalog
+    if (pathname === WEB_CHESS_ASSETS_PATH || pathname.startsWith(`${WEB_CHESS_ASSETS_PATH}/`)) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("method not allowed", { status: 405 })
+      }
+      const span = startChessSpan("ashe_agent.chess.operation", { "ashe_agent.chess.operation": "asset_read" })
+      const assets = this.options.chessAssets
+      if (assets === undefined) {
+        endChessSpan(span, { "ashe_agent.chess.outcome": "unavailable" }, "client_tool_unavailable")
+        return json({ code: "unavailable", message: "chess assets are not configured" }, 503)
+      }
+      const sub = pathname.slice(WEB_CHESS_ASSETS_PATH.length + 1)
+      if (sub === "catalog.json" || sub === "") {
+        endChessSpan(span, { "ashe_agent.chess.outcome": "ok" })
+        return new Response(request.method === "HEAD" ? null : JSON.stringify(assets.getCatalog()), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "default-src 'none'; sandbox",
+            "referrer-policy": "no-referrer",
+          },
+        })
+      }
+      const segments = sub.split("/")
+      const decodedSegments: Array<string> = []
+      for (const seg of segments) {
+        const decoded = decodeSegment(seg)
+        if (decoded === null || decoded.includes("/") || decoded.includes("\\")) {
+          endChessSpan(span, { "ashe_agent.chess.outcome": "not_found" }, "chess_not_found")
+          return json({ code: "not_found", message: "asset not found" }, 404)
+        }
+        decodedSegments.push(decoded)
+      }
+      const asset = assets.readAsset(decodedSegments.join("/"))
+      if (asset === null) {
+        endChessSpan(span, { "ashe_agent.chess.outcome": "not_found" }, "chess_not_found")
+        return json({ code: "not_found", message: "asset not found" }, 404)
+      }
+      endChessSpan(span, { "ashe_agent.chess.outcome": "ok" })
+      return new Response(request.method === "HEAD" ? null : asset.bytes, {
+        status: 200,
+        headers: {
+          "content-type": asset.contentType,
+          "cache-control": "private, max-age=3600",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+          "referrer-policy": "no-referrer",
+        },
+      })
+    }
+
+    const chess = this.options.chess
+    if (chess === undefined) {
+      return json({ code: "unavailable", message: "chess service is not configured" }, 503)
+    }
+
+    try {
+      // GET/POST /v1/web/chess/games
+      if (pathname === `${WEB_CHESS_PATH}/games`) {
+        if (request.method === "GET") {
+          const sessionId = url.searchParams.get("sessionId")
+          const rawLimit = url.searchParams.get("limit")
+          const limit = rawLimit !== null && /^\d+$/.test(rawLimit) ? Number(rawLimit) : undefined
+          return json({
+            games: chess.listGames({
+              ...(sessionId === null ? {} : { sessionId }),
+              ...(limit === undefined ? {} : { limit }),
+            }),
+          })
+        }
+        if (request.method === "POST") {
+          const parsed = await readBoundedJson(request, 128 * 1024)
+          if (!parsed.ok) return parsed.response
+          if (!isPlainObject(parsed.body) || !isPlainObject(parsed.body.seats)) {
+            return json({ code: "invalid", message: "seats object is required" }, 400)
+          }
+          const game = await chess.createGame({
+            seats: parsed.body.seats as ChessSeats,
+            ...(typeof parsed.body.title === "string" ? { title: parsed.body.title } : {}),
+            ...(typeof parsed.body.sessionId === "string" || parsed.body.sessionId === null
+              ? { sessionId: parsed.body.sessionId }
+              : {}),
+            ...(typeof parsed.body.fen === "string" ? { fen: parsed.body.fen } : {}),
+            ...(typeof parsed.body.pgn === "string" ? { pgn: parsed.body.pgn } : {}),
+            ...(typeof parsed.body.autoBudget === "number" ? { autoBudget: parsed.body.autoBudget } : {}),
+            ...(typeof parsed.body.open === "boolean" ? { open: parsed.body.open } : {}),
+          })
+          return json({ game }, 201)
+        }
+        return new Response("method not allowed", { status: 405 })
+      }
+
+      // GET /v1/web/chess/history
+      if (pathname === `${WEB_CHESS_PATH}/history`) {
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 })
+        const sessionId = url.searchParams.get("sessionId")
+        const mode = url.searchParams.get("mode") as ChessGameMode | null
+        const status = url.searchParams.get("status") as ChessGameStatus | null
+        const opening = url.searchParams.get("opening")
+        const includePgn = url.searchParams.get("includePgn") === "true"
+        const rawLimit = url.searchParams.get("limit")
+        const limit = rawLimit !== null && /^\d+$/.test(rawLimit) ? Number(rawLimit) : undefined
+        return json(
+          await chess.history({
+            ...(sessionId === null ? {} : { sessionId }),
+            ...(mode === null ? {} : { mode }),
+            ...(status === null ? {} : { status }),
+            ...(opening === null ? {} : { opening }),
+            includePgn,
+            ...(limit === undefined ? {} : { limit }),
+          }),
+        )
+      }
+
+      // POST /v1/web/chess/analyze
+      if (pathname === `${WEB_CHESS_PATH}/analyze`) {
+        if (request.method !== "POST") return new Response("method not allowed", { status: 405 })
+        const parsed = await readBoundedJson(request, ARTIFACT_CONTROL_BODY_BYTES)
+        if (!parsed.ok) return parsed.response
+        if (!isPlainObject(parsed.body)) return json({ code: "invalid", message: "request body must be an object" }, 400)
+        const analysis = await chess.analyze({
+          ...(typeof parsed.body.gameId === "string" ? { gameId: parsed.body.gameId } : {}),
+          ...(typeof parsed.body.ply === "number" ? { ply: parsed.body.ply } : {}),
+          ...(typeof parsed.body.fen === "string" ? { fen: parsed.body.fen } : {}),
+          ...(typeof parsed.body.depth === "number" ? { depth: parsed.body.depth } : {}),
+          ...(typeof parsed.body.moveTimeMs === "number" ? { moveTimeMs: parsed.body.moveTimeMs } : {}),
+          ...(typeof parsed.body.multiPv === "number" ? { multiPv: parsed.body.multiPv } : {}),
+          ...(typeof parsed.body.recordEval === "boolean" ? { recordEval: parsed.body.recordEval } : {}),
+          signal: request.signal,
+        })
+        return json({ analysis })
+      }
+
+      // /v1/web/chess/games/:id/...
+      if (pathname.startsWith(`${WEB_CHESS_PATH}/games/`)) {
+        const parts = pathname.slice(`${WEB_CHESS_PATH}/games/`.length).split("/")
+        const gameId = parts[0] === undefined ? null : decodeSegment(parts[0])
+        if (gameId === null) return json({ code: "invalid", message: "invalid game id" }, 400)
+
+        if (parts.length === 1) {
+          if (request.method === "GET") return json({ game: chess.getGame(gameId) })
+          return new Response("method not allowed", { status: 405 })
+        }
+
+        const action = parts[1]
+        if (parts.length === 2 && action === "export") {
+          if (request.method !== "GET") return new Response("method not allowed", { status: 405 })
+          const game = chess.getGame(gameId)
+          return json({ fen: game.currentFen, pgn: game.pgn, opening: game.opening, eco: game.eco })
+        }
+
+        if (parts.length === 2 && request.method === "POST") {
+          const parsed = await readBoundedJson(request, 128 * 1024)
+          if (!parsed.ok) return parsed.response
+          const body = isPlainObject(parsed.body) ? parsed.body : {}
+
+          switch (action) {
+            case "moves": {
+              if (typeof body.move !== "string") {
+                return json({ code: "invalid", message: "move string is required" }, 400)
+              }
+              return json(await chess.playMove({ gameId, move: body.move, actorKind: "human" }))
+            }
+            case "resign": {
+              const side = body.side === "white" || body.side === "black" ? (body.side as ChessSide) : undefined
+              return json({ game: await chess.resign(gameId, side) })
+            }
+            case "draw":
+              return json({ game: await chess.draw(gameId) })
+            case "takeback": {
+              const plies = typeof body.plies === "number" ? body.plies : undefined
+              return json({ game: await chess.takeback(gameId, plies) })
+            }
+            case "analyze": {
+              const analysis = await chess.analyze({
+                gameId,
+                ...(typeof body.ply === "number" ? { ply: body.ply } : {}),
+                ...(typeof body.depth === "number" ? { depth: body.depth } : {}),
+                ...(typeof body.moveTimeMs === "number" ? { moveTimeMs: body.moveTimeMs } : {}),
+                ...(typeof body.multiPv === "number" ? { multiPv: body.multiPv } : {}),
+                ...(typeof body.recordEval === "boolean" ? { recordEval: body.recordEval } : {}),
+                signal: request.signal,
+              })
+              return json({ analysis })
+            }
+            case "hint": {
+              const analysis = await chess.hint(gameId, {
+                ...(typeof body.depth === "number" ? { depth: body.depth } : {}),
+                ...(typeof body.moveTimeMs === "number" ? { moveTimeMs: body.moveTimeMs } : {}),
+                signal: request.signal,
+              })
+              return json({ analysis })
+            }
+            case "annotate": {
+              if (typeof body.ply !== "number" || typeof body.comment !== "string") {
+                return json({ code: "invalid", message: "ply and comment are required" }, 400)
+              }
+              const annotation = await chess.annotate({
+                gameId,
+                ply: body.ply,
+                authorKind: "human",
+                comment: body.comment,
+                ...(typeof body.glyph === "string" ? { glyph: body.glyph as ChessGlyph } : {}),
+                ...(Array.isArray(body.arrows) ? { arrows: body.arrows as ReadonlyArray<ChessArrow> } : {}),
+                ...(Array.isArray(body.highlights)
+                  ? { highlights: body.highlights as ReadonlyArray<ChessHighlight> }
+                  : {}),
+                ...(typeof body.classification === "string"
+                  ? { classification: body.classification as ChessMoveClassification }
+                  : {}),
+                ...(typeof body.evalCp === "number" ? { evalCp: body.evalCp } : {}),
+                ...(typeof body.evalMate === "number" ? { evalMate: body.evalMate } : {}),
+                ...(typeof body.bestMoveUci === "string" ? { bestMoveUci: body.bestMoveUci } : {}),
+              })
+              return json({ annotation }, 201)
+            }
+            case "import-fen": {
+              if (typeof body.fen !== "string") return json({ code: "invalid", message: "fen is required" }, 400)
+              return json({ game: await chess.importFen(gameId, body.fen) })
+            }
+            case "import-pgn": {
+              if (typeof body.pgn !== "string") return json({ code: "invalid", message: "pgn is required" }, 400)
+              return json({ game: await chess.importPgn(gameId, body.pgn) })
+            }
+            case "pause":
+              return json({ game: await chess.pause(gameId) })
+            case "resume":
+              return json({
+                game: await chess.resume(gameId, {
+                  ...(typeof body.resetBudget === "boolean" ? { resetBudget: body.resetBudget } : {}),
+                  ...(typeof body.autoBudget === "number" ? { autoBudget: body.autoBudget } : {}),
+                }),
+              })
+            case "step":
+              return json({ game: await chess.step(gameId) })
+            case "ask-coach": {
+              if (typeof body.sessionId !== "string" || body.sessionId.trim() === "") {
+                return json({ code: "invalid", message: "sessionId is required" }, 400)
+              }
+              return json(
+                await chess.askCoach({
+                  gameId,
+                  sessionId: body.sessionId,
+                  ...(typeof body.message === "string" ? { message: body.message } : {}),
+                  ...(typeof body.ply === "number" ? { ply: body.ply } : {}),
+                }),
+              )
+            }
+            case "snapshot": {
+              if (typeof body.sessionId !== "string" || body.sessionId.trim() === "") {
+                return json({ code: "invalid", message: "sessionId is required" }, 400)
+              }
+              return json(
+                await chess.renderSnapshot(body.sessionId, {
+                  gameId,
+                  ...(typeof body.ply === "number" ? { ply: body.ply } : {}),
+                  ...(body.orientation === "white" || body.orientation === "black"
+                    ? { orientation: body.orientation as ChessSide }
+                    : {}),
+                  ...(typeof body.boardTheme === "string" ? { boardTheme: body.boardTheme } : {}),
+                  ...(typeof body.pieceTheme === "string" ? { pieceTheme: body.pieceTheme } : {}),
+                  ...(Array.isArray(body.arrows) ? { arrows: body.arrows as ReadonlyArray<ChessArrow> } : {}),
+                  ...(Array.isArray(body.highlights)
+                    ? { highlights: body.highlights as ReadonlyArray<ChessHighlight> }
+                    : {}),
+                  ...(body.badge !== undefined && body.badge !== null
+                    ? { badge: body.badge as { readonly square: string; readonly glyph: ChessGlyph } }
+                    : {}),
+                  ...(typeof body.showEvalBar === "boolean" ? { showEvalBar: body.showEvalBar } : {}),
+                  ...(typeof body.showCoords === "boolean" ? { showCoords: body.showCoords } : {}),
+                  ...(typeof body.alt === "string" ? { alt: body.alt } : {}),
+                  signal: request.signal,
+                }),
+              )
+            }
+            default:
+              return json({ code: "not_found", message: "unknown chess game endpoint" }, 404)
+          }
+        }
+      }
+
+      return json({ code: "not_found", message: "unknown chess endpoint" }, 404)
+    } catch (error) {
+      return chessErrorResponse(error)
+    }
+  }
+
   private staticAsset(pathname: string, root: string | null): Response {
     if (root === null) return new Response("the web application is not built", { status: 503 })
     const shell = isSpaRoute(pathname)
@@ -737,8 +1098,14 @@ export class WebServer {
     } catch {
       return new Response("not found", { status: 404 })
     }
+    if (decoded === "/chess-assets" || decoded.startsWith("/chess-assets/")) {
+      return new Response("not found", { status: 404 })
+    }
     const path = resolve(join(root, `.${decoded}`))
     if (!path.startsWith(`${root}${sep}`) || !existsSync(path) || !statSync(path).isFile()) return new Response("not found", { status: 404 })
+    if (path === join(root, "chess-assets") || path.startsWith(`${join(root, "chess-assets")}${sep}`)) {
+      return new Response("not found", { status: 404 })
+    }
     const type = contentTypes[extname(path).toLowerCase()]
     if (type === undefined) return new Response("not found", { status: 404 })
     const cache =
