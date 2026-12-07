@@ -26,7 +26,6 @@ import { mcpLogEvents } from "./telemetry/mcp-events.ts"
 import { parseOtlpHeaders } from "./telemetry/headers.ts"
 import { toolPolicy } from "./agent/tools.ts"
 import { BoundedMediaConverter } from "./content/conversion.ts"
-import { BoundedArtifactCompiler } from "./artifacts/compiler.ts"
 
 export const usage = `AsheAgent, a single-owner agent server
 
@@ -152,23 +151,6 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
         args: Bun.isStandaloneExecutable ? ["conversion-worker"] : [Bun.main, "conversion-worker"],
       },
     )
-    const artifactCompiler = new BoundedArtifactCompiler(
-      {
-        prlimitPath: inputs.conversionPrlimitPath,
-        dataBytes: inputs.conversionDataLimitBytes,
-        stackBytes: inputs.conversionStackLimitBytes,
-        cpuSeconds: inputs.conversionCpuSeconds,
-        wallMs: inputs.artifactBundleWallMs,
-        activeWorkers: inputs.conversionActiveWorkers,
-        queuedJobs: inputs.conversionQueuedJobs,
-        maxSourceBytes: inputs.artifactMaxSourceBytes,
-        maxBundleBytes: inputs.artifactMaxBundleBytes,
-      },
-      {
-        executable: process.execPath,
-        args: Bun.isStandaloneExecutable ? ["artifact-bundle-worker"] : [Bun.main, "artifact-bundle-worker"],
-      },
-    )
     const pdfGeometry = {
       dpi: inputs.contentPdfDpi,
       maxLongEdge: inputs.contentPdfMaxLongEdge,
@@ -264,8 +246,6 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
           databasePath: databasePath(inputs.stateDir),
           sqlite3Path: inputs.sqlite3Path,
           conversion,
-          artifactCompiler,
-          artifactMaxStateBytes: inputs.artifactMaxStateBytes,
           agentDbsDir: join(inputs.stateDir, "agent-dbs"),
           agentDbOptions: {
             maxDatabases: inputs.agentDbMaxDatabases,
@@ -323,7 +303,6 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
     if (stopping) interrupt()
     const exit = await Effect.runPromise(Fiber.await(fiber))
     conversion.stop()
-    artifactCompiler.stop()
     endProcesses()
     await mcp.stop()
     await shutdownTelemetry()

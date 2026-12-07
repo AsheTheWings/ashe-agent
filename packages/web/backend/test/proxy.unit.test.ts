@@ -20,7 +20,6 @@ describe("BFF proxy route and origin helpers", () => {
       "/v1/auth/github/callback",
       "/v1/content/sess-1/c-1",
       "/v1/uploads/u-1",
-      "/v1/artifacts/art-1/revisions/1/bundle.js",
     ]) {
       expect(isHarnessHttpProxyPath(path)).toBe(true)
     }
@@ -33,6 +32,8 @@ describe("BFF proxy route and origin helpers", () => {
       "/v1/web/identity",
       "/v1/web/diagnostics",
       "/v1/web/artifact-sandbox",
+      "/v1/web/artifacts",
+      "/v1/artifacts/art-1/revisions/1/bundle.js",
       "/v1/owner/identity",
       "/v1/auth",
       "/v1/content",

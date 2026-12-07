@@ -15,7 +15,6 @@ import {
   WorkflowKind,
 } from "./shared.ts"
 import { RetainedAttachmentRef } from "./owner.ts"
-import { ArtifactSummary, SessionWindowTarget } from "./artifacts.ts"
 
 /*
  * Session events. Events for text, reasoning, tool calls, and run lifecycle
@@ -421,40 +420,6 @@ export const SessionTitleUpdated = event("SESSION_TITLE_UPDATED", {
   source: SessionTitleSource,
 })
 
-/** An owner-scoped interactive artifact was linked to this session. */
-export const ArtifactLinked = event("ARTIFACT_LINKED", {
-  artifact: ArtifactSummary,
-})
-
-/** An owner-scoped interactive artifact was unlinked from this session or deleted. */
-export const ArtifactUnlinked = event("ARTIFACT_UNLINKED", {
-  artifactId: Id,
-  reason: Schema.Literals(["unlinked", "deleted"]),
-})
-
-/** An artifact's metadata, revision, commands, or network allowlist changed. */
-export const ArtifactUpdated = event("ARTIFACT_UPDATED", {
-  artifact: ArtifactSummary,
-  revisionChanged: Schema.Boolean,
-  networkAllowlistChanged: Schema.Boolean,
-})
-
-/** An artifact's durable JSON state changed. */
-export const ArtifactStateUpdated = event("ARTIFACT_STATE_UPDATED", {
-  artifactId: Id,
-  state: Schema.Unknown,
-  stateVersion: Count,
-  updatedAt: Timestamp,
-})
-
-/** A session's synced Secondary Window visibility or active target changed. */
-export const SessionWindowUpdated = event("SESSION_WINDOW_UPDATED", {
-  isOpen: Schema.Boolean,
-  activeTarget: Schema.NullOr(SessionWindowTarget),
-  revision: Count,
-  updatedAt: Timestamp,
-})
-
 export const SessionEventBody = Schema.Union([
   RunStarted,
   RunFinished,
@@ -504,11 +469,6 @@ export const SessionEventBody = Schema.Union([
   ActionAttention,
   ObservationChanged,
   SessionTitleUpdated,
-  ArtifactLinked,
-  ArtifactUnlinked,
-  ArtifactUpdated,
-  ArtifactStateUpdated,
-  SessionWindowUpdated,
 ])
 
 export type SessionEventBody = typeof SessionEventBody.Type

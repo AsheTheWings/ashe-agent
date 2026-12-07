@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { ErrorCode, type ArtifactSummary, type SessionWindowState } from "@ashe-agent/protocol"
-import { artifactItemFromSummary, windowTargetFromArtifact } from "../src/client/ArtifactsPanel.tsx"
+import { ErrorCode } from "@ashe-agent/protocol"
+import type { ArtifactSummary, SessionWindowState } from "@ashe-agent/web-shared/artifacts"
+import {
+  artifactItemFromSummary,
+  builtinArtifactItemFromTarget,
+  windowTargetFromArtifact,
+} from "../src/client/ArtifactsPanel.tsx"
 import {
   ArtifactBridgeController,
   WEB_ARTIFACT_SANDBOX_PATH,
@@ -15,8 +20,6 @@ import { ProtocolError } from "../src/session/connection.ts"
 const sampleSummary = (overrides: Partial<ArtifactSummary> = {}): ArtifactSummary => ({
   id: "art_meteo",
   kind: "app",
-  source: "custom",
-  builtinType: null,
   title: "Meteo Widget",
   description: "Current weather",
   currentRevision: 2,
@@ -79,9 +82,24 @@ describe("artifact item projection, window revision ordering, CSP, breakout immu
   test("projects ArtifactItem union cleanly and orders SESSION_WINDOW_UPDATED by monotonic revision", () => {
     const appItem = artifactItemFromSummary(sampleSummary())
     expect(appItem.kind).toBe("app")
-    expect(appItem.source).toBe("custom")
     expect(windowTargetFromArtifact(appItem)).toEqual({ kind: "app", artifactId: "art_meteo" })
     expect(windowTargetFromArtifact(null)).toBeNull()
+
+    const builtinItem = builtinArtifactItemFromTarget({
+      kind: "builtin",
+      app: "chess",
+      ref: "game-1",
+      title: "Match #1",
+      focus: { move: 12 },
+    })
+    expect(builtinItem.kind).toBe("builtin")
+    expect(windowTargetFromArtifact(builtinItem)).toEqual({
+      kind: "builtin",
+      app: "chess",
+      ref: "game-1",
+      title: "Match #1",
+      focus: { move: 12 },
+    })
 
     const docItem = {
       id: "doc_1",

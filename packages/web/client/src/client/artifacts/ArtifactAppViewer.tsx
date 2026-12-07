@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangleIcon, Loader2Icon, RotateCwIcon } from "lucide-react"
-import type { ArtifactCommandDeclaration } from "@ashe-agent/protocol"
+import type { ArtifactCommandDeclaration } from "@ashe-agent/web-shared/artifacts"
 import { toast } from "sonner"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -58,8 +58,6 @@ const readActiveThemeSnapshot = (): {
 
 export type ArtifactAppDescriptor = {
   readonly id: string
-  readonly source: "custom" | "builtin"
-  readonly builtinType: string | null
   readonly title: string
   readonly description: string
   readonly currentRevision: number
@@ -71,7 +69,7 @@ export type ArtifactAppDescriptor = {
 /**
  * Mounts a custom React/TSX app artifact inside a breakout-proof opaque-origin
  * sandboxed iframe, synchronizing theme tokens, durable state, live metadata updates,
- * rate-limited wake-up events, and dynamic `artifact.interact` capability advertisement.
+ * rate-limited wake-up events, and mounted presence over `/v1/web-state`.
  */
 export const ArtifactAppViewer = ({
   sessionId,
@@ -147,18 +145,6 @@ export const ArtifactAppViewer = ({
 
   // Load bundle bytes + initial durable state whenever mountKey changes.
   useEffect(() => {
-    if (artifact.source !== "custom") {
-      setRuntimeError(null)
-      setMountState({
-        key: mountKey,
-        loading: false,
-        sandboxUrl: null,
-        bundleBase64: null,
-        channelId: null,
-        error: "Built-in artifact sources are not supported by the custom app viewer.",
-      })
-      return
-    }
     let cancelled = false
     setRuntimeError(null)
     setMountState({
@@ -218,9 +204,9 @@ export const ArtifactAppViewer = ({
     return () => {
       cancelled = true
     }
-  }, [allowlistKey, artifact.currentRevision, artifact.id, artifact.source, client, mountKey])
+  }, [allowlistKey, artifact.currentRevision, artifact.id, client, mountKey])
 
-  // Bind postMessage bridge and dynamic `artifact.interact` capability for the active mount.
+  // Bind postMessage bridge and register mounted presence over `/v1/web-state`.
   const activeChannelId = mountState.key === mountKey ? mountState.channelId : null
   const activeBundleBase64 = mountState.key === mountKey ? mountState.bundleBase64 : null
   useEffect(() => {
@@ -277,7 +263,6 @@ export const ArtifactAppViewer = ({
           eventType: input.eventType,
           summary: input.summary,
           payload: input.payload,
-          delivery: input.delivery,
         })
       },
       onReady: () => {

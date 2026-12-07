@@ -3,7 +3,6 @@ import type { Server, ServerWebSocket } from "bun"
 import { context as otelContext } from "@opentelemetry/api"
 import { Result, Schema } from "effect"
 import {
-  ARTIFACT_BUNDLE_PATH,
   AUTH_METHODS_PATH,
   AnyRequest,
   ErrorCode,
@@ -116,8 +115,6 @@ export interface WebSocketServerOptions {
   ) => RetainedOriginalResult
   /** Reads one owner-scoped finalized upload original for composer previews. */
   readonly stagedUploadOriginal?: (principal: Sender, uploadId: string) => RetainedOriginalResult
-  /** Reads one compiled custom artifact ES module bundle for sandboxed iframe execution. */
-  readonly artifactBundle?: (artifactId: string, revision: number) => RetainedOriginalResult
   readonly now?: () => number
   readonly onClose?: (connection: Connection) => void
   /** Receives a handler's unexpected failure, which the client sees only as an internal error. */
@@ -421,8 +418,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
       if (
         url.pathname === OWNER_IDENTITY_PATH ||
         url.pathname.startsWith(`${RETAINED_CONTENT_PATH}/`) ||
-        url.pathname.startsWith(`${STAGED_UPLOAD_CONTENT_PATH}/`) ||
-        url.pathname.startsWith(`${ARTIFACT_BUNDLE_PATH}/`)
+        url.pathname.startsWith(`${STAGED_UPLOAD_CONTENT_PATH}/`)
       ) {
         const cors = originHeaders(request.headers.get("origin"))
         if (cors === null) return new Response("origin not allowed", { status: 403, headers: withNoStore() })
@@ -498,33 +494,6 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
             return json({ code: "not_found", message: "staged upload content is unavailable" }, 404, cors)
           }
           return serveOriginal(options.stagedUploadOriginal(auth.principal, uploadParts[0]!))
-        }
-        if (url.pathname.startsWith(`${ARTIFACT_BUNDLE_PATH}/`)) {
-          const bundleParts = url.pathname
-            .slice(ARTIFACT_BUNDLE_PATH.length + 1)
-            .split("/")
-            .map((part) => {
-              try {
-                return decodeURIComponent(part)
-              } catch {
-                return ""
-              }
-            })
-          const revisionText = bundleParts[2] ?? ""
-          const revisionNum = /^[1-9]\d*$/.test(revisionText) ? Number(revisionText) : NaN
-          if (
-            bundleParts.length !== 4 ||
-            bundleParts[0] === "" ||
-            bundleParts[1] !== "revisions" ||
-            !Number.isSafeInteger(revisionNum) ||
-            bundleParts[3] !== "bundle"
-          ) {
-            return json({ code: "not_found", message: "no artifact bundle at this address" }, 404, cors)
-          }
-          if (options.artifactBundle === undefined) {
-            return json({ code: "not_found", message: "artifact bundles are unavailable" }, 404, cors)
-          }
-          return serveOriginal(options.artifactBundle(bundleParts[0]!, revisionNum))
         }
         const parts = url.pathname
           .slice(RETAINED_CONTENT_PATH.length + 1)

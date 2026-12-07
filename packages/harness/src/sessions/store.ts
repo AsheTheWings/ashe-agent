@@ -14,7 +14,6 @@ import type {
 import { UNTITLED_TITLE } from "@ashe-agent/protocol"
 import type { Permission } from "../inputs/shapes.ts"
 import { effectiveReasoningEffort, effectiveTemperature, type ConfiguredModel } from "../models/registry.ts"
-import { ArtifactStore } from "../artifacts/store.ts"
 import { ClientPrimitiveStore } from "./client-primitives.ts"
 import { Conversation } from "./conversation.ts"
 import { FileState } from "./file-state.ts"
@@ -275,7 +274,6 @@ export class SessionStore {
   readonly conversation: Conversation
   readonly files: FileState
   readonly timeline: Timeline
-  readonly artifacts: ArtifactStore
   readonly clientPrimitives: ClientPrimitiveStore
 
   /** `sessionsDir` holds each session's directory, named by its id. */
@@ -286,7 +284,6 @@ export class SessionStore {
     this.conversation = new Conversation(db)
     this.files = new FileState(db, this.conversation)
     this.timeline = new Timeline(db)
-    this.artifacts = new ArtifactStore(db, this.files)
     this.clientPrimitives = new ClientPrimitiveStore(db)
   }
 
@@ -1117,12 +1114,6 @@ export class SessionStore {
       this.conversation.copy(source.id, target.id, kept)
       this.timeline.copy(source.id, target.id, kept)
       this.clientPrimitives.copyForFork(source.id, target.id)
-      this.artifacts.copyForFork(source.id, target.id)
-      this.artifacts.clearDanglingDocumentTarget(
-        target.id,
-        (contentId, referenceId) => this.conversation.retainedContent(target.id, contentId, referenceId)?.available === true,
-        target.createdAt,
-      )
       this.db
         .query(
           `INSERT INTO session_grants (session_id, title_key, position, permission, pattern)

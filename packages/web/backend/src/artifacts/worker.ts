@@ -1,4 +1,4 @@
-import { verifyWorkerLimits } from "../content/conversion.ts"
+import { verifyWorkerLimits } from "@ashe-agent/harness/worker"
 import {
   CURATED_ARTIFACT_MODULES,
   type ArtifactCompileDiagnostic,
@@ -76,7 +76,6 @@ export const compileArtifactSource = async (
     const transpiler = new Bun.Transpiler({
       loader: "tsx",
       target: "browser",
-      // Bun's runtime accepts `macro: false` to reject compile-time macros in TSX; @types/bun types this as MacroMap.
       macro: false as unknown as NonNullable<Bun.TranspilerOptions["macro"]>,
       tsconfig: { compilerOptions: { jsx: "react-jsx" } },
     })
@@ -171,7 +170,7 @@ export const compileArtifactSource = async (
   }
 }
 
-/** CLI entrypoint for `ashe-agent artifact-bundle-worker <limits-json>`. */
+/** CLI entrypoint for `ashe-agent-web artifact-bundle-worker <limits-json>`. */
 export const runArtifactBundleWorker = async (argv: ReadonlyArray<string> = process.argv.slice(3)) => {
   const rawLimits = argv[0]
   if (rawLimits === undefined) {

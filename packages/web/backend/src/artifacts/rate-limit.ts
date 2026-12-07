@@ -1,4 +1,4 @@
-/** Fixed-window + burst sliding-window rate limiter for untrusted iframe RPC calls. */
+/** Fixed-window + burst sliding-window rate limiter for untrusted artifact calls. */
 export class ArtifactRateLimiter {
   private readonly timestamps = new Map<string, Array<number>>()
 
@@ -12,7 +12,10 @@ export class ArtifactRateLimiter {
   ) {}
 
   /** Attempts to consume one slot for `key`; returns retry delay in ms when rate-limited, or allowed. */
-  check(key: string, at: number = (this.options.now ?? Date.now)()): { readonly allowed: true } | { readonly allowed: false; readonly retryAfterMs: number } {
+  check(
+    key: string,
+    at: number = (this.options.now ?? Date.now)(),
+  ): { readonly allowed: true } | { readonly allowed: false; readonly retryAfterMs: number } {
     const cutoff = at - this.options.windowMs
     const recent = (this.timestamps.get(key) ?? []).filter((ts) => ts > cutoff)
     const last = recent.at(-1)

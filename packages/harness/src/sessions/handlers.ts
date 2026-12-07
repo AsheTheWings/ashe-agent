@@ -2,7 +2,6 @@ import { ErrorCode, type SessionEvent } from "@ashe-agent/protocol"
 import type { Connection, Handlers } from "../server/websocket.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { AttachmentError } from "../content/attachments.ts"
-import { ArtifactStoreError } from "../artifacts/store.ts"
 import type { SessionHub } from "./hub.ts"
 
 /**
@@ -20,20 +19,6 @@ export const sessionHandlers = (hub: SessionHub) => {
       if (!(error instanceof AttachmentError)) throw error
       const code =
         error.code === "not_found" || error.code === "expired"
-          ? ErrorCode.notFound
-          : error.code === "conflict"
-            ? ErrorCode.conflict
-            : ErrorCode.invalidInput
-      throw new ProtocolError({ code, message: error.message })
-    }
-  }
-  const artifactOp = <A>(action: () => A): A => {
-    try {
-      return action()
-    } catch (error) {
-      if (!(error instanceof ArtifactStoreError)) throw error
-      const code =
-        error.code === "not_found"
           ? ErrorCode.notFound
           : error.code === "conflict"
             ? ErrorCode.conflict
@@ -277,58 +262,6 @@ export const sessionHandlers = (hub: SessionHub) => {
     },
     "session.history.inspect": async (params) => hub.historyInspect(params.sessionId, params.runId),
     "session.history.result": async (params) => hub.historyResult(params.sessionId, params.operationId),
-    "artifact.list": async (params) => ({
-      artifacts: [
-        ...artifactOp(() =>
-          hub.listArtifacts({
-            ...(params.sessionId === undefined ? {} : { sessionId: params.sessionId }),
-            ...(params.scope === undefined ? {} : { scope: params.scope }),
-          }),
-        ),
-      ],
-    }),
-    "artifact.get": async (params) => ({
-      artifact: artifactOp(() => hub.getArtifact(params.artifactId, params.includeSource === true)),
-    }),
-    "artifact.state.set": async (params, context) =>
-      artifactOp(() =>
-        hub.updateArtifactState(
-          {
-            artifactId: params.artifactId,
-            mode: params.mode,
-            state: params.state,
-            ...(params.expectedStateVersion === undefined ? {} : { expectedStateVersion: params.expectedStateVersion }),
-          },
-          { rateLimitKey: `${context.connection.id}:${params.artifactId}` },
-        ),
-      ),
-    "artifact.event.emit": async (params, context) => ({
-      receipt: artifactOp(() =>
-        hub.emitArtifactEvent(
-          {
-            sessionId: params.sessionId,
-            artifactId: params.artifactId,
-            submissionId: params.submissionId,
-            eventType: params.eventType,
-            summary: params.summary,
-            payload: params.payload,
-            ...(params.delivery === undefined ? {} : { delivery: params.delivery }),
-          },
-          context.principal,
-        ),
-      ),
-    }),
-    "artifact.link": async (params) => ({
-      artifact: artifactOp(() => hub.linkArtifact(params.sessionId, params.artifactId).artifact),
-    }),
-    "artifact.unlink": async (params) => artifactOp(() => hub.unlinkArtifact(params.sessionId, params.artifactId)),
-    "artifact.delete": async (params) => artifactOp(() => hub.deleteArtifact(params.artifactId)),
-    "session.window.get": async (params) => ({
-      window: artifactOp(() => hub.getSessionWindow(params.sessionId)),
-    }),
-    "session.window.set": async (params) => ({
-      window: artifactOp(() => hub.setSessionWindow(params.sessionId, params.isOpen, params.activeTarget)),
-    }),
   }
 
   const onClose = (connection: Connection) => {
@@ -336,7 +269,6 @@ export const sessionHandlers = (hub: SessionHub) => {
     subscriptions.delete(connection.id)
     hub.actions.disconnect(connection.id)
     hub.disconnectClient(connection.id)
-    hub.clearArtifactRateLimitsForConnection(connection.id)
   }
 
   return { handlers, onClose }

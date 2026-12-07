@@ -1,13 +1,20 @@
 import { useSyncExternalStore } from "react"
+import type { ArtifactCommandResult } from "@ashe-agent/web-shared/artifacts"
 import {
   WEB_PROTOCOL_VERSION,
   WEB_STATE_PATH,
-  type WebCommand,
+  type WebArtifactCommand,
+  type WebArtifactLinked,
+  type WebArtifactStateUpdated,
+  type WebArtifactUnlinked,
+  type WebArtifactUpdated,
   type WebClientMessage,
+  type WebCommand,
   type WebReceipt,
   type WebServerMessage,
   type WebSessionState,
   type WebSnapshot,
+  type WebWindowUpdated,
 } from "@ashe-agent/web-shared/web-state"
 
 export type WebStateStatus = "signedOut" | "connecting" | "live" | "stale" | "unauthorized" | "incompatible"
@@ -26,12 +33,36 @@ export type WebStateView = {
   readonly pending: Readonly<Record<string, string>>
 }
 
+export type WebArtifactOrWindowMessage =
+  | WebArtifactLinked
+  | WebArtifactUnlinked
+  | WebArtifactUpdated
+  | WebArtifactStateUpdated
+  | WebWindowUpdated
+
+export type MountedArtifactCommandExecutor = (
+  command: string,
+  args: unknown,
+) => Promise<ArtifactCommandResult>
+
+export type WebStateClientCallbacks = {
+  readonly onArtifactOrWindowMessage?: (message: WebArtifactOrWindowMessage) => void
+}
+
 type PendingOperation = {
   readonly resolve: (receipt: WebReceipt) => void
   readonly reject: (error: Error) => void
   readonly timer: ReturnType<typeof setTimeout>
   readonly kind: string
 }
+
+type MountedArtifactHostEntry = {
+  readonly sessionId: string
+  readonly artifactId: string
+  readonly execute: MountedArtifactCommandExecutor
+}
+
+const mountKeyFor = (sessionId: string, artifactId: string): string => `${sessionId}\0${artifactId}`
 
 export class UncertainOperation extends Error {
   constructor(readonly operationId: string) {
@@ -57,12 +88,16 @@ export class WebStateClient {
   private stopped = true
   private readonly operations = new Map<string, PendingOperation>()
   private renewal: ReturnType<typeof setInterval> | null = null
+  private readonly mountedHosts = new Map<string, Array<MountedArtifactHostEntry>>()
+  private readonly canceledCommands = new Set<string>()
+  private authenticated = false
 
   constructor(
     private readonly endpoint: string,
     private readonly token: () => { readonly token: string; readonly expiresAt: number } | null,
     private readonly renew: () => Promise<void>,
     private readonly commandTimeoutMs = 10_000,
+    private readonly callbacks: WebStateClientCallbacks = {},
   ) {}
 
   readonly subscribe = (listener: () => void) => {
@@ -77,6 +112,40 @@ export class WebStateClient {
     for (const listener of this.listeners) listener()
   }
 
+  /**
+   * Registers a mounted, ready custom app iframe host so `web/backend` can route
+   * live `artifact_interact mode="client"` commands over `/v1/web-state`.
+   */
+  registerMountedArtifactHost(
+    sessionId: string,
+    artifactId: string,
+    execute: MountedArtifactCommandExecutor,
+  ): () => void {
+    const key = mountKeyFor(sessionId, artifactId)
+    const entry: MountedArtifactHostEntry = { sessionId, artifactId, execute }
+    const existing = this.mountedHosts.get(key)
+    if (existing === undefined) {
+      this.mountedHosts.set(key, [entry])
+      if (this.authenticated) {
+        this.send({ type: "web.artifact.mount", sessionId, artifactId })
+      }
+    } else {
+      existing.push(entry)
+    }
+    return () => {
+      const list = this.mountedHosts.get(key)
+      if (list === undefined) return
+      const idx = list.indexOf(entry)
+      if (idx >= 0) list.splice(idx, 1)
+      if (list.length === 0) {
+        this.mountedHosts.delete(key)
+        if (this.authenticated) {
+          this.send({ type: "web.artifact.unmount", sessionId, artifactId })
+        }
+      }
+    }
+  }
+
   start() {
     this.stopped = false
     this.open()
@@ -86,6 +155,8 @@ export class WebStateClient {
 
   stop() {
     this.stopped = true
+    this.authenticated = false
+    this.canceledCommands.clear()
     if (this.timer !== null) clearTimeout(this.timer)
     if (this.renewal !== null) clearInterval(this.renewal)
     this.timer = null
@@ -128,6 +199,7 @@ export class WebStateClient {
       this.set({ status: "signedOut" })
       return
     }
+    this.authenticated = false
     this.set({ status: this.view.status === "stale" ? "stale" : "connecting", error: null })
     const socket = new WebSocket(this.endpoint.endsWith(WEB_STATE_PATH) ? this.endpoint : new URL(WEB_STATE_PATH, this.endpoint).href)
     this.socket = socket
@@ -149,6 +221,7 @@ export class WebStateClient {
     socket.onclose = (event) => {
       if (this.socket !== socket) return
       this.socket = null
+      this.authenticated = false
       if (this.stopped) return
       if (event.code === 4004) {
         this.set({ status: "incompatible", error: "This browser client speaks an unsupported web protocol. Reload to update it." })
@@ -179,6 +252,24 @@ export class WebStateClient {
       this.set({ revision: Math.max(this.view.revision, message.revision), sessions: mergeSessions(this.view.sessions, message.changed) })
       return
     }
+    if (
+      message.type === "web.artifact.linked" ||
+      message.type === "web.artifact.unlinked" ||
+      message.type === "web.artifact.updated" ||
+      message.type === "web.artifact.state" ||
+      message.type === "web.window.updated"
+    ) {
+      this.callbacks.onArtifactOrWindowMessage?.(message)
+      return
+    }
+    if (message.type === "web.artifact.command") {
+      void this.handleArtifactCommand(message)
+      return
+    }
+    if (message.type === "web.artifact.command.cancel") {
+      this.canceledCommands.add(message.requestId)
+      return
+    }
     if (message.type === "web.error") {
       if (message.code === "unauthenticated" || message.code === "expired" || message.code === "binding") {
         this.diagnostic("web.auth", { "web.operation": "validate", "web.outcome": message.code })
@@ -189,7 +280,36 @@ export class WebStateClient {
     }
   }
 
+  private async handleArtifactCommand(message: WebArtifactCommand) {
+    const key = mountKeyFor(message.sessionId, message.artifactId)
+    const list = this.mountedHosts.get(key)
+    const host = list !== undefined && list.length > 0 ? list[list.length - 1]! : null
+    const reply = (result: ArtifactCommandResult) => {
+      if (this.canceledCommands.delete(message.requestId)) return
+      this.send({ type: "web.artifact.command.result", requestId: message.requestId, result })
+    }
+    if (host === null) {
+      reply({
+        ok: false,
+        code: "not_mounted",
+        message: `artifact ${message.artifactId} is not mounted in this tab`,
+      })
+      return
+    }
+    try {
+      const result = await host.execute(message.command, message.args)
+      reply(result)
+    } catch (error) {
+      reply({
+        ok: false,
+        code: "command_failed",
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
   private acceptSnapshot(snapshot: WebSnapshot) {
+    this.authenticated = true
     const sessions = Object.fromEntries(snapshot.sessions.map((session) => [session.sessionId, session]))
     const unresolved = Object.keys(this.view.pending).filter((operationId) => !this.operations.has(operationId))
     this.set({
@@ -202,6 +322,13 @@ export class WebStateClient {
     })
     this.retry = 1_000
     for (const operationId of unresolved) this.send({ type: "web.operation", operationId })
+    // Re-advertise any mounted custom app hosts after connect or reconnect.
+    for (const entries of this.mountedHosts.values()) {
+      const head = entries[0]
+      if (head !== undefined) {
+        this.send({ type: "web.artifact.mount", sessionId: head.sessionId, artifactId: head.artifactId })
+      }
+    }
   }
 
   private acceptReceipt(receipt: WebReceipt) {
@@ -239,7 +366,6 @@ export class WebStateClient {
     }
   }
 
-  /** Sends one bounded, payload-free browser diagnostic through the web backend. */
   /** Reports a bounded browser interaction event through the authenticated backend. */
   reportDiagnostic(name: "web.interaction" | "web.draft" | "web.render_failure", attributes: Readonly<Record<string, string | number | boolean>>) {
     this.diagnostic(name, attributes)

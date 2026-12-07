@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { WEB_PROTOCOL_VERSION } from "@ashe-agent/web-shared/web-state"
 import { UncertainOperation, WebStateClient } from "../src/client/web-state-client.ts"
 
 class FakeSocket {
@@ -43,7 +44,7 @@ describe("web state browser protocol", () => {
       const socket = FakeSocket.instances[0]!
       await waitFor(() => socket.sent.some((message) => message.type === "web.authenticate"))
       expect(socket.url).not.toContain("access")
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       expect(client.snapshot()).toMatchObject({ status: "live", revision: 1, harnessId: "h1" })
       const command = client.command({ kind: "organization.set", operationId: "op1", sessionId: "s1", patch: { pinned: true } })
       await waitFor(() => socket.sent.some((message) => message.type === "web.command"))
@@ -54,7 +55,7 @@ describe("web state browser protocol", () => {
       expect(client.snapshot().status).toBe("stale")
       await expect(client.command({ kind: "organization.set", operationId: "gap", sessionId: "s1", patch: { pinned: true } })).rejects.toThrow("unavailable")
       await waitFor(() => socket.sent.some((message) => message.type === "web.snapshot"))
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 4, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 4, principal: "login:alice", harnessId: "h1", sessions: [] })
       await waitFor(() => client.snapshot().status === "live")
       client.stop()
     } finally {
@@ -70,7 +71,7 @@ describe("web state browser protocol", () => {
       await waitFor(() => FakeSocket.instances.length === 1)
       const first = FakeSocket.instances[0]!
       await waitFor(() => first.sent.some((message) => message.type === "web.authenticate"))
-      first.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      first.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       const command = client.command({ kind: "organization.set", operationId: "lost", sessionId: "s1", patch: { pinned: true } })
       await expect(command).rejects.toBeInstanceOf(UncertainOperation)
       expect(client.snapshot().pending.lost).toBe("organization.set")
@@ -79,7 +80,7 @@ describe("web state browser protocol", () => {
       await waitFor(() => FakeSocket.instances.length === 2, 3_000)
       const second = FakeSocket.instances[1]!
       await waitFor(() => second.sent.some((message) => message.type === "web.authenticate"))
-      second.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      second.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       await waitFor(() => second.sent.some((message) => message.type === "web.operation" && message.operationId === "lost"))
       expect(client.snapshot().status).toBe("stale")
       await expect(client.command({ kind: "organization.set", operationId: "new", sessionId: "s1", patch: { filed: true } })).rejects.toThrow("unavailable")
@@ -125,7 +126,7 @@ describe("web state browser protocol", () => {
       await waitFor(() => FakeSocket.instances.length === 1)
       const socket = FakeSocket.instances[0]!
       await waitFor(() => socket.sent.some((message) => message.type === "web.authenticate"))
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       socket.emit({ type: "web.update", revision: 4, changed: [] })
       await waitFor(() => requests.length === 1)
       expect(requests[0]!.url).toContain("/v1/web/diagnostics")
@@ -151,7 +152,7 @@ describe("web state browser protocol", () => {
       await waitFor(() => FakeSocket.instances.length === 1)
       const socket = FakeSocket.instances[0]!
       await waitFor(() => socket.sent.some((message) => message.type === "web.authenticate"))
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       client.reportDiagnostic("web.render_failure", { "web.error_type": "component_error" })
       await waitFor(() => bodies.length === 1)
       expect(JSON.parse(bodies[0]!)).toMatchObject({
@@ -193,15 +194,104 @@ describe("web state browser protocol", () => {
       await waitFor(() => FakeSocket.instances.length === 1)
       const socket = FakeSocket.instances[0]!
       await waitFor(() => socket.sent.some((message) => message.type === "web.authenticate"))
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
       const inFlight = client.command({ kind: "read.set", operationId: "inflight-1", sessionId: "s1", unread: false })
       await waitFor(() => socket.sent.some((message) => message.type === "web.command"))
-      socket.emit({ type: "web.snapshot", protocolVersion: 1, revision: 2, principal: "login:alice", harnessId: "h1", sessions: [] })
+      socket.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 2, principal: "login:alice", harnessId: "h1", sessions: [] })
       expect(client.snapshot().status).toBe("live")
       expect(socket.sent.some((message) => message.type === "web.operation")).toBe(false)
       socket.emit({ type: "web.receipt", operationId: "inflight-1", outcome: "confirmed", revision: 3, changed: [] })
       expect((await inFlight).outcome).toBe("confirmed")
       expect(client.snapshot().status).toBe("live")
+      client.stop()
+    } finally {
+      restore()
+    }
+  })
+
+  test("relays v2 artifact/window broadcasts, re-advertises mounted artifact hosts on reconnect, and replies to live commands", async () => {
+    install()
+    try {
+      const received: Array<string> = []
+      const client = new WebStateClient(
+        "ws://test.invalid",
+        () => ({ token: "access", expiresAt: Date.now() + 600_000 }),
+        async () => {},
+        200,
+        {
+          onArtifactOrWindowMessage: (message) => received.push(message.type),
+        },
+      )
+      const release: { fn?: () => void } = {}
+      const unmount = client.registerMountedArtifactHost("s1", "art-1", async (command, args) => {
+        if (command === "hang") {
+          await new Promise<void>((resolve) => {
+            release.fn = resolve
+          })
+          return { ok: true, value: "too-late" }
+        }
+        return { ok: true, value: { command, args } }
+      })
+
+      client.start()
+      await waitFor(() => FakeSocket.instances.length === 1)
+      const first = FakeSocket.instances[0]!
+      await waitFor(() => first.sent.some((message) => message.type === "web.authenticate"))
+      first.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      await waitFor(() =>
+        first.sent.some((message) => message.type === "web.artifact.mount" && message.sessionId === "s1" && message.artifactId === "art-1"),
+      )
+
+      first.emit({
+        type: "web.window.updated",
+        window: { sessionId: "s1", isOpen: true, activeTarget: { kind: "app", artifactId: "art-1" }, revision: 2, updatedAt: 10 },
+      })
+      expect(received).toEqual(["web.window.updated"])
+
+      first.emit({
+        type: "web.artifact.command",
+        requestId: "cmd-1",
+        sessionId: "s1",
+        artifactId: "art-1",
+        command: "ping",
+        args: { n: 1 },
+      })
+      await waitFor(() =>
+        first.sent.some((message) => message.type === "web.artifact.command.result" && message.requestId === "cmd-1"),
+      )
+      expect(first.sent.find((message) => message.requestId === "cmd-1")).toMatchObject({
+        type: "web.artifact.command.result",
+        requestId: "cmd-1",
+        result: { ok: true, value: { command: "ping", args: { n: 1 } } },
+      })
+
+      first.emit({
+        type: "web.artifact.command",
+        requestId: "cmd-hang",
+        sessionId: "s1",
+        artifactId: "art-1",
+        command: "hang",
+        args: null,
+      })
+      first.emit({ type: "web.artifact.command.cancel", requestId: "cmd-hang", reason: "aborted" })
+      release.fn?.()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(first.sent.some((message) => message.type === "web.artifact.command.result" && message.requestId === "cmd-hang")).toBe(false)
+
+      // Reconnect re-advertises the mounted artifact host
+      first.close()
+      await waitFor(() => FakeSocket.instances.length === 2, 3_000)
+      const second = FakeSocket.instances[1]!
+      await waitFor(() => second.sent.some((message) => message.type === "web.authenticate"))
+      second.emit({ type: "web.snapshot", protocolVersion: WEB_PROTOCOL_VERSION, revision: 1, principal: "login:alice", harnessId: "h1", sessions: [] })
+      await waitFor(() =>
+        second.sent.some((message) => message.type === "web.artifact.mount" && message.sessionId === "s1" && message.artifactId === "art-1"),
+      )
+
+      unmount()
+      await waitFor(() =>
+        second.sent.some((message) => message.type === "web.artifact.unmount" && message.sessionId === "s1" && message.artifactId === "art-1"),
+      )
       client.stop()
     } finally {
       restore()

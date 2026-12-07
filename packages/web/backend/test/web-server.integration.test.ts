@@ -7,7 +7,7 @@ import { applyMigrations, discoverMigrations } from "../src/migrations.ts"
 import { WebServer } from "../src/server.ts"
 import { WebStore } from "../src/store.ts"
 import { validateCredential } from "../src/auth.ts"
-import type { WebServerMessage } from "@ashe-agent/web-shared/web-state"
+import { WEB_PROTOCOL_VERSION, type WebServerMessage } from "@ashe-agent/web-shared/web-state"
 
 const migrations = discoverMigrations(join(import.meta.dir, "../migrations"))
 const ORIGIN = "http://127.0.0.1:7430"
@@ -216,7 +216,7 @@ describe("web server boundaries", () => {
   test("snapshots, applies a repeat-safe command, renews on the same socket, and rejects cross-principal replacement", async () => {
     const socket = await Socket.connect()
     try {
-      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: 1 })
+      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: WEB_PROTOCOL_VERSION })
       const snapshot = await socket.receive((message) => message.type === "web.snapshot")
       expect(snapshot).toMatchObject({ type: "web.snapshot", principal: "login:alice", harnessId: "harness-a" })
       socket.send({ type: "web.command", command: { kind: "organization.set", operationId: "sock-1", sessionId: "s1", patch: { pinned: true } } })
@@ -224,9 +224,9 @@ describe("web server boundaries", () => {
       expect(receipt).toMatchObject({ type: "web.receipt", operationId: "sock-1", outcome: "confirmed" })
       socket.send({ type: "web.operation", operationId: "sock-1" })
       expect(await socket.receive((message) => message.type === "web.receipt" && message.operationId === "sock-1" && message.revision > 0)).toBeDefined()
-      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: 1 })
+      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: WEB_PROTOCOL_VERSION })
       expect(await socket.receive((message) => message.type === "web.snapshot" && message.revision >= 1)).toBeDefined()
-      socket.send({ type: "web.authenticate", token: "token-b", protocolVersion: 1 })
+      socket.send({ type: "web.authenticate", token: "token-b", protocolVersion: WEB_PROTOCOL_VERSION })
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(socket.socket.readyState).not.toBe(WebSocket.OPEN)
     } finally {
@@ -238,7 +238,7 @@ describe("web server boundaries", () => {
     const before = store.boundHarness()
     const socket = await Socket.connect()
     try {
-      socket.send({ type: "web.authenticate", token: "other-harness", protocolVersion: 1 })
+      socket.send({ type: "web.authenticate", token: "other-harness", protocolVersion: WEB_PROTOCOL_VERSION })
       const error = await socket.receive((message) => message.type === "web.error")
       expect(error).toMatchObject({ type: "web.error", code: "unauthorized" })
       expect(store.boundHarness()).toBe(before)
@@ -250,7 +250,7 @@ describe("web server boundaries", () => {
   test("delivers back-to-back broadcasts in strict revision order", async () => {
     const socket = await Socket.connect()
     try {
-      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: 1 })
+      socket.send({ type: "web.authenticate", token: "token-a", protocolVersion: WEB_PROTOCOL_VERSION })
       await socket.receive((message) => message.type === "web.snapshot")
       const changed1 = store.observe({ sessionId: "s1", seq: 101, type: "RUN_STARTED", now: NOW + 1, working: true, needsHuman: false, available: false, pendingText: false })
       server.broadcast(changed1)
@@ -305,7 +305,7 @@ describe("web server boundaries", () => {
         identities["ephemeral"]!.revoked = false
         const socket = await Socket.connect()
         try {
-          socket.send({ type: "web.authenticate", token: "ephemeral", protocolVersion: 1 })
+          socket.send({ type: "web.authenticate", token: "ephemeral", protocolVersion: WEB_PROTOCOL_VERSION })
           await socket.receive((message) => message.type === "web.snapshot")
           identities["ephemeral"]!.revoked = true
           const closed = new Promise<number>((resolve, reject) => {

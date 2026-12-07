@@ -98,34 +98,36 @@ describe("layered and multi-subject decisions", () => {
       { permission: "read", pattern: "*", action: "allow", granted: false },
       { permission: "shell", pattern: "git status", action: "allow", granted: true },
       { permission: "web", pattern: "https://example.com/*", action: "allow", granted: true },
-      { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
     ])
     expect(resolveEffectiveRules([], [])).toEqual([
       { permission: "*", pattern: "*", action: "allow", granted: false },
-      { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
     ])
   })
 
-  test("artifact_network defaults to ask even under wildcard allow rules and only honors explicit artifact_network rules", () => {
+  test("explicit-ask permissions default to ask even under wildcard allow rules and only honor explicit rules", () => {
     const allowAll = compileRules({ "*": "allow" }, home)
     expect(evaluate(allowAll, "artifact", "create")).toBe("allow")
-    expect(evaluate(allowAll, "artifact_network", "https://api.open-meteo.com")).toBe("ask")
-    expect(evaluate([], "artifact_network", "https://api.open-meteo.com")).toBe("ask")
+    expect(evaluate(allowAll, "artifact_network", "https://api.open-meteo.com", true)).toBe("ask")
+    expect(evaluate([], "artifact_network", "https://api.open-meteo.com", true)).toBe("ask")
 
     const explicitAllow = compileRules(
       { "*": "allow", artifact_network: { "https://api.open-meteo.com": "allow" } },
       home,
     )
-    expect(evaluate(explicitAllow, "artifact_network", "https://api.open-meteo.com")).toBe("allow")
-    expect(evaluate(explicitAllow, "artifact_network", "https://other.example")).toBe("ask")
+    expect(evaluate(explicitAllow, "artifact_network", "https://api.open-meteo.com", true)).toBe("allow")
+    expect(evaluate(explicitAllow, "artifact_network", "https://other.example", true)).toBe("ask")
 
     const explicitDeny = compileRules({ artifact_network: "deny" }, home)
-    expect(evaluate(explicitDeny, "artifact_network", "https://api.open-meteo.com")).toBe("deny")
-    expect(resolveEffectiveRules(explicitDeny, [])).toEqual([
+    expect(evaluate(explicitDeny, "artifact_network", "https://api.open-meteo.com", true)).toBe("deny")
+    expect(resolveEffectiveRules(explicitDeny, [], ["artifact_network"])).toEqual([
       { permission: "artifact_network", pattern: "*", action: "deny", granted: false },
     ])
     expect(
-      resolveEffectiveRules(allowAll, [{ permission: "artifact_network", pattern: "https://api.open-meteo.com" }]),
+      resolveEffectiveRules(
+        allowAll,
+        [{ permission: "artifact_network", pattern: "https://api.open-meteo.com" }],
+        ["artifact_network"],
+      ),
     ).toEqual([
       { permission: "*", pattern: "*", action: "allow", granted: false },
       { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
@@ -140,7 +142,6 @@ describe("layered and multi-subject decisions", () => {
     expect(resolvedBroad).toEqual([
       { permission: "shell", pattern: "rm *", action: "deny", granted: false },
       { permission: "shell", pattern: "*", action: "allow", granted: true },
-      { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
     ])
     const layeredBroad = [...baseNarrower, ...grantsBroad.map((grant) => ({ ...grant, action: "allow" as const }))]
     for (const subject of ["rm -rf /", "git status", "ls"]) {
@@ -154,7 +155,6 @@ describe("layered and multi-subject decisions", () => {
       { permission: "shell", pattern: "* --force", action: "deny", granted: false },
       { permission: "shell", pattern: "ls *", action: "ask", granted: false },
       { permission: "shell", pattern: "git *", action: "allow", granted: true },
-      { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
     ])
     const layeredPartial = [...basePartial, ...grantsPartial.map((grant) => ({ ...grant, action: "allow" as const }))]
     for (const subject of ["git push --force", "git status", "rm --force", "ls -la"]) {
@@ -168,7 +168,6 @@ describe("layered and multi-subject decisions", () => {
       { permission: "shell", pattern: "git *", action: "allow", granted: true },
       { permission: "shell", pattern: "git status", action: "allow", granted: false },
       { permission: "shell", pattern: "rm *", action: "deny", granted: false },
-      { permission: "artifact_network", pattern: "*", action: "ask", granted: false },
     ])
   })
 

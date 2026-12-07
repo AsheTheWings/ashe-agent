@@ -226,7 +226,7 @@ describe("malformed values", () => {
   })
 
   test("an MCP server cannot claim the session or db namespace", () => {
-    for (const reserved of ["session", "artifact", "db"]) {
+    for (const reserved of ["session", "db"]) {
       const env = {
         ...serveEnv,
         ASHE_AGENT_MCP_SERVERS: JSON.stringify({ [reserved]: { type: "stdio", command: "server" } }),

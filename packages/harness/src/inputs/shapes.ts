@@ -63,7 +63,7 @@ export const Permission = Schema.Union([
 export type Permission = typeof Permission.Type
 
 /** Tool namespaces the harness's built-in tools own. */
-export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "artifact", "db"] as const
+export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "db"] as const
 
 const McpStdioServer = Schema.Struct({
   type: Schema.Literal("stdio"),

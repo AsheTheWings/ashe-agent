@@ -7,7 +7,7 @@ export const DEFAULT_MAX_PREOPEN_FRAMES = 64
 export const DEFAULT_MAX_PREOPEN_BYTES = 1024 * 1024
 export const MAX_WS_CLOSE_REASON_BYTES = 123
 
-const HARNESS_HTTP_PREFIXES = ["/v1/auth/", "/v1/content/", "/v1/uploads/", "/v1/artifacts/"] as const
+const HARNESS_HTTP_PREFIXES = ["/v1/auth/", "/v1/content/", "/v1/uploads/"] as const
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",

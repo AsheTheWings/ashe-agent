@@ -257,6 +257,66 @@ describe("migrations on a real SQLite file", () => {
     }
   })
 
+  test("0048_client_primitives and 0049_remove_artifacts upgrade cleanly from position 47 and rerun as a no-op", () => {
+    const path = freshPath("upgrade-47-to-49.db")
+    const db = openDatabase(path)
+    try {
+      const upTo47 = migrations.filter((migration) => migration.position <= 47)
+      expect(applyMigrations(db, upTo47)).toHaveLength(47)
+      db.run("INSERT INTO contents (sha256, data, format) VALUES ('keep-sha', ?, 'text/plain')", [Buffer.from("keep")])
+      db.transaction(() => {
+        db.run("PRAGMA defer_foreign_keys = ON")
+        db.run(
+          `INSERT INTO sessions (id, current_settings_revision, created_at, next_seq)
+           VALUES ('s-keep', 'settings:1', 1, 1)`,
+        )
+        db.run(
+          `INSERT INTO session_settings (session_id, revision, title_key, model_id, model_temperature, reasoning_effort, max_checkpoint_window_size, applied_at)
+           VALUES ('s-keep', 'settings:1', 'untitled', 'test/alpha', NULL, NULL, NULL, 1)`,
+        )
+      })()
+      // Populate the legacy artifact tables present at migration 47
+      db.run(
+        `INSERT INTO artifacts (id, kind, source, builtin_type, title, description, current_revision, state_json, state_version, commands_json, network_allowlist_json, created_at, updated_at)
+         VALUES ('art-old', 'app', 'custom', NULL, 'Old', '', 1, '{}', 1, '[]', '[]', 1, 1)`,
+      )
+      db.run(
+        `INSERT INTO session_artifacts (session_id, artifact_id, linked_at) VALUES ('s-keep', 'art-old', 1)`,
+      )
+      db.run(
+        `INSERT INTO session_window_state (session_id, is_open, active_target_json, revision, updated_at)
+         VALUES ('s-keep', 1, '{"kind":"app","artifactId":"art-old"}', 1, 1)`,
+      )
+
+      const applied = applyMigrations(db, migrations)
+      expect(applied.map((m) => m.name)).toEqual(["0048_client_primitives.sql", "0049_remove_artifacts.sql"])
+
+      const tables = new Set(
+        db
+          .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all()
+          .map((row) => row.name),
+      )
+      expect(tables.has("session_title_snapshots")).toBe(true)
+      expect(tables.has("session_notifications")).toBe(true)
+      expect(tables.has("session_stored_contents")).toBe(true)
+      expect(tables.has("artifacts")).toBe(false)
+      expect(tables.has("artifact_revisions")).toBe(false)
+      expect(tables.has("session_artifacts")).toBe(false)
+      expect(tables.has("session_window_state")).toBe(false)
+
+      // Existing non-artifact session and content rows remain intact
+      expect(db.query<{ id: string }, []>("SELECT id FROM sessions WHERE id = 's-keep'").get()).toEqual({ id: "s-keep" })
+      expect(db.query<{ sha256: string }, []>("SELECT sha256 FROM contents WHERE sha256 = 'keep-sha'").get()).toEqual({
+        sha256: "keep-sha",
+      })
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
+      expect(applyMigrations(db, migrations)).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
   test("the context migrations remove windowless sessions, record causes and agent settings, and drop the checkpoint tables", () => {
     const path = freshPath("context.db")
     const db = openDatabase(path)

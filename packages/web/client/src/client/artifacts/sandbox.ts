@@ -1,4 +1,5 @@
-import { ErrorCode, type ArtifactCommandDeclaration, type ArtifactInteractActionResult } from "@ashe-agent/protocol"
+import { ErrorCode } from "@ashe-agent/protocol"
+import type { ArtifactCommandDeclaration, ArtifactCommandResult } from "@ashe-agent/web-shared/artifacts"
 import type { CuratedRuntimeModules } from "./runtime-loader.ts"
 export {
   WEB_ARTIFACT_SANDBOX_PATH,
@@ -53,7 +54,6 @@ export type ArtifactBridgePorts = {
     readonly eventType: string
     readonly summary: string
     readonly payload: unknown
-    readonly delivery: "steer" | "queue"
   }) => Promise<void>
   readonly onReady: () => void
   readonly onRuntimeError: (message: string) => void
@@ -96,7 +96,7 @@ export class ArtifactBridgeController {
   private readonly pendingCommands = new Map<
     string,
     {
-      readonly resolve: (result: ArtifactInteractActionResult) => void
+      readonly resolve: (result: ArtifactCommandResult) => void
       readonly timer: unknown
     }
   >()
@@ -198,7 +198,7 @@ export class ArtifactBridgeController {
   }
 
   /** Executes a live command inside the mounted iframe under a bounded deadline. */
-  executeCommand(command: string, args: unknown): Promise<ArtifactInteractActionResult> {
+  executeCommand(command: string, args: unknown): Promise<ArtifactCommandResult> {
     if (this.disposed || !this.ready) {
       return Promise.resolve({
         ok: false,
@@ -208,7 +208,7 @@ export class ArtifactBridgeController {
     }
     const requestId = `cmd_${++this.commandSeq}`
     const timeoutMs = this.ports.commandTimeoutMs ?? 15_000
-    return new Promise<ArtifactInteractActionResult>((resolve) => {
+    return new Promise<ArtifactCommandResult>((resolve) => {
       const timer = this.setTimer(() => {
         if (this.pendingCommands.delete(requestId)) {
           resolve({
@@ -440,7 +440,6 @@ export class ArtifactBridgeController {
         eventType: typeof msg.eventType === "string" ? msg.eventType : "event",
         summary: typeof msg.summary === "string" ? msg.summary : "",
         payload: msg.payload === undefined ? null : msg.payload,
-        delivery: msg.delivery === "queue" ? "queue" : "steer",
       })
       if (!this.disposed) {
         this.ports.postToIframe({
@@ -482,7 +481,7 @@ const isConflictError = (error: unknown): boolean => {
   return true
 }
 
-const normalizeCommandResult = (raw: unknown): ArtifactInteractActionResult => {
+const normalizeCommandResult = (raw: unknown): ArtifactCommandResult => {
   if (raw !== null && typeof raw === "object") {
     const obj = raw as Record<string, unknown>
     if (obj.ok === true) {

@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { WEB_PROTOCOL_VERSION } from "@ashe-agent/web-shared/web-state"
 
 /*
  * Qualifies the web image `bun run test:web-image` names: its annotations
@@ -27,6 +28,9 @@ const data = join(dir, "data")
 mkdirSync(data, { recursive: true, mode: 0o777 })
 chmodSync(data, 0o777)
 let harness: ReturnType<typeof Bun.serve> | null = null
+let observerSocket: import("bun").ServerWebSocket<unknown> | null = null
+let observerToolsRegistered = false
+const toolResponses = new Map<string, { outcome: string; content: string }>()
 let webPort = 0
 
 const podman = (...args: Array<string>) => {
@@ -84,11 +88,36 @@ beforeAll(async () => {
       return new Response("not found", { status: 404 })
     },
     websocket: {
+      close(socket) {
+        if (socket === observerSocket) {
+          observerSocket = null
+          observerToolsRegistered = false
+        }
+      },
       message(socket, raw) {
         const request = JSON.parse(String(raw)) as { id: number; method: string; params: Record<string, unknown> }
         const respond = (result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }))
-        if (request.method === "auth.authenticate") respond({ principal: { kind: "token", tokenId: "observer", name: "observer" } })
+        if (request.method === "auth.authenticate") {
+          if (request.params.token === "observer-token") {
+            observerSocket = socket
+            observerToolsRegistered = false
+          }
+          respond({ principal: { kind: "token", tokenId: "observer", name: "observer" } })
+        }
         else if (request.method === "client.setActions") respond({})
+        else if (request.method === "client.registerTools") {
+          const namespace = String(request.params.namespace ?? "")
+          const tools = Array.isArray(request.params.tools) ? (request.params.tools as Array<{ name: string }>) : []
+          if (socket === observerSocket) observerToolsRegistered = true
+          respond({ registered: tools.map((tool) => `${namespace}_${tool.name}`) })
+        }
+        else if (request.method === "client.tool.respond") {
+          toolResponses.set(String(request.params.invocationId ?? ""), {
+            outcome: String(request.params.outcome ?? ""),
+            content: String(request.params.content ?? ""),
+          })
+          respond({})
+        }
         else if (request.method === "session.list") respond({ sessions: [summary] })
         else if (request.method === "session.subscribe") respond({ session: summary })
         else if (request.method === "session.observe") respond({
@@ -97,6 +126,7 @@ beforeAll(async () => {
           cursor: 0,
           selection: summary.selection,
           activeSelection: null,
+          titleSettings: {},
           pending: [],
           execution: { activeTurnId: null, activity: "idle", canRetry: false, retryReason: null, canRewind: false, canFork: false, activeWorkflow: "none", restorePending: false },
           userTurnIds: [],
@@ -135,6 +165,7 @@ beforeAll(async () => {
   )
   podmanOk(
     "run", "--detach", "--name", name, "--read-only", "--network", "host",
+    "--tmpfs", "/tmp:rw,size=128m",
     "--volume", `${data}:/data:rw,z`, "--volume", `${credentials}:/run/credentials:ro,z`,
     "--cap-drop", "all", "--security-opt", "no-new-privileges",
     ...environment, image,
@@ -193,7 +224,7 @@ describe("the web image", () => {
     const messages: Array<any> = []
     socket.onmessage = (event) => { if (typeof event.data === "string") messages.push(JSON.parse(event.data)) }
     await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error("web state did not open")) })
-    socket.send(JSON.stringify({ type: "web.authenticate", token: "user-token", protocolVersion: 1 }))
+    socket.send(JSON.stringify({ type: "web.authenticate", token: "user-token", protocolVersion: WEB_PROTOCOL_VERSION }))
     const deadline = Date.now() + 5_000
     while (!messages.some((message) => message.type === "web.snapshot")) {
       if (Date.now() > deadline) throw new Error("no web snapshot")
@@ -239,4 +270,51 @@ describe("the web image", () => {
     })
     ws.close()
   })
+
+  test("compiles a custom React/TSX artifact via prlimit inside the read-only container with /tmp tmpfs and serves its bundle", async () => {
+    const deadline = Date.now() + 15_000
+    while (observerSocket === null || !observerToolsRegistered) {
+      if (Date.now() > deadline) throw new Error("observer never registered artifact tools")
+      await Bun.sleep(20)
+    }
+    const invocationId = "qual-image-artifact-create"
+    observerSocket.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "client.tool.invoke",
+        params: {
+          invocationId,
+          sessionId: summary.id,
+          tool: "artifact_create",
+          arguments: {
+            title: "Container Widget",
+            description: "Compiled inside read-only container",
+            sourceCode: `
+              import { useArtifact } from "@ashe-agent/artifact-sdk"
+              export default function Widget() {
+                const art = useArtifact()
+                return <div>{art.title}</div>
+              }
+            `,
+            initialState: { ready: true },
+            open: true,
+          },
+        },
+      }),
+    )
+    while (!toolResponses.has(invocationId)) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for artifact_create response from container")
+      await Bun.sleep(20)
+    }
+    const response = toolResponses.get(invocationId)!
+    expect(response.outcome).toBe("success")
+    const parsed = JSON.parse(response.content) as { artifact: { id: string; currentRevision: number } }
+    const bundleResp = await fetch(
+      `${base()}/v1/web/artifacts/${encodeURIComponent(parsed.artifact.id)}/revisions/${parsed.artifact.currentRevision}/bundle.js`,
+      { headers: { Authorization: "Bearer user-token", Origin: base() } },
+    )
+    expect(bundleResp.status).toBe(200)
+    expect(bundleResp.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox")
+    expect(await bundleResp.text()).toContain("@ashe-agent/artifact-sdk")
+  }, 30_000)
 })

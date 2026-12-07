@@ -19,7 +19,6 @@ import {
   TitleSettings,
 } from "./shared.ts"
 import { ActionDeclaration } from "./actions.ts"
-import { ArtifactDetail, ArtifactSummary, SessionWindowState, SessionWindowTarget } from "./artifacts.ts"
 import {
   ClientTitleRegistration,
   ClientToolDeclaration,
@@ -675,79 +674,6 @@ export const methods = {
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
     }),
     PathCompletionResult,
-  ),
-  /** Lists owner-scoped interactive artifacts linked to a session or across the owner catalog. */
-  "artifact.list": method(
-    Schema.Struct({
-      sessionId: Schema.optionalKey(Id),
-      scope: Schema.optionalKey(Schema.Literals(["session", "all"])),
-    }),
-    Schema.Struct({ artifacts: Schema.Array(ArtifactSummary) }),
-  ),
-  /** Reads one owner-scoped artifact's metadata, durable state, and optional latest source code. */
-  "artifact.get": method(
-    Schema.Struct({
-      artifactId: Id,
-      includeSource: Schema.optionalKey(Schema.Boolean),
-    }),
-    Schema.Struct({ artifact: ArtifactDetail }),
-  ),
-  /** Updates an artifact's durable JSON state with optional optimistic stateVersion check. */
-  "artifact.state.set": method(
-    Schema.Struct({
-      artifactId: Id,
-      mode: Schema.Literals(["replace", "patch"]),
-      state: Schema.Unknown,
-      expectedStateVersion: Schema.optionalKey(Count),
-    }),
-    Schema.Struct({
-      artifactId: Id,
-      state: Schema.Unknown,
-      stateVersion: Count,
-      updatedAt: Timestamp,
-    }),
-  ),
-  /** Submits a rate-limited wake-up event from a linked artifact into a session's input queue. */
-  "artifact.event.emit": method(
-    Schema.Struct({
-      sessionId: Id,
-      artifactId: Id,
-      submissionId: Id,
-      eventType: Id,
-      summary: Schema.String,
-      payload: Schema.Unknown,
-      delivery: Schema.optionalKey(InputMode),
-    }),
-    Schema.Struct({ receipt: InputReceipt }),
-  ),
-  /** Links an existing owner-scoped artifact to a session. */
-  "artifact.link": method(
-    Schema.Struct({ sessionId: Id, artifactId: Id }),
-    Schema.Struct({ artifact: ArtifactSummary }),
-  ),
-  /** Unlinks an owner-scoped artifact from a session without deleting it. */
-  "artifact.unlink": method(
-    Schema.Struct({ sessionId: Id, artifactId: Id }),
-    Schema.Struct({ artifactId: Id, unlinked: Schema.Boolean }),
-  ),
-  /** Deletes an owner-scoped artifact, cascading links/revisions and clearing active window targets. */
-  "artifact.delete": method(
-    Schema.Struct({ artifactId: Id }),
-    Schema.Struct({ artifactId: Id, deleted: Schema.Boolean }),
-  ),
-  /** Reads the persisted synced Secondary Window state for one session. */
-  "session.window.get": method(
-    Schema.Struct({ sessionId: Id }),
-    Schema.Struct({ window: SessionWindowState }),
-  ),
-  /** Updates and broadcasts one session's synced Secondary Window visibility and active target. */
-  "session.window.set": method(
-    Schema.Struct({
-      sessionId: Id,
-      isOpen: Schema.Boolean,
-      activeTarget: Schema.NullOr(SessionWindowTarget),
-    }),
-    Schema.Struct({ window: SessionWindowState }),
   ),
 } as const
 

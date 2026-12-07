@@ -142,6 +142,7 @@ describe("semantic history migrations", () => {
         "0046_event_field_names.sql",
         "0047_artifacts.sql",
         "0048_client_primitives.sql",
+        "0049_remove_artifacts.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -230,6 +231,7 @@ describe("semantic history migrations", () => {
         "0046_event_field_names.sql",
         "0047_artifacts.sql",
         "0048_client_primitives.sql",
+        "0049_remove_artifacts.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -337,6 +339,7 @@ describe("semantic history migrations", () => {
         "0046_event_field_names.sql",
         "0047_artifacts.sql",
         "0048_client_primitives.sql",
+        "0049_remove_artifacts.sql",
       ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])

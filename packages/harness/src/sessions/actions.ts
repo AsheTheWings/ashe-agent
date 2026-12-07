@@ -133,10 +133,10 @@ const definitions = new Map<string, Definition>(
  * action, surface in `session.observe`, and settle once when any authenticated
  * owner connection completes them for the matching session.
  *
- * Connection-owned actions (`artifact.interact`) select the newest subscribed
- * connection advertising the action, dispatch exclusively to that connection,
- * and fail with `ActionUnavailable` or `ActionDisconnected` when no capable
- * connection is present or the assigned connection drops.
+ * Connection-owned actions select the newest subscribed connection advertising
+ * the action, dispatch exclusively to that connection, and fail with
+ * `ActionUnavailable` or `ActionDisconnected` when no capable connection is
+ * present or the assigned connection drops.
  */
 export class ActionBroker {
   private readonly participants = new Map<string, Participant>()

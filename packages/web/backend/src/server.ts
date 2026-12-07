@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { extname, join, resolve, sep } from "node:path"
 import type { ServerWebSocket } from "bun"
@@ -12,9 +13,18 @@ import {
   proxyOriginAllowed,
   type ProxyLimits,
 } from "./proxy.ts"
+import { WebArtifactServiceError, type WebArtifactService } from "./artifacts/service.ts"
+import { ArtifactStoreError } from "./artifacts/store.ts"
 import type { WebStore } from "./store.ts"
 import { WebStoreError } from "./store.ts"
 import { isSpaRoute } from "@ashe-agent/web-shared/routes"
+import {
+  WEB_ARTIFACTS_PATH,
+  WEB_SESSIONS_PATH,
+  parseArtifactCommandResult,
+  type ArtifactCommandResult,
+  type SessionWindowTarget,
+} from "@ashe-agent/web-shared/artifacts"
 import {
   WEB_ARTIFACT_SANDBOX_PATH,
   buildArtifactSandboxCsp,
@@ -40,6 +50,7 @@ type WebStateSocketData = {
   token: string | null
   validatedAt: number
   deadline: ReturnType<typeof setTimeout> | null
+  readonly mounts: Map<string, number>
 }
 
 type HarnessProxySocketData = {
@@ -50,8 +61,34 @@ type HarnessProxySocketData = {
 
 type SocketData = WebStateSocketData | HarnessProxySocketData
 
+type PendingArtifactCommand = {
+  readonly socket: ServerWebSocket<WebStateSocketData>
+  readonly mountKey: string
+  readonly timer: ReturnType<typeof setTimeout>
+  readonly onAbort: () => void
+  readonly signal: AbortSignal
+  readonly resolve: (result: ArtifactCommandResult) => void
+}
+
 const AUTH_DEADLINE_MS = 10_000
 const VALIDATION_TTL_MS = 5_000
+const DEFAULT_ARTIFACT_COMMAND_TIMEOUT_MS = 30_000
+const ARTIFACT_STATE_ENVELOPE_BYTES = 16_384
+const ARTIFACT_CONTROL_BODY_BYTES = 32_768
+
+const mountKeyFor = (sessionId: string, artifactId: string): string => `${sessionId}\0${artifactId}`
+
+const safeDispositionName = (artifactId: string, revision: number): string =>
+  `${artifactId.replace(/[^A-Za-z0-9._-]/g, "_")}-r${revision}.js`
+
+const decodeSegment = (segment: string): string | null => {
+  try {
+    const decoded = decodeURIComponent(segment)
+    return decoded === "" ? null : decoded
+  } catch {
+    return null
+  }
+}
 
 const readBoundedBody = async (request: Request, limit: number): Promise<string | null> => {
   if (request.body === null) return ""
@@ -75,6 +112,28 @@ const readBoundedBody = async (request: Request, limit: number): Promise<string 
   return new TextDecoder().decode(Buffer.concat(chunks, total))
 }
 
+const readBoundedJson = async (
+  request: Request,
+  limit: number,
+): Promise<{ readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly response: Response }> => {
+  const lengthHeader = request.headers.get("content-length")
+  if (lengthHeader !== null) {
+    const length = Number(lengthHeader)
+    if (!Number.isSafeInteger(length) || length < 0 || length > limit) {
+      return { ok: false, response: json({ code: "too_large", message: `request body exceeds ${limit} bytes` }, 413) }
+    }
+  }
+  const text = await readBoundedBody(request, limit)
+  if (text === null) {
+    return { ok: false, response: json({ code: "too_large", message: `request body exceeds ${limit} bytes` }, 413) }
+  }
+  try {
+    return { ok: true, body: JSON.parse(text) }
+  } catch {
+    return { ok: false, response: json({ code: "invalid", message: "malformed JSON body" }, 400) }
+  }
+}
+
 export type WebServerOptions = {
   readonly hostname: string
   readonly port: number
@@ -87,6 +146,8 @@ export type WebServerOptions = {
   readonly now: () => number
   readonly authDeadlineMs?: number
   readonly proxyLimits?: ProxyLimits
+  readonly artifacts?: WebArtifactService
+  readonly artifactCommandTimeoutMs?: number
 }
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -132,11 +193,44 @@ const bearer = (request: Request): string | null => {
 
 const hashed = (path: string) => /(?:^|[-.])[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path)
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+
+const artifactErrorResponse = (error: unknown): Response => {
+  if (error instanceof ArtifactStoreError) {
+    const status =
+      error.code === "not_found" ? 404 : error.code === "conflict" ? 409 : error.code === "limit" ? 413 : 400
+    return json({ code: error.code, message: error.message }, status)
+  }
+  if (error instanceof WebArtifactServiceError) {
+    const status =
+      error.code === "not_found"
+        ? 404
+        : error.code === "conflict"
+          ? 409
+          : error.code === "rate_limited"
+            ? 429
+            : error.code === "unavailable"
+              ? 503
+              : error.code === "limit"
+                ? 413
+                : 400
+    const headers: Record<string, string> =
+      error.code === "rate_limited" && error.retryAfterMs !== undefined
+        ? { "retry-after": String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) }
+        : {}
+    return json({ code: error.code, message: error.message }, status, headers)
+  }
+  return json({ code: "internal", message: error instanceof Error ? error.message : "internal error" }, 500)
+}
+
 export class WebServer {
   readonly server: ReturnType<typeof Bun.serve<SocketData>>
   private readonly sockets = new Set<ServerWebSocket<WebStateSocketData>>()
   private readonly proxySockets = new Set<ServerWebSocket<HarnessProxySocketData>>()
   private readonly intake = new Map<string, { count: number; resetAt: number }>()
+  private readonly pendingArtifactCommands = new Map<string, PendingArtifactCommand>()
+  private mountCounter = 0
   private validationTimer: ReturnType<typeof setInterval> | null = null
   private broadcastQueue: Promise<void> = Promise.resolve()
 
@@ -149,7 +243,14 @@ export class WebServer {
         const url = new URL(request.url)
         if (url.pathname === WEB_STATE_PATH) {
           if (!originAllowed(request.headers.get("origin"), options.origins)) return new Response("forbidden", { status: 403 })
-          const data: WebStateSocketData = { kind: "web-state", identity: null, token: null, validatedAt: 0, deadline: null }
+          const data: WebStateSocketData = {
+            kind: "web-state",
+            identity: null,
+            token: null,
+            validatedAt: 0,
+            deadline: null,
+            mounts: new Map(),
+          }
           return server.upgrade(request, { data }) ? undefined : new Response("upgrade required", { status: 426 })
         }
         if (url.pathname === HARNESS_WS_PATH) {
@@ -179,6 +280,13 @@ export class WebServer {
         }
         if (url.pathname === WEB_IDENTITY_PATH) return this.identity(request)
         if (url.pathname === WEB_DIAGNOSTICS_PATH) return this.diagnostics(request)
+        if (
+          url.pathname === WEB_ARTIFACTS_PATH ||
+          url.pathname.startsWith(`${WEB_ARTIFACTS_PATH}/`) ||
+          url.pathname.startsWith(`${WEB_SESSIONS_PATH}/`)
+        ) {
+          return this.handleArtifactsHttp(request, url)
+        }
         if (url.pathname === WEB_ARTIFACT_SANDBOX_PATH) {
           if (request.method !== "GET" && request.method !== "HEAD") {
             return new Response("method not allowed", { status: 405 })
@@ -236,6 +344,8 @@ export class WebServer {
           const webSocket = socket as ServerWebSocket<WebStateSocketData>
           if (webSocket.data.deadline !== null) clearTimeout(webSocket.data.deadline)
           webSocket.data.deadline = null
+          webSocket.data.mounts.clear()
+          this.failPendingCommandsForSocket(webSocket, "browser client disconnected before completing artifact command")
           this.sockets.delete(webSocket)
         },
         message: (socket, message) => {
@@ -254,9 +364,17 @@ export class WebServer {
   stop() {
     if (this.validationTimer !== null) clearInterval(this.validationTimer)
     this.validationTimer = null
+    for (const requestId of [...this.pendingArtifactCommands.keys()]) {
+      this.settlePendingCommand(requestId, {
+        ok: false,
+        code: "not_mounted",
+        message: "web server stopped before completing artifact command",
+      })
+    }
     for (const socket of this.sockets) {
       if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
       socket.data.deadline = null
+      socket.data.mounts.clear()
       socket.close(1001, "server stopping")
     }
     this.sockets.clear()
@@ -274,7 +392,11 @@ export class WebServer {
 
   broadcast(changed: ReadonlyArray<{ readonly sessionId: string }>) {
     if (changed.length === 0) return
-    const message: WebServerMessage = { type: "web.update", revision: this.options.store.revision(), changed: changed as never }
+    this.broadcastMessage({ type: "web.update", revision: this.options.store.revision(), changed: changed as never })
+  }
+
+  /** Broadcasts one live web-state event to all authenticated connected Web Clients. */
+  broadcastMessage(message: WebServerMessage) {
     this.broadcastQueue = this.broadcastQueue
       .then(() => this.broadcastAuthorized(message))
       .catch(() => {})
@@ -290,6 +412,318 @@ export class WebServer {
         this.send(socket, { type: "web.error", code: "unauthenticated", message: "sign in again" })
         if (socket.readyState === WebSocket.OPEN) socket.close(4001, "credential is no longer authorized")
       }
+    }
+  }
+
+  /** Dispatches a live `artifact_interact mode="client"` command to the newest mounted Web Client. */
+  async dispatchArtifactCommand(input: {
+    readonly sessionId: string
+    readonly artifactId: string
+    readonly command: string
+    readonly args: unknown
+    readonly signal: AbortSignal
+  }): Promise<ArtifactCommandResult> {
+    if (input.signal.aborted) {
+      return { ok: false, code: "command_failed", message: "artifact command was canceled" }
+    }
+    const key = mountKeyFor(input.sessionId, input.artifactId)
+    const candidates: Array<{ readonly socket: ServerWebSocket<WebStateSocketData>; readonly order: number }> = []
+    for (const socket of this.sockets) {
+      if (socket.data.identity === null || socket.readyState !== WebSocket.OPEN) continue
+      const order = socket.data.mounts.get(key)
+      if (order !== undefined) candidates.push({ socket, order })
+    }
+    candidates.sort((a, b) => b.order - a.order)
+
+    let target: ServerWebSocket<WebStateSocketData> | null = null
+    for (const candidate of candidates) {
+      try {
+        await this.currentIdentity(candidate.socket)
+        if (candidate.socket.readyState === WebSocket.OPEN && candidate.socket.data.mounts.has(key)) {
+          target = candidate.socket
+          break
+        }
+      } catch {
+        this.send(candidate.socket, { type: "web.error", code: "unauthenticated", message: "sign in again" })
+        if (candidate.socket.readyState === WebSocket.OPEN) {
+          candidate.socket.close(4001, "credential is no longer authorized")
+        }
+      }
+    }
+    if (target === null) {
+      return {
+        ok: false,
+        code: "not_mounted",
+        message: `artifact ${input.artifactId} is not mounted in any open browser client for session ${input.sessionId}`,
+      }
+    }
+    if (input.signal.aborted) {
+      return { ok: false, code: "command_failed", message: "artifact command was canceled" }
+    }
+
+    const requestId = randomUUID()
+    const timeoutMs = this.options.artifactCommandTimeoutMs ?? DEFAULT_ARTIFACT_COMMAND_TIMEOUT_MS
+
+    return await new Promise<ArtifactCommandResult>((resolve) => {
+      const onAbort = () => {
+        this.send(target, { type: "web.artifact.command.cancel", requestId, reason: "canceled" })
+        this.settlePendingCommand(requestId, {
+          ok: false,
+          code: "command_failed",
+          message: "artifact command was canceled",
+        })
+      }
+      const timer = setTimeout(() => {
+        this.send(target, { type: "web.artifact.command.cancel", requestId, reason: "timeout" })
+        this.settlePendingCommand(requestId, {
+          ok: false,
+          code: "timeout",
+          message: `artifact command timed out after ${timeoutMs} ms`,
+        })
+      }, timeoutMs)
+
+      this.pendingArtifactCommands.set(requestId, {
+        socket: target,
+        mountKey: key,
+        timer,
+        onAbort,
+        signal: input.signal,
+        resolve,
+      })
+      input.signal.addEventListener("abort", onAbort, { once: true })
+      this.send(target, {
+        type: "web.artifact.command",
+        requestId,
+        sessionId: input.sessionId,
+        artifactId: input.artifactId,
+        command: input.command,
+        args: input.args,
+      })
+    })
+  }
+
+  private settlePendingCommand(requestId: string, result: ArtifactCommandResult) {
+    const pending = this.pendingArtifactCommands.get(requestId)
+    if (pending === undefined) return
+    this.pendingArtifactCommands.delete(requestId)
+    clearTimeout(pending.timer)
+    pending.signal.removeEventListener("abort", pending.onAbort)
+    pending.resolve(result)
+  }
+
+  private failPendingCommandsForSocket(socket: ServerWebSocket<WebStateSocketData>, message: string) {
+    for (const [requestId, pending] of [...this.pendingArtifactCommands.entries()]) {
+      if (pending.socket === socket) {
+        this.settlePendingCommand(requestId, { ok: false, code: "not_mounted", message })
+      }
+    }
+  }
+
+  private failPendingCommandsForMount(socket: ServerWebSocket<WebStateSocketData>, mountKey: string) {
+    for (const [requestId, pending] of [...this.pendingArtifactCommands.entries()]) {
+      if (pending.socket === socket && pending.mountKey === mountKey) {
+        this.send(socket, { type: "web.artifact.command.cancel", requestId, reason: "unmounted" })
+        this.settlePendingCommand(requestId, {
+          ok: false,
+          code: "not_mounted",
+          message: "artifact unmounted before completing command",
+        })
+      }
+    }
+  }
+
+  private async authenticateHttp(
+    request: Request,
+  ): Promise<{ readonly ok: true; readonly identity: WebIdentity; readonly token: string } | { readonly ok: false; readonly response: Response }> {
+    if (!proxyOriginAllowed(request.headers.get("origin"), this.options.origins)) {
+      return { ok: false, response: new Response("forbidden", { status: 403 }) }
+    }
+    const token = bearer(request)
+    if (token === null) return { ok: false, response: json({ code: "unauthenticated" }, 401) }
+    try {
+      const identity = await validateCredential(this.options.harnessUrl, token, this.options.now)
+      this.options.store.bind(identity.harnessId, this.options.now())
+      return { ok: true, identity, token }
+    } catch (error) {
+      return {
+        ok: false,
+        response: json({ code: error instanceof AuthenticationError ? error.code : "unauthenticated" }, 401),
+      }
+    }
+  }
+
+  private async handleArtifactsHttp(request: Request, url: URL): Promise<Response> {
+    const artifacts = this.options.artifacts
+    if (artifacts === undefined) {
+      return json({ code: "unavailable", message: "artifacts are not configured" }, 503)
+    }
+    const auth = await this.authenticateHttp(request)
+    if (!auth.ok) return auth.response
+
+    const pathname = url.pathname
+    try {
+      // GET /v1/web/artifacts
+      if (pathname === WEB_ARTIFACTS_PATH) {
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 })
+        const sessionId = url.searchParams.get("sessionId") ?? undefined
+        const scopeParam = url.searchParams.get("scope")
+        if (scopeParam !== null && scopeParam !== "session" && scopeParam !== "all") {
+          return json({ code: "invalid", message: "scope must be 'session' or 'all'" }, 400)
+        }
+        const scope = scopeParam ?? (sessionId === undefined ? "all" : "session")
+        return json({ artifacts: artifacts.list({ ...(sessionId === undefined ? {} : { sessionId }), scope }) })
+      }
+
+      // /v1/web/artifacts/...
+      if (pathname.startsWith(`${WEB_ARTIFACTS_PATH}/`)) {
+        const parts = pathname.slice(WEB_ARTIFACTS_PATH.length + 1).split("/")
+        const artifactId = parts[0] === undefined ? null : decodeSegment(parts[0])
+        if (artifactId === null) return json({ code: "invalid", message: "invalid artifact id" }, 400)
+
+        // GET/DELETE /v1/web/artifacts/:id
+        if (parts.length === 1) {
+          if (request.method === "GET") {
+            const includeSource = url.searchParams.get("includeSource") === "true"
+            return json({ artifact: artifacts.get(artifactId, includeSource) })
+          }
+          if (request.method === "DELETE") {
+            return json(artifacts.delete(artifactId))
+          }
+          return new Response("method not allowed", { status: 405 })
+        }
+
+        // PUT /v1/web/artifacts/:id/state
+        if (parts.length === 2 && parts[1] === "state") {
+          if (request.method !== "PUT") return new Response("method not allowed", { status: 405 })
+          const parsed = await readBoundedJson(request, artifacts.maxStateBytes + ARTIFACT_STATE_ENVELOPE_BYTES)
+          if (!parsed.ok) return parsed.response
+          if (!isPlainObject(parsed.body)) return json({ code: "invalid", message: "request body must be an object" }, 400)
+          const mode = parsed.body.mode === undefined ? "replace" : parsed.body.mode
+          if (mode !== "replace" && mode !== "patch") {
+            return json({ code: "invalid", message: "mode must be 'replace' or 'patch'" }, 400)
+          }
+          if (!Object.hasOwn(parsed.body, "state")) {
+            return json({ code: "invalid", message: "state is required" }, 400)
+          }
+          const expectedStateVersion = parsed.body.expectedStateVersion
+          if (
+            expectedStateVersion !== undefined &&
+            (typeof expectedStateVersion !== "number" || !Number.isInteger(expectedStateVersion) || expectedStateVersion < 0)
+          ) {
+            return json({ code: "invalid", message: "expectedStateVersion must be a non-negative integer" }, 400)
+          }
+          const updated = artifacts.updateState(
+            {
+              artifactId,
+              mode,
+              state: parsed.body.state,
+              ...(expectedStateVersion === undefined ? {} : { expectedStateVersion }),
+            },
+            { rateLimitKey: `${auth.identity.principal}:${artifactId}` },
+          )
+          return json(updated)
+        }
+
+        // POST /v1/web/artifacts/:id/events
+        if (parts.length === 2 && parts[1] === "events") {
+          if (request.method !== "POST") return new Response("method not allowed", { status: 405 })
+          const parsed = await readBoundedJson(request, ARTIFACT_CONTROL_BODY_BYTES)
+          if (!parsed.ok) return parsed.response
+          if (!isPlainObject(parsed.body)) return json({ code: "invalid", message: "request body must be an object" }, 400)
+          if (
+            typeof parsed.body.sessionId !== "string" ||
+            typeof parsed.body.submissionId !== "string" ||
+            typeof parsed.body.eventType !== "string" ||
+            typeof parsed.body.summary !== "string"
+          ) {
+            return json({ code: "invalid", message: "sessionId, submissionId, eventType, and summary are required strings" }, 400)
+          }
+          const notified = await artifacts.emitEvent({
+            sessionId: parsed.body.sessionId,
+            artifactId,
+            submissionId: parsed.body.submissionId,
+            eventType: parsed.body.eventType,
+            summary: parsed.body.summary,
+            payload: parsed.body.payload === undefined ? null : parsed.body.payload,
+          })
+          return json(notified)
+        }
+
+        // GET/HEAD /v1/web/artifacts/:id/revisions/:rev/bundle.js
+        if (parts.length === 4 && parts[1] === "revisions" && parts[3] === "bundle.js") {
+          if (request.method !== "GET" && request.method !== "HEAD") {
+            return new Response("method not allowed", { status: 405 })
+          }
+          const rev = Number(parts[2])
+          if (!Number.isInteger(rev) || rev < 1 || String(rev) !== parts[2]) {
+            return json({ code: "invalid", message: "revision must be a positive integer" }, 400)
+          }
+          const lookup = artifacts.bundleBytes(artifactId, rev)
+          if (lookup.status !== "ok") {
+            return json({ code: "not_found", message: lookup.message }, 404)
+          }
+          return new Response(request.method === "HEAD" ? null : lookup.bytes, {
+            status: 200,
+            headers: {
+              "content-type": lookup.mediaType,
+              "x-content-type-options": "nosniff",
+              "cache-control": "no-store",
+              "content-disposition": `attachment; filename="${safeDispositionName(artifactId, rev)}"`,
+              "content-security-policy": "default-src 'none'; sandbox",
+              "referrer-policy": "no-referrer",
+            },
+          })
+        }
+
+        return json({ code: "not_found", message: "unknown artifact endpoint" }, 404)
+      }
+
+      // /v1/web/sessions/:sessionId/...
+      if (pathname.startsWith(`${WEB_SESSIONS_PATH}/`)) {
+        const parts = pathname.slice(WEB_SESSIONS_PATH.length + 1).split("/")
+        const sessionId = parts[0] === undefined ? null : decodeSegment(parts[0])
+        if (sessionId === null) return json({ code: "invalid", message: "invalid session id" }, 400)
+
+        // GET/PUT /v1/web/sessions/:sessionId/window
+        if (parts.length === 2 && parts[1] === "window") {
+          if (request.method === "GET") {
+            return json({ window: artifacts.getWindow(sessionId) })
+          }
+          if (request.method === "PUT") {
+            const parsed = await readBoundedJson(request, ARTIFACT_CONTROL_BODY_BYTES)
+            if (!parsed.ok) return parsed.response
+            if (!isPlainObject(parsed.body) || typeof parsed.body.isOpen !== "boolean") {
+              return json({ code: "invalid", message: "isOpen boolean is required" }, 400)
+            }
+            const activeTarget =
+              parsed.body.activeTarget === undefined || parsed.body.activeTarget === null
+                ? null
+                : (parsed.body.activeTarget as SessionWindowTarget)
+            const window = await artifacts.setWindow(sessionId, parsed.body.isOpen, activeTarget, {
+              bearerToken: auth.token,
+            })
+            return json({ window })
+          }
+          return new Response("method not allowed", { status: 405 })
+        }
+
+        // POST/DELETE /v1/web/sessions/:sessionId/artifacts/:id/link
+        if (parts.length === 4 && parts[1] === "artifacts" && parts[3] === "link") {
+          const artifactId = parts[2] === undefined ? null : decodeSegment(parts[2])
+          if (artifactId === null) return json({ code: "invalid", message: "invalid artifact id" }, 400)
+          if (request.method === "POST") {
+            return json(artifacts.link(sessionId, artifactId))
+          }
+          if (request.method === "DELETE") {
+            return json(artifacts.unlink(sessionId, artifactId))
+          }
+          return new Response("method not allowed", { status: 405 })
+        }
+      }
+
+      return json({ code: "not_found", message: "unknown web endpoint" }, 404)
+    } catch (error) {
+      return artifactErrorResponse(error)
     }
   }
 
@@ -386,7 +820,13 @@ export class WebServer {
     }
     let current: WebIdentity
     try {
-      current = await this.currentIdentity(socket, message.type !== "web.ping")
+      current = await this.currentIdentity(
+        socket,
+        message.type !== "web.ping" &&
+          message.type !== "web.artifact.mount" &&
+          message.type !== "web.artifact.unmount" &&
+          message.type !== "web.artifact.command.result",
+      )
     } catch {
       if (socket.readyState === WebSocket.OPEN) socket.close(4001, "credential is no longer authorized")
       return
@@ -397,6 +837,48 @@ export class WebServer {
     }
     if (message.type === "web.snapshot") {
       this.send(socket, this.options.store.snapshot(current.principal, current.harnessId))
+      return
+    }
+    if (message.type === "web.artifact.mount") {
+      if (
+        typeof message.sessionId !== "string" ||
+        message.sessionId.trim() === "" ||
+        typeof message.artifactId !== "string" ||
+        message.artifactId.trim() === ""
+      ) {
+        this.send(socket, { type: "web.error", code: "invalid", message: "invalid artifact mount message" })
+        return
+      }
+      socket.data.mounts.set(mountKeyFor(message.sessionId, message.artifactId), ++this.mountCounter)
+      return
+    }
+    if (message.type === "web.artifact.unmount") {
+      if (typeof message.sessionId !== "string" || typeof message.artifactId !== "string") {
+        this.send(socket, { type: "web.error", code: "invalid", message: "invalid artifact unmount message" })
+        return
+      }
+      const key = mountKeyFor(message.sessionId, message.artifactId)
+      socket.data.mounts.delete(key)
+      this.failPendingCommandsForMount(socket, key)
+      return
+    }
+    if (message.type === "web.artifact.command.result") {
+      if (typeof message.requestId !== "string" || message.requestId === "") {
+        this.send(socket, { type: "web.error", code: "invalid", message: "invalid artifact command result" })
+        return
+      }
+      const pending = this.pendingArtifactCommands.get(message.requestId)
+      if (pending === undefined || pending.socket !== socket) return
+      const parsedResult = parseArtifactCommandResult(message.result)
+      if (parsedResult === null) {
+        this.settlePendingCommand(message.requestId, {
+          ok: false,
+          code: "command_failed",
+          message: "browser client returned a malformed artifact command result",
+        })
+        return
+      }
+      this.settlePendingCommand(message.requestId, parsedResult)
       return
     }
     if (message.type === "web.operation") {

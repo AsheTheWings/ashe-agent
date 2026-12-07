@@ -174,7 +174,8 @@ export const buildChatProjection = (
             source: mediaPart.source,
             name: mediaPart.name,
             content: mediaPart.content,
-            referenceId: entry.id,
+            referenceId: mediaPart.referenceId ?? entry.id,
+            ...(mediaPart.metadata === undefined ? {} : { metadata: mediaPart.metadata }),
           })
         }
       }

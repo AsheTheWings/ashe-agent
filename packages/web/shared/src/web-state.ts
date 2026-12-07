@@ -1,8 +1,10 @@
+import type { ArtifactCommandResult, ArtifactSummary, SessionWindowState } from "./artifacts.ts"
+
 /**
  * The built-in web state protocol. Versions guard saved browser data and
  * the WebSocket handshake; the harness protocol remains separately owned.
  */
-export const WEB_PROTOCOL_VERSION = 1 as const
+export const WEB_PROTOCOL_VERSION = 2 as const
 export const WEB_STATE_PATH = "/v1/web-state"
 export const WEB_IDENTITY_PATH = "/v1/web/identity"
 export const WEB_HEALTH_PATH = "/v1/web/health"
@@ -97,15 +99,79 @@ export type WebFailure = {
   readonly message: string
 }
 
-/** Browser messages: authenticate first, then send commands. */
+export type WebArtifactLinked = {
+  readonly type: "web.artifact.linked"
+  readonly sessionId: string
+  readonly artifact: ArtifactSummary
+}
+
+export type WebArtifactUnlinked = {
+  readonly type: "web.artifact.unlinked"
+  readonly sessionId: string
+  readonly artifactId: string
+  readonly reason: "unlinked" | "deleted"
+}
+
+export type WebArtifactUpdated = {
+  readonly type: "web.artifact.updated"
+  readonly sessionIds: ReadonlyArray<string>
+  readonly artifact: ArtifactSummary
+  readonly revisionChanged: boolean
+  readonly networkAllowlistChanged: boolean
+}
+
+export type WebArtifactStateUpdated = {
+  readonly type: "web.artifact.state"
+  readonly sessionIds: ReadonlyArray<string>
+  readonly artifactId: string
+  readonly state: unknown
+  readonly stateVersion: number
+  readonly updatedAt: number
+}
+
+export type WebWindowUpdated = {
+  readonly type: "web.window.updated"
+  readonly window: SessionWindowState
+}
+
+export type WebArtifactCommand = {
+  readonly type: "web.artifact.command"
+  readonly requestId: string
+  readonly sessionId: string
+  readonly artifactId: string
+  readonly command: string
+  readonly args: unknown
+}
+
+export type WebArtifactCommandCancel = {
+  readonly type: "web.artifact.command.cancel"
+  readonly requestId: string
+  readonly reason: string
+}
+
+/** Browser messages: authenticate first, then send commands, mount presence, or command results. */
 export type WebClientMessage =
   | { readonly type: "web.authenticate"; readonly token: string; readonly protocolVersion: number }
   | { readonly type: "web.command"; readonly command: WebCommand }
   | { readonly type: "web.snapshot" }
   | { readonly type: "web.operation"; readonly operationId: string }
   | { readonly type: "web.ping" }
+  | { readonly type: "web.artifact.mount"; readonly sessionId: string; readonly artifactId: string }
+  | { readonly type: "web.artifact.unmount"; readonly sessionId: string; readonly artifactId: string }
+  | { readonly type: "web.artifact.command.result"; readonly requestId: string; readonly result: ArtifactCommandResult }
 
-export type WebServerMessage = WebSnapshot | WebReceipt | WebUpdate | WebFailure
+export type WebServerMessage =
+  | WebSnapshot
+  | WebReceipt
+  | WebUpdate
+  | WebFailure
+  | WebArtifactLinked
+  | WebArtifactUnlinked
+  | WebArtifactUpdated
+  | WebArtifactStateUpdated
+  | WebWindowUpdated
+  | WebArtifactCommand
+  | WebArtifactCommandCancel
 
 export type WebIdentity = {
   readonly principal: string

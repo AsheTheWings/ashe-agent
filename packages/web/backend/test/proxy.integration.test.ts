@@ -97,9 +97,6 @@ describe("web backend Full BFF HTTP and /v1/ws proxy", () => {
         if (url.pathname === "/v1/uploads/up-1") {
           return new Response("upload-bytes", { status: 200, headers: { "Content-Type": "text/plain" } })
         }
-        if (url.pathname === "/v1/artifacts/art-1/revisions/1/bundle.js") {
-          return new Response("export default 42;", { status: 200, headers: { "Content-Type": "text/javascript" } })
-        }
         return new Response("not found", { status: 404 })
       },
       websocket: {
@@ -155,7 +152,7 @@ describe("web backend Full BFF HTTP and /v1/ws proxy", () => {
   const base = () => `http://127.0.0.1:${server.server.port}`
   const wsBase = () => `ws://127.0.0.1:${server.server.port}`
 
-  test("proxies OAuth 302 redirects manually, POST password exchange bodies, OPTIONS preflight, and content/upload/artifact downloads", async () => {
+  test("proxies OAuth 302 redirects manually, POST password exchange bodies, OPTIONS preflight, and content/upload downloads", async () => {
     const redirect = await fetch(`${base()}/v1/auth/github/start?origin=${encodeURIComponent(ORIGIN)}`, {
       redirect: "manual",
     })
@@ -199,7 +196,6 @@ describe("web backend Full BFF HTTP and /v1/ws proxy", () => {
     expect(Array.from(new Uint8Array(await content.arrayBuffer()))).toEqual([0x89, 0x50, 0x4e, 0x47])
 
     expect(await (await fetch(`${base()}/v1/uploads/up-1`, { headers: { Origin: ORIGIN } })).text()).toBe("upload-bytes")
-    expect(await (await fetch(`${base()}/v1/artifacts/art-1/revisions/1/bundle.js`, { headers: { Origin: ORIGIN } })).text()).toBe("export default 42;")
   })
 
   test("rejects disallowed Origin on HTTP proxy and /v1/ws without reaching Harness, and returns 426 on non-upgrade /v1/ws", async () => {

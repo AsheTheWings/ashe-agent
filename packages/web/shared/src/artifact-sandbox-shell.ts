@@ -12,7 +12,7 @@
 import {
   validateArtifactNetworkAllowlist,
   validateArtifactNetworkOrigin,
-} from "@ashe-agent/protocol"
+} from "./artifact-network.ts"
 
 export const WEB_ARTIFACT_SANDBOX_PATH = "/v1/web/artifact-sandbox"
 
@@ -238,7 +238,6 @@ body { overflow-x: hidden; }
         eventType: String(ev.eventType || "event"),
         summary: String(ev.summary || ""),
         payload: ev.payload === undefined ? null : ev.payload,
-        delivery: ev.delivery === "queue" ? "queue" : "steer",
       });
     },
     onCommand: function (handler) {

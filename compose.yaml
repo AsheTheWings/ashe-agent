@@ -50,7 +50,7 @@ services:
       - web-state:/data
       - ./secrets/observer-token:/run/credentials/observer:ro
     tmpfs:
-      - /tmp:size=64m
+      - /tmp:size=128m
     ports:
       - "127.0.0.1:8080:8080"
 

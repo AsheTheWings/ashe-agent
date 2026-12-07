@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
-import type {
-  WebCommand,
-  WebOrganizationPatch,
-  WebReceipt,
-  WebSessionState,
-  WebSnapshot,
+import {
+  WEB_PROTOCOL_VERSION,
+  type WebCommand,
+  type WebOrganizationPatch,
+  type WebReceipt,
+  type WebSessionState,
+  type WebSnapshot,
 } from "@ashe-agent/web-shared/web-state"
 
 export class WebStoreError extends Error {
@@ -124,7 +125,7 @@ export class WebStore {
     const rows = this.db.query<Row, []>("SELECT * FROM web_sessions ORDER BY last_return_at DESC, session_id").all()
     return {
       type: "web.snapshot",
-      protocolVersion: 1,
+      protocolVersion: WEB_PROTOCOL_VERSION,
       revision: this.revision(),
       principal,
       harnessId,

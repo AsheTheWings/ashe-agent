@@ -649,25 +649,25 @@
     "conversionPrlimitPath": {
       "type": "string",
       "pattern": "^\\/",
-      "description": "util-linux prlimit executable that launches conversion workers."
+      "description": "util-linux prlimit executable that launches bounded conversion and artifact compiler workers."
     },
     "conversionDataLimitBytes": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "RLIMIT_DATA virtual private-data ceiling for one conversion worker."
+      "description": "RLIMIT_DATA virtual private-data ceiling for one bounded worker."
     },
     "conversionStackLimitBytes": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "RLIMIT_STACK ceiling for one conversion worker."
+      "description": "RLIMIT_STACK ceiling for one bounded worker."
     },
     "conversionCpuSeconds": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "RLIMIT_CPU seconds for one conversion worker."
+      "description": "RLIMIT_CPU seconds for one bounded worker."
     },
     "conversionWallMs": {
       "type": "integer",
@@ -685,13 +685,13 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Conversion workers the harness runs concurrently."
+      "description": "Bounded workers the process runs concurrently."
     },
     "conversionQueuedJobs": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Reference-only conversion jobs the harness queues."
+      "description": "Bounded worker jobs the process queues."
     },
     "artifactBundleWallMs": {
       "type": "integer",
