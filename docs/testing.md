@@ -83,12 +83,15 @@ stdin is read.
   It needs `caddy`, `prlimit`, and `google-chrome` on `PATH`. The web image
   qualification runs the exact container read-only with a `128m` `/tmp` tmpfs
   against a run-owned fake harness, verifying shell serving, `artifact_*` TSX
-  compilation inside the container, web-state operations, and Full BFF HTTP
-  and `/v1/ws` proxying.
+  compilation inside the container, `/usr/local/bin/stockfish` execution and
+  Chess analysis, `/app/LICENSE-stockfish` notice presence, atomic dual
+  `web.sqlite` + `chess.sqlite` dumping, web-state operations, and Full BFF
+  HTTP and `/v1/ws` proxying.
 
 `bun run typecheck` runs the TypeScript checker alone, checking the workspace
-and the nested `packages/web/shared`, `packages/web/backend`, and
-`packages/web/client` (browser and test/script) configs in parallel.
+and the nested `packages/web/shared`, `packages/web/chess` (shared, server,
+and client), `packages/web/backend`, and `packages/web/client` (browser and
+test/script) configs in parallel.
 
 Each test command prints the seed of its randomized tests, which also
 appears in their names. Supplying the reported seed through the explicit

@@ -9,8 +9,8 @@ through the OpenAI Responses API, switches models within a session, and
 keeps each session's model context in checkpoint windows. It works through
 built-in tools for files, documents, images, shell commands, databases, and
 the web, through Harness-Client registered tools (such as the web backend's
-interactive artifacts), and through MCP servers, called directly or from code
-mode programs, under the owner's permission rules.
+interactive artifacts and Chess coaching/play tools), and through MCP servers,
+called directly or from code mode programs, under the owner's permission rules.
 
 AsheAgent is in development. Nothing about it is stable yet, and its
 configuration, protocol, and storage may change incompatibly at any
@@ -18,16 +18,17 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of eight packages. `packages/platform`
+The repository is a Bun workspace of nine packages. `packages/platform`
 holds the shared input layering, OpenTelemetry SDK and signal-catalog
 primitives, SQLite open/dump helpers, and bounded worker-limit utilities;
 `packages/harness` holds the harness input slice, store, WebSocket server,
 turn loop, and the `ashe-agent` command; `packages/protocol` the protocol's
 message schemas; `packages/codemode` the interpreter that runs code mode
 programs; `packages/cli` the stateless `aa` CLI client; and nested
-`packages/web/shared`, `packages/web/backend`, and `packages/web/client`
-hold the web wire contracts, the Bun Full BFF web backend, and the
-built-in browser client.
+`packages/web/shared`, `packages/web/chess`, `packages/web/backend`, and
+`packages/web/client` hold the web wire contracts, the first-party Chess
+domain/engine/UI package, the Bun Full BFF web backend, and the built-in
+browser client.
 
 ## Set up
 

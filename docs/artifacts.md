@@ -44,7 +44,7 @@ util-linux `prlimit`, sharing the configured bounded-worker data, stack, CPU,
 active-worker, and queue limits alongside dedicated source-byte, bundle-byte,
 wall-time, and state-byte ceilings defined in the input schema
 ([configuration](configuration.md)). The worker verifies its own OS resource
-limits via `@ashe-agent/harness/worker` before reading stdin and fails closed
+limits via `@ashe-agent/platform/worker` before reading stdin and fails closed
 with no in-process fallback when `prlimit` or limit verification fails.
 
 Before invoking `Bun.build` (`jsx: { runtime: "automatic", development: false }`),
@@ -84,13 +84,21 @@ through authenticated `/v1/web/*` HTTP endpoints on `web/backend`:
 - `POST /v1/web/sessions/:sessionId/artifacts/:id/link` and `DELETE /v1/web/sessions/:sessionId/artifacts/:id/link`
 - `GET /v1/web/sessions/:sessionId/window` and `PUT /v1/web/sessions/:sessionId/window`
 
-`/v1/web-state` (protocol version `2`) carries live broadcasts
+`/v1/web-state` (protocol version `3`) carries live broadcasts
 (`web.artifact.linked`, `web.artifact.unlinked`, `web.artifact.updated`,
-`web.artifact.state`, `web.window.updated`), per-socket `(sessionId, artifactId)`
-mount presence (`web.artifact.mount`, `web.artifact.unmount`), and live
-`artifact_interact mode="client"` command dispatch/settlement
-(`web.artifact.command`, `web.artifact.command.cancel`,
+`web.artifact.state`, `web.window.updated`, `web.chess.updated`), per-socket
+`(sessionId, artifactId)` mount presence (`web.artifact.mount`,
+`web.artifact.unmount`), and live `artifact_interact mode="client"` command
+dispatch/settlement (`web.artifact.command`, `web.artifact.command.cancel`,
 `web.artifact.command.result`).
+
+First-party built-in apps (`kind: "builtin"`) render directly in the Secondary
+Window and full-screen modal through `defaultBuiltinAppRegistry` without iframe
+sandboxing. `packages/web/client` registers `"chess"` (`@ashe-agent/web-chess/client`)
+for `{ kind: "builtin", app: "chess", ref: gameId, title, focus?: { ply } }`
+alongside a Chess launcher card in the Secondary Window's Artifacts picker;
+inline Chat board snapshot images carrying `metadata.windowTarget` jump directly
+to that game and ply on click.
 
 ## Sandboxed iframe host and `BuiltinAppRegistry`
 

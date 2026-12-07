@@ -9,7 +9,8 @@ SDK through `@effect/opentelemetry`. Command output, such as the URL
 ## Signals
 
 Each package defines its own signal slice (`packages/harness/src/telemetry/signals.ts`,
-`packages/web/backend/src/telemetry/signals.ts`, and shared emitter/composition
+`packages/web/backend/src/telemetry/signals.ts`,
+`packages/web/chess/src/server/signals.ts`, and shared emitter/composition
 helpers in `packages/platform/src/telemetry/`), and `scripts/generated-files.ts`
 composes them into one versioned catalog (`schemas/signals.json`) with
 `bun run generate`, failing closed on conflicting attributes or duplicate
@@ -56,6 +57,14 @@ signal names.
   `artifact_state_conflict`, `artifact_network_denied`,
   `artifact_rate_limited`) without ever exporting source code, durable state
   payloads, network origins, or response bodies.
+- Chess work in `packages/web/chess` and `packages/web/backend` emits spans for
+  bounded native Stockfish UCI searches (`ashe_agent.chess.engine`, with
+  duration histogram `ashe_agent.chess.engine.duration`) and web-owned Chess
+  operations (`ashe_agent.chess.operation`, covering game, move, analysis,
+  annotation, snapshot, history, control, coach, and asset reads), using stable
+  error classes (`engine_unavailable`, `engine_busy`, `engine_timeout`,
+  `engine_failed`, `chess_invalid_move`, `chess_wrong_seat`, `chess_not_found`,
+  `chess_invalid_state`) without ever exporting FENs, PGNs, or game IDs.
 - Named agent SQLite database operations emit spans
   (`ashe_agent.agent_db.operation`) and duration histograms
   (`ashe_agent.agent_db.duration`) covering `list`, `schema`, `query`,

@@ -30,6 +30,12 @@ without running.
 | `artifact_window` | `artifact` | `window` |
 | `artifact_interact` | `artifact` | `interact:<artifactId>` |
 | `artifact_delete` | `artifact` | `delete:<artifactId>` |
+| `chess_create_game` | `chess` | `create_game` (scoped to toolset `chess`) |
+| `chess_play_move` | `chess` | `play_move:<gameId>` (scoped to toolset `chess`) |
+| `chess_analyze` | `chess` | `analyze` or `analyze:<gameId>` (scoped to toolset `chess`) |
+| `chess_annotate` | `chess` | `annotate:<gameId>` (scoped to toolset `chess`) |
+| `chess_render_snapshot` | `chess` | `render_snapshot` or `render_snapshot:<gameId>` (scoped to toolset `chess`) |
+| `chess_history` | `chess` | `history` (scoped to toolset `chess`) |
 | `db_list` | `db` | `list` |
 | `db_schema` | `db` | `read:<name>` |
 | `db_query` | `db` | `read:<name>` |
@@ -53,7 +59,14 @@ runtime state directly), inspect, list, link/unlink, open or close in the
 synced Secondary Window, interact with (headlessly via `mode: "state"` or on a
 mounted client via `mode: "client"`), and delete owner-scoped interactive
 artifacts; [artifacts](artifacts.md) explains their lifecycle, compiler limits,
-and sandbox boundaries. The `db` tools list, inspect schema of, run bounded
+and sandbox boundaries. The `chess` tools are registered by
+`packages/web/backend` (from `packages/web/chess`) under `toolset: "chess"`
+alongside the client-registered `chess-mentor` title (`toolsets: ["chess"]`), so
+they are offered only to sessions selecting a title that enables the `chess`
+toolset; they create and manage games in `chess.sqlite`, play moves for seated
+agent sessions, run bounded native Stockfish UCI analysis, persist move
+annotations, render deterministic PNG board snapshots via `content.store` with
+click-to-open-at-ply metadata, and query SQL-aggregated game history. The `db` tools list, inspect schema of, run bounded
 parameterized read queries against, execute atomic single or batched
 parameterized statements on, and delete named owner-scoped SQLite databases
 under `<state-dir>/agent-dbs/`; [storage](storage.md#agent-databases) explains
