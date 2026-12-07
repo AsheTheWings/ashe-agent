@@ -3170,6 +3170,9 @@ export const InputComposer = ({
             description: null,
             preferredSettings: null,
             titleFile: { state: "absent" },
+            builtin: true,
+            providerId: null,
+            toolsets: [],
           },
         ]
   const effectiveDefaultTitle = defaultTitle ?? "untitled"

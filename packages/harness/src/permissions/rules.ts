@@ -14,6 +14,8 @@ export interface PermissionCheck {
   readonly permission: string
   readonly subjects: ReadonlyArray<string>
   readonly patterns: ReadonlyArray<string>
+  /** When true, unmatched subjects default to `ask` and ignore catch-all wildcard permission names. */
+  readonly explicitAsk?: boolean
 }
 
 /** `~` or `$HOME` at a pattern's start, followed by its end or a slash, becomes the home directory. */
@@ -92,8 +94,13 @@ export const EXPLICIT_ASK_PERMISSIONS: ReadonlyArray<string> = ["artifact_networ
 const isExplicitAskPermission = (permission: string): boolean => EXPLICIT_ASK_PERMISSIONS.includes(permission)
 
 /** The action the last rule matching the name and subject gives, or `ask` for explicit-ask permissions, else `allow`. */
-export const evaluate = (rules: ReadonlyArray<Rule>, permission: string, subject: string): Action => {
-  const explicitOnly = isExplicitAskPermission(permission)
+export const evaluate = (
+  rules: ReadonlyArray<Rule>,
+  permission: string,
+  subject: string,
+  explicitAsk = false,
+): Action => {
+  const explicitOnly = explicitAsk || isExplicitAskPermission(permission)
   for (let index = rules.length - 1; index >= 0; index -= 1) {
     const rule = rules[index]!
     const permissionMatches = explicitOnly ? rule.permission === permission : wildcard(rule.permission, permission)
@@ -107,8 +114,12 @@ export const evaluate = (rules: ReadonlyArray<Rule>, permission: string, subject
  * matching the name, whatever its pattern, is a `deny` for the pattern `*`.
  * A later narrower rule for the name keeps it allowed.
  */
-export const whollyDenied = (rules: ReadonlyArray<Rule>, permission: string): boolean => {
-  const explicitOnly = isExplicitAskPermission(permission)
+export const whollyDenied = (
+  rules: ReadonlyArray<Rule>,
+  permission: string,
+  explicitAsk = false,
+): boolean => {
+  const explicitOnly = explicitAsk || isExplicitAskPermission(permission)
   for (let index = rules.length - 1; index >= 0; index -= 1) {
     const rule = rules[index]!
     const permissionMatches = explicitOnly ? rule.permission === permission : wildcard(rule.permission, permission)
@@ -129,7 +140,11 @@ export type Decision =
  */
 export const decide = (rules: ReadonlyArray<Rule>, check: Omit<PermissionCheck, "patterns">): Decision => {
   const subjects = check.subjects.length === 0 ? ["*"] : check.subjects
-  const actions = subjects.map((subject) => ({ subject, action: evaluate(rules, check.permission, subject) }))
+  const explicitAsk = check.explicitAsk === true
+  const actions = subjects.map((subject) => ({
+    subject,
+    action: evaluate(rules, check.permission, subject, explicitAsk),
+  }))
   const denied = actions.filter((entry) => entry.action === "deny").map((entry) => entry.subject)
   if (denied.length > 0) return { action: "deny", denied }
   const asked = actions.filter((entry) => entry.action === "ask").map((entry) => entry.subject)
@@ -155,6 +170,7 @@ export interface EffectiveRule {
 export const resolveEffectiveRules = (
   baseRules: ReadonlyArray<Rule>,
   grants: ReadonlyArray<{ readonly permission: string; readonly pattern: string }>,
+  extraExplicitAskPermissions: ReadonlyArray<string> = [],
 ): ReadonlyArray<EffectiveRule> => {
   const effective: Array<EffectiveRule> = []
   for (const rule of baseRules) {
@@ -193,7 +209,8 @@ export const resolveEffectiveRules = (
   if (effective.length === 0) {
     effective.push({ permission: "*", pattern: "*", action: "allow", granted: false })
   }
-  for (const permission of EXPLICIT_ASK_PERMISSIONS) {
+  const explicitAskPermissions = [...new Set([...EXPLICIT_ASK_PERMISSIONS, ...extraExplicitAskPermissions])]
+  for (const permission of explicitAskPermissions) {
     const hasWildcardRule = effective.some((entry) => entry.permission === permission && entry.pattern === "*")
     if (!hasWildcardRule) {
       const firstSpecific = effective.findIndex((entry) => entry.permission === permission)

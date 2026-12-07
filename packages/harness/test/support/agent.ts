@@ -325,6 +325,11 @@ export class AgentHarness {
         readonly stateWindowMs?: number
         readonly stateMaxInWindow?: number
       }
+      readonly notifyRateLimits?: {
+        readonly minIntervalMs?: number
+        readonly windowMs?: number
+        readonly maxInWindow?: number
+      }
       readonly contentPolicy?: ContentPolicy
       readonly contentReferences?: ContentReferences
       readonly imageTokens?: number
@@ -379,6 +384,7 @@ export class AgentHarness {
       ...(this.options.artifactMaxStateBytes === undefined ? {} : { artifactMaxStateBytes: this.options.artifactMaxStateBytes }),
       ...(this.options.agentDbOptions === undefined ? {} : { agentDbOptions: this.options.agentDbOptions }),
       ...(this.options.artifactRateLimits === undefined ? {} : { artifactRateLimits: this.options.artifactRateLimits }),
+      ...(this.options.notifyRateLimits === undefined ? {} : { notifyRateLimits: this.options.notifyRateLimits }),
       ...(this.options.contentMediaOptions === undefined ? {} : { contentMediaOptions: this.options.contentMediaOptions }),
       ...(this.options.contentReferences === undefined ? {} : { contentReferences: this.options.contentReferences }),
       databasePath: join(this.dir, "ashe-agent.db"),

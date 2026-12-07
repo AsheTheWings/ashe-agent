@@ -293,10 +293,10 @@ const isLocalImageSource = (src: string): boolean => {
 }
 
 /**
- * Extracts inline Markdown local image references `![alt](path)` while skipping
+ * Extracts inline Markdown image references `![alt](src)` while skipping
  * fenced code blocks (` ``` ` / `~~~`) and inline code spans (`` `...` ``).
  */
-export const parseMarkdownLocalImages = (markdown: string): ReadonlyArray<MarkdownImageRef> => {
+const parseMarkdownImageRefs = (markdown: string): ReadonlyArray<MarkdownImageRef> => {
   if (!markdown.includes("![")) return []
   const lines = markdown.split("\n")
   const nonCodeLines: Array<string> = []
@@ -377,7 +377,7 @@ export const parseMarkdownLocalImages = (markdown: string): ReadonlyArray<Markdo
             source = text.slice(k + 1, closeAngle).trim()
             const closeParen = text.indexOf(")", closeAngle + 1)
             if (closeParen !== -1) {
-              if (isLocalImageSource(source)) refs.push({ alt, source })
+              if (source !== "") refs.push({ alt, source })
               i = closeParen + 1
               continue
             }
@@ -412,7 +412,7 @@ export const parseMarkdownLocalImages = (markdown: string): ReadonlyArray<Markdo
             else closeParen += 1
           }
           if (text[closeParen] === ")") {
-            if (isLocalImageSource(source)) refs.push({ alt, source })
+            if (source !== "") refs.push({ alt, source })
             i = closeParen + 1
             continue
           }
@@ -422,6 +422,36 @@ export const parseMarkdownLocalImages = (markdown: string): ReadonlyArray<Markdo
     i += 1
   }
 
+  return refs
+}
+
+/**
+ * Extracts inline Markdown local image references `![alt](path)` while skipping
+ * fenced code blocks (` ``` ` / `~~~`) and inline code spans (`` `...` ``).
+ */
+export const parseMarkdownLocalImages = (markdown: string): ReadonlyArray<MarkdownImageRef> =>
+  parseMarkdownImageRefs(markdown).filter((ref) => isLocalImageSource(ref.source))
+
+export interface MarkdownContentImageRef {
+  readonly alt: string
+  readonly source: string
+  readonly storedContentId: string
+}
+
+const CONTENT_URI_PATTERN = /^content:\/\/([^\s?#]+)$/i
+
+/**
+ * Extracts inline Markdown `content://<storedContentId>` image references while skipping
+ * fenced code blocks and inline code spans.
+ */
+export const parseMarkdownContentImages = (markdown: string): ReadonlyArray<MarkdownContentImageRef> => {
+  const refs: Array<MarkdownContentImageRef> = []
+  for (const ref of parseMarkdownImageRefs(markdown)) {
+    const match = CONTENT_URI_PATTERN.exec(ref.source)
+    if (match !== null) {
+      refs.push({ alt: ref.alt, source: ref.source, storedContentId: match[1]! })
+    }
+  }
   return refs
 }
 

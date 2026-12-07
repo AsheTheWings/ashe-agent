@@ -235,16 +235,22 @@ export const PreferredSettings = Schema.Struct({
 
 export type PreferredSettings = typeof PreferredSettings.Type
 
-/** A configured title: its key, display label, title-file description, and optional preferred settings. */
+/** A configured or client-registered title: its key, display label, description, provenance, toolsets, and optional preferred settings. */
 export const Title = Schema.Struct({
   key: Id,
-  /** The key in words, such as "Code Reviewer" for `code-reviewer`. */
+  /** The display title, such as "Code Reviewer" for `code-reviewer`. */
   title: Schema.String,
-  /** The title file's description, or null without a present title file. */
+  /** The title's description, or null when none is set. */
   description: Schema.NullOr(Schema.String),
   /** Optional model and checkpoint window preferences suggested when selecting this title. */
   preferredSettings: Schema.NullOr(PreferredSettings),
   titleFile: TitleFileState,
+  /** Whether this title comes from server configuration rather than a Harness Client provider. */
+  builtin: Schema.Boolean,
+  /** Stable Harness Client provider id when registered dynamically, else null. */
+  providerId: Schema.NullOr(Id),
+  /** Toolsets enabled when this title is active on a session. */
+  toolsets: Schema.Array(Id),
 })
 
 export type Title = typeof Title.Type

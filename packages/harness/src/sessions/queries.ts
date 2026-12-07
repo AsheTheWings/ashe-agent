@@ -30,8 +30,10 @@ export interface SessionQueryDeps {
   readonly contentReferences: ContentReferences
   readonly session: (sessionId: string) => SessionRecord
   readonly titles: () => { readonly titles: ReadonlyArray<Title>; readonly defaultTitle: string | null }
-  readonly configuredTitle: (key: string) => SessionTitle | null
+  readonly configuredTitle: (key: string, sessionId?: string) => SessionTitle | null
+  readonly titleFileDescription?: (key: string) => string | null
   readonly readUserInstructions: (title: SessionTitle) => { readonly source: "title" | "global"; readonly text: string } | "unchanged" | null
+  readonly explicitAskPermissions?: () => ReadonlyArray<string>
   readonly basePermission: Permission | undefined
   readonly home: string
 }
@@ -211,7 +213,7 @@ export class SessionQueries {
     const session = this.deps.session(sessionId)
     const titleKey = requestedTitle ?? session.titleKey
     const listing = this.deps.titles().titles.find((candidate) => candidate.key === titleKey)
-    const configured = this.deps.configuredTitle(titleKey)
+    const configured = this.deps.configuredTitle(titleKey, sessionId)
     const titlePermission = titleKey === session.titleKey ? session.permission : (configured?.permission ?? null)
     const titleRecord: SessionTitle =
       configured ?? {
@@ -239,13 +241,23 @@ export class SessionQueries {
       ...(titlePermission === null ? [] : compileRules(titlePermission, this.deps.home)),
     ]
     const grants = this.deps.store.grantsForTitle(sessionId, titleKey)
+    const fileDescription = titleKey === UNTITLED_TITLE ? null : (this.deps.titleFileDescription?.(titleKey) ?? null)
+    const providerId = configured?.providerId ?? listing?.providerId ?? null
+    const builtin = providerId === null
+    const toolsets =
+      configured?.providerId !== undefined && configured.providerId !== null
+        ? (configured.toolsets ?? [])
+        : (listing?.toolsets ?? [])
     return {
       title: titleKey,
-      displayTitle: listing?.title ?? displayTitle(titleKey),
-      description: listing?.description ?? null,
-      preferredSettings: listing?.preferredSettings ?? null,
+      displayTitle: configured?.displayTitle ?? listing?.title ?? displayTitle(titleKey),
+      description: fileDescription ?? configured?.description ?? listing?.description ?? null,
+      preferredSettings: configured?.preferredSettings ?? listing?.preferredSettings ?? null,
+      builtin,
+      providerId,
+      toolsets: [...toolsets],
       instructions,
-      rules: [...resolveEffectiveRules(baseRules, grants)],
+      rules: [...resolveEffectiveRules(baseRules, grants, this.deps.explicitAskPermissions?.() ?? [])],
       grants: [...grants],
       hasGrants: grants.length > 0,
     }

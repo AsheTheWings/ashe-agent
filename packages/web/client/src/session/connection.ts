@@ -109,7 +109,7 @@ export class Connection {
     if ("method" in message) {
       if (message.method === "session.event") handlers.onEvent(message.params)
       else if (message.method === "action.execute") handlers.onActionExecute(message.params)
-      else handlers.onActionCancel(message.params)
+      else if (message.method === "action.cancel") handlers.onActionCancel(message.params)
       return
     }
     if (typeof message.id !== "number") return

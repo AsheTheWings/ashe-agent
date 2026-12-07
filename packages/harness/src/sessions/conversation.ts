@@ -148,6 +148,8 @@ export interface EmbeddedAgentImage {
   readonly source: string
   readonly name: string
   readonly content: RepresentationRef
+  readonly referenceId?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
 }
 
 interface AssistantContent {
@@ -340,6 +342,8 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
       kind: "media" as const,
       name: image.name,
       source: image.source,
+      ...(image.referenceId === undefined ? {} : { referenceId: image.referenceId }),
+      ...(image.metadata === undefined ? {} : { metadata: { ...image.metadata } }),
       content: image.content,
     }))
     return { ...base, kind: "agent-message", modelCallId: row.model_call_id, parts: [...textParts, ...mediaParts] }
@@ -1730,9 +1734,20 @@ export class Conversation {
     }
     const toolMedia = this.retainedToolMedia(sessionId, contentId, referenceId)
     const agentMedia = toolMedia === null ? this.retainedAgentMedia(sessionId, contentId, referenceId) : null
+    const storedMedia =
+      toolMedia === null && agentMedia === null ? this.retainedStoredContent(sessionId, contentId, referenceId) : null
     if (attachments.length > 0 && proof === null) return null
     const manifestContainsContent = manifest !== null && this.manifestContainsContent(sessionId, referenceId, contentId)
-    if (attachments.length === 0 && entry === null && !manifestContainsContent && toolMedia === null && agentMedia === null) return null
+    if (
+      attachments.length === 0 &&
+      entry === null &&
+      !manifestContainsContent &&
+      toolMedia === null &&
+      agentMedia === null &&
+      storedMedia === null
+    ) {
+      return null
+    }
     const content = this.db
       .query<{ format: string; size: number }, [string]>(
         "SELECT format, length(data) AS size FROM contents WHERE sha256 = ?",
@@ -1748,13 +1763,26 @@ export class Conversation {
       content?.format ?? toolMedia!.representation.mediaType,
       content?.size ?? toolMedia!.bytes?.byteLength ?? 0,
     )
-    const format = proof?.mediaType ?? toolMedia?.representation.mediaType ?? agentMedia?.representation.mediaType ?? entry?.format ?? content!.format
+    const format =
+      proof?.mediaType ??
+      toolMedia?.representation.mediaType ??
+      agentMedia?.representation.mediaType ??
+      storedMedia?.representation.mediaType ??
+      entry?.format ??
+      content!.format
     const transformation = proof?.transformation
       ?? toolMedia?.representation.transformation
       ?? agentMedia?.representation.transformation
+      ?? storedMedia?.representation.transformation
       ?? renderedRepresentation?.transformation
       ?? null
-    const metadata = proof?.metadata ?? toolMedia?.metadata ?? agentMedia?.metadata ?? renderedRepresentation?.metadata ?? {}
+    const metadata =
+      proof?.metadata ??
+      toolMedia?.metadata ??
+      agentMedia?.metadata ??
+      storedMedia?.metadata ??
+      renderedRepresentation?.metadata ??
+      {}
     const parsedMetadata = (typeof metadata === "string"
       ? JSON.parse(metadata) as Record<string, unknown>
       : metadata) as Record<string, unknown>
@@ -1770,13 +1798,18 @@ export class Conversation {
           representationId: proof?.representationId
             ?? toolMedia?.representation.representationId
             ?? agentMedia?.representation.representationId
+            ?? storedMedia?.representation.representationId
             ?? renderedRepresentation?.representationId
             ?? contentId,
           kind,
           mediaType: format,
-          digest: toolMedia?.representation.digest ?? agentMedia?.representation.digest ?? contentId,
+          digest:
+            toolMedia?.representation.digest ??
+            agentMedia?.representation.digest ??
+            storedMedia?.representation.digest ??
+            contentId,
           byteLength: content?.size ?? toolMedia!.bytes!.byteLength,
-          filename: attachment?.name ?? toolMedia?.filename ?? agentMedia?.filename ?? null,
+          filename: attachment?.name ?? toolMedia?.filename ?? agentMedia?.filename ?? storedMedia?.filename ?? null,
           page,
           transformation,
           metadata: parsedMetadata,
@@ -1788,6 +1821,30 @@ export class Conversation {
   /** Bytes retained by a semantic reference, including a tool media part's stored base64 data. */
   retainedContentBytes(sessionId: string, contentId: string, referenceId: string): Uint8Array | null {
     return this.contentBytes(contentId) ?? this.retainedToolMedia(sessionId, contentId, referenceId)?.bytes ?? null
+  }
+
+  private retainedStoredContent(sessionId: string, contentId: string, referenceId: string) {
+    const row = this.db
+      .query<{ media_type: string; name: string; metadata_json: string | null }, [string, string, string]>(
+        `SELECT media_type, name, metadata_json
+          FROM session_stored_contents
+          WHERE session_id = ? AND stored_content_id = ? AND content_sha256 = ?`,
+      )
+      .get(sessionId, referenceId, contentId)
+    if (row === null) return null
+    let metadata: Record<string, unknown> = {}
+    if (row.metadata_json !== null) {
+      try {
+        metadata = JSON.parse(row.metadata_json) as Record<string, unknown>
+      } catch {
+        metadata = {}
+      }
+    }
+    return {
+      representation: representation(`stored-content:${referenceId}`, contentId, row.media_type, contentId, "stored-content"),
+      filename: row.name,
+      metadata,
+    }
   }
 
   private retainedAgentMedia(sessionId: string, contentId: string, referenceId: string) {
@@ -1809,7 +1866,7 @@ export class Conversation {
     return {
       representation: image.content,
       filename: image.name,
-      metadata: { source: image.source },
+      metadata: { source: image.source, ...(image.metadata ?? {}) },
     }
   }
 

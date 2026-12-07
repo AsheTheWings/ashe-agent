@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 17,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -62,7 +62,10 @@
         "agent_db_not_found",
         "agent_db_forbidden_sql",
         "agent_db_limit_exceeded",
-        "agent_db_sql_failed"
+        "agent_db_sql_failed",
+        "client_tool_unavailable",
+        "client_tool_timeout",
+        "client_provider_conflict"
       ],
       "description": "The error class of a failed operation."
     },
@@ -333,6 +336,32 @@
       ],
       "description": "The named agent SQLite database operation."
     },
+    "ashe_agent.client.operation": {
+      "type": "string",
+      "values": [
+        "register_titles",
+        "register_tools",
+        "tool_invoke",
+        "notify",
+        "content_store"
+      ],
+      "description": "The Harness-Client registration, invocation, notification, or content store operation."
+    },
+    "ashe_agent.client.outcome": {
+      "type": "string",
+      "values": [
+        "ok",
+        "deduplicated",
+        "conflict",
+        "rate_limited",
+        "unavailable",
+        "timeout",
+        "canceled",
+        "invalid",
+        "failed"
+      ],
+      "description": "How a Harness-Client primitive operation ended."
+    },
     "web.operation": {
       "type": "string",
       "values": [
@@ -459,7 +488,10 @@
     "agent_db_not_found",
     "agent_db_forbidden_sql",
     "agent_db_limit_exceeded",
-    "agent_db_sql_failed"
+    "agent_db_sql_failed",
+    "client_tool_unavailable",
+    "client_tool_timeout",
+    "client_provider_conflict"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -679,6 +711,22 @@
         "ashe_agent.agent_db.operation",
         "error.type"
       ]
+    },
+    "ashe_agent.client.operation": {
+      "description": "One Harness-Client title/tool registration, notification, or content store operation.",
+      "attributes": [
+        "ashe_agent.client.operation",
+        "ashe_agent.client.outcome",
+        "error.type"
+      ]
+    },
+    "ashe_agent.client.tool_invocation": {
+      "description": "One dispatched Harness-Client registered tool invocation.",
+      "attributes": [
+        "ashe_agent.tool",
+        "ashe_agent.client.outcome",
+        "error.type"
+      ]
     }
   },
   "metrics": {
@@ -767,6 +815,15 @@
       "attributes": [
         "ashe_agent.agent_db.operation",
         "error.type"
+      ]
+    },
+    "ashe_agent.client.tool_invocation.duration": {
+      "kind": "histogram",
+      "unit": "s",
+      "description": "Duration of one dispatched Harness-Client registered tool invocation.",
+      "attributes": [
+        "ashe_agent.tool",
+        "ashe_agent.client.outcome"
       ]
     }
   },

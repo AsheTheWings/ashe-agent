@@ -6,7 +6,7 @@ import { logs, SeverityNumber } from "@opentelemetry/api-logs"
  * with its attributes, units, and error classes. Bump the version whenever
  * a name, attribute, unit, or error class changes.
  */
-export const SIGNAL_CATALOG_VERSION = 16
+export const SIGNAL_CATALOG_VERSION = 17
 
 /** The instrumentation scope of every signal. */
 export const SCOPE = "ashe-agent"
@@ -67,6 +67,9 @@ export const ERROR_CLASSES = [
   "agent_db_forbidden_sql",
   "agent_db_limit_exceeded",
   "agent_db_sql_failed",
+  "client_tool_unavailable",
+  "client_tool_timeout",
+  "client_provider_conflict",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -145,6 +148,24 @@ export const ARTIFACT_OPERATIONS = [
   "network_permission",
 ] as const
 export const AGENT_DB_OPERATIONS = ["list", "schema", "query", "execute", "delete"] as const
+export const CLIENT_PRIMITIVE_OPERATIONS = [
+  "register_titles",
+  "register_tools",
+  "tool_invoke",
+  "notify",
+  "content_store",
+] as const
+export const CLIENT_PRIMITIVE_OUTCOMES = [
+  "ok",
+  "deduplicated",
+  "conflict",
+  "rate_limited",
+  "unavailable",
+  "timeout",
+  "canceled",
+  "invalid",
+  "failed",
+] as const
 
 /** Every attribute a signal may carry, with its type and, when bounded by a list, its values. */
 export const ATTRIBUTES = {
@@ -257,6 +278,16 @@ export const ATTRIBUTES = {
     type: "string",
     values: AGENT_DB_OPERATIONS,
     description: "The named agent SQLite database operation.",
+  },
+  "ashe_agent.client.operation": {
+    type: "string",
+    values: CLIENT_PRIMITIVE_OPERATIONS,
+    description: "The Harness-Client registration, invocation, notification, or content store operation.",
+  },
+  "ashe_agent.client.outcome": {
+    type: "string",
+    values: CLIENT_PRIMITIVE_OUTCOMES,
+    description: "How a Harness-Client primitive operation ended.",
   },
   "web.operation": {
     type: "string",
@@ -380,6 +411,14 @@ export const SPANS = {
     description: "One named agent SQLite database operation.",
     attributes: ["ashe_agent.agent_db.operation", "error.type"],
   },
+  "ashe_agent.client.operation": {
+    description: "One Harness-Client title/tool registration, notification, or content store operation.",
+    attributes: ["ashe_agent.client.operation", "ashe_agent.client.outcome", "error.type"],
+  },
+  "ashe_agent.client.tool_invocation": {
+    description: "One dispatched Harness-Client registered tool invocation.",
+    attributes: ["ashe_agent.tool", "ashe_agent.client.outcome", "error.type"],
+  },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const METRICS = {
@@ -432,6 +471,12 @@ export const METRICS = {
     unit: "s",
     description: "Duration of one named agent SQLite database operation.",
     attributes: ["ashe_agent.agent_db.operation", "error.type"],
+  },
+  "ashe_agent.client.tool_invocation.duration": {
+    kind: "histogram",
+    unit: "s",
+    description: "Duration of one dispatched Harness-Client registered tool invocation.",
+    attributes: ["ashe_agent.tool", "ashe_agent.client.outcome"],
   },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>
 

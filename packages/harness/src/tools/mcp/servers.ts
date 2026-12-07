@@ -97,6 +97,13 @@ export class McpRegistry {
     await Promise.all(Object.keys(this.servers).map((name) => this.connect(name)))
   }
 
+  /** All configured and currently connected MCP server names. */
+  namespaces(): ReadonlySet<string> {
+    const names = new Set<string>(Object.keys(this.servers))
+    for (const name of this.connections.keys()) names.add(name)
+    return names
+  }
+
   private transport(name: string) {
     const entry = this.servers[name]!
     if (entry.type === "stdio") {
