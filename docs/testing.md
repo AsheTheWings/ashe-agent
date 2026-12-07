@@ -73,15 +73,18 @@ stdin is read.
   conversion isolation, reaping, and main-server survival. The test class
   uses only the extracted artifact and a fake model service on a run-owned
   loopback port. The web backend qualification serves the built shell,
-  validates credential authority, observes without a browser, commits shared
-  organization, survives replacement, and publishes a consistent dump. The
-  web artifact qualification also drives its served browser through a
-  run-owned Caddy edge routing all traffic exclusively to `ashe-agent-web`
-  in front of a fake harness: GitHub callback, session selection,
-  Alt+I view cycling, Escape, and type-to-focus. It needs `caddy` and
-  `google-chrome` on `PATH`. The web image qualification runs the exact
-  container against a run-owned fake harness, verifying shell serving,
-  web-state operations, and Full BFF HTTP and `/v1/ws` proxying.
+  validates credential authority, observes without a browser, registers the
+  `artifact_*` tools, runs the `prlimit`-confined `artifact-bundle-worker` TSX
+  compiler on `web/bin/ashe-agent-web`, commits shared organization, survives
+  replacement, and publishes a consistent dump. The web artifact qualification
+  also drives its served browser through a run-owned Caddy edge routing all
+  traffic exclusively to `ashe-agent-web` in front of a fake harness: GitHub
+  callback, session selection, Alt+I view cycling, Escape, and type-to-focus.
+  It needs `caddy`, `prlimit`, and `google-chrome` on `PATH`. The web image
+  qualification runs the exact container read-only with a `128m` `/tmp` tmpfs
+  against a run-owned fake harness, verifying shell serving, `artifact_*` TSX
+  compilation inside the container, web-state operations, and Full BFF HTTP
+  and `/v1/ws` proxying.
 
 `bun run typecheck` runs the TypeScript checker alone, checking the workspace
 and the nested `packages/web/shared`, `packages/web/backend`, and

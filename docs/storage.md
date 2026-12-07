@@ -16,10 +16,9 @@ A session's canonical history is its ordered `session_entries`:
 reference, local or inherited ownership, and the full `Agent` authorship
 (`authorship_session_id`, `title`, `model_id`, `model_temperature`, and
 `model_reasoning_effort`) that established it. `window_entries` records
-which entries each checkpoint window includes. The content store keeps
-immutable bytes by SHA-256 and content references retain them while any
-entry, model call, manifest, attachment, artifact revision, snapshot, or
-baseline needs them.
+which entries each checkpoint window includes. The content store keeps immutable bytes by SHA-256 and content references
+retain them while any entry, model call, manifest, attachment, title snapshot,
+stored content, snapshot, or baseline needs them.
 `window_items`, `developer_components`, and `tool_result_clearings` are
 read-only views of that history for the context and timeline paths. They
 translate content to the projected text shape and clearing positions to their
@@ -103,40 +102,27 @@ the same transaction claims them for the reconstructed input before old
 references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.
 A fork copies the rows that no turn owns and those owned by its settled prefix
-(including `session_title_settings`, `session_grants`, `session_artifacts`,
-and `session_window_state`), excluding rows
+(including `session_title_settings`, `session_grants`,
+`session_title_snapshots`, and `session_stored_contents`), excluding rows
 created by the next UserTurn and later work, and preserves inherited
 authorship while sharing immutable content. A context workflow's durable state follows its
 participating turns without making a later window or auxiliary result part
 of an earlier prefix.
 
-## Interactive artifacts
+## Harness-Client primitive tables
 
-Four `STRICT` tables store owner-scoped interactive artifacts and synced
-Secondary Window state:
+Three tables in `ashe-agent.db` support Harness-Client primitives:
 
-- `artifacts`: owner-scoped app definitions (`id`, `kind = 'app'`, `source`
-  in `custom` or `builtin`, optional `builtin_type`, `title`, `description`,
-  `current_revision`, `state_json`, `state_version`, `commands_json`,
-  `network_allowlist_json`, timestamps).
-- `artifact_revisions`: immutable per-revision rows referencing `artifacts`
-  (`ON DELETE CASCADE`) and content-addressed `contents` rows for TSX source
-  (`format = 'text/typescript'`) and compiled browser ESM bundles
-  (`format = 'text/javascript'`). Content garbage collection
-  (`deleteUnreferencedContents()`) retains every `contents` row referenced
-  by `artifact_revisions`.
-- `session_artifacts`: many-to-many session links (`ON DELETE CASCADE` on
-  both `sessions` and `artifacts`).
-- `session_window_state`: per-session Secondary Window visibility
-  (`is_open`), JSON active target (`app` or `document`), and strictly
-  monotonic `revision`.
-
-Rewinding a session leaves `artifacts` and `artifact_revisions` untouched
-and clears `session_window_state.active_target_json` (emitting
-`SESSION_WINDOW_UPDATED`) only when the active target is a `document` whose
-retained content was removed by the rewind. Deleting an artifact cascades
-its revisions and links and clears `active_target_json` for every session
-displaying it. See [artifacts](artifacts.md).
+- `session_title_snapshots`: durable per-session snapshots of client-registered
+  titles (`display_title`, `description`, `provider_id`, `toolsets_json`, and
+  instructions `content_sha256` retained by `deleteUnreferencedContents()` and
+  copied on `session.fork`).
+- `session_notifications`: durable `(session_id, notification_id)` deduplication
+  records for `session.notify`.
+- `session_stored_contents`: session-scoped raster image registrations created
+  by `content.store` (`stored_content_id`, `session_id`, `content_sha256`,
+  `media_type`, `name`, `metadata_json`, capped at 256 per session, retained by
+  `deleteUnreferencedContents()`, and copied on `session.fork`).
 
 ## Agent databases
 
@@ -220,16 +206,33 @@ pair, or the source's stable current files when no later turn exists, and copies
 source's scratch, keeping symlinks, skipping sockets, FIFOs, and devices,
 and refusing a scratch over 2 GiB.
 
-## Built-in web state
+## Web database
 
 The built-in web backend owns a separate SQLite database, `web.sqlite`,
 under its configured web state directory. It never reads or joins the
 harness's private tables. It stores the bound harness identity, shared
 session organization rows, durable operation receipts, observer cursors,
-and one global revision. Each accepted semantic organization command,
-its receipt and its resulting revision commit in one transaction; an
-observer event commits its consumed source cursor with every derived
-organization change. Replayed source events are deduplicated by cursor.
+one global revision, and five `STRICT` tables for interactive artifacts and
+synced Secondary Window state:
+
+- `artifact_contents`: content-addressed TSX source and compiled browser ESM
+  bundle bytes stored by SHA-256 and garbage-collected when unreferenced on
+  artifact deletion.
+- `artifacts`: owner-scoped custom TSX app definitions (`id`, `kind = 'app'`,
+  `title`, `description`, `current_revision`, `state_json`, `state_version`,
+  `commands_json`, `network_allowlist_json`, timestamps).
+- `artifact_revisions`: immutable per-revision rows referencing `artifacts`
+  (`ON DELETE CASCADE`) and `artifact_contents`.
+- `session_artifacts`: many-to-many session links (`ON DELETE CASCADE` on
+  `artifacts`; no foreign key to `web_sessions`).
+- `session_window_state`: per-session Secondary Window visibility (`is_open`),
+  JSON active target (`app`, `document`, or `builtin`), and strictly monotonic
+  `revision`.
+
+Each accepted semantic organization command, its receipt and its resulting
+revision commit in one transaction; an observer event commits its consumed
+source cursor with every derived organization change. Replayed source events
+are deduplicated by cursor. See [artifacts](artifacts.md).
 
 The binding row records the first online-validated `harnessId` and is not
 rewritten. A different identity refuses reads and mutations while leaving

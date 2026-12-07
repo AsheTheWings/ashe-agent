@@ -195,16 +195,17 @@ The model and graph libraries' own process variables configure nothing:
 
 ### Content conversion and artifact compilation
 
-PDF page slicing, fallback PDF page rendering, bounded image optimization,
-and custom React/TSX artifact compilation run in short-lived child processes
-launched through util-linux `prlimit`, never in the server process. Each
-worker receives only the selected input bytes, verifies its own data, stack,
-and CPU limits before processing, and runs under parent-enforced wall
-deadlines and byte ceilings. Active and queued work are bounded separately,
-and cancellation, failure, or overflow reaps the worker without an
-unrestricted fallback. [Content](content.md#media-conversion) owns media
-representation routes, [artifacts](artifacts.md#bounded-custom-tsx-compilation)
-owns custom app compilation and state ceilings, and
+PDF page slicing, fallback PDF page rendering, and bounded image optimization
+run in short-lived child processes of `ashe-agent`, while custom React/TSX
+artifact compilation runs in short-lived child processes of `ashe-agent-web`,
+each launched through util-linux `prlimit`. Each worker receives only the
+selected input bytes, verifies its own data, stack, and CPU limits before
+processing, and runs under parent-enforced wall deadlines and byte ceilings.
+Active and queued work are bounded separately, and cancellation, failure, or
+overflow reaps the worker without an unrestricted fallback.
+[Content](content.md#media-conversion) owns media representation routes,
+[artifacts](artifacts.md#bounded-custom-tsx-compilation) owns custom app
+compilation and state ceilings (configured on the `webServe` process), and
 [trust model](trust-model.md) states the limits of this isolation.
 
 ## Changing configuration
@@ -244,9 +245,9 @@ The schema names every input; these docs explain what each group does:
   time, output budget, and environment file, and the processes a session
   may hold; the Exa API key file, whose presence offers the web tools; and
   the MCP servers, each reached over stdio or Streamable HTTP.
-- [Artifacts](artifacts.md): bounded custom app compilation wall-time, source,
-  bundle, and durable state ceilings (sharing the bounded-worker `prlimit`
-  and rlimit configuration).
+- [Artifacts](artifacts.md): `webServe` bounded custom app compilation
+  wall-time, source, bundle, and durable state ceilings (sharing the
+  bounded-worker `prlimit` and rlimit configuration with `serve`).
 - [Storage](storage.md#agent-databases): bounded agent SQLite database count,
   per-database byte cap (at least one 4096-byte page), query row and result
   byte limits, and SQLite busy timeout.

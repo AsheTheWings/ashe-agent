@@ -36,8 +36,17 @@ classes, under a version that changes with any of them.
   classes are bounded attributes. Upload status is represented by success,
   invalid, or quota outcome and never by bytes, filenames, or digests. A
   failed retention also emits a warning log.
-- Artifact work has spans for bounded custom TSX compilation
-  (`ashe_agent.artifact.bundle`, with duration histogram
+- Harness-Client primitive work emits bounded spans for title/tool
+  registration, developer notifications, and session-scoped raster storage
+  (`ashe_agent.client.operation`, carrying bounded
+  `ashe_agent.client.operation` and `ashe_agent.client.outcome` attributes) and
+  dispatched client tool calls (`ashe_agent.client.tool_invocation`, with
+  duration histogram `ashe_agent.client.tool_invocation.duration`), using
+  stable error classes (`client_tool_unavailable`, `client_tool_timeout`,
+  `client_provider_conflict`) and never exporting title instructions, tool
+  arguments, notification text, or image bytes.
+- Artifact work in `packages/web/backend` emits spans for bounded custom TSX
+  compilation (`ashe_agent.artifact.bundle`, with duration histogram
   `ashe_agent.artifact.bundle.duration`) and artifact operations
   (`ashe_agent.artifact.operation`), recording bounded operation, kind,
   source, outcome, and stable error classes (`artifact_bundle_failed`,

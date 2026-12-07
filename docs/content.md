@@ -77,18 +77,34 @@ page number, total, width, height, geometry, content digest, and a
 representation identity. Each page and page-window transformation gets a
 distinct identity even when two rendered pages have the same digest.
 
-## Agent-rendered local images
+## Agent-rendered images and `content.store`
 
 When an assistant message commits, the harness scans its Markdown outside code
-spans and fenced code blocks for local or workspace image references
-(`![alt](path)` and `file://` paths). Each target that passes `/dev`/`/proc`
-stream refusals, static `read` `deny` permission rules, raster magic-byte
-inspection (PNG, JPEG, GIF, WebP), and `maxImageBytes` is snapshotted into
-`contents` and recorded on the committed `agent-message` entry as a `media`
-part carrying its original `source` destination. Snapshotted bytes are served
-through `GET /v1/content/<sessionId>/<contentId>/<entryId>`, survive later
-edits or deletion of the source file and `session.fork`, and are retained by
-content garbage collection until no kept `agent-message` references them.
+spans and fenced code blocks for two kinds of inline image references:
+
+- **Local or workspace paths (`![alt](path)` and `file://`):** Each target that
+  passes `/dev`/`/proc` stream refusals, static `read` `deny` permission rules,
+  raster magic-byte inspection (PNG, JPEG, GIF, WebP), and `maxImageBytes` is
+  snapshotted into `contents` and recorded on the committed `agent-message`
+  entry as a `media` part carrying its original `source` destination. Bytes are
+  served through `GET /v1/content/<sessionId>/<contentId>/<entryId>`, survive
+  later edits or deletion of the source file and `session.fork`, and are
+  retained by content garbage collection until no kept `agent-message`
+  references them.
+- **Harness-Client stored images (`![alt](content://<storedContentId>)`):** An
+  authenticated owner Harness Client can store a validated raster image
+  (PNG, JPEG, GIF, WebP within `maxImageBytes`) with optional opaque JSON
+  `metadata` (up to 4 KiB UTF-8) for one session via `content.store` (capped at
+  256 entries per session in `session_stored_contents`, copied on
+  `session.fork`). Each call returns a unique `storedContentId` distinct from
+  the blob SHA-256 so identical bytes can carry distinct metadata. When an
+  assistant message references `content://<storedContentId>`, it resolves
+  strictly within the owning `sessionId` into an `agent-message` `media` part
+  carrying `contentId`, `referenceId = storedContentId`, and `metadata`, served
+  strictly to the owning session at
+  `GET /v1/content/<sessionId>/<contentId>/<storedContentId>` and retained by
+  content garbage collection while in `session_stored_contents` or referenced
+  by a kept `agent-message`.
 
 ## Measurements
 

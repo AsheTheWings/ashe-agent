@@ -31,10 +31,10 @@ states how far that reach goes and what limits it.
 - Owner-original downloads use authenticated, session-scoped references
   (`/v1/content/<sessionId>/<contentId>/<referenceId>`), owner-scoped staged
   upload references (`/v1/uploads/<uploadId>/content`), or owner-scoped
-  compiled artifact revision bundles
-  (`/v1/artifacts/<artifactId>/revisions/<revision>/bundle`). Every response
-  is an attachment with `nosniff`, `Cache-Control: no-store`, and a sandbox
-  CSP, so even active-looking or unknown content is not served as a
+  compiled artifact revision bundles served by `web/backend`
+  (`/v1/web/artifacts/<artifactId>/revisions/<revision>/bundle.js`). Every
+  response is an attachment with `nosniff`, `Cache-Control: no-store`, and a
+  sandbox CSP, so even active-looking or unknown content is not served as a
   privileged inline application document. Downloading the bytes grants the
   same reach the owner credential has over them.
 - `upload.stagePath` and `fs.complete` run under the authenticated owner's
@@ -73,16 +73,18 @@ states how far that reach goes and what limits it.
   browser's `localStorage`.
 
 - The built-in web backend acts as a Full BFF between browsers and the
-  loopback harness. It is trusted with its configured observer credential
-  (an owner API token) and proxies browser `/v1/auth/*` exchanges, refresh
-  requests, and `/v1/ws` traffic to the harness in memory without
+  loopback harness and as a persistent owner Harness Client
+  (`providerId: "ashe-agent-web"`). It is trusted with its configured observer
+  credential (an owner API token) and proxies browser `/v1/auth/*` exchanges,
+  refresh requests, and `/v1/ws` traffic to the harness in memory without
   persisting browser refresh tokens, development passwords, or execution
-  credentials. It validates access credentials online for `/v1/web-state`
-  and `/v1/web/*`, stores only the verified harness binding and shared
-  organization, and uses its observer credential only for read-only
-  observation. Because both its observer credential and proxied browser
-  traffic carry owner reach, a compromised web backend holds full owner
-  reach over the harness.
+  credentials. It validates access credentials online for `/v1/web-state` and
+  `/v1/web/*`, stores the verified harness binding, shared organization,
+  custom TSX artifacts, and Secondary Window state in `web.sqlite`, registers
+  the `artifact_*` tools on the harness, and forwards custom-app wake-up
+  events via `session.notify`. Because both its Harness Client credential and
+  proxied browser traffic carry owner reach, a compromised web backend holds
+  full owner reach over the harness.
 - Browser drafts are sensitive local data. They are partitioned by
   verified harness identity and principal, are never synchronized as
   shared authority, and are not silently deleted when a format is
@@ -105,8 +107,9 @@ states how far that reach goes and what limits it.
   `ask`, exact canonical origin grants only, refusing `localhost`,
   trailing-dot/empty-label, loopback, private, link-local, unspecified, and
   IPv4-mapped IPv6 addresses). Wake-up events are rate-limited on both
-  client and server and submit attributed user-originated turn input without
-  bypassing permissions or answering open permission requests.
+  client and server and forward an idempotent developer notification via
+  Harness `session.notify` without bypassing permissions or answering open
+  permission requests.
 - Browser diagnostics contain only catalogued bounded attributes. The
   authenticated intake rejects bodies, unknown names and fields,
   oversized records, excess rates and disallowed origins; the backend

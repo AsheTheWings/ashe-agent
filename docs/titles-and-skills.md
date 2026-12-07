@@ -69,10 +69,34 @@ keeps the session and its selection, admits input, and fails that turn
 explicitly instead of falling back to another title.
 
 `titles.list` always includes the synthetic `untitled` title followed by
-each configured title with its display title, title-file state and
+each configured title and each live Harness-Client registered title with its
+display title, `builtin` flag, `providerId`, `toolsets`, title-file state and
 description, and `preferredSettings`, plus `defaultTitle`. An explicit
 `untitled` selection creates an implicit-title session even when another
 `defaultTitle` is configured.
+
+## Harness-Client registered titles
+
+An authenticated owner Harness Client can register dynamic titles over `/v1/ws`
+via `client.registerTitles` (`providerId`, `titles` with `key`, `title`,
+`description`, `instructions`, and `toolsets`). Reconnecting with the same
+`providerId` supersedes its prior live titles; colliding with another active
+`providerId` or `untitled` is refused. Disconnecting removes the provider's
+live entries from `titles.list`.
+
+Permissions remain strictly server-owned. When `titles[key]` is configured on
+the harness, its `permission` and `preferredSettings` merge onto the
+client-registered title while preserving client `title`, `description`,
+`instructions`, and `toolsets`. When `<titlesDir>/<key>.md` exists on the
+harness, its frontmatter `description` and body `instructions` override the
+client-supplied ones.
+
+When a session uses a client-registered title, the harness persists an
+immutable snapshot in `session_title_snapshots` (display title, description,
+provider ID, `toolsets`, and content-addressed instructions blob, copied on
+`session.fork`). If the provider disconnects later, existing sessions on that
+title fall back to their durable snapshot during instruction reconciliation and
+`session.title.get` without emitting spurious instruction-switch components.
 
 ## Title files and user instructions
 

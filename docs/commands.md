@@ -25,7 +25,7 @@ with the same exit and validation rules. `serve` starts its observer and
 HTTP/WebSocket listener only after every web migration is current; it
 never synchronizes the schema. `migrate status` opens the web database
 read-only and writes nothing. See [web client](web-client.md) and
-[storage](storage.md#built-in-web-state).
+[storage](storage.md#web-database).
 
 `serve`, `db dump`, and the `token` commands refuse
 to run until `migrate` has applied every migration, and `serve` also

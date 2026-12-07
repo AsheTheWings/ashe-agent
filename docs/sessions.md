@@ -267,12 +267,9 @@ observation creates a UserTurn, model input, developer notification, or
 agent wakeup.
 
 Any authenticated owner connection can update a live session-owned action's
-human-interaction need through `action.reportInteraction`; connection-owned
-actions (`artifact.interact`) accept reports only from their assigned
-connection. The broker validates the live action and publishes only a
-presentation hint; settlement, turn cancellation, and assigned-connection
-disconnect (for connection-owned actions) clear it. The report does not
-complete the action.
+human-interaction need through `action.reportInteraction`. The broker validates
+the live action and publishes only a presentation hint; settlement and turn
+cancellation clear it. The report does not complete the action.
 
 ## Database discovery
 
