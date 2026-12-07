@@ -6,9 +6,12 @@
 (`@ashe-agent/web-client`) for the React browser application. Browser tabs
 communicate exclusively with `web/backend` on their own origin: the web
 backend serves the built client from one immutable asset root, serves
-`/v1/web-state` and `/v1/web/*` natively, and proxies harness HTTP
-(`/v1/auth/*`, `/v1/content/*`, `/v1/uploads/*`, `/v1/artifacts/*`) and
-`/v1/ws` WebSocket connections over loopback to the harness.
+`/v1/web-state` (protocol version `2`) and `/v1/web/*` natively (including
+Artifacts, compiled bundle downloads, and Secondary Window state), connects to
+the harness as a persistent Harness Client (`providerId: "ashe-agent-web"`) to
+observe sessions and register the eight `artifact_*` tools, and proxies harness
+HTTP (`/v1/auth/*`, `/v1/content/*`, `/v1/uploads/*`) and `/v1/ws` WebSocket
+connections over loopback to the harness.
 
 ## Run, build, and package
 
@@ -77,8 +80,11 @@ scrolled to the nearest upward user message in Chat or the exact tool block
 in Session and Window snapshots),
 and agent output inline with safe GitHub Flavored Markdown
 rendering (including inline raster images snapshotted from local or workspace
-Markdown `![alt](path)` references with lightbox inspection, and an explicit
-unavailable badge when a local path was not snapshotted), keeping thoughts, tools, developer blocks, continuation marks,
+Markdown `![alt](path)` references and session-scoped `![alt](content://<storedContentId>)`
+images with lightbox inspection, where images carrying `metadata.windowTarget`
+open that target in the Secondary Window on click alongside a secondary lightbox
+zoom button, and an explicit unavailable badge when an image was not
+snapshotted), keeping thoughts, tools, developer blocks, continuation marks,
 timeline entries, errors, and answered question cards out of the
 conversation stream.
 Chat messages reveal friendly relative timestamps (`Just now`, `5 mins ago`,
@@ -184,9 +190,11 @@ browser storage, including per-block-type `Show` / `Collapse` / `Hide` controls
 and untrimmed primary timeline entries (with a `Created in this window`
 divider separating earlier-window entries from current-window entries, or a
 centered empty message when none exist). **Artifacts** provides a full-bleed side-by-side viewer for linked
-interactive app artifacts (`kind: "app"`) and session PDF documents
-(`kind: "document"`), synchronized across every subscribed client via
-`session_window_state` ([artifacts](artifacts.md)). When an item is open,
+interactive app artifacts (`kind: "app"`), first-party built-in React apps
+(`kind: "builtin"` via `BuiltinAppRegistry`), and session PDF documents
+(`kind: "document"`), synchronized across every connected browser tab via
+`/v1/web-state` and `session_window_state` in `web.sqlite`
+([artifacts](artifacts.md)). When an item is open,
 it uses the Secondary Window's single `44px` header bar: PDFs show the
 middle-truncated filename, zoom controls (`Zoom to fit`, `25%`–`200%`, plus
 `Zoom in`/`Zoom out`), download, close-to-picker (`{ isOpen: true,
@@ -195,14 +203,15 @@ activeTarget: null }`), expand-to-modal, and Secondary Window toggle
 approved-origins badge when `networkAllowlist` is non-empty, reload,
 close-to-picker, expand-to-modal, and Secondary Window toggle above an
 opaque-origin sandboxed iframe (`sandbox="allow-scripts"`, per-mount CSP
-nonce, and rate-limited `postMessage` bridge). When no item is active, it
+nonce, and rate-limited `postMessage` bridge); built-in apps render directly
+without iframe sandboxing. When no item is active, it
 shows linked apps and session PDFs together in a picker grid with kind
 badges and app unlink/delete actions. Opening a session hydrates linked
-artifacts and window state on connect and reconnect, applies live state and
-metadata updates in place without tearing down the iframe, remounts only on
-revision or network-allowlist changes, and dynamically advertises
-`artifact.interact` in `client.setActions` only while an app iframe is
-mounted and ready.
+artifacts and window state over `/v1/web/*` on connect and reconnect, applies
+live state and metadata updates in place without tearing down the iframe,
+remounts only on revision or network-allowlist changes, and advertises
+`web.artifact.mount` over `/v1/web-state` only while an app iframe is mounted
+and ready.
 
 `Alt+I` toggles between Chat and Session (or returns from Window snapshots to
 the last non-snapshot view) even when the composer has focus, `Alt+S` toggles the

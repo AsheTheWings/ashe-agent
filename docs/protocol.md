@@ -17,8 +17,9 @@ Ids are strings or integers. A method whose params define no fields, such
 as `models.list`, may omit `params`; otherwise `params` is an object.
 `ClientRequest` in the JSON Schema lists every method with its `params`,
 and the `<method>.result` definitions give each method's result. The
-server sends responses, replayable `session.event` notifications, and
-directed `action.execute` and `action.cancel` notifications, together
+server sends responses, replayable `session.event` notifications,
+directed `action.execute` and `action.cancel` notifications, and directed
+`client.tool.invoke` and `client.tool.cancel` notifications, together
 `ServerMessage`. A response holds either `result` or `error`, and an
 error response to a request whose id could not be read has id `null`.
 
@@ -155,11 +156,32 @@ the next section explains, and then sends any of these:
   with its declared `result`. Session-owned actions (`questions.answer`,
   `permission.decide`) may be completed by any authenticated owner connection
   (subscribed or stateless), and an invalid result returns `invalidParams`
-  without closing the pending action. Connection-owned actions
-  (`artifact.interact`) accept completion only from their assigned connection
-  (`conflict` otherwise), and an invalid result returns `invalidParams` and
-  settles the action as `failed`. Stale, duplicate, and cross-session
+  without closing the pending action. Stale, duplicate, and cross-session
   completions fail without settling the action.
+- `client.registerTitles` registers dynamic titles (`providerId`, `titles` with
+  `key`, `title`, `description`, `instructions`, and `toolsets`) for an
+  authenticated owner Harness Client, superseding stale registrations on
+  reconnect with the same `providerId`, refusing collisions with another active
+  `providerId` or `untitled`, and persisting immutable snapshots in
+  `session_title_snapshots` so offline providers preserve session continuity
+  ([titles and skills](titles-and-skills.md#harness-client-registered-titles)).
+- `client.registerTools` registers direct-only tools (`providerId`, `namespace`,
+  `permission`, `toolset`, and `tools` with JSON Schema Draft 2020-12
+  `inputSchema`, optional `subjectField`, and optional `extraPermissions`) for
+  an authenticated owner Harness Client. Authorized calls dispatch to the owning
+  connection via `client.tool.invoke`, settle via `client.tool.respond`
+  (bounded to 1 MiB), and honor cancellation and budgets via
+  `client.tool.cancel` ([tools](tools.md#harness-client-registered-tools)).
+- `session.notify` enqueues a bounded, rate-limited, idempotent developer
+  notification component (`sessionId`, `notificationId`, `heading`, `body`,
+  optional `source`) into `waiting_input` (`trigger: "notification"`), waking an
+  idle session.
+- `content.store` validates a raster image (`PNG`, `JPEG`, `GIF`, `WebP`) with
+  optional opaque JSON `metadata` (up to 4 KiB) for `sessionId` and returns a
+  unique per-store `storedContentId` distinct from the blob SHA-256 for
+  session-scoped `![alt](content://<storedContentId>)` Markdown embedding and
+  `GET /v1/content/<sessionId>/<contentId>/<storedContentId>` retrieval
+  ([content](content.md#agent-rendered-images-and-contentstore)).
 - `session.history.inspect` returns the boundary target and a
   harness-issued confirmation scope covering the retained-history
   revision, pending input and current eligibility. `session.fork` copies
@@ -213,14 +235,6 @@ the next section explains, and then sends any of these:
   query (`/` and `~/` list immediate directory children and work without a
   `sessionId`; workspace-relative queries walk the session directory under
   bounded entry/time limits with basename-priority fuzzy ranking).
-- `artifact.list`, `artifact.get`, `artifact.state.set`,
-  `artifact.event.emit`, `artifact.link`, `artifact.unlink`,
-  `artifact.delete`, `session.window.get`, and `session.window.set` manage
-  owner-scoped interactive app artifacts, durable JSON state with optimistic
-  `stateVersion`, rate-limited wake-up events submitted into session input,
-  session links, and monotonically versioned Secondary Window state
-  (`{ kind: "app", artifactId }` or `{ kind: "document", contentId,
-  referenceId, title, mediaType }`). See [artifacts](artifacts.md).
 
 `GET /v1/auth/identity` accepts an access or API credential in an
 `Authorization: Bearer` header. It returns
@@ -245,32 +259,33 @@ validation, origin policy, `Cache-Control: no-store`, `Content-Disposition:
 attachment`, `X-Content-Type-Options: nosniff`, and sandbox CSP headers;
 unknown or foreign uploads return 404.
 
-`GET /v1/artifacts/<artifactId>/revisions/<revision>/bundle` (with `OPTIONS`
-CORS preflight returning `Access-Control-Allow-Methods: GET`,
-`Access-Control-Allow-Headers: Authorization`, and `Vary: Origin,
-Authorization` for configured origins) returns one compiled custom app ESM
-bundle after the same bearer validation and origin check, with
-`Cache-Control: no-store`, `Vary: Origin, Authorization`,
-`X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and
-`Content-Security-Policy: default-src 'none'; sandbox`; unknown artifact or
-revision ids return 404.
-
 [Sessions](sessions.md) explains turns, input, fork, and rewind in full.
 
 ## Built-in web-state protocol
 
 The built-in web backend has a second WebSocket path, `/v1/web-state`,
-beside the proxied `/v1/ws` harness socket. Its version 1 messages are a
+beside the proxied `/v1/ws` harness socket. Its version 2 messages are a
 closed shared format in `packages/web/shared/src/web-state.ts`:
 
 - the first message is `web.authenticate` with an access credential and
-  protocol version; credential-bearing URLs are not accepted;
+  protocol version (`2`); credential-bearing URLs are not accepted;
 - `web.command` carries an `organization.set`, `read.set`, `file.manual`,
   or `undo` command with a caller-owned `operationId`;
 - `web.snapshot` returns a consistent revision and every organization row;
   `web.update` carries a revision and changed rows; `web.receipt` reports
   `confirmed`, `rejected`, or `uncertain` for one operation;
-- `web.operation` reconciles a lost acknowledgement without reapplying it.
+- `web.operation` reconciles a lost acknowledgement without reapplying it;
+- `web.artifact.linked`, `web.artifact.unlinked`, `web.artifact.updated`,
+  `web.artifact.state`, and `web.window.updated` push live Artifact and
+  Secondary Window changes to connected browser tabs;
+- `web.artifact.mount` and `web.artifact.unmount` register per-socket
+  `(sessionId, artifactId)` mount presence so `web/backend` can dispatch live
+  `web.artifact.command` (and `web.artifact.command.cancel`) requests and
+  receive `web.artifact.command.result` settlements.
+
+Artifact and Secondary Window reads, mutations, and compiled bundle downloads
+use authenticated HTTP endpoints under `/v1/web/*`; see
+[artifacts](artifacts.md#web-backend-http-api-and-v1web-state).
 
 `organization.set` patches independent fields; same-field changes follow
 server acceptance order, and conditional undo refuses when a later change
@@ -316,52 +331,38 @@ foreign entries and removed entries are not accepted.
 
 ## Client actions
 
-Client actions have two ownership modes, declared by the server and
-advertised by clients with `client.setActions`:
+Client actions (`questions.answer`, `permission.decide`) are session-owned
+owner actions declared by the server and advertised by clients with
+`client.setActions`:
 
-- **Session-owned owner actions** (`questions.answer`, `permission.decide`):
-  When a tool opens one, the server records it on the session, emits
-  `ACTION_ASSIGNED` and `ACTION_ATTENTION` (`needsHumanInput: true`),
-  exposes it in `session.observe().pendingActions`, and sends
-  `action.execute` with the action id, name, session id, and arguments to
-  every authenticated connection currently subscribed to the session and
-  supporting that name. A capable connection that subscribes or advertises
-  the action while it is open receives `action.execute` immediately after
-  its `session.subscribe` or `client.setActions` response. Pending actions
-  survive client disconnects and remain open inside the running turn until
-  settled, cancelled, or bounded by the tool budget. Any authenticated
-  owner connection—subscribed or stateless—may settle an open action once
-  through `action.complete`; valid settlement completes the action,
-  broadcasts `action.cancel` to other capable subscribers, emits
-  `ACTION_SETTLED`, and clears `ACTION_ATTENTION`. An invalid result fails
-  with `invalidParams` without closing the pending action; duplicate,
-  cross-session, or already-settled completions fail with `alreadyResolved`
-  or `conflict`.
-- **Connection-owned live artifact commands** (`artifact.interact`):
-  Clients dynamically advertise `artifact.interact` only while a custom app
-  iframe is mounted and ready. For each invocation, the server selects the
-  authenticated connection subscribed to the session whose server-recorded
-  subscription is newest among those supporting `artifact.interact` and
-  sends `action.execute` exclusively to that executor (never broadcast,
-  replayed, or exposed in `session.observe().pendingActions`). Only that
-  assigned connection may complete or report interaction for it; dropping
-  that connection settles the action as `disconnected`.
+When a tool opens one, the server records it on the session, emits
+`ACTION_ASSIGNED` and `ACTION_ATTENTION` (`needsHumanInput: true`), exposes it
+in `session.observe().pendingActions`, and sends `action.execute` with the
+action id, name, session id, and arguments to every authenticated connection
+currently subscribed to the session and supporting that name. A capable
+connection that subscribes or advertises the action while it is open receives
+`action.execute` immediately after its `session.subscribe` or
+`client.setActions` response. Pending actions survive client disconnects and
+remain open inside the running turn until settled, cancelled, or bounded by the
+tool budget. Any authenticated owner connection—subscribed or stateless—may
+settle an open action once through `action.complete`; valid settlement
+completes the action, broadcasts `action.cancel` to other capable subscribers,
+emits `ACTION_SETTLED`, and clears `ACTION_ATTENTION`. An invalid result fails
+with `invalidParams` without closing the pending action; duplicate,
+cross-session, or already-settled completions fail with `alreadyResolved` or
+`conflict`.
 
 `ACTION_ASSIGNED` and `ACTION_SETTLED` are ordinary session observations.
-Settlement outcomes are `completed`, `canceled`, `timedOut`, `disconnected`
-(for connection-owned actions), or `failed`.
+Settlement outcomes are `completed`, `canceled`, `timedOut`, or `failed`.
 
 Any authenticated owner connection may update a live session-owned action's
-human-interaction hint with `action.reportInteraction` and
-`needsHumanInput` (connection-owned actions accept reports only from their
-assigned executor), publishing `ACTION_ATTENTION` to owner observers.
-Terminal settlement and turn cancellation clear the hint. The report creates
-no UserTurn, developer notification, model input, or completion.
+human-interaction hint with `action.reportInteraction` and `needsHumanInput`,
+publishing `ACTION_ATTENTION` to owner observers. Terminal settlement and turn
+cancellation clear the hint. The report creates no UserTurn, developer
+notification, model input, or completion.
 
 [Model context](model-context.md#questions) owns question arguments and
-results; [permissions](permissions.md) owns permission decisions;
-[artifacts](artifacts.md#sandboxed-iframe-host-and-bridge) owns
-`artifact.interact` arguments and its closed `ArtifactInteractActionResult`.
+results; [permissions](permissions.md) owns permission decisions.
 
 ## Session events
 
@@ -408,10 +409,6 @@ cover what AG-UI does not:
 | `TOOL_EXECUTION_STARTED` | The server started running a tool call. |
 | `PROGRAM_CALL_FINISHED` | A tool call made by the code mode program of an `execute` call ended. |
 | `PERMISSION_REQUESTED`, `PERMISSION_RESOLVED`, `PERMISSION_WITHDRAWN` | A tool call waiting for an answer, and its end. |
-| `ARTIFACT_LINKED`, `ARTIFACT_UNLINKED` | An interactive app artifact was linked to or unlinked/deleted from the session. |
-| `ARTIFACT_UPDATED` | An artifact's metadata, commands, revision (`revisionChanged`), or network allowlist (`networkAllowlistChanged`) changed. |
-| `ARTIFACT_STATE_UPDATED` | An artifact's durable JSON `state` and `stateVersion` updated across every linked session. |
-| `SESSION_WINDOW_UPDATED` | The session's Secondary Window `isOpen` flag, `activeTarget` (`app`, `document`, or `null`), and monotonic `revision` changed. |
 
 `RUN_STARTED` adds to AG-UI's fields the run's immutable `selection`,
 `selectionRevision`, `cause`, `membership`, and `userMessageIds`.

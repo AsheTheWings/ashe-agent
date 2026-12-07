@@ -31,13 +31,14 @@ A call is checked against the global rules, then the rules of the active
 AgentTurn's title, then that session/title's grants, all in the order they
 are written, and the last rule matching both its permission name and its
 subject decides. A call that no rule matches is allowed by default, except
-for explicit-ask permissions such as `artifact_network`: `artifact_network`
-defaults to `ask` and ignores catch-all wildcard permission names (such as
-`"*"`), matching only explicit `artifact_network` rules or persisted exact-origin
-grants. `session.title.get` and the Title tab surface this effective
-`artifact_network` default alongside configured rules. Configuration is
-loaded at startup; the next UserTurn uses the loaded title policy, while a
-running AgentTurn keeps the policy and grants it started with.
+for explicit-ask permissions declared by Harness-Client tools (such as
+`artifact_network`): an `explicitAsk` permission defaults to `ask` and ignores
+catch-all wildcard permission names (such as `"*"`), matching only explicit
+rules for that permission name or persisted exact grants. `session.title.get`
+and the Title tab surface active `explicitAsk` defaults alongside configured
+rules. Configuration is loaded at startup; the next UserTurn uses the loaded
+title policy, while a running AgentTurn keeps the policy and grants it started
+with.
 
 ## Withheld tools
 
@@ -87,15 +88,18 @@ configuration, and the turn goes on. A call starts, with `TOOL_EXECUTION_STARTED
 permission check (such as both `artifact` and each origin's `artifact_network`
 check on `artifact_create` or `artifact_update`, or the `"db"` check with
 subject `list`, `read:<name>`, `write:<name>`, or `delete:<name>` on `db_*`
-tools) has been allowed by the rules or approved by a client. The `"db"`
-permission follows the standard unmatched-default `allow` policy, so operators
-and titles can allow, ask, or deny per database and operation (for example,
-`"write:chess": "allow"` or `"delete:*": "ask"`). For `artifact_network`, each
-requested origin must be
-a canonical public `https://<host>[:<port>]` origin (refusing `localhost`,
-trailing-dot/empty-label hostnames, loopback, private, link-local,
-unspecified, and IPv4-mapped IPv6 literals) and its `always` grant pattern
-is always that exact canonical origin, never `*`.
+tools) has been allowed by the rules or approved by a client. For
+Harness-Client registered tools, derived primary and extra-permission subjects
+that are non-string, empty, contain `*` or `?`, or fail an optional
+`public_https_origin` check fail before authorization so `"always"` grants
+never widen into wildcards. The `"db"` permission follows the standard
+unmatched-default `allow` policy, so operators and titles can allow, ask, or
+deny per database and operation (for example, `"write:chess": "allow"` or
+`"delete:*": "ask"`). For `artifact_network` (`format: "public_https_origin"`),
+each requested origin must be a canonical public `https://<host>[:<port>]`
+origin (refusing `localhost`, trailing-dot/empty-label hostnames, loopback,
+private, link-local, unspecified, and IPv4-mapped IPv6 literals) and its
+`always` grant pattern is always that exact canonical origin, never `*`.
 
 A call that asks emits `PERMISSION_REQUESTED` to every subscriber and
 waits inside the running turn. Like questions, the decision is a

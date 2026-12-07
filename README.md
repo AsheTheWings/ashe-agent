@@ -1,17 +1,16 @@
 # AsheAgent
 
 AsheAgent is a single-owner agent server: one harness service that runs
-an agent for its owner, with bounded child processes for PDF conversion
-and custom app artifact compilation,
+an agent for its owner, with bounded child processes for PDF conversion,
 and keeps its sessions alive for any number of clients, such as the web
 client this repository includes. Sessions are durable and shared by every
 client, with steering, queueing, fork, and rewind. The agent calls models
 through the OpenAI Responses API, switches models within a session, and
 keeps each session's model context in checkpoint windows. It works through
-built-in tools for files, documents, images, interactive artifacts, shell
-commands, and the web,
-and through MCP servers, called directly or from code mode programs,
-under the owner's permission rules.
+built-in tools for files, documents, images, shell commands, databases, and
+the web, through Harness-Client registered tools (such as the web backend's
+interactive artifacts), and through MCP servers, called directly or from code
+mode programs, under the owner's permission rules.
 
 AsheAgent is in development. Nothing about it is stable yet, and its
 configuration, protocol, and storage may change incompatibly at any

@@ -26,7 +26,7 @@ without running.
 | `artifact_update` | `artifact` (plus `artifact_network` per origin) | `update:<artifactId>`, plus each canonical origin in `networkAllowlist` |
 | `artifact_get` | `artifact` | `get:<artifactId>` |
 | `artifact_list` | `artifact` | `list` |
-| `artifact_link` | `artifact` | `link:<artifactId>` or `unlink:<artifactId>` |
+| `artifact_link` | `artifact` | `link:<artifactId>` |
 | `artifact_window` | `artifact` | `window` |
 | `artifact_interact` | `artifact` | `interact:<artifactId>` |
 | `artifact_delete` | `artifact` | `delete:<artifactId>` |
@@ -39,6 +39,7 @@ without running.
 | `context_get_open_items` | none, never checked | none |
 | `context_ask_question` | `context_ask_question` | `*` |
 | `<server>_<tool>` | its registered name | `*` |
+| `<namespace>_<name>` (Harness-Client tool) | declared `permission` (plus any `extraPermissions`) | `<name>` or `<name>:<args[subjectField]>` |
 
 The `context` tools record and read the session's timelines and ask the
 user questions; [model context](model-context.md#timelines) explains
@@ -46,24 +47,26 @@ them.
 
 The `session` tools message, fork, subscribe to, wait on, list, and title
 sessions; [sessions](sessions.md#session-tools) explains their inputs,
-receipts, and lifecycle. The `artifact` tools create, update definitions of
-(never mutating runtime state directly), inspect, list, link/unlink, open or
-close in the synced Secondary Window, interact with (headlessly via
-`mode: "state"` or on a mounted client via `mode: "client"`), and delete
-owner-scoped interactive artifacts; [artifacts](artifacts.md) explains their
-lifecycle, compiler limits, and sandbox boundaries. The `db` tools list,
-inspect schema of, run bounded parameterized read queries against, execute
-atomic single or batched parameterized statements on, and delete named
-owner-scoped SQLite databases under `<state-dir>/agent-dbs/`;
-[storage](storage.md#agent-databases) explains their isolation, SQL
-containment, and dump contract. Session, artifact, db, and context tools are
-offered only directly to the model. They are omitted from code mode discovery,
-search, and program execution even though a program can call MCP tools.
+receipts, and lifecycle. The `artifact` tools are registered by `packages/web/backend` over `/v1/ws`
+via `client.registerTools` and create, update definitions of (never mutating
+runtime state directly), inspect, list, link/unlink, open or close in the
+synced Secondary Window, interact with (headlessly via `mode: "state"` or on a
+mounted client via `mode: "client"`), and delete owner-scoped interactive
+artifacts; [artifacts](artifacts.md) explains their lifecycle, compiler limits,
+and sandbox boundaries. The `db` tools list, inspect schema of, run bounded
+parameterized read queries against, execute atomic single or batched
+parameterized statements on, and delete named owner-scoped SQLite databases
+under `<state-dir>/agent-dbs/`; [storage](storage.md#agent-databases) explains
+their isolation, SQL containment, and dump contract. Session, db, context, and
+Harness-Client registered tools are offered only directly to the model. They
+are omitted from code mode discovery, search, and program execution even though
+a program can call MCP tools.
 
-The namespaces `web`, `file`, `shell`, `session`, `context`, `artifact`, and
-`db` are reserved for built-in tools. Configuration refuses an MCP server with
-one of these names, so an MCP tool cannot shadow a built-in or bypass the
-direct-only inventory boundary.
+The namespaces `web`, `file`, `shell`, `session`, `context`, and `db` are
+reserved for core harness built-in tools. Configuration refuses an MCP server
+with one of these names, and `client.registerTools` refuses collisions with
+reserved namespaces, configured or active MCP server namespaces, or another
+active Harness-Client `providerId`.
 
 [Permissions](permissions.md) explains how subjects are resolved and
 decided. A tool resolves its paths once, when the call is checked, and
@@ -294,6 +297,25 @@ An Exa request, its response body included, times out after 120 seconds.
 A failed one gives the model the HTTP status and Exa's error tag, or
 `timeout` or `unavailable` when no response arrived whole, never the key,
 the query, or the URLs.
+
+## Harness-Client registered tools
+
+An authenticated owner Harness Client can register direct-only tools over
+`/v1/ws` via `client.registerTools` (`providerId`, `namespace`, `permission`,
+`toolset: string | null`, and `tools` with `name`, `description`, JSON Schema
+Draft 2020-12 `inputSchema` validated at registration time with Ajv, optional
+`subjectField`, and optional `extraPermissions`). Each tool is offered to the
+model as `<namespace>_<name>` on every turn when `toolset` is `null`, or only
+on turns whose applied title includes `toolset`.
+
+Primary permission subjects derive as `<name>` (when `subjectField` is omitted)
+or `<name>:<value>` (when set). Non-string, empty, wildcard-containing (`*`,
+`?`), or invalid `public_https_origin` derived values fail before
+authorization so `"always"` grants cannot widen into wildcards. Authorized
+calls dispatch to the owning connection via `client.tool.invoke`, settle via
+`client.tool.respond` (bounded to 1 MiB), and honor turn abort and execution
+budgets via `client.tool.cancel`. Provider disconnect unregisters its tools
+from future turns and fails in-flight calls with `client_tool_unavailable`.
 
 ## MCP tools
 
