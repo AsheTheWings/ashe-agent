@@ -224,10 +224,11 @@ sandbox, or an environment are left out.
 login shell, as `<shell> -lc <cmd>`, or `-c` when `login` is false. The
 shell is the one the user database gives the server's user, through
 `getent passwd`, or `/bin/sh` when it gives none or a non-login shell
-such as `nologin` or `false`; `SHELL` is not read. It
-runs on a pseudo-terminal when `tty` is true and on pipes otherwise, in
-`workdir` resolved against the session directory, else in the session
-directory. The script the shell-environment input names, when set, is
+such as `nologin` or `false`; `SHELL` is not read. It runs on a
+pseudo-terminal with open stdin when `tty` is true and on pipes with
+stdin closed otherwise, in `workdir` resolved against the session
+directory, else in the session directory. The script the
+shell-environment input names, when set, is
 sourced in each command's own shell, after its login startup.
 When the file is missing or unreadable, the command does not run and the
 result says why; when sourcing it returns a nonzero status, for example
@@ -238,11 +239,16 @@ A command starts with the server's environment, without the server's own
 input variables.
 
 A command returns when it exits, with its exit code, or after
-`yield_time_ms`, clamped to 250 to 30,000 ms, with the output so far and a
-`process_id`. The process keeps running, and `shell_write_stdin` writes
-`chars` to it and returns the output since the last result. After a write
-it waits 250 ms by default and at most 30,000 ms; with empty `chars` it
-polls for 5,000 to 300,000 ms. Writing `\u0003` interrupts the process.
+`yield_time_ms`, clamped to 250 to 240,000 ms, with the output so far
+and a `process_id`. When `yield_time_ms` is omitted, pipe commands use
+the configured shell-yield default and TTY commands cap that default at
+10,000 ms. The process keeps running, and `shell_write_stdin` writes
+`chars` to it and returns the output since the last result. Without
+`tty`, stdin is closed: `shell_write_stdin` accepts empty polls and
+`\u0003` interrupts, and rejects other writes. After a write it waits
+250 ms by default, clamped to 250 to 30,000 ms; with empty `chars` it
+defaults to 30,000 ms on pipes or 5,000 ms with a terminal, clamped to
+5,000 to 240,000 ms. Writing `\u0003` interrupts the process.
 The execution budget covers the invocation and collection of output, not
 the lifetime of a process left running after the call yields. A timeout
 or cancellation returns the known `process_id`; it does not kill that

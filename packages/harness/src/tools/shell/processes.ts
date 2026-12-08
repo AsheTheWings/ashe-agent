@@ -10,11 +10,38 @@ import { Effect, Semaphore } from "effect"
 import { holderScript, LeftGroup } from "./groups.ts"
 import { HeadTailBuffer } from "./output.ts"
 
-/** Bounds of a command's yield, a write's wait, and an empty poll's wait, in milliseconds. */
+/** Bounds and defaults of a command's yield, a write's wait, and an empty poll's wait, in milliseconds. */
 export const MIN_YIELD_MS = 250
-export const MAX_YIELD_MS = 30_000
+export const MAX_YIELD_MS = 240_000
+export const DEFAULT_TTY_YIELD_MS = 10_000
+export const DEFAULT_WRITE_YIELD_MS = 250
+export const MAX_WRITE_YIELD_MS = 30_000
 export const MIN_EMPTY_POLL_MS = 5_000
-export const MAX_EMPTY_POLL_MS = 300_000
+export const MAX_EMPTY_POLL_MS = 240_000
+export const DEFAULT_EMPTY_POLL_MS = 30_000
+export const DEFAULT_TTY_EMPTY_POLL_MS = 5_000
+
+/** Resolves and clamps a command's initial wait, capping omitted TTY waits at 10,000 ms. */
+export const resolveExecYieldMs = (requestedMs: number | undefined, defaultMs: number, tty: boolean): number => {
+  const effective =
+    requestedMs !== undefined && !Number.isNaN(requestedMs)
+      ? requestedMs
+      : tty
+        ? Math.min(defaultMs, DEFAULT_TTY_YIELD_MS)
+        : defaultMs
+  return Math.min(Math.max(effective, MIN_YIELD_MS), MAX_YIELD_MS)
+}
+
+/** Resolves and clamps a `write_stdin` wait for an empty poll or a stdin write. */
+export const resolveWriteYieldMs = (requestedMs: number | undefined, chars: string, tty: boolean): number => {
+  const hasRequest = requestedMs !== undefined && !Number.isNaN(requestedMs)
+  if (chars === "") {
+    const effective = hasRequest ? requestedMs : tty ? DEFAULT_TTY_EMPTY_POLL_MS : DEFAULT_EMPTY_POLL_MS
+    return Math.min(Math.max(effective, MIN_EMPTY_POLL_MS), MAX_EMPTY_POLL_MS)
+  }
+  const effective = hasRequest ? requestedMs : DEFAULT_WRITE_YIELD_MS
+  return Math.min(Math.max(effective, MIN_YIELD_MS), MAX_WRITE_YIELD_MS)
+}
 /** How long output may still arrive after a process exits. */
 const POST_EXIT_CLOSE_MS = 50
 /** The most recently used processes pruning spares, as Codex does, while the limit leaves room for one more. */
@@ -61,6 +88,11 @@ export interface Collected {
 /** A command refused before it started, with the reason the model receives. */
 export class CommandRefused extends Error {
   readonly _tag = "CommandRefused"
+}
+
+/** A write to a non-TTY process whose stdin is closed, with the reason the model receives. */
+export class StdinClosed extends Error {
+  readonly _tag = "StdinClosed"
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
@@ -220,7 +252,7 @@ export class ShellProcesses {
         },
       })
     } else {
-      proc = Bun.spawn(argv, { cwd, env, detached: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+      proc = Bun.spawn(argv, { cwd, env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
       const drain = async (stream: ReadableStream<Uint8Array>) => {
         for await (const chunk of stream) push(chunk)
       }
@@ -300,7 +332,7 @@ export class ShellProcesses {
 
   /**
    * Runs `command` in a new process of the login shell, in `cwd`, and
-   * returns at its exit or after `yieldMs`, clamped to 250 to 30,000 ms.
+   * returns at its exit or after `yieldMs`, clamped to 250 to 240,000 ms.
    * `onRunning` receives the process id as soon as the process exists.
    */
   exec(options: {
@@ -328,22 +360,32 @@ export class ShellProcesses {
 
   /**
    * Writes `chars` to a session's process and collects its output: 250 ms
-   * by default after a write, at most 30,000 ms; 5,000 to 300,000 ms for an
-   * empty poll. A `\u0003` interrupts the process: through the PTY's line
-   * discipline with a terminal, as SIGINT to its process group without one.
-   * Returns null when the session holds no such process.
+   * by default after a write, clamped to 250 to 30,000 ms; empty polls
+   * default to 30,000 ms on pipes or 5,000 ms with a terminal, clamped to
+   * 5,000 to 240,000 ms. A `\u0003` interrupts the process: through the
+   * PTY's line discipline with a terminal, as SIGINT to its process group
+   * without one. Non-empty writes other than `\u0003` fail with
+   * `StdinClosed` when the process runs without a terminal. Returns null
+   * when the session holds no such process.
    */
-  write(options: { readonly sessionId: string; readonly processId: number; readonly chars: string; readonly yieldMs: number }): Effect.Effect<Collected | null> {
+  write(options: {
+    readonly sessionId: string
+    readonly processId: number
+    readonly chars: string
+    readonly yieldMs?: number | undefined
+  }): Effect.Effect<Collected | null, StdinClosed> {
     const self = this
     return Effect.gen(function* () {
       const process = self.sessions.get(options.sessionId)?.get(options.processId)
       if (process === undefined) return null
+      if (!process.tty && options.chars !== "" && options.chars !== "\u0003") {
+        return yield* Effect.fail(new StdinClosed("stdin is closed for this process; rerun shell_exec_command with tty=true to keep stdin open."))
+      }
       return yield* process.lock.withPermits(1)(
         Effect.gen(function* () {
           const started = performance.now()
           if (options.chars !== "") self.send(process, options.chars)
-          const floor = Math.max(options.yieldMs, MIN_YIELD_MS)
-          const waitMs = options.chars === "" ? Math.min(Math.max(floor, MIN_EMPTY_POLL_MS), MAX_EMPTY_POLL_MS) : Math.min(floor, MAX_YIELD_MS)
+          const waitMs = resolveWriteYieldMs(options.yieldMs, options.chars, process.tty)
           return yield* self.collect(process, started, started + waitMs)
         }),
       )
@@ -358,22 +400,12 @@ export class ShellProcesses {
       } catch {}
       return
     }
-    const text = chars.replaceAll("\u0003", "")
-    if (text !== "") {
-      const stdin = process.proc.stdin as import("bun").FileSink
+    try {
+      globalThis.process.kill(-process.proc.pid, "SIGINT")
+    } catch {
       try {
-        stdin.write(text)
-        stdin.flush()
+        process.proc.kill("SIGINT")
       } catch {}
-    }
-    if (chars.includes("\u0003")) {
-      try {
-        globalThis.process.kill(-process.proc.pid, "SIGINT")
-      } catch {
-        try {
-          process.proc.kill("SIGINT")
-        } catch {}
-      }
     }
   }
 

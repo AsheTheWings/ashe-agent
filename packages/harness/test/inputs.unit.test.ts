@@ -84,7 +84,7 @@ describe("defaults", () => {
       "/home/owner/.agents/skills",
       "/home/owner/.config/ashe-agent/skills",
     ])
-    expect(resolution.inputs.shellYieldMs).toBe(10_000)
+    expect(resolution.inputs.shellYieldMs).toBe(30_000)
     expect(resolution.inputs.contentMaxOriginalBytes).toBe(32 * 1024 ** 2)
     expect(resolution.inputs.contentMaxImageBytes).toBe(20 * 1024 ** 2)
     expect(resolution.inputs.contentMaxAttachments).toBe(10)
@@ -273,11 +273,11 @@ describe("boundaries", () => {
     expect(accepts({ ASHE_AGENT_LISTEN_PORT: "7420.5" })).toBe(false)
   })
 
-  test("the shell yield spans 250 to 30000 ms", () => {
+  test("the shell yield spans 250 to 240000 ms", () => {
     expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "250" })).toBe(true)
     expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "249" })).toBe(false)
-    expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "30000" })).toBe(true)
-    expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "30001" })).toBe(false)
+    expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "240000" })).toBe(true)
+    expect(accepts({ ASHE_AGENT_SHELL_YIELD_MS: "240001" })).toBe(false)
   })
 
   test("counts and budgets are at least 1", () => {

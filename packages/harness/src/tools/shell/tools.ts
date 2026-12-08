@@ -11,7 +11,7 @@ import { resolve } from "node:path"
 import { Effect, Schema } from "effect"
 import { builtinTool, type Tool, type ToolResult } from "../../agent/tools.ts"
 import { truncateToTokens } from "./output.ts"
-import { CommandRefused, type Collected, type ShellProcesses } from "./processes.ts"
+import { CommandRefused, resolveExecYieldMs, StdinClosed, type Collected, type ShellProcesses } from "./processes.ts"
 
 export interface ShellToolOptions {
   /** Milliseconds a command runs before it yields, unless its call says otherwise. */
@@ -26,10 +26,12 @@ const ExecArgs = Schema.Struct({
     Schema.String.annotate({ description: "Working directory for the command. Defaults to the session directory." }),
   ),
   tty: Schema.optionalKey(
-    Schema.Boolean.annotate({ description: "True allocates a PTY for the command; false or omitted uses plain pipes." }),
+    Schema.Boolean.annotate({ description: "True allocates a PTY with open stdin; false or omitted uses plain pipes with stdin closed." }),
   ),
   yield_time_ms: Schema.optionalKey(
-    Schema.Number.annotate({ description: "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms." }),
+    Schema.Number.annotate({
+      description: "Wait before yielding output. Defaults to 30000 ms on pipes or at most 10000 ms with tty; effective range is 250-240000 ms.",
+    }),
   ),
   max_output_tokens: Schema.optionalKey(
     Schema.Number.annotate({ description: "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy." }),
@@ -41,10 +43,15 @@ const ExecArgs = Schema.Struct({
 
 const WriteArgs = Schema.Struct({
   process_id: Schema.Number.annotate({ description: "Identifier of the running process, from shell_exec_command." }),
-  chars: Schema.optionalKey(Schema.String.annotate({ description: "Bytes to write to stdin. Defaults to empty, which polls without writing." })),
+  chars: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Bytes to write to stdin. Defaults to empty, which polls without writing. Without tty, only empty polls and \\u0003 interrupts are accepted.",
+    }),
+  ),
   yield_time_ms: Schema.optionalKey(
     Schema.Number.annotate({
-      description: "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.",
+      description:
+        "Wait before yielding output. Non-empty writes default to 250 ms (range 250-30000 ms); empty polls default to 30000 ms on pipes or 5000 ms with tty (range 5000-240000 ms).",
     }),
   ),
   max_output_tokens: Schema.optionalKey(
@@ -94,15 +101,16 @@ export const shellTools = (processes: ShellProcesses, options: ShellToolOptions)
       }
       return { check: { permission: "shell", subjects: [args.cmd], patterns: [args.cmd] }, plan: cwd }
     },
-    run: (args, run, cwd) =>
-      Effect.runPromise(
+    run: (args, run, cwd) => {
+      const tty = args.tty ?? false
+      return Effect.runPromise(
         processes.exec({
           sessionId: run.sessionId,
           command: args.cmd,
           cwd,
-          tty: args.tty ?? false,
+          tty,
           login: args.login ?? true,
-          yieldMs: args.yield_time_ms ?? options.yieldMs,
+          yieldMs: resolveExecYieldMs(args.yield_time_ms, options.yieldMs, tty),
           onRunning: (processId) => run.onCancel(stillRunning(processId)),
         }),
         { signal: run.signal },
@@ -112,7 +120,8 @@ export const shellTools = (processes: ShellProcesses, options: ShellToolOptions)
           if (error instanceof CommandRefused) return { outcome: "failed", content: error.message } satisfies ToolResult
           throw error
         },
-      ),
+      )
+    },
   }),
   builtinTool({
     namespace: "shell",
@@ -120,20 +129,27 @@ export const shellTools = (processes: ShellProcesses, options: ShellToolOptions)
     permission: null,
     description: "Writes characters to a running process from shell_exec_command and returns its recent output.",
     args: WriteArgs,
-    run: async (args, run) => {
+    run: (args, run) => {
       run.onCancel(stillRunning(args.process_id))
       const chars = args.chars ?? ""
-      const collected = await Effect.runPromise(
-        processes.write({ sessionId: run.sessionId, processId: args.process_id, chars, yieldMs: args.yield_time_ms ?? (chars === "" ? 0 : 250) }),
+      return Effect.runPromise(
+        processes.write({ sessionId: run.sessionId, processId: args.process_id, chars, yieldMs: args.yield_time_ms }),
         { signal: run.signal },
+      ).then(
+        (collected) => {
+          if (collected === null) {
+            return {
+              outcome: "failed",
+              content: `There is no process with process_id ${args.process_id} in this session: it exited and its output was returned, was ended to make room for newer processes, or ended when the server stopped.`,
+            } satisfies ToolResult
+          }
+          return render(collected, args.max_output_tokens ?? options.maxOutputTokens)
+        },
+        (error: unknown) => {
+          if (error instanceof StdinClosed) return { outcome: "failed", content: error.message } satisfies ToolResult
+          throw error
+        },
       )
-      if (collected === null) {
-        return {
-          outcome: "failed",
-          content: `There is no process with process_id ${args.process_id} in this session: it exited and its output was returned, was ended to make room for newer processes, or ended when the server stopped.`,
-        }
-      }
-      return render(collected, args.max_output_tokens ?? options.maxOutputTokens)
     },
   }),
 ]

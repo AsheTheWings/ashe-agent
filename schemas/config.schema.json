@@ -285,7 +285,7 @@
     "shellYieldMs": {
       "type": "integer",
       "minimum": 250,
-      "maximum": 30000,
+      "maximum": 240000,
       "description": "Milliseconds a shell command runs before it yields, unless its call says otherwise."
     },
     "shellMaxOutputTokens": {
