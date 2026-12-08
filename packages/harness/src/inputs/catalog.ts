@@ -208,9 +208,9 @@ export const catalog = {
     description: "Milliseconds a shell command runs before it yields, unless its call says otherwise.",
     env: "ASHE_AGENT_SHELL_YIELD_MS",
     codec: "json",
-    schema: Schema.Int.check(Schema.isBetween({ minimum: 250, maximum: 30_000 })),
+    schema: Schema.Int.check(Schema.isBetween({ minimum: 250, maximum: 240_000 })),
     processes: serve,
-    defaults: both(() => 10_000),
+    defaults: both(() => 30_000),
   }),
   shellMaxOutputTokens: configuration<typeof PositiveInt, Process>({
     description: "Estimated tokens a shell result holds, unless its call says otherwise.",

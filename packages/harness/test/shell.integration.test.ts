@@ -54,7 +54,7 @@ const withShell = async (
 }
 
 /** Calls a shell tool directly, as a turn of `sessionId` would. */
-const call = (tool: Tool, cwd: string, sessionId: string, args: unknown) => {
+const callResult = (tool: Tool, cwd: string, sessionId: string, args: unknown) => {
   const run: ToolRun = {
     sessionId,
     runId: "r",
@@ -71,8 +71,11 @@ const call = (tool: Tool, cwd: string, sessionId: string, args: unknown) => {
     clock: systemToolClock,
     note: () => undefined,
   }
-  return tool.run(args, run).then((result) => result.content as string)
+  return tool.run(args, run)
 }
+
+const call = (tool: Tool, cwd: string, sessionId: string, args: unknown) =>
+  callResult(tool, cwd, sessionId, args).then((result) => result.content as string)
 
 const processId = (text: string) => Number(/Process running with process_id (\d+)/.exec(text)?.[1])
 const output = (text: string) => text.slice(text.indexOf("Output:\n") + "Output:\n".length)
@@ -133,7 +136,7 @@ describe("shell processes", () => {
       h.model.next(
         callTools([
           { name: "shell_exec_command", args: { cmd: "rm -rf nothing-here" } },
-          { name: "shell_exec_command", args: { cmd: "read line; echo got:$line", yield_time_ms: 250 } },
+          { name: "shell_exec_command", args: { cmd: "read line; echo got:$line", tty: true, yield_time_ms: 250 } },
         ]),
       )
       h.input(id, "run")
@@ -213,21 +216,58 @@ describe("shell processes", () => {
     })
   }, 30_000)
 
-  test("a long command yields a process_id; a write, an empty poll, and \\u0003 reach it", async () => {
+  test("a long TTY command yields a process_id; a write, an empty poll, and \\u0003 reach it", async () => {
     await withShell({}, async (h, processes, tool) => {
       const started = await call(tool("shell_exec_command"), h.dir, "s", {
         cmd: "echo ready; read line; echo got:$line; sleep 60",
+        tty: true,
         yield_time_ms: 1_000,
       })
-      expect(output(started)).toBe("ready\n")
+      expect(output(started)).toContain("ready")
       const id = processId(started)
       expect(processes.ids("s")).toEqual([id])
       const write = tool("shell_write_stdin")
       const answered = await call(write, h.dir, "s", { process_id: id, chars: "hello\n", yield_time_ms: 1_000 })
-      expect(output(answered)).toBe("got:hello\n")
+      expect(output(answered)).toContain("got:hello")
       expect(processId(answered)).toBe(id)
       const polled = await call(write, h.dir, "s", { process_id: id })
       expect(polled).toMatch(/^Wall time: (5|6)\.\d{4} seconds\nProcess running with process_id \d+\nOutput:\n$/)
+      const interrupted = await call(write, h.dir, "s", { process_id: id, chars: "\u0003", yield_time_ms: 5_000 })
+      expect(interrupted).toMatch(/Process exited with code \d+/)
+      expect(processes.ids("s")).toEqual([])
+    })
+  }, 30_000)
+
+  test("without tty, stdin is closed immediately and shell_write_stdin accepts only empty polls and \\u0003", async () => {
+    await withShell({}, async (h, processes, tool) => {
+      const exec = tool("shell_exec_command")
+      const write = tool("shell_write_stdin")
+      const eof = await call(exec, h.dir, "s", {
+        cmd: "if read line; then echo got:$line; else echo eof; fi",
+        yield_time_ms: 5_000,
+      })
+      expect(eof).toContain("Process exited with code 0")
+      expect(output(eof)).toBe("eof\n")
+      const wall = Number(/^Wall time: ([0-9.]+) seconds/.exec(eof)?.[1])
+      expect(wall).toBeLessThan(3)
+
+      const started = await call(exec, h.dir, "s", { cmd: "echo up; sleep 60", yield_time_ms: 500 })
+      expect(output(started)).toBe("up\n")
+      const id = processId(started)
+      expect(processes.ids("s")).toEqual([id])
+
+      for (const chars of ["hello\n", "x\u0003"]) {
+        const rejected = await callResult(write, h.dir, "s", { process_id: id, chars, yield_time_ms: 1_000 })
+        expect(rejected).toMatchObject({
+          outcome: "failed",
+          content: "stdin is closed for this process; rerun shell_exec_command with tty=true to keep stdin open.",
+        })
+        expect(processes.ids("s")).toEqual([id])
+      }
+
+      const polled = await call(write, h.dir, "s", { process_id: id, chars: "", yield_time_ms: 5_000 })
+      expect(polled).toMatch(/^Wall time: (5|6)\.\d{4} seconds\nProcess running with process_id \d+\nOutput:\n$/)
+
       const interrupted = await call(write, h.dir, "s", { process_id: id, chars: "\u0003", yield_time_ms: 5_000 })
       expect(interrupted).toMatch(/Process exited with code \d+/)
       expect(processes.ids("s")).toEqual([])
