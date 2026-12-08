@@ -92,6 +92,34 @@ export const highestEffort = (efforts: ReadonlyArray<string>): string | undefine
   return best ?? efforts.at(-1)
 }
 
+/**
+ * The default reasoning effort for auxiliary tasks: `"low"` when listed,
+ * else the lowest ranked effort above `"none"`, else the lowest ranked effort,
+ * falling back to the first listed entry.
+ */
+export const lowestAuxiliaryEffort = (efforts: ReadonlyArray<string>): string | undefined => {
+  if (efforts.length === 0) return undefined
+  const low = efforts.find((effort) => effort.toLowerCase() === "low")
+  if (low !== undefined) return low
+  let bestPositive: string | undefined
+  let bestPositiveRank = Number.POSITIVE_INFINITY
+  let bestAny: string | undefined
+  let bestAnyRank = Number.POSITIVE_INFINITY
+  for (const effort of efforts) {
+    const rank = EFFORT_RANK[effort.toLowerCase()]
+    if (rank === undefined) continue
+    if (rank > 0 && rank < bestPositiveRank) {
+      bestPositive = effort
+      bestPositiveRank = rank
+    }
+    if (rank < bestAnyRank) {
+      bestAny = effort
+      bestAnyRank = rank
+    }
+  }
+  return bestPositive ?? bestAny ?? efforts[0]
+}
+
 /** A model's resolved default reasoning effort: its configured entry setting, else its highest listed effort, else null. */
 export const defaultReasoningEffort = (model: ConfiguredModel): string | null =>
   model.efforts.length === 0

@@ -392,7 +392,6 @@ cover what AG-UI does not:
 | `DEVELOPER_MESSAGE` | A developer message delivered into a run, with each component's type, heading, and text. |
 | `SESSION_ERROR` | An error that ends nothing, such as unreadable user instructions, with a code, a message, and the run it arose in. |
 | `TIMELINE_ENTRY` | A timeline entry recorded in a run: its number, kind, fields, and for a `done` entry the entries it resolves. |
-| `TIMELINE_ENTRY_REPLACED` | A compaction entry's text replaced, keeping its number and place. |
 | `WORKFLOW_STARTED` | A session workflow started (`workflow: "context_management"`), with its trigger (`threshold` when the reserve ran short, `limit` at the context limit) and `runId`. |
 | `TOOL_RESULTS_CLEARED` | A context management clearing, its attempt from 1 to 3, and the estimated tokens it freed. |
 | `VALIDATION_FAILED` | A context management check of `research/` and `memory-draft/` found violations, with its attempt and each violation. |

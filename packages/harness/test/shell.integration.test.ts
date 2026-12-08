@@ -93,7 +93,7 @@ describe("shell processes", () => {
         const id = h.create()
         h.model.next(
           callTools([{
-            name: "shell_exec_command",
+            name: "shell_command",
             args: { cmd: "seq -f 'line-%g' 1 200000", max_output_tokens: 50 },
           }]),
           say("captured"),
@@ -135,8 +135,8 @@ describe("shell processes", () => {
       const id = h.create()
       h.model.next(
         callTools([
-          { name: "shell_exec_command", args: { cmd: "rm -rf nothing-here" } },
-          { name: "shell_exec_command", args: { cmd: "read line; echo got:$line", tty: true, yield_time_ms: 250 } },
+          { name: "shell_command", args: { cmd: "rm -rf nothing-here" } },
+          { name: "shell_command", args: { cmd: "read line; echo got:$line", tty: true, yield_time_ms: 250 } },
         ]),
       )
       h.input(id, "run")
@@ -165,7 +165,7 @@ describe("shell processes", () => {
       await withShell({ envFile: content }, async (h, processes, tool, envFile) => {
         chmodSync(envFile!, mode)
         const marker = join(h.dir, "ran")
-        const text = await call(tool("shell_exec_command"), h.dir, "s", { cmd: `touch ${marker}` })
+        const text = await call(tool("shell_command"), h.dir, "s", { cmd: `touch ${marker}` })
         expect(text).toEqual(result(envFile!))
         if (mode !== 0o000) expect(text).toContain(`The command did not run: sourcing the shell env file ${envFile} returned status`)
         expect(existsSync(marker)).toBe(false)
@@ -178,14 +178,14 @@ describe("shell processes", () => {
     await withShell(
       { envFile: "case foo in @(foo|bar)) export OK=yes;; esac\n", home: { ".bash_profile": "shopt -s extglob\n" } },
       async (h, _processes, tool) => {
-        expect(output(await call(tool("shell_exec_command"), h.dir, "s", { cmd: "echo OK=$OK" }))).toBe("OK=yes\n")
+        expect(output(await call(tool("shell_command"), h.dir, "s", { cmd: "echo OK=$OK" }))).toBe("OK=yes\n")
       },
     )
   }, 30_000)
 
   test("a command runs in its workdir, else the starting directory, after the env file, and ends with its exit code", async () => {
     await withShell({ envFile: "export GREETING=sourced\n" }, async (h, _processes, tool) => {
-      const exec = tool("shell_exec_command")
+      const exec = tool("shell_command")
       mkdirSync(join(h.dir, "sub"))
       const root = realpathSync(h.dir)
       expect(output(await call(exec, h.dir, "s", { cmd: "pwd" }))).toBe(`${root}\n`)
@@ -205,7 +205,7 @@ describe("shell processes", () => {
       h.input(id, "first")
       await h.turnsEnded(id, 1)
       const fork = h.hub.fork(id, undefined).id
-      h.model.next(callTools([{ name: "shell_exec_command", args: { cmd: "pwd; ls -a" } }]), say("done"))
+      h.model.next(callTools([{ name: "shell_command", args: { cmd: "pwd; ls -a" } }]), say("done"))
       h.input(fork, "where")
       await h.turnsEnded(fork, 2)
       const result = h.events(fork).find((event) => event.event.type === "TOOL_CALL_RESULT")!.event as { content: string }
@@ -218,7 +218,7 @@ describe("shell processes", () => {
 
   test("a long TTY command yields a process_id; a write, an empty poll, and \\u0003 reach it", async () => {
     await withShell({}, async (h, processes, tool) => {
-      const started = await call(tool("shell_exec_command"), h.dir, "s", {
+      const started = await call(tool("shell_command"), h.dir, "s", {
         cmd: "echo ready; read line; echo got:$line; sleep 60",
         tty: true,
         yield_time_ms: 1_000,
@@ -240,7 +240,7 @@ describe("shell processes", () => {
 
   test("without tty, stdin is closed immediately and shell_write_stdin accepts only empty polls and \\u0003", async () => {
     await withShell({}, async (h, processes, tool) => {
-      const exec = tool("shell_exec_command")
+      const exec = tool("shell_command")
       const write = tool("shell_write_stdin")
       const eof = await call(exec, h.dir, "s", {
         cmd: "if read line; then echo got:$line; else echo eof; fi",
@@ -260,7 +260,7 @@ describe("shell processes", () => {
         const rejected = await callResult(write, h.dir, "s", { process_id: id, chars, yield_time_ms: 1_000 })
         expect(rejected).toMatchObject({
           outcome: "failed",
-          content: "stdin is closed for this process; rerun shell_exec_command with tty=true to keep stdin open.",
+          content: "stdin is closed for this process; rerun shell_command with tty=true to keep stdin open.",
         })
         expect(processes.ids("s")).toEqual([id])
       }
@@ -276,7 +276,7 @@ describe("shell processes", () => {
 
   test("a PTY command reads a written line", async () => {
     await withShell({}, async (h, _processes, tool) => {
-      const started = await call(tool("shell_exec_command"), h.dir, "s", { cmd: "read line; echo got:$line", tty: true, yield_time_ms: 500 })
+      const started = await call(tool("shell_command"), h.dir, "s", { cmd: "read line; echo got:$line", tty: true, yield_time_ms: 500 })
       const answered = await call(tool("shell_write_stdin"), h.dir, "s", { process_id: processId(started), chars: "abc\n", yield_time_ms: 2_000 })
       expect(answered).toContain("Process exited with code 0")
       expect(output(answered)).toContain("got:abc")
@@ -287,7 +287,7 @@ describe("shell processes", () => {
 describe("shell limits", () => {
   test("endless output is kept as head and tail within the token budget and 1 MiB", async () => {
     await withShell({}, async (h, _processes, tool) => {
-      const started = await call(tool("shell_exec_command"), h.dir, "s", { cmd: "yes 0123456789", yield_time_ms: 1_000, max_output_tokens: 100 })
+      const started = await call(tool("shell_command"), h.dir, "s", { cmd: "yes 0123456789", yield_time_ms: 1_000, max_output_tokens: 100 })
       expect(started).toMatch(/Original token count: \d+\nOutput:\nWarning: truncated output/)
       const kept = output(started)
       expect(kept).toMatch(/…\d+ tokens truncated…/)
@@ -303,7 +303,7 @@ describe("shell limits", () => {
 
   test("starting a process at the limit ends the least recently used one past the eight newest, preferring an exited one", async () => {
     await withShell({ maxProcesses: 10 }, async (h, processes, tool) => {
-      const exec = tool("shell_exec_command")
+      const exec = tool("shell_command")
       const start = async (cmd: string) => processId(await call(exec, h.dir, "s", { cmd, yield_time_ms: 250 }))
       const first = await start("sleep 60")
       const second = await start("sleep 1")
@@ -323,7 +323,7 @@ describe("shell limits", () => {
   test("a cancel after output arrived keeps that output for the next result", async () => {
     await withShell({}, async (h, processes) => {
       const id = h.create()
-      h.model.next(callTools([{ name: "shell_exec_command", args: { cmd: "echo started; sleep 60", yield_time_ms: 30_000 } }]))
+      h.model.next(callTools([{ name: "shell_command", args: { cmd: "echo started; sleep 60", yield_time_ms: 30_000 } }]))
       h.input(id, "run")
       const process = await waitFor("the process's output", () => {
         const [candidate] = processes.ids(id)
@@ -341,7 +341,7 @@ describe("shell limits", () => {
   test("a cancel ends the waiting call and leaves its process running and addressable", async () => {
     await withShell({}, async (h, processes) => {
       const id = h.create()
-      h.model.next(callTools([{ name: "shell_exec_command", args: { cmd: "echo started; sleep 60", yield_time_ms: 30_000 } }]))
+      h.model.next(callTools([{ name: "shell_command", args: { cmd: "echo started; sleep 60", yield_time_ms: 30_000 } }]))
       h.input(id, "run")
       await waitFor("the process", () => (processes.ids(id).length === 1 ? true : undefined))
       h.hub.cancel(id)
@@ -361,9 +361,9 @@ describe("shell limits", () => {
 
   test("a server stop ends every process and what exited commands left running, and a write to a gone process_id says so", async () => {
     await withShell({}, async (h, processes, tool) => {
-      const started = await call(tool("shell_exec_command"), h.dir, "s", { cmd: "echo $$; sleep 60", yield_time_ms: 500 })
+      const started = await call(tool("shell_command"), h.dir, "s", { cmd: "echo $$; sleep 60", yield_time_ms: 500 })
       const pid = Number(output(started).trim())
-      const left = await call(tool("shell_exec_command"), h.dir, "s", { cmd: "sleep 60 >/dev/null 2>&1 & echo $!" })
+      const left = await call(tool("shell_command"), h.dir, "s", { cmd: "sleep 60 >/dev/null 2>&1 & echo $!" })
       expect(left).toContain("Process exited with code 0")
       const child = Number(output(left).trim())
       const alive = async (target: number) => (await Bun.$`kill -0 ${target}`.nothrow().quiet()).exitCode === 0
@@ -382,7 +382,7 @@ describe("shell processes after a history change", () => {
   test("a rewind leaves a session's process addressable, and a fork starts with none", async () => {
     await withShell({}, async (h, processes) => {
       const id = h.create()
-      h.model.next(callTools([{ name: "shell_exec_command", args: { cmd: "echo up; sleep 60", yield_time_ms: 250 } }]), say("started"))
+      h.model.next(callTools([{ name: "shell_command", args: { cmd: "echo up; sleep 60", yield_time_ms: 250 } }]), say("started"))
       h.input(id, "start")
       await h.turnsEnded(id, 1)
       const [process] = processes.ids(id)
@@ -413,7 +413,7 @@ describe("process groups left by exited commands", () => {
   test("a grandchild started after its parent's exit is ended at stop", async () => {
     await withShell({}, async (h, processes, tool) => {
       const marker = join(h.dir, "grandchild")
-      const started = await call(tool("shell_exec_command"), h.dir, "s", {
+      const started = await call(tool("shell_command"), h.dir, "s", {
         cmd: `(sleep 0.5; sleep 60 </dev/null >/dev/null 2>&1 & echo $! > ${marker}) </dev/null >/dev/null 2>&1 &`,
         yield_time_ms: 1_000,
       })
@@ -446,7 +446,7 @@ describe("process groups left by exited commands", () => {
           process.kill(-leader.pid, "SIGKILL")
         } catch {}
       }
-      const done = await call(tool("shell_exec_command"), h.dir, "s", { cmd: "echo $$" })
+      const done = await call(tool("shell_command"), h.dir, "s", { cmd: "echo $$" })
       const pid = Number(output(done).trim())
       await waitFor("the command's group to empty", async () => ((await Bun.$`pgrep -g ${pid}`.nothrow().quiet()).stdout.toString().trim() === "" ? true : undefined))
       expect(processes.ids("s")).toEqual([])

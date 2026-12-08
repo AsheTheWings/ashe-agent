@@ -577,16 +577,16 @@ describe("the agent loop", () => {
     })
   })
 
-  test("a post-commit context failure keeps the durable model call and assistant response", async () => {
+  test("a post-commit failure keeps the durable model call and assistant response", async () => {
     await withHarness(async (h) => {
       const id = h.create()
       const waiting = gate()
       h.model.next(hold(waiting.promise, say("committed survives")))
       h.input(id, "run")
       await h.calls(1)
-      const context = (h.hub as unknown as { context: { afterItems: (sessionId: string, turn: unknown) => void } }).context
-      context.afterItems = () => {
-        throw new Error("post-commit context failed")
+      const hub = h.hub as unknown as { publishAssistant: (...args: Array<unknown>) => unknown }
+      hub.publishAssistant = () => {
+        throw new Error("post-commit publish failed")
       }
       waiting.open()
       await h.turnsEnded(id, 1)

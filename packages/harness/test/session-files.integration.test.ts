@@ -371,7 +371,7 @@ describe("snapshots and restores", () => {
       await turn(h, restoring, "t1")
       await turn(h, restoring, "t2")
       const running = h.create()
-      h.model.next(blob(73_500), say("filled"))
+      h.model.next(blob(72_000), say("filled"))
       h.input(running, "fill")
       await h.turnsEnded(running, 1)
       const mismatched = h.create()
@@ -383,7 +383,7 @@ describe("snapshots and restores", () => {
       repair()
       // A ContextManagement workflow whose draft holds a new secondary timeline is left running.
       const draft = join(h.sessionDir(running), "memory-draft", "notes.md")
-      h.model.next(blob(5_000), hold(new Promise(() => {})))
+      h.model.next(blob(7_000), hold(new Promise(() => {})))
       h.input(running, "long")
       await waitFor("ContextManagement workflow", () => (ofType(h.events(running), "WORKFLOW_STARTED").length > 0 ? true : undefined))
       writeFileSync(draft, "---\ndescription: Notes\n---\n")
@@ -424,7 +424,7 @@ describe("memory generations", () => {
       const id = h.create()
       publishMemory(h, id, { "old.md": "---\ndescription: Old\n---\n" })
       const before = h.hub.store.files.generations(id).memory
-      h.model.next(blob(73_500), say("filled"))
+      h.model.next(blob(72_000), say("filled"))
       h.input(id, "fill")
       await h.turnsEnded(id, 1)
       const draft = join(h.sessionDir(id), "memory-draft")
@@ -433,7 +433,7 @@ describe("memory generations", () => {
         rmSync(join(draft, "old.md"))
         writeFileSync(join(draft, "new.md"), "---\ndescription: New\n---\n")
       }
-      h.model.next(blob(5_000), doing(edit, "in order"), say("continued"))
+      h.model.next(blob(7_000), doing(edit, "in order"), say("continued"))
       h.input(id, "go")
       await h.turnsEnded(id, 3)
       const generation = h.hub.store.files.generations(id).memory

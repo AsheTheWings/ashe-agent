@@ -4,14 +4,14 @@ The agent's built-in tools are grouped in namespaces. Models receive each
 as a plain function tool named `<namespace>_<tool>`, since not every
 provider accepts namespaced or dotted tool names. A built-in tool's
 schema admits only the arguments it names; a call with any other
-argument, such as a `shell` argument to `shell_exec_command`, fails
+argument, such as a `shell` argument to `shell_command`, fails
 without running.
 
 | Tool | Permission | Subjects |
 | --- | --- | --- |
 | `file_read` | `read` | each file read, resolved |
 | `file_patch` | `edit` | each path the patch writes, reads to update, or removes, resolved |
-| `shell_exec_command` | `shell` | the command text, `cmd` |
+| `shell_command` | `shell` | the command text, `cmd` |
 | `shell_write_stdin` | none | covered by the check of the command that started the process |
 | `web_search` | `web` | the query |
 | `web_fetch` | `web` | each URL |
@@ -213,14 +213,14 @@ the model cannot view images otherwise. Text renderings of the
 conversation, such as transcripts of another model's work, show the
 image as `[image: <path>]`.
 
-## `shell_exec_command` and `shell_write_stdin`
+## `shell_command` and `shell_write_stdin`
 
 The shell tools follow Codex's `exec_command` and `write_stdin`, so a
 model trained on Codex uses them as it knows them. Codex's `session_id` is
 named `process_id`, and the arguments choosing a shell, an approval, a
 sandbox, or an environment are left out.
 
-`shell_exec_command` runs `cmd` in a new process of the server user's
+`shell_command` runs `cmd` in a new process of the server user's
 login shell, as `<shell> -lc <cmd>`, or `-c` when `login` is false. The
 shell is the one the user database gives the server's user, through
 `getent passwd`, or `/bin/sh` when it gives none or a non-login shell

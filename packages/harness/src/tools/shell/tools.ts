@@ -42,7 +42,7 @@ const ExecArgs = Schema.Struct({
 })
 
 const WriteArgs = Schema.Struct({
-  process_id: Schema.Number.annotate({ description: "Identifier of the running process, from shell_exec_command." }),
+  process_id: Schema.Number.annotate({ description: "Identifier of the running process, from shell_command." }),
   chars: Schema.optionalKey(
     Schema.String.annotate({
       description: "Bytes to write to stdin. Defaults to empty, which polls without writing. Without tty, only empty polls and \\u0003 interrupts are accepted.",
@@ -82,7 +82,7 @@ const stillRunning = (processId: number) =>
   `Its process keeps running as process_id ${processId}; poll it or write to it with shell_write_stdin.`
 
 /**
- * `shell_exec_command` and `shell_write_stdin`: Codex's unified exec, run
+ * `shell_command` and `shell_write_stdin`: Codex's unified exec, run
  * as the server's own user without a sandbox. A command is checked under
  * the `shell` permission by its text; writes to its process are covered by
  * that check.
@@ -90,7 +90,7 @@ const stillRunning = (processId: number) =>
 export const shellTools = (processes: ShellProcesses, options: ShellToolOptions): ReadonlyArray<Tool> => [
   builtinTool<typeof ExecArgs, string>({
     namespace: "shell",
-    name: "exec_command",
+    name: "command",
     permission: "shell",
     description: "Runs a command in a PTY or on pipes, returning output or a process_id for ongoing interaction.",
     args: ExecArgs,
@@ -127,7 +127,7 @@ export const shellTools = (processes: ShellProcesses, options: ShellToolOptions)
     namespace: "shell",
     name: "write_stdin",
     permission: null,
-    description: "Writes characters to a running process from shell_exec_command and returns its recent output.",
+    description: "Writes characters to a running process from shell_command and returns its recent output.",
     args: WriteArgs,
     run: (args, run) => {
       run.onCancel(stillRunning(args.process_id))
