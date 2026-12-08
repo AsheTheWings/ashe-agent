@@ -77,7 +77,7 @@ describe("withheld tools", () => {
   test("a wholly denied built-in tool, MCP server, and code mode tool are absent from the tools and the catalog", async () => {
     await withTools({ shell: "deny", "docs_*": "deny", vault_unseal: "deny", web: { "*": "deny", "https://docs.example.com/*": "allow" }, skill: { secret: "deny" } }, async (h) => {
       const { tools, first } = await firstCall(h)
-      expect(tools).not.toContain("shell_exec_command")
+      expect(tools).not.toContain("shell_command")
       expect(tools).not.toContain("docs_search")
       // A later narrower allow keeps web tools offered; a tool without a permission is withheld only by its own name.
       expect(tools).toEqual(expect.arrayContaining(["file_read", "file_patch", "shell_write_stdin", "web_search", "web_fetch", "skill", "execute"]))

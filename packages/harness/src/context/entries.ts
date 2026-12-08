@@ -15,7 +15,7 @@ export interface Entry {
   /** Whether the entry was trimmed from the primary timeline. */
   readonly trimmed: boolean
   readonly runId: string
-  /** The checkpoint window that was current when the entry, or a compaction entry's text, was recorded. */
+  /** The checkpoint window that was current when the entry was recorded. */
   readonly windowPosition: number
 }
 
@@ -111,7 +111,7 @@ const fieldProblem = (index: number, field: string, value: string): string | nul
 
 /**
  * Validates a `context_append` batch against the session's entries: 1 to
- * 16 entries, each field of 1 to 120 code points on one line, and each
+ * 16 entries, each field of 1 to 180 code points on one line, and each
  * `resolves` of 1 to 16 numbers naming an unresolved open or problem entry
  * of the session that no other `resolves` of the batch names. Returns the
  * entries to record, or every problem found.

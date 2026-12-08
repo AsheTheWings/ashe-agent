@@ -25,7 +25,7 @@ export class RoutedModel implements ModelPort {
   readonly auxiliary: Array<{ readonly kind: AuxiliaryKind; readonly call: ModelCall }> = []
   private readonly queues: Record<AuxiliaryKind, Array<Reply>> = { compaction: [], research: [], handoff: [] }
   private readonly defaults: Record<AuxiliaryKind, Reply> = {
-    compaction: say("Requests:\n- the user's request"),
+    compaction: say("<user>the user's request</user>"),
     research: say("The file gained a finding."),
     handoff: say("Task:\n- the task"),
   }

@@ -3,7 +3,7 @@ import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages"
 import { Schema } from "effect"
 import { escapeTags, lowerHeadings } from "../src/agent/blocks.ts"
 import { isContextOverflow } from "../src/agent/model.ts"
-import { builtinTool, systemToolClock } from "../src/agent/tools.ts"
+import { builtinTool, closestOfferedTool, systemToolClock } from "../src/agent/tools.ts"
 import { renderTranscript, renderWindow, unansweredCalls } from "../src/agent/window.ts"
 import { developerBlock, type Component, type InstructionsState } from "../src/context/components.ts"
 import { instructionsChange, instructionsState } from "../src/context/seed.ts"
@@ -247,5 +247,29 @@ describe("tools and providers", () => {
     const env: Record<string, string | undefined> = { OPENAI_BASE_URL: "x", LANGSMITH_TRACING: "true", LANGCHAIN_VERBOSE: "1", LC_OUTPUT_VERSION: "v1", PATH: "/bin", ASHE_AGENT_PROVIDERS: "{}" }
     expect([...removeDependencyVariables(env)].sort()).toEqual(["LANGCHAIN_VERBOSE", "LANGSMITH_TRACING", "LC_OUTPUT_VERSION", "OPENAI_BASE_URL"])
     expect(env).toEqual({ PATH: "/bin", ASHE_AGENT_PROVIDERS: "{}" })
+  })
+
+  test("closestOfferedTool suggests close typos and transposed names without false positives across namespaces", () => {
+    const offered = [
+      "file_read",
+      "file_patch",
+      "shell_command",
+      "shell_write_stdin",
+      "db_query",
+      "db_delete",
+      "context_append",
+      "context_get_open_items",
+    ]
+    expect(closestOfferedTool("shell_exec_command", offered)).toBe("shell_command")
+    expect(closestOfferedTool("exec_command", offered)).toBe("shell_command")
+    expect(closestOfferedTool("read_file", offered)).toBe("file_read")
+    expect(closestOfferedTool("write_stdin", offered)).toBe("shell_write_stdin")
+    expect(closestOfferedTool("context_apend", offered)).toBe("context_append")
+    expect(closestOfferedTool("db_select", offered)).toBeNull()
+    expect(closestOfferedTool("file_edit", offered)).toBeNull()
+    expect(closestOfferedTool("context_ask_question", offered)).toBeNull()
+    expect(closestOfferedTool("blob", offered)).toBeNull()
+    expect(closestOfferedTool("touch", offered)).toBeNull()
+    expect(closestOfferedTool("", offered)).toBeNull()
   })
 })

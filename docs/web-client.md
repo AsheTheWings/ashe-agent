@@ -111,13 +111,14 @@ clickable immediate-parent session link that opens the parent session at the
 forked turn) separated by horizontal dividers—rendering safe GFM Markdown in
 `SYSTEM-MESSAGE`, `DEVELOPER-MESSAGE` (with syntax-highlighted TypeScript code
 blocks for Code Mode Catalog signatures and visible harness block delimiters),
-`AGENT-THOUGHT`, `AGENT-MESSAGE`, and peer-agent `USER-MESSAGE` while keeping
+`AGENT-THOUGHT`, and `AGENT-MESSAGE` (local and external-agent) while keeping
 human `USER-MESSAGE` as plain text, supporting per-block collapse and
-per-block-type `Show` / `Collapse` / `Hide` display rules, omitting
+per-block-type `Show` / `Collapse` / `Hide` display rules (grouping
+external-agent blocks under `Agent`), omitting
 empty text-less agent carrier entries, grouping each block's header metadata (including human-readable full date/time and
 compact estimated token count with exact tooltips) inline on the left, showing
-agent/model identity on agent blocks and on peer-agent `USER-MESSAGE` entries
-(linked to the sender session), rendering `AGENT-TOOL` input and result in
+agent/model identity on agent blocks and on external-agent `AGENT-MESSAGE` blocks
+(with the `AA` monogram, user-block title color, and link to the sender session), rendering `AGENT-TOOL` input and result in
 equal-height scrollable panes with formatted syntax-colored JSON (expanding
 slightly when a payload nearly fits to avoid tiny scrollbars) and semantic
 outcome badges, streaming active-turn developer, user, peer-agent, thought,

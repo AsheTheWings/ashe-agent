@@ -26,17 +26,23 @@ const StatementItem = Schema.Struct({
 const ListArgs = Schema.Struct({})
 
 const SchemaArgs = Schema.Struct({
-  name: Schema.NonEmptyString.annotate({ description: "Named agent SQLite database (lowercase letters, digits, internal hyphens)." }),
+  name: Schema.NonEmptyString.annotate({
+    description: "Logical name of a managed agent database under <state-dir>/agent-dbs (not a file path; lowercase letters, digits, internal hyphens).",
+  }),
 })
 
 const QueryArgs = Schema.Struct({
-  name: Schema.NonEmptyString.annotate({ description: "Named agent SQLite database." }),
+  name: Schema.NonEmptyString.annotate({
+    description: "Logical name of a managed agent database under <state-dir>/agent-dbs (not a file path).",
+  }),
   sql: Schema.NonEmptyString.annotate({ description: "One read-only SQL statement (SELECT, WITH, or VALUES)." }),
   params: Schema.optionalKey(SqlParams),
 })
 
 const ExecuteArgs = Schema.Struct({
-  name: Schema.NonEmptyString.annotate({ description: "Named agent SQLite database (created when absent if within database limit)." }),
+  name: Schema.NonEmptyString.annotate({
+    description: "Logical name of a managed agent database under <state-dir>/agent-dbs (not a file path; created when absent if within database limit).",
+  }),
   sql: Schema.optionalKey(Schema.NonEmptyString.annotate({ description: "One parameterized SQL statement (mutually exclusive with statements)." })),
   params: Schema.optionalKey(SqlParams),
   statements: Schema.optionalKey(
@@ -47,7 +53,9 @@ const ExecuteArgs = Schema.Struct({
 })
 
 const DeleteArgs = Schema.Struct({
-  name: Schema.NonEmptyString.annotate({ description: "Named agent SQLite database to delete." }),
+  name: Schema.NonEmptyString.annotate({
+    description: "Logical name of a managed agent database under <state-dir>/agent-dbs to delete (not a file path).",
+  }),
 })
 
 const jsonResult = (value: unknown): ToolResult => ({
@@ -86,7 +94,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     name: "list",
     permission: "db",
     description:
-      "List owner-scoped named SQLite databases under <state-dir>/agent-dbs with byte size, table count, and modified timestamp.",
+      "List managed owner-scoped SQLite databases under <state-dir>/agent-dbs with byte size, table count, and modified timestamp. Does not access arbitrary filesystem database files.",
     args: ListArgs,
     prepare: () => {
       const subject = agentDbPermissionSubject("list")
@@ -109,7 +117,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     name: "schema",
     permission: "db",
     description:
-      "Inspect tables, columns, indexes, views, and foreign keys of an existing named agent SQLite database without creating it.",
+      "Inspect tables, columns, indexes, views, and foreign keys of an existing managed database under <state-dir>/agent-dbs without creating it. For arbitrary filesystem SQLite files, use shell tools instead.",
     args: SchemaArgs,
     prepare: (args) => {
       try {
@@ -138,7 +146,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     name: "query",
     permission: "db",
     description:
-      "Execute one read-only parameterized SQL query (SELECT, WITH, or VALUES) against an existing named agent SQLite database with bounded rows and result bytes.",
+      "Execute one read-only parameterized SQL query (SELECT, WITH, or VALUES) against an existing managed database under <state-dir>/agent-dbs with bounded rows and result bytes. Not for arbitrary filesystem SQLite files; use shell tools for those.",
     args: QueryArgs,
     prepare: (args) => {
       try {
@@ -168,7 +176,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     name: "execute",
     permission: "db",
     description:
-      "Execute one parameterized SQL statement or an ordered array of statements atomically in a BEGIN IMMEDIATE transaction against a named agent SQLite database, creating it when absent if within limits.",
+      "Execute one parameterized SQL statement or an ordered array of statements atomically in a BEGIN IMMEDIATE transaction against a managed database under <state-dir>/agent-dbs (creating it when absent if within limits). Not for arbitrary filesystem SQLite files.",
     args: ExecuteArgs,
     prepare: (args) => {
       try {
@@ -226,7 +234,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     name: "delete",
     permission: "db",
     description:
-      "Delete an existing named agent SQLite database file and its WAL/SHM sidecars under <state-dir>/agent-dbs.",
+      "Delete an existing managed SQLite database and its WAL/SHM sidecars under <state-dir>/agent-dbs. Does not operate on arbitrary filesystem database files.",
     args: DeleteArgs,
     prepare: (args) => {
       try {

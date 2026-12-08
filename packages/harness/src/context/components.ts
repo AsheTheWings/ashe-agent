@@ -1,6 +1,9 @@
 import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
+import { escapeEntryForContext } from "./auxiliary.ts"
+import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
+import type { EntryKind } from "./entries.ts"
 import harness from "./harness.md" with { type: "text" }
 
 /** How a developer component is injected: rendered at construction, riding on a delivery, or delivered into a UserTurn. */
@@ -53,6 +56,13 @@ export interface SourceStates {
   readonly memoryRestoreGeneration?: number
 }
 
+/** Structured metadata carried by a `session_message` subscription notification component. */
+export interface SessionMessagePublication {
+  readonly sessionId: string
+  readonly category: MessageCategory
+  readonly text: string
+}
+
 /** One unit of harness content under its own `#` heading, and the source states it establishes. */
 export interface Component {
   readonly type: ComponentType
@@ -62,14 +72,23 @@ export interface Component {
   /** The component as the model reads it, its heading line included. */
   readonly text: string
   readonly sources: SourceStates
+  readonly publication?: SessionMessagePublication
 }
 
-const component = (type: ComponentType, name: string, heading: string, body: string, sources: SourceStates = {}): Component => ({
+const component = (
+  type: ComponentType,
+  name: string,
+  heading: string,
+  body: string,
+  sources: SourceStates = {},
+  publication?: SessionMessagePublication,
+): Component => ({
   type,
   name,
   heading,
   text: `# ${heading}\n\n${body.trim()}`,
   sources,
+  ...(publication === undefined ? {} : { publication }),
 })
 
 /** Content placed in a component: reserved tags escaped and headings lowered below the component's own. */
@@ -323,6 +342,8 @@ export const sessionMessage = (
         ? []
         : ["", `Attachments named by the source: ${attachments.map((attachment) => `\`${escapeTags(attachment.name)}\``).join(", ")}.`]),
     ].join("\n"),
+    {},
+    { sessionId: author.sessionId, category, text },
   )
 }
 
@@ -436,16 +457,32 @@ const subList = (lines: ReadonlyArray<string>) => lines.map((line) => `  - ${lin
 export const contextManagementComponent = (options: {
   readonly trigger: ContextTrigger
   readonly reserve: number
+  readonly openItems?: ReadonlyArray<{
+    readonly number: number
+    readonly kind: "open" | "problem"
+    readonly text: string
+    readonly trimmed: boolean
+  }>
   readonly violations: ReadonlyArray<string>
   readonly count: number
   readonly maxFiles: number
 }): Component => {
   const opening =
     options.trigger === "threshold"
-      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Leave the task until the next checkpoint window and put your context in order:`
-      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Only `context_append`, `context_get_open_items`, `shell_exec_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
+      ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins, and put your context in order:`
+      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins. Only `context_append`, `context_get_open_items`, `shell_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain; use shell and file tools only to organize `research/` and `memory-draft/`. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
+  const unresolved = options.openItems ?? []
   const steps = [
-    "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for what remains, and what the checkpoint will not show.",
+    "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for remaining work, and `decision` or `problem` entries the checkpoint will not show.",
+    ...(unresolved.length === 0
+      ? []
+      : [
+          `- Unresolved open and problem items (resolve completed ones with \`done\`):\n${subList(
+            unresolved.map(
+              (item) => `\`[${item.kind.toUpperCase()} #${item.number}]\` ${escapeTags(item.text)}${item.trimmed ? " (trimmed)" : ""}`,
+            ),
+          )}`,
+        ]),
     "- Make any change to the secondary timelines in `memory-draft/`, a writable copy of `memory/` that replaces it once the check passes.",
     ...(options.violations.length === 0 ? [] : [`- Fix these problems in \`research/\` and \`memory-draft/\`:\n${subList(options.violations.map(escapeTags))}`]),
     ...(options.count > options.maxFiles ? [`- \`memory-draft/\` holds ${options.count} files; merge them into at most ${options.maxFiles}.`] : []),
@@ -454,7 +491,7 @@ export const contextManagementComponent = (options: {
     "notification",
     "context_management",
     "Context Management",
-    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nWhen the work is done, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
+    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nOnce your context updates are recorded, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
   )
 }
 
@@ -476,14 +513,18 @@ Text: Lexer passes the fixture suite
 Resolves: #15 [OPEN] Make the lexer pass the fixture suite
 \`\`\`
 
-Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most 120 characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most 64 files. \`research/\` and \`memory-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most 120 characters too.`
+Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most ${ENTRY_FIELD_MAX_LENGTH} characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most ${MEMORY_FILES_MAX} files. \`research/\` and \`memory-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most ${ENTRY_FIELD_MAX_LENGTH} characters too.`
 
 /**
  * The timelines trimmed notification component: the range an idle trimmed,
  * the stored text of trimmed entries the checkpoint window cannot show,
  * and the secondary timeline format and its rules.
  */
-export const timelinesTrimmed = (first: number, last: number, entries: ReadonlyArray<string>): Component =>
+export const timelinesTrimmed = (
+  first: number,
+  last: number,
+  entries: ReadonlyArray<{ readonly kind: EntryKind; readonly text: string }>,
+): Component =>
   component(
     "notification",
     "timelines_trimmed",
@@ -491,7 +532,7 @@ export const timelinesTrimmed = (first: number, last: number, entries: ReadonlyA
     `The primary timeline is over its allowance, so the harness trimmed entries #${first} to #${last} from it. Copy each into exactly one secondary timeline in \`memory-draft/\`, then reply in one line without calling a tool.${
       entries.length === 0
         ? ""
-        : `\n\nThese trimmed entries were written after this checkpoint window began, so nothing above shows them as stored; copy them from here:\n\n${entries.map(escapeTags).join("\n\n")}`
+        : `\n\nThese trimmed entries were written after this checkpoint window began, so nothing above shows them as stored; copy them from here:\n\n${entries.map((entry) => escapeEntryForContext(entry.kind, entry.text)).join("\n\n")}`
     }\n\n${SECONDARY_TIMELINE_FORMAT}`,
   )
 

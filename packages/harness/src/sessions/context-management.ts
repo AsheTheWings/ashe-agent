@@ -15,14 +15,17 @@ import type { Tool, ToolResult, ToolRun } from "../agent/tools.ts"
 import { messageText } from "../agent/window.ts"
 import {
   auxiliaryCall as runAuxiliaryCall,
+  type AuxiliaryOutput,
   COMPACTION_PROMPT,
   compactionInput,
   HANDOFF_PROMPT,
   handoffInput,
   handoffTranscript,
+  parseCompactedTranscript,
+  renderCompactedDialogue,
   RESEARCH_PROMPT,
   researchInput,
-  type BoundaryMessage,
+  type DialogueMessage,
   type Prompt,
 } from "../context/auxiliary.ts"
 import { checkpointComponent, recentTranscript, trimPlan, type SecondaryTimeline } from "../context/checkpoint.ts"
@@ -36,12 +39,16 @@ import {
 } from "../context/components.ts"
 import {
   CLEARING_SHARES,
+  COMPACTION_PASSTHROUGH_MAX_CHARS,
+  HANDOFF_ATTEMPTS,
+  HANDOFF_MAX_TEXT_CHARS,
   MEMORY_FILES_MAX,
   RESERVE,
   SUMMARY_MAX_OUTPUT_TOKENS,
   VALIDATION_ATTEMPTS,
 } from "../context/constants.ts"
 import {
+  codePoints,
   entryRenderer,
   frontmatterDescription,
   openItems,
@@ -54,15 +61,16 @@ import {
   type NewEntry,
 } from "../context/entries.ts"
 import { allowanceMessage, renderSeed, seedTokens, unifiedDiff, type SeedSources } from "../context/seed.ts"
-import { boundaryCloses, clearingPlan, countsInBoundary, resultTokens, type ItemMediaFor } from "../context/sizes.ts"
+import { clearingPlan, resultTokens, type ItemMediaFor } from "../context/sizes.ts"
 import { answerEntries, questionProblems } from "../context/questions.ts"
 import { CONTEXT_TOOLS, contextTools, type AskArgs } from "../context/tools.ts"
-import { memoryViolations, overCount, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
+import { memoryViolations, overCount, researchViolations, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
 import type { AuxiliaryModels, AuxiliaryTask } from "../inputs/shapes.ts"
 import {
   callSettings,
   effectiveReasoningEffort,
   effectiveTemperature,
+  lowestAuxiliaryEffort,
   maxCheckpointWindowSize,
   type CallSettings,
   type ConfiguredModel,
@@ -72,7 +80,6 @@ import { countOne, endSpan, recordDuration, startSpan, traced, tracedAsync, with
 import type { Item } from "./conversation.ts"
 import { sha256, type SessionFiles, type StoredFile } from "./files.ts"
 import type { ContextWorkflowRecord, SessionRecord, SessionStore, TurnRecord } from "./store.ts"
-import type { Boundary } from "./timeline.ts"
 import type { ActionBroker } from "./actions.ts"
 
 type Append = (body: SessionEventBody) => SessionEvent
@@ -121,6 +128,16 @@ interface ResearchCall {
   readonly promise: Promise<string | null>
 }
 
+type CompactionOutcome =
+  | { readonly ok: true; readonly kind: "none" }
+  | { readonly ok: true; readonly kind: "entry"; readonly text: string }
+  | { readonly ok: false }
+
+const isShortSingleIncomingPassthrough = (dialogue: ReadonlyArray<DialogueMessage>): boolean =>
+  dialogue.length === 1 &&
+  (dialogue[0]!.kind === "user" || dialogue[0]!.kind === "peer") &&
+  codePoints(dialogue[0]!.text) <= COMPACTION_PASSTHROUGH_MAX_CHARS
+
 /** What a running ContextManagement workflow holds in memory; a server stop ends it, which needs none of it then. */
 interface ContextManagementWorkflow {
   readonly id: string
@@ -138,9 +155,13 @@ interface ContextManagementWorkflow {
   compactionWaited: boolean
   /** Whether the workflow constructed the next checkpoint window. */
   constructed: boolean
+  /** The dialogue snapshot of the checkpoint window being compacted. */
+  readonly compactionDialogue: ReadonlyArray<DialogueMessage>
+  /** Running per-window compaction call started with the workflow, if any. */
+  compaction: Promise<CompactionOutcome> | null
   /** The research calls since the last idle, by file name. */
   readonly research: Map<string, ResearchCall>
-  /** Aborted when the workflow ends, discarding its research calls. */
+  /** Aborted when the workflow ends, discarding its compaction and research calls. */
   readonly controller: AbortController
   /** The workflow's span, ended when it settles. */
   readonly span: Span
@@ -181,22 +202,16 @@ const untilAborted = <A>(promise: Promise<A>, signal: AbortSignal): Promise<A> =
 }
 
 /**
- * The context management of every session: the `context` tools, chat
- * boundaries and their compaction calls, the multi-turn ContextManagement
- * workflow with its clearings, research calls, trims, validations, handoffs,
- * and construction of the next checkpoint window, and questions waiting for
+ * The context management of every session: the `context` tools, the
+ * multi-turn ContextManagement workflow with its clearings, per-window
+ * compaction calls, research calls, trims, validations, handoffs, and
+ * construction of the next checkpoint window, and questions waiting for
  * their answers.
  */
 export class ContextManagement {
   private readonly turns = new Map<string, ContextManagementWorkflow>()
   /** The active context workflow of each participating turn. */
   private readonly byTurn = new Map<string, string>()
-  /** Running compaction calls, by session and boundary. */
-  private readonly compactions = new Map<string, Promise<boolean>>()
-  /** Each session's history version, raised by every rewind and fork; a summary call whose version changed is discarded. */
-  private readonly versions = new Map<string, number>()
-  /** Aborted when the server stops, ending the compaction calls that run outside turns. */
-  private readonly background = new AbortController()
   /** The `context` namespace's tools. */
   readonly tools: ReadonlyArray<Tool>
 
@@ -288,18 +303,19 @@ export class ContextManagement {
   }
 
   /**
-   * Stops the compaction calls that run outside turns and ends the span of
-   * each ContextManagement workflow the stop interrupts; a server start settles their
-   * drafts.
+   * Aborts running auxiliary calls and ends the span of each
+   * ContextManagement workflow the stop interrupts; a server start settles
+   * their drafts.
    */
   stop() {
-    this.background.abort()
-    for (const state of this.turns.values()) endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed }, "interrupted")
+    for (const state of this.turns.values()) {
+      state.controller.abort()
+      endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed }, "interrupted")
+    }
   }
 
-  /** Discards the session's running summary calls, after a rewind or fork changed its history. */
+  /** Cancels any active workflow invalidated by a rewind or fork. */
   historyChanged(sessionId: string) {
-    this.versions.set(sessionId, (this.versions.get(sessionId) ?? 0) + 1)
     for (const state of [...this.turns.values()]) {
       if (state.sessionId !== sessionId || this.store.contextWorkflow(state.id) !== null) continue
       this.turns.delete(state.id)
@@ -307,10 +323,6 @@ export class ContextManagement {
       state.controller.abort()
       endSpan(state.span, { "ashe_agent.workflow.constructed": state.constructed }, "canceled")
     }
-  }
-
-  private version(sessionId: string) {
-    return this.versions.get(sessionId) ?? 0
   }
 
   private render(entries: ReadonlyArray<Entry>) {
@@ -436,17 +448,7 @@ export class ContextManagement {
     )
   }
 
-  // Chat boundaries and compaction entries.
-
-  /** Opens a chat boundary at the user message item `position` of the turn `runId` when none is open, in a transaction the caller holds. */
-  userMessage(sessionId: string, position: number, runId: string) {
-    if (this.timeline.openBoundary(sessionId) === null) this.timeline.openAt(sessionId, position, runId)
-  }
-
-  /** Whether an item counts in chat boundaries: neither a seed component nor an item of a ContextManagement workflow. */
-  private counted(item: Item, turns: ReadonlyMap<string, TurnRecord>) {
-    return countsInBoundary(item, (runId) => turns.get(runId)?.contextStartItem ?? null)
-  }
+  // Per-window compaction and auxiliary models.
 
   private turnMap(sessionId: string) {
     return new Map(this.store.turns(sessionId).map((turn) => [turn.runId, turn]))
@@ -458,81 +460,69 @@ export class ContextManagement {
   }
 
   /**
-   * After items of the turn `turn` were recorded: closes the open chat
-   * boundary once its size reaches 60,000 tokens, owned by the turn, and
-   * starts its compaction call. A ContextManagement workflow's items count in no
-   * boundary.
+   * The dialogue messages of checkpoint window `windowPosition` before
+   * `beforeItem`, in chronological order: human user messages, direct and
+   * subscribed-final external agent messages, and this session's agent
+   * messages, excluding seed components and ContextManagement workflow items.
    */
-  afterItems(sessionId: string, turn: TurnRecord) {
-    if (this.byTurn.has(turn.runId)) return
-    const open = this.timeline.openBoundary(sessionId)
-    if (open === null) return
-    const items = this.conversation.itemsFrom(sessionId, open.position)
-    if (items.length === 0) return
+  private windowDialogue(sessionId: string, windowPosition: number, beforeItem: number): ReadonlyArray<DialogueMessage> {
     const turns = this.turnMap(sessionId)
-    if (!boundaryCloses(items, (runId) => turns.get(runId)?.contextStartItem ?? null, this.options.estimator, this.mediaFor(turn.model))) return
-    const through = items.at(-1)!.position
-    this.host.commit(sessionId, () => this.timeline.close(sessionId, open.position, turn.runId, through))
-    void this.summarize(sessionId, open.position)
-  }
-
-  /**
-   * The messages of a chat boundary in order: its user messages and the
-   * final agent message of each turn, or a marker for a turn that ended
-   * without one, through the boundary's last item. A turn that started a
-   * ContextManagement workflow has neither.
-   */
-  private boundaryMessages(sessionId: string, boundary: Boundary): { readonly messages: ReadonlyArray<BoundaryMessage>; readonly covers: ReadonlyArray<number> } {
-    const turns = this.turnMap(sessionId)
-    const items = this.conversation.itemsFrom(sessionId, boundary.position).filter((item) => this.counted(item, turns))
-    const through = boundary.closedThrough ?? Number.POSITIVE_INFINITY
+    const items = this.conversation.items(sessionId, windowPosition).filter((item) => {
+      if (item.position >= beforeItem || seedComponent(item)) return false
+      const contextStart = item.runId === null ? null : (turns.get(item.runId)?.contextStartItem ?? null)
+      return contextStart === null || item.position < contextStart
+    })
     const lastOf = new Map<string, Item>()
     for (const item of items) if (item.runId !== null) lastOf.set(item.runId, item)
-    const messages: Array<BoundaryMessage> = []
-    const covers: Array<number> = []
+    const messages: Array<DialogueMessage> = []
     for (const item of items) {
-      if (item.position > through) break
       if (item.kind === "user") {
-        messages.push({ kind: "user", text: item.text })
-        covers.push(item.position)
+        if (item.text.trim() !== "") {
+          if (item.sender.kind === "session") {
+            messages.push({ kind: "peer", sessionId: item.sender.sessionId, text: item.text })
+          } else {
+            messages.push({ kind: "user", text: item.text })
+          }
+        }
+        continue
+      }
+      if (item.kind === "component") {
+        const publication = item.component.publication
+        if (
+          item.component.name === "session_message" &&
+          publication !== undefined &&
+          publication.category === "agent_final" &&
+          publication.text.trim() !== ""
+        ) {
+          messages.push({ kind: "peer", sessionId: publication.sessionId, text: publication.text })
+        }
+        continue
       }
       const turn = item.runId === null ? undefined : turns.get(item.runId)
       if (turn === undefined || lastOf.get(turn.runId) !== item || turn.status === "running" || turn.contextStartItem !== null) continue
       if (turn.status === "finished" && item.kind === "assistant" && (item.message.tool_calls ?? []).length === 0) {
         const text = messageText(item.message)
-        if (text.trim() !== "") {
-          messages.push({ kind: "agent", text })
-          covers.push(item.position)
-        }
-      } else if (item.kind === "result" && item.outcome === "declined") {
-        messages.push({ kind: "no_reply", reason: "rejected" })
-      } else if (turn.status !== "finished") {
-        messages.push({ kind: "no_reply", reason: turn.status === "cancelled" ? "canceled" : turn.status === "interrupted" ? "restarted" : "failed" })
+        if (text.trim() !== "") messages.push({ kind: "agent", text })
       }
     }
-    return { messages, covers }
+    return messages
   }
 
-  /** Whether a boundary has a compaction call due: no entry, or an untrimmed entry that covers fewer than all its messages. */
-  private due(sessionId: string, boundary: Boundary) {
-    const compaction = this.timeline.compaction(sessionId, boundary.position)
-    if (compaction === null) return true
-    if (compaction.trimmed) return false
-    const covered = new Set(compaction.covers)
-    return this.boundaryMessages(sessionId, boundary).covers.some((position) => !covered.has(position))
-  }
-
-  /** The model and settings of an auxiliary task: its configured model, else the model of the session's latest turn. */
+  /**
+   * The model and settings of an auxiliary task: its configured model, else
+   * the model of the session's latest turn. Always uses the model's lowest
+   * supported auxiliary reasoning effort rather than inheriting the model
+   * entry's or main turn's effort.
+   */
   private auxiliary(task: AuxiliaryTask, session: SessionRecord): { readonly model: ConfiguredModel; readonly settings: CallSettings } {
     const latest = this.store.turns(session.id).at(-1)
-    const id = this.options.auxiliaryModels[task] ?? latest?.model ?? session.model
+    const configuredId = this.options.auxiliaryModels[task]
+    const id = configuredId ?? latest?.model ?? session.model
     const model = this.options.models.find((candidate) => candidate.id === id)
     if (model === undefined) throw new Error(`the ${task} model ${id} is not configured`)
-    const selected =
-      latest !== undefined && latest.model === model.id
-        ? { temperature: latest.temperature, reasoningEffort: latest.reasoningEffort }
-        : { temperature: null, reasoningEffort: null }
-    return { model, settings: callSettings(model, selected) }
+    const effort = lowestAuxiliaryEffort(model.efforts) ?? null
+    const temperature = configuredId === undefined && latest !== undefined && latest.model === model.id ? latest.temperature : null
+    return { model, settings: callSettings(model, { temperature, reasoningEffort: effort }) }
   }
 
   private async requestAuxiliary(
@@ -547,8 +537,8 @@ export class ContextManagement {
       readonly maxOutputTokens?: number
     },
     signal: AbortSignal,
-    accept: (output: { readonly text: string; readonly truncated: boolean }) => boolean = () => true,
-  ): Promise<{ readonly text: string; readonly truncated: boolean }> {
+    accept: (output: AuxiliaryOutput) => boolean = () => true,
+  ): Promise<AuxiliaryOutput> {
     const conversation = this.host.store.conversation
     const window = conversation.currentWindow(sessionId)
     if (window === null) throw new IntegrityFailure("an auxiliary request has no checkpoint window")
@@ -629,7 +619,7 @@ export class ContextManagement {
         this.host.now(),
       ),
     )
-    let output: { readonly text: string; readonly truncated: boolean }
+    let output: AuxiliaryOutput
     try {
       output = await runAuxiliaryCall(this.options.port, call, signal)
     } catch (error) {
@@ -639,98 +629,123 @@ export class ContextManagement {
       throw error
     }
     if (!accept(output)) {
-      this.host.commit(sessionId, () => conversation.endModelCall(sessionId, modelCallId, "failed", this.host.now()))
+      this.host.commit(sessionId, () =>
+        conversation.endModelCall(sessionId, modelCallId, "failed", this.host.now(), output.usageMetadata),
+      )
       return output
     }
     this.host.commit(sessionId, () =>
-      conversation.commitModelCall(sessionId, modelCallId, new AIMessage(output.text), this.host.now()),
+      conversation.commitModelCall(
+        sessionId,
+        modelCallId,
+        new AIMessage({
+          content: output.text,
+          ...(output.usageMetadata === undefined ? {} : { usage_metadata: output.usageMetadata }),
+        }),
+        this.host.now(),
+      ),
     )
     return output
   }
 
   /**
-   * Runs the compaction call of the boundary `position`, unless one runs
-   * already, and stores its output as the boundary's compaction entry, or
-   * as that entry's new text. Resolves to whether it succeeded; a rewind
-   * or fork meanwhile discards the output.
+   * Runs one compaction call for the active checkpoint window's dialogue,
+   * parsing and normalizing its output into harness-owned `<user>`/`<agent>`
+   * blocks or `<none/>`.
    */
-  private summarize(sessionId: string, position: number): Promise<boolean> {
-    const key = `${sessionId} ${position}`
-    const running = this.compactions.get(key)
-    if (running !== undefined) return running
-    const version = this.version(sessionId)
-    const call = (async () => {
-      try {
-        const session = this.store.getSession(sessionId)
-        const boundary = this.timeline.boundaries(sessionId).find((candidate) => candidate.position === position)
-        if (session === null || boundary === undefined) return false
-        const { model, settings } = this.auxiliary("compaction", session)
-        const { messages, covers } = this.boundaryMessages(sessionId, boundary)
-        const entries = this.timeline.entries(sessionId)
-        const render = this.render(entries)
-        const timeline = entries.filter((entry) => !entry.trimmed).map(render)
-        const signal = this.background.signal
-        const output = await tracedAsync(
-          "ashe_agent.compaction_call",
-          { "ashe_agent.model": model.id },
-          this.host.trace(sessionId),
-          "compaction_failed",
-          async (notes) => {
-            const output = await this.requestAuxiliary(
-              sessionId,
-              this.store.turns(sessionId).at(-1)!.runId,
-              "compaction",
-              { model: model.id, settings, prompt: COMPACTION_PROMPT, input: compactionInput(timeline, messages), maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS },
-              signal,
-              (output) => output.text !== "",
-            )
-            if (output.text === "") notes.fail("compaction_failed")
-            return output
-          },
-          signal,
-        )
-        if (output.text === "" || this.version(sessionId) !== version || this.store.getSession(sessionId) === null) return false
-        this.host.commit(sessionId, (append) => {
-          // Only an entry still in the primary timeline is replaced; a trimmed one keeps its text.
-          if (this.timeline.compaction(sessionId, position)?.trimmed === true) return
-          const latest = this.store.turns(sessionId).at(-1)!
-          const owner = this.owner(sessionId, latest.runId)
-          const stored = this.timeline.storeCompaction(sessionId, position, owner, output.text, covers, COMPACTION_PROMPT.revision, this.host.now())
-          append(
-            stored.replaced
-              ? { type: "TIMELINE_ENTRY_REPLACED", runId: latest.runId, number: stored.entry.number, text: output.text }
-              : { type: "TIMELINE_ENTRY", runId: latest.runId, entry: toEvent(stored.entry) },
+  private async runCompaction(
+    session: SessionRecord,
+    state: ContextManagementWorkflow,
+    dialogue: ReadonlyArray<DialogueMessage>,
+  ): Promise<CompactionOutcome> {
+    try {
+      const { model, settings } = this.auxiliary("compaction", session)
+      const entries = this.timeline.entries(session.id)
+      const render = this.render(entries)
+      const timeline = entries.filter((entry) => !entry.trimmed).map(render)
+      const peerSessionIds = new Set(dialogue.flatMap((message) => (message.kind === "peer" ? [message.sessionId] : [])))
+      const signal = state.controller.signal
+      return await tracedAsync(
+        "ashe_agent.compaction_call",
+        { "ashe_agent.model": model.id },
+        state.trace,
+        "compaction_failed",
+        async (notes): Promise<CompactionOutcome> => {
+          const output = await this.requestAuxiliary(
+            session.id,
+            state.currentTurnId,
+            "compaction",
+            {
+              model: model.id,
+              settings,
+              prompt: COMPACTION_PROMPT,
+              input: compactionInput(timeline, dialogue),
+              maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS,
+            },
+            signal,
+            (reply) => !reply.truncated && parseCompactedTranscript(reply.text, { peerSessionIds }).ok,
           )
-        })
-        return true
-      } catch {
-        return false
-      } finally {
-        this.compactions.delete(key)
-      }
-    })()
-    this.compactions.set(key, call)
-    return call
+          if (output.truncated) {
+            notes.fail("compaction_failed")
+            return { ok: false }
+          }
+          const parsed = parseCompactedTranscript(output.text, { peerSessionIds })
+          if (!parsed.ok) {
+            notes.fail("compaction_failed")
+            return { ok: false }
+          }
+          if (parsed.kind === "none") return { ok: true, kind: "none" }
+          return { ok: true, kind: "entry", text: parsed.rendered }
+        },
+        signal,
+      )
+    } catch {
+      return { ok: false }
+    }
   }
 
   /**
-   * Before a workflow's first trim or validation: waits for the
-   * session's running compaction calls, then runs each call still due
-   * once more; a call that fails again ends the turn. A cancel ends the
-   * wait at once, leaving the calls to finish in the background.
+   * Before a workflow's first trim or validation: settles the checkpoint
+   * window's dialogue once — skipping empty windows, passing short
+   * single-user prompts through verbatim without an LLM call, or awaiting
+   * and retrying once the window's compaction call.
    */
-  private async compactionStep(sessionId: string, state: ContextManagementWorkflow, turnSignal: AbortSignal) {
+  private async compactionStep(
+    session: SessionRecord,
+    turn: TurnRecord,
+    state: ContextManagementWorkflow,
+    turnSignal: AbortSignal,
+  ) {
     if (state.compactionWaited) return
     state.compactionWaited = true
-    const signal = AbortSignal.any([state.controller.signal, turnSignal])
-    await untilAborted(Promise.all([...this.compactions.entries()].filter(([key]) => key.startsWith(`${sessionId} `)).map(([, call]) => call)), signal)
-    for (const boundary of this.timeline.boundaries(sessionId)) {
-      if (!this.due(sessionId, boundary)) continue
-      if (await untilAborted(this.summarize(sessionId, boundary.position), signal)) continue
-      const first = this.conversation.itemsFrom(sessionId, boundary.position)[0]
-      const message = first?.kind === "user" ? ` from the user message ${first.inputId}` : ""
-      throw new TurnFailure(`the compaction call for the chat boundary${message} failed twice`, "compaction_failed")
+    const dialogue = state.compactionDialogue
+    if (dialogue.length === 0) return
+    if (isShortSingleIncomingPassthrough(dialogue)) {
+      const first = dialogue[0]!
+      const text = first.text.trim()
+      if (text === "") return
+      const rendered = renderCompactedDialogue([
+        first.kind === "peer" ? { kind: "peer", sessionId: first.sessionId, text } : { kind: "user", text },
+      ])
+      this.host.commit(session.id, (append) => {
+        this.record(session.id, turn.runId, [{ kind: "compaction", fields: { Text: rendered } }], null, append)
+      })
+      return
     }
+    const signal = AbortSignal.any([state.controller.signal, turnSignal])
+    let result = await untilAborted(state.compaction ?? this.runCompaction(session, state, dialogue), signal)
+    if (!result.ok) {
+      signal.throwIfAborted()
+      result = await untilAborted(this.runCompaction(session, state, dialogue), signal)
+    }
+    signal.throwIfAborted()
+    if (!result.ok) {
+      throw new TurnFailure("the compaction call for this checkpoint window failed twice", "compaction_failed")
+    }
+    if (result.kind === "none") return
+    this.host.commit(session.id, (append) => {
+      this.record(session.id, turn.runId, [{ kind: "compaction", fields: { Text: result.text } }], COMPACTION_PROMPT.revision, append)
+    })
   }
 
   // ContextManagement workflows.
@@ -838,6 +853,8 @@ export class ContextManagement {
       { "ashe_agent.workflow.kind": "context_management", "ashe_agent.workflow.trigger": trigger },
       parent,
     )
+    const windowPosition = this.conversation.currentWindow(sessionId)!.position
+    const compactionDialogue = this.windowDialogue(sessionId, windowPosition, startItem)
     const state: ContextManagementWorkflow = {
       id,
       sessionId,
@@ -852,6 +869,8 @@ export class ContextManagement {
       validations: 0,
       compactionWaited: false,
       constructed: false,
+      compactionDialogue,
+      compaction: null,
       research: new Map(),
       controller,
       span,
@@ -864,9 +883,16 @@ export class ContextManagement {
     const fileState = this.store.files
     this.host.files.writeDraft(sessionId, fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)))
     const violations = this.validate(sessionId)
+    const unresolved = openItems(this.timeline.entries(sessionId)).map((entry) => ({
+      number: entry.number,
+      kind: entry.kind as "open" | "problem",
+      text: entry.fields.Text ?? "",
+      trimmed: entry.trimmed,
+    }))
     const component = contextManagementComponent({
       trigger,
       reserve: RESERVE,
+      openItems: unresolved,
       violations: [...violations.research, ...violations.memory.filter((line) => line !== overCount(violations.count))],
       count: violations.count,
       maxFiles: MEMORY_FILES_MAX,
@@ -878,8 +904,9 @@ export class ContextManagement {
       append({ type: "WORKFLOW_STARTED", runId: turn.runId, workflow: "context_management", trigger })
     })
     this.startResearch(session, state)
-    const open = this.timeline.openBoundary(sessionId)
-    if (open !== null && this.due(sessionId, open)) void this.summarize(sessionId, open.position)
+    if (compactionDialogue.length > 0 && !isShortSingleIncomingPassthrough(compactionDialogue)) {
+      state.compaction = this.runCompaction(session, state, compactionDialogue)
+    }
   }
 
   /**
@@ -937,17 +964,45 @@ export class ContextManagement {
     return "ended"
   }
 
+  /** The valid regular Markdown research files whose frontmatter passes validation. */
+  private validResearchFiles(files: ReadonlyArray<StoredFile>): ReadonlyArray<StoredFile> {
+    return files.filter((file) => {
+      const text = Buffer.from(file.data).toString("utf8")
+      return researchViolations([{ name: file.name, text }]).length === 0
+    })
+  }
+
   /**
-   * Starts a research call for each of the research `files` created or
+   * Computes the next research baseline: every valid research file at its
+   * current digest, plus any still-present invalid file kept at its prior
+   * valid baseline digest so temporary frontmatter errors neither masquerade
+   * as deletions nor baseline un-summarized content.
+   */
+  private researchBaseline(
+    prior: ReadonlyArray<{ readonly name: string; readonly sha256: string }>,
+    allFiles: ReadonlyArray<StoredFile>,
+    validFiles: ReadonlyArray<StoredFile>,
+  ): ReadonlyArray<{ readonly name: string; readonly sha256: string }> {
+    const validNames = new Set(validFiles.map((file) => file.name))
+    const existingNames = new Set(allFiles.map((file) => file.name))
+    return [
+      ...validFiles.map((file) => ({ name: file.name, sha256: file.sha256 })),
+      ...prior.filter((entry) => existingNames.has(entry.name) && !validNames.has(entry.name)),
+    ]
+  }
+
+  /**
+   * Starts a research call for each valid research file in `files` created or
    * changed against the baseline whose current digest no call covers.
    */
   private startResearch(session: SessionRecord, state: ContextManagementWorkflow, files: ReadonlyArray<StoredFile> = this.host.files.readResearch(session.id)) {
+    const valid = this.validResearchFiles(files)
     const sessionId = session.id
     const baseline = new Map(this.conversation.baseline(sessionId, this.conversation.currentWindow(sessionId)!.position).map((file) => [file.name, file.sha256]))
-    const names = new Set(files.map((file) => file.name))
-    const created = files.filter((file) => !baseline.has(file.name)).map((file) => file.name)
-    const deleted = [...baseline.keys()].filter((name) => !names.has(name))
-    for (const file of files) {
+    const existingNames = new Set(files.map((file) => file.name))
+    const created = valid.filter((file) => !baseline.has(file.name)).map((file) => file.name)
+    const deleted = [...baseline.keys()].filter((name) => !existingNames.has(name))
+    for (const file of valid) {
       const before = baseline.get(file.name)
       if (before === file.sha256 || state.research.get(file.name)?.sha256 === file.sha256) continue
       const text = Buffer.from(file.data).toString("utf8")
@@ -1003,12 +1058,15 @@ export class ContextManagement {
    */
   private async researchStep(session: SessionRecord, turn: TurnRecord, state: ContextManagementWorkflow) {
     const sessionId = session.id
-    const files = this.host.files.readResearch(sessionId)
-    this.startResearch(session, state, files)
+    const allFiles = this.host.files.readResearch(sessionId)
+    const files = this.validResearchFiles(allFiles)
+    this.startResearch(session, state, allFiles)
     const window = this.conversation.currentWindow(sessionId)!.position
     const baseline = this.conversation.baseline(sessionId, window)
+    const nextBaseline = this.researchBaseline(baseline, allFiles, files)
     const same =
-      baseline.length === files.length && files.every((file) => baseline.some((known) => known.name === file.name && known.sha256 === file.sha256))
+      baseline.length === nextBaseline.length &&
+      nextBaseline.every((file) => baseline.some((known) => known.name === file.name && known.sha256 === file.sha256))
     // A call for a file deleted or changed back since it started covers nothing now.
     const calls = [...state.research.values()]
       .filter((call) => files.some((file) => file.name === call.name && file.sha256 === call.sha256))
@@ -1032,7 +1090,7 @@ export class ContextManagement {
       const entries = summaries.map(({ call, summary }): NewEntry => ({ kind: "research", fields: { FileName: call.name, Change: call.change, Summary: summary } }))
       this.record(sessionId, turn.runId, entries, RESEARCH_PROMPT.revision, append)
       this.store.files.putFiles(files)
-      this.conversation.recordBaseline(sessionId, window, turn.runId, files)
+      this.conversation.recordBaseline(sessionId, window, turn.runId, nextBaseline)
     })
     state.research.clear()
   }
@@ -1047,8 +1105,7 @@ export class ContextManagement {
   /**
    * Trims the oldest primary timeline entries until it fits the timelines
    * allowance beside the secondary timelines `timelines`, the memory
-   * draft's by default, closing the chat boundary of each trimmed
-   * compaction entry. Returns the trimmed entries, or null when none had
+   * draft's by default. Returns the trimmed entries, or null when none had
    * to go.
    */
   private trim(sessionId: string, runId: string, timelines = this.draftTimelines(sessionId)): ReadonlyArray<Entry> | null {
@@ -1057,12 +1114,6 @@ export class ContextManagement {
     if (numbers.length === 0) return null
     this.host.commit(sessionId, () => {
       this.timeline.trim(sessionId, runId, numbers)
-      const last = this.conversation.lastItemPosition(sessionId)
-      for (const number of numbers) {
-        const boundary = this.timeline.boundaryOf(sessionId, number)
-        const open = this.timeline.openBoundary(sessionId)
-        if (boundary !== null && open?.position === boundary) this.timeline.close(sessionId, boundary, runId, last)
-      }
     })
     const trimmed = new Set(numbers)
     return entries.filter((entry) => trimmed.has(entry.number))
@@ -1070,7 +1121,7 @@ export class ContextManagement {
 
   /**
    * The idle of a ContextManagement workflow turn: research entries first, then, once, the
-   * compaction calls; a trim delivers a timelines trimmed component and
+   * compaction step; a trim delivers a timelines trimmed component and
    * the workflow goes on; otherwise validation passing publishes the
    * draft and constructs the next checkpoint window, and failing delivers
    * a failed validation component, or after the third failure falls back.
@@ -1078,8 +1129,11 @@ export class ContextManagement {
   async idle(session: SessionRecord, turn: TurnRecord, turnSignal: AbortSignal): Promise<"handoff" | "ended"> {
     const state = this.workflow(turn.runId)
     const sessionId = session.id
-    await this.researchStep(session, turn, state)
-    await this.compactionStep(sessionId, state, turnSignal)
+    const researchProblems = researchViolations(this.area(sessionId, "research"))
+    if (researchProblems.length === 0 || state.validations + 1 >= VALIDATION_ATTEMPTS) {
+      await this.researchStep(session, turn, state)
+    }
+    await this.compactionStep(session, turn, state, turnSignal)
     // Trimming, validation, publishing, and construction run without a
     // further wait, so no cancel can land between them.
     state.controller.signal.throwIfAborted()
@@ -1089,7 +1143,14 @@ export class ContextManagement {
       const render = this.render(this.timeline.entries(sessionId))
       const unseen = trimmed.filter((entry) => (entry.kind === "compaction" || entry.kind === "research") && entry.windowPosition === window)
       this.host.commit(sessionId, () => {
-        this.queueOwn(state, timelinesTrimmed(trimmed[0]!.number, trimmed.at(-1)!.number, unseen.map(render)))
+        this.queueOwn(
+          state,
+          timelinesTrimmed(
+            trimmed[0]!.number,
+            trimmed.at(-1)!.number,
+            unseen.map((entry) => ({ kind: entry.kind, text: render(entry) })),
+          ),
+        )
         this.save(state)
       })
       return "handoff"
@@ -1137,37 +1198,49 @@ export class ContextManagement {
     const transcript = handoffTranscript(this.conversation.items(sessionId, window).filter((item) => !seedComponent(item)), budget)
     if (transcript === null) throw new TurnFailure("the handoff transcript does not fit the handoff model even with user text only", "handoff_failed")
     const signal = state.controller.signal
-    const output = await tracedAsync(
-      "ashe_agent.handoff_call",
-      { "ashe_agent.model": model.id },
-      state.trace,
-      "handoff_failed",
-      async () => {
-        let output: { readonly text: string; readonly truncated: boolean }
-        try {
-          output = await this.requestAuxiliary(
-            sessionId,
-            turn.runId,
-            "handoff",
-            { model: model.id, settings, prompt: HANDOFF_PROMPT, input: handoffInput(timeline, transcript), maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS },
-            signal,
-            (output) => !output.truncated && output.text !== "",
-          )
-        } catch (error) {
-          signal.throwIfAborted()
-          throw new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
-        }
-        if (output.truncated) throw new TurnFailure("the handoff call stopped at its output limit", "handoff_failed")
-        if (output.text === "") throw new TurnFailure("the handoff call returned no text", "handoff_failed")
-        return output
-      },
-      signal,
-    )
+    let output: { readonly text: string; readonly truncated: boolean } | null = null
+    let failure: TurnFailure | null = null
+    for (let attempt = 1; attempt <= HANDOFF_ATTEMPTS; attempt += 1) {
+      try {
+        output = await tracedAsync(
+          "ashe_agent.handoff_call",
+          { "ashe_agent.model": model.id },
+          state.trace,
+          "handoff_failed",
+          async () => {
+            let reply: { readonly text: string; readonly truncated: boolean }
+            try {
+              reply = await this.requestAuxiliary(
+                sessionId,
+                turn.runId,
+                "handoff",
+                { model: model.id, settings, prompt: HANDOFF_PROMPT, input: handoffInput(timeline, transcript), maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS },
+                signal,
+                (candidate) => !candidate.truncated && candidate.text !== "" && candidate.text.length <= HANDOFF_MAX_TEXT_CHARS,
+              )
+            } catch (error) {
+              signal.throwIfAborted()
+              throw new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
+            }
+            if (reply.truncated) throw new TurnFailure("the handoff call stopped at its output limit", "handoff_failed")
+            if (reply.text === "") throw new TurnFailure("the handoff call returned no text", "handoff_failed")
+            if (reply.text.length > HANDOFF_MAX_TEXT_CHARS) throw new TurnFailure("the handoff call exceeded its visible length limit", "handoff_failed")
+            return reply
+          },
+          signal,
+        )
+        break
+      } catch (error) {
+        signal.throwIfAborted()
+        failure = error instanceof TurnFailure ? error : new TurnFailure(`the handoff call failed: ${errorText(error)}`, "handoff_failed")
+      }
+    }
+    if (output === null) throw failure!
     const [handoff] = this.host.commit(sessionId, (append) =>
       this.record(sessionId, turn.runId, [{ kind: "handoff", fields: { Text: output.text } }], HANDOFF_PROMPT.revision, append),
     )
     await this.researchStep(session, turn, state)
-    await this.compactionStep(sessionId, state, signal)
+    await this.compactionStep(session, turn, state, signal)
     state.controller.signal.throwIfAborted()
     this.trim(sessionId, turn.runId)
     const violations = this.validation(sessionId, state, 1)
@@ -1307,7 +1380,9 @@ export class ContextManagement {
       this.host.commit(sessionId, (append) => append({ type: "CHECKPOINT_WINDOW_FAILED", runId: turn.runId, message }))
       throw new TurnFailure(message, "checkpoint_window_failed")
     }
-    const research = this.host.files.readResearch(sessionId)
+    const allResearch = this.host.files.readResearch(sessionId)
+    const research = this.validResearchFiles(allResearch)
+    const nextBaseline = this.researchBaseline(this.conversation.baseline(sessionId, old.position), allResearch, research)
     state.constructed = true
     try {
       this.host.commit(sessionId, (append) => {
@@ -1339,7 +1414,7 @@ export class ContextManagement {
           )
         }
         this.store.files.putFiles(research)
-        this.conversation.recordBaseline(sessionId, window.position, turn.runId, research)
+        this.conversation.recordBaseline(sessionId, window.position, turn.runId, nextBaseline)
         this.conversation.addWaiting(
           sessionId,
           { kind: "notification", inputId: crypto.randomUUID(), component: continuationComponent(extras), trigger: "continuation" },

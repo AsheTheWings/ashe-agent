@@ -70,7 +70,7 @@ const runTurnWithTools = async () => {
     writeFileSync(join(h.sessionDir(id), "notes.md"), `${marker.file}\n`)
     h.model.next(
       callTools([
-        { name: "shell_exec_command", args: { cmd: `echo ${marker.commandOutput} # ${marker.command}` } },
+        { name: "shell_command", args: { cmd: `echo ${marker.commandOutput} # ${marker.command}` } },
         { name: "file_read", args: { path: "notes.md" } },
         { name: "web_search", args: { query: marker.query } },
         { name: "web_fetch", args: { urls: [`https://example.test/${marker.url}`] } },
@@ -341,7 +341,7 @@ describe("telemetry", () => {
       (span) => span.name === "ashe_agent.tool_call" && span.spanContext().traceId === turn.spanContext().traceId,
     )
     const direct = toolCalls.filter((span) => span.attributes["ashe_agent.tool.in_program"] === false)
-    expect(direct.map((span) => span.attributes["ashe_agent.tool"]).sort()).toEqual(["execute", "file_read", "shell_exec_command", "web_fetch", "web_search"])
+    expect(direct.map((span) => span.attributes["ashe_agent.tool"]).sort()).toEqual(["execute", "file_read", "shell_command", "web_fetch", "web_search"])
     for (const span of direct) {
       expect(span.parentSpanContext?.spanId).toBe(turn.spanContext().spanId)
       expect(span.attributes["ashe_agent.tool.outcome"]).toBe("success")
@@ -426,7 +426,7 @@ describe("telemetry", () => {
         callTools([{ name: "context_append", args: { entries: [{ kind: "open", Text: marker.entry }] } }]),
         ask(),
         ask({ feedback: marker.feedback }),
-        blob(73_500),
+        blob(72_000),
         say("first done"),
       )
       h.input(id, marker.compaction)
@@ -437,7 +437,7 @@ describe("telemetry", () => {
       await h.turnsEnded(id, 1)
       await ended(id, "TIMELINE_ENTRY", 2)
       const fix = () => writeFileSync(research, `---\ndescription: Topic\n---\n${marker.research}\n`)
-      h.model.next(blob(5_000), say("in order"), doing(fix, say("fixed")), say("continuing"))
+      h.model.next(blob(7_000), say("in order"), doing(fix, say("fixed")), say("continuing"))
       h.input(id, "second")
       await h.turnsEnded(id, 3)
       expect(h.types(id).filter((type) => type === "VALIDATION_FAILED")).toHaveLength(1)
@@ -523,12 +523,11 @@ describe("telemetry", () => {
       writeFileSync(join(h.sessionDir(id), "research", "topic.md"), "---\ndescription: Topic\n---\nA finding.\n")
       aux.next("research", say(""))
       const blob = (tokens: number) => callTools([{ name: "blob", args: { tokens } }])
-      h.model.next(blob(73_500), say("first done"))
+      h.model.next(blob(72_000), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
-      await waitFor("the compaction entry", () => (h.types(id).includes("TIMELINE_ENTRY") ? true : undefined), 10_000)
       // The second turn's tool result passes the reserve, starting a ContextManagement workflow.
-      h.model.next(blob(5_000), hold(new Promise(() => {})))
+      h.model.next(blob(7_000), hold(new Promise(() => {})))
       h.input(id, "second")
       const research = await waitFor("a research call span", () => fresh().find((span) => span.name === "ashe_agent.research_call"), 10_000)
       expect(research.attributes["error.type"]).toBe("research_failed")

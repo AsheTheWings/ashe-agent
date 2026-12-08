@@ -87,13 +87,10 @@ The terms these docs use, with the meaning they have in AsheAgent.
   **secondary timeline**: a file in `memory/` holding entries trimmed
   from it; **timelines**: both.
 - **Open item**: an `open` or `problem` entry no `done` entry resolves.
-- **Chat boundary**: a stretch of the conversation from a user message
-  until its size reaches 60,000 tokens, which one compaction entry
-  summarizes.
 - **Compaction entry**, **research entry**, **answer entry**, and
-  **handoff entry**: the entries the harness writes, summarizing a chat
-  boundary, a research file's change, a user's answer to a question, and a
-  checkpoint window that filled up.
+  **handoff entry**: the entries the harness writes, holding a checkpoint
+  window's compacted `<user>`/`<agent>` conversation, a research file's change,
+  a user's answer to a question, and a checkpoint window that filled up.
 - **Research baseline**: the research files a checkpoint window's
   research entries are measured against.
 - **Checkpoint**: the session checkpoint component, the last seed
@@ -157,7 +154,7 @@ The terms these docs use, with the meaning they have in AsheAgent.
   when it needs them.
 - **Tool namespace**: a group of tools, such as `file` or one MCP server's,
   whose tools reach the model as `<namespace>_<tool>`.
-- **Shell process**: a process that one `shell_exec_command` call started,
+- **Shell process**: a process that one `shell_command` call started,
   addressed by its `process_id` while it runs.
 - **MCP server**: a Model Context Protocol server the server connects to,
   over stdio or Streamable HTTP, whose tools join the harness.

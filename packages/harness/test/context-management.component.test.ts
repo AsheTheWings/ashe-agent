@@ -10,7 +10,9 @@ import { AgentHarness, callTools, configuredModel, failWith, gate, hold, message
 import { untitledTitle } from "../src/titles/registry.ts"
 import { InstructionsUnreadable } from "../src/titles/setup.ts"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
+import { HANDOFF_MAX_TEXT_CHARS } from "../src/context/constants.ts"
 import { entryRenderer, openItems } from "../src/context/entries.ts"
+import { TITLE_INITIAL_PROMPT } from "../src/sessions/titles.ts"
 import { noTitles } from "../src/sessions/setup.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { blobTool, contextHarness, filler, publishMemory, windowModel, type RoutedModel } from "./support/context.ts"
@@ -59,10 +61,9 @@ const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array
   await h.turnsEnded(id, ended + 1)
 }
 
-/** Fills most of a `mid` checkpoint window with a closed boundary and waits for its compaction entry. */
-const fill = async (h: AgentHarness, id: string) => {
-  await turn(h, id, "first", blob(73_500), say("first done"))
-  await eventually(h, id, "TIMELINE_ENTRY")
+/** Fills most of a `mid` checkpoint window. */
+const fill = async (h: AgentHarness, id: string, tokens = 73_000) => {
+  await turn(h, id, "first", blob(tokens), say("first done"))
 }
 
 const NO_DESCRIPTION = "---\ntitle: Notes\n---\n"
@@ -106,39 +107,37 @@ describe("ContextManagement workflows", () => {
   test("a post-admission failure in a ContextManagement workflow turn ends its workflow", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      await turn(h, id, "first", blob(73_500), say("first done"))
-      await eventually(h, id, "TIMELINE_ENTRY")
-      const context = (h.hub as unknown as {
-        context: { afterItems: (sessionId: string, turn: any) => void }
-      }).context
-      const afterItems = context.afterItems.bind(context)
-      context.afterItems = (sessionId, turn) => {
-        if (turn.contextWorkflowId !== null) throw new Error("context admission hook failed")
-        afterItems(sessionId, turn)
+      await turn(h, id, "first", blob(73_000), say("first done"))
+      const hub = h.hub as unknown as {
+        launchTurn: (sessionId: string, session: unknown, turn: any) => void
       }
-      h.model.next(blob(5_000), say("must not run"))
+      const launchTurn = hub.launchTurn.bind(hub)
+      hub.launchTurn = (sessionId, session, turn) => {
+        if (turn.contextWorkflowId !== null) throw new Error("context launch hook failed")
+        launchTurn(sessionId, session, turn)
+      }
+      h.model.next(blob(7_000), say("must not run"))
       h.input(id, "second")
-      await h.turnsEnded(id, 2)
+      await h.turnsEnded(id, 3)
       expect((h.hub as unknown as { context: { activeWorkflow: (sessionId: string) => unknown } }).context.activeWorkflow(id)).toBeNull()
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ status: "failed" })
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
       expect(h.hub.isRunning(id)).toBe(false)
-      expect(aux.calls("compaction").length).toBeGreaterThan(0)
+      expect(aux.calls("compaction")).toHaveLength(1)
     })
   })
 
-  test("a ContextManagement workflow with less than the reserve left holds input, waits for a slow open-boundary compaction, and continues in a checkpoint window", async () => {
+  test("a ContextManagement workflow with less than the reserve left holds input, waits for a slow compaction call, and continues in a checkpoint window", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      // A closed boundary fills most of the checkpoint window.
-      h.model.next(blob(73_500), say("first done"))
+      // Fill most of the checkpoint window.
+      h.model.next(blob(73_000), say("first done"))
       h.input(id, "first")
       await h.turnsEnded(id, 1)
-      await eventually(h, id, "TIMELINE_ENTRY")
       const slow = gate()
-      aux.next("compaction", hold(slow.promise, say("Requests:\n- the second request")))
+      aux.next("compaction", hold(slow.promise, say("<user>first</user>\n<agent>first done</agent>\n<user>second</user>")))
       h.model.next(
-        blob(5_000),
+        blob(7_000),
         doing(() => {
           h.input(id, "held message")
           h.hub.store.conversation.addWaiting(
@@ -155,21 +154,19 @@ describe("ContextManagement workflows", () => {
       expect(h.hub.isRunning(id)).toBe(true)
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(1)
       slow.open()
-      await h.turnsEnded(id, 3)
+      await h.turnsEnded(id, 4)
 
       const [, second] = runIds(h, id)
       expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([{ type: "WORKFLOW_STARTED", runId: second, workflow: "context_management", trigger: "threshold" }])
       expect(callText(h.model.calls[3]!.call)).toContain("# Context Management")
       expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => [event.entry.number, event.entry.kind])).toEqual([
-        [1, "compaction"],
-        [2, "open"],
-        [3, "decision"],
-        [4, "compaction"],
+        [1, "open"],
+        [2, "decision"],
+        [3, "compaction"],
       ])
-      const [closed, lone] = aux.calls("compaction").map(callText)
-      expect(closed).toContain("<conversation>\n<user>first</user>\n</conversation>")
-      expect(lone).toContain("[COMPACTION #1]")
-      expect(lone).toContain("<conversation>\n<user>second</user>\n</conversation>")
+      const [compacted] = aux.calls("compaction").map(callText)
+      expect(aux.calls("compaction")).toHaveLength(1)
+      expect(compacted).toContain("<conversation>\n<user>first</user>\n<agent>first done</agent>\n<user>second</user>\n</conversation>")
       expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "user", "notification", "continuation"])
       const seeded = ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)
       expect(seeded[0]).toBeNull()
@@ -185,10 +182,9 @@ describe("ContextManagement workflows", () => {
         "# Session Checkpoint",
         "## Secondary Timelines",
         "## Primary Timeline",
-        "[COMPACTION #1]",
-        "[OPEN #2]\nText: Finish the parser",
-        "[DECISION #3]",
-        "[COMPACTION #4]\nRequests:\n- the second request",
+        "[OPEN #1]\nText: Finish the parser",
+        "[DECISION #2]",
+        "[COMPACTION #3]\n<user>\nfirst\n</user>\n<agent>\nfirst done\n</agent>\n<user>\nsecond\n</user>",
         "## Recent Transcript",
         '<tool_call name="blob"',
         "# Continuation",
@@ -200,55 +196,67 @@ describe("ContextManagement workflows", () => {
       expect(seedToContinuation).not.toContain("</developer>")
       expect(continuation).not.toContain("# Context Management")
       expect(continuation).not.toContain("Context in order.")
-      expect(continuation).not.toContain("first done")
+      expect(continuation).not.toContain("first done\n</agent>\n\n## Recent")
       expect(existsSync(join(h.sessionDir(id), "memory-draft"))).toBe(false)
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
     })
   })
 
-  test("a trim delivers a timelines trimmed component with the replaced entry, and filed entries reach the next checkpoint's secondary timelines", async () => {
+  test("a trim delivers a timelines trimmed component with the window's compaction entry unescaped, and filed entries reach the next checkpoint's secondary timelines", async () => {
     await withContext(async (h, aux) => {
-      const id = h.create({ model: large.id })
-      const replaced = `Requests:\n- ${filler(30_000, "t")}`
-      aux.next("compaction", say("Requests:\n- the first request"), say("Requests:\n- the second request"), say(replaced), say(`Requests:\n- ${filler(31_000, "s")}`))
-      await turn(h, id, "first", append({ kind: "open", Text: "Finish the parser" }), blob(61_000), blob(50_000), say("a done"))
-      await eventually(h, id, "TIMELINE_ENTRY", 2)
-      // ContextManagement in the first window gives the lone second message its entry; the continuation turn follows.
-      await turn(h, id, "second", blob(50_000), say("in order"), say("continuing"))
-      await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
-      // The second boundary closes in the next window, replacing its entry's text.
-      await turn(h, id, "third", blob(20_000), say("third done"))
-      await eventually(h, id, "TIMELINE_ENTRY_REPLACED")
-      expect(ofType(h, id, "TIMELINE_ENTRY_REPLACED")).toMatchObject([{ number: 3, text: replaced }])
-      await turn(h, id, "fourth", blob(59_000), say("fourth done"))
+      const id = h.create({ model: mid.id })
+      const summary = `Summary: ${filler(4_000, "t")}`
+      aux.next("compaction", say(`<user>${summary}</user>`))
+      await turn(h, id, "first", append({ kind: "open", Text: "Finish the parser" }), blob(73_000), say("first done"))
+      const spoil = () => writeFileSync(draftPath(h, id, "bad.md"), NO_DESCRIPTION)
+      const grow = () => {
+        rmSync(draftPath(h, id, "bad.md"))
+        const workflowTurn = runIds(h, id).at(-1)!
+        const entries = h.hub.store.timeline.entries(id)
+        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/work.md", description: "Parser work" }], 1) - 100
+        const header = `[HANDOFF #${entries.length + 1}]\n`.length
+        h.db.transaction(() => {
+          h.hub.store.timeline.append(id, { runId: workflowTurn, windowPosition: 1 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
+        })()
+      }
       const file = () => {
         const entries = h.hub.store.timeline.entries(id)
         const render = entryRenderer(entries)
         const draft = join(h.sessionDir(id), "memory-draft")
         writeFileSync(join(draft, "work.md"), `---\ndescription: Parser work\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
       }
-      // State the workflow records before its first idle survives the trim at that idle.
-      await turn(h, id, "fifth", blob(80_000), append({ kind: "open", Text: "Recorded before the trim" }), say("in order"), doing(file, say("filed")), say("on"))
-      await h.turnsEnded(id, 7)
+      // First idle writes [COMPACTION #2] in window 1 and hits a draft validation error; second idle trims #1 and #2 and delivers #2's unescaped XML.
+      await turn(
+        h,
+        id,
+        "second",
+        blob(7_000),
+        doing(spoil, say("in order")),
+        doing(grow, append({ kind: "open", Text: "Recorded before the trim" })),
+        say("fixed"),
+        doing(file, say("filed")),
+        say("on"),
+      )
+      await h.turnsEnded(id, 4)
 
       const trimmed = ofType(h, id, "DEVELOPER_MESSAGE").flatMap((event) => event.components).find((component: any) => component.heading === "Timelines Trimmed")
-      expect(trimmed.text).toContain("trimmed entries #1 to #3")
-      expect(trimmed.text).toContain(replaced)
-      expect(trimmed.text).not.toContain("the first request")
-      expect(ofType(h, id, "VALIDATION_FAILED")).toEqual([])
+      expect(trimmed.text).toContain("trimmed entries #1 to #2")
+      expect(trimmed.text).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
+      expect(trimmed.text).not.toContain("&lt;user>")
+      expect(ofType(h, id, "VALIDATION_FAILED")).toHaveLength(1)
       expect(readFileSync(join(h.sessionDir(id), "memory", "work.md"), "utf8")).toContain("[OPEN #1]\nText: Finish the parser")
-      const third = callText(h.model.last())
-      expectInOrder(third, [
+      expect(readFileSync(join(h.sessionDir(id), "memory", "work.md"), "utf8")).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
+      const nextWindow = callText(h.model.last())
+      expectInOrder(nextWindow, [
         "# Session Checkpoint",
         "- `memory/work.md`: Parser work",
         "1 open items are only in secondary timelines",
-        "[COMPACTION #4]",
+        "[HANDOFF #3]",
         "Text: Recorded before the trim",
         "# Continuation",
       ])
-      expect(third).not.toContain("[COMPACTION #3]")
-      expect(third).not.toContain("[OPEN #1]")
+      expect(nextWindow).not.toContain("[COMPACTION #2]")
+      expect(nextWindow).not.toContain("[OPEN #1]")
     })
   }, 60_000)
 
@@ -257,6 +265,7 @@ describe("ContextManagement workflows", () => {
     const cases = [
       { code: "compaction_failed", arrange: (aux: RoutedModel) => aux.next("compaction", failWith(new Error("down")), failWith(new Error("down"))), during: () => {} },
       { code: "compaction_failed", arrange: (aux: RoutedModel) => aux.next("compaction", say(""), say("")), during: () => {} },
+      { code: "compaction_failed", arrange: (aux: RoutedModel) => aux.next("compaction", say("plain prose"), say("still plain")), during: () => {} },
       { code: "research_failed", arrange: (aux: RoutedModel) => aux.next("research", failWith(new Error("down")), failWith(new Error("down"))), during: () => {} },
       { code: "checkpoint_window_failed", arrange: () => {}, during: () => (catalogs.skills = `- \`a\`: ${"s".repeat(20_000)}`) },
     ]
@@ -283,7 +292,7 @@ describe("ContextManagement workflows", () => {
           await waitFor("workflow error", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
           expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
           h.hub.sendNowWaitingInput(id, heldId)
-          await h.turnsEnded(id, 4)
+          await h.turnsEnded(id, 5)
           expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: failure.code }])
           expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "user" && event.runId !== runIds(h, id)[0])).toBe(true)
           expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
@@ -294,8 +303,7 @@ describe("ContextManagement workflows", () => {
           expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
           expect(windows(h, id)).toBe(2)
           if (failure.code === "compaction_failed") {
-            const inputId = bodies(h.events(id)).find((event) => event.type === "INPUT_RECEIVED" && event.text === "second").inputId
-            expect(ofType(h, id, "RUN_ERROR")[0].message).toBe(`the compaction call for the chat boundary from the user message ${inputId} failed twice`)
+            expect(ofType(h, id, "RUN_ERROR")[0].message).toBe("the compaction call for this checkpoint window failed twice")
             const outcomes = h.db
               .query<{ outcome: string }, [string]>(
                 `SELECT m.outcome FROM model_calls m
@@ -403,22 +411,32 @@ describe("validation", () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       publishMemory(h, id, { "keep.md": KEEP })
-      const trimmedText = `Requests:\n- ${filler(16_000, "o")}`
-      aux.next("compaction", say(trimmedText), say(`Requests:\n- ${filler(45_000, "n")}`))
+      const trimmedBody = filler(4_000, "o")
+      const trimmedText = `<user>\n${trimmedBody}\n</user>`
+      aux.next("compaction", say(`<user>${trimmedBody}</user>`), say("<none/>"))
       await fill(h, id)
-      const spoil = () => {
+      await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
+      await h.turnsEnded(id, 4)
+      const spoilAndGrow = () => {
         rmSync(draftPath(h, id, "keep.md"))
         writeFileSync(draftPath(h, id, "bad.md"), NO_DESCRIPTION)
+        const workflowTurn = runIds(h, id).at(-1)!
+        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/bad.md", description: "" }], 0) - 500
+        const header = "[HANDOFF #2]\n".length
+        h.db.transaction(() => {
+          h.hub.store.timeline.append(id, { runId: workflowTurn, windowPosition: 2 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
+        })()
       }
-      h.model.next(blob(5_000), say("in order"), doing(spoil, say("checked")), say("again"), say("again"), say("continued"))
-      h.input(id, "second")
-      await h.turnsEnded(id, 3)
+      await turn(h, id, "third", blob(62_000), say("third done"))
+      h.model.next(blob(8_000), doing(spoilAndGrow, say("in order")), say("checked"), say("again"), say("again"), say("continued"))
+      h.input(id, "fourth")
+      await waitFor("window 3 settled", () => (windows(h, id) === 3 && !h.hub.isRunning(id) ? true : undefined), 10_000)
       expect(components(h, id, "Timelines Trimmed")).toHaveLength(1)
-      expect(components(h, id, "Timelines Trimmed")[0].text).toContain(trimmedText)
+      expect(components(h, id, "Timelines Trimmed")[0].text).toContain("trimmed entries #1 to #1")
       const failures = ofType(h, id, "VALIDATION_FAILED")
       expect(failures.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(failures[0].violations).toEqual([
-        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 120 characters.",
+        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 180 characters.",
         "Entry #1 is in no secondary timeline.",
       ])
       const checks = components(h, id, "Context Check Failed")
@@ -451,8 +469,8 @@ describe("validation", () => {
         expect(ofType(h, id, "VALIDATION_FAILED").map((event) => event.violations)).toEqual(
           Array(3).fill([
             broken === "research"
-              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 120 characters."
-              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 120 characters.",
+              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 180 characters."
+              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 180 characters.",
           ]),
         )
         expect(memoryFiles(h, id)).toEqual(broken === "research" ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
@@ -471,23 +489,35 @@ describe("validation", () => {
       const full = Object.keys(files).map((name, index) => ({ path: `memory/${name}`, description: description(index) }))
       const small = timelinesOverhead(id, [{ path: "memory/bad.md", description: "" }], 0)
       expect(timelinesOverhead(id, full, 0) - small).toBeGreaterThan(1_500)
-      // Both compaction entries fit beside the draft's one file, but not beside the 60 files memory keeps.
-      aux.next("compaction", say(`Requests:\n- ${filler(20_000, "o")}`), say(`Requests:\n- ${filler(60_000 - small - 20_000 - 700, "n")}`))
+      aux.next("compaction", say(`<user>${filler(4_000, "o")}</user>`), say("<none/>"))
       await fill(h, id)
-      const spoil = () => {
+      await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
+      await h.turnsEnded(id, 4)
+      await turn(h, id, "third", blob(60_000), say("third done"))
+      const spoilAndGrow = () => {
         for (const name of Object.keys(files)) rmSync(draftPath(h, id, name))
         writeFileSync(draftPath(h, id, "bad.md"), NO_DESCRIPTION)
+        const entries = h.hub.store.timeline.entries(id)
+        const render = entryRenderer(entries)
+        const firstTokens = estimateText(`${render(entries[0]!)}\n\n`)
+        const workflowTurn = runIds(h, id).at(-1)!
+        const tokens = 60_000 - small - firstTokens - 700
+        const header = "[HANDOFF #2]\n".length
+        // Both entries fit beside the draft's one file, but not beside the 60 files memory keeps.
+        h.db.transaction(() => {
+          h.hub.store.timeline.append(id, { runId: workflowTurn, windowPosition: 2 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
+        })()
       }
-      h.model.next(blob(5_000), doing(spoil, say("in order")), say("again"), say("again"), say("continued"))
-      h.input(id, "second")
-      await h.turnsEnded(id, 3)
+      h.model.next(blob(15_000), doing(spoilAndGrow, say("in order")), say("again"), say("again"), say("continued"))
+      h.input(id, "fourth")
+      await waitFor("window 3 settled", () => (windows(h, id) === 3 && !h.hub.isRunning(id) ? true : undefined), 10_000)
       expect(components(h, id, "Timelines Trimmed")).toEqual([])
       expect(ofType(h, id, "VALIDATION_FAILED").map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(Object.keys(memoryFiles(h, id))).toEqual([...Object.keys(files), "unsorted-1-1.md"])
       const continuation = callText(h.model.last())
       expect(continuation).toContain("- `memory/unsorted-1-1.md`: Entries #1 to #1")
       expect(continuation).not.toContain("[COMPACTION #1]")
-      expect(continuation).toContain("[COMPACTION #2]")
+      expect(continuation).toContain("[HANDOFF #2]")
     })
   })
 
@@ -527,8 +557,8 @@ describe("validation", () => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
       const slow = gate()
-      aux.next("compaction", hold(slow.promise, say("Requests:\n- second")))
-      aux.otherwise("compaction", say("Requests:\n- second and held"))
+      aux.next("compaction", hold(slow.promise, say("<user>second</user>")))
+      aux.otherwise("compaction", say("<user>second and held</user>"))
       h.model.next(blob(5_000), say("in order"))
       h.input(id, "second")
       // The idle after "in order" waits for the held open-boundary call.
@@ -624,7 +654,7 @@ describe("the context limit", () => {
     })
     const tools = [
       blobTool,
-      dummy("shell_exec_command"),
+      dummy("shell_command"),
       dummy("shell_write_stdin"),
       dummy("file_read"),
       dummy("file_patch"),
@@ -659,7 +689,7 @@ describe("the context limit", () => {
           "context_get_open_items",
           "file_patch",
           "file_read",
-          "shell_exec_command",
+          "shell_command",
           "shell_write_stdin",
         ])
         expect(ofType(h, id, "TOOL_RESULTS_CLEARED")).toEqual([])
@@ -706,7 +736,7 @@ describe("the context limit", () => {
       const handoffs = ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "handoff")
       expect(handoffs).toMatchObject([{ entry: { fields: { Text: "Task:\n- the handed-off task" } } }])
       const [handoff] = aux.calls("handoff")
-      expect(handoff!.maxOutputTokens).toBe(8_000)
+      expect(handoff!.maxOutputTokens).toBe(32_000)
       expect(callText(handoff!)).toContain("<transcript>\n<user>\ngo\n</user>")
       expect(callText(handoff!)).toContain("[Result cleared to free context.")
       expect(callText(handoff!)).not.toContain("# Session Facts")
@@ -741,14 +771,20 @@ describe("the context limit", () => {
     })
   })
 
-  test("a failed or truncated handoff ends the turn with an error, and the session takes input in its checkpoint window", async () => {
+  test("a failed, truncated, or oversized handoff ends the turn with an error, and the session takes input in its checkpoint window", async () => {
     const truncated: Reply = async function* () {
       yield new AIMessageChunk({ content: [{ type: "text", text: "Task:\n- cut", index: 0 }], response_metadata: { model_provider: "openai", status: "incomplete" } })
     }
-    for (const handoff of [failWith(new Error("handoff model down")), truncated]) {
+    const oversized = say(`Task:\n- ${"x".repeat(HANDOFF_MAX_TEXT_CHARS)}`)
+    const cases: ReadonlyArray<{ readonly handoff: Reply; readonly message: string }> = [
+      { handoff: failWith(new Error("handoff model down")), message: "the handoff call failed: handoff model down" },
+      { handoff: truncated, message: "the handoff call stopped at its output limit" },
+      { handoff: oversized, message: "the handoff call exceeded its visible length limit" },
+    ]
+    for (const { handoff, message } of cases) {
       await withContext(async (h, aux) => {
         const id = h.create({ model: mid.id })
-        aux.next("handoff", handoff)
+        aux.next("handoff", handoff, handoff)
         let heldId = ""
         h.model.next(
           blob(50_000),
@@ -766,9 +802,7 @@ describe("the context limit", () => {
         h.hub.sendNowWaitingInput(id, heldId)
         await h.turnsEnded(id, 2)
         expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "handoff_failed" }])
-        expect(ofType(h, id, "RUN_ERROR")[0].message).toBe(
-          handoff === truncated ? "the handoff call stopped at its output limit" : "the handoff call failed: handoff model down",
-        )
+        expect(ofType(h, id, "RUN_ERROR")[0].message).toBe(message)
         expect(ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "handoff")).toEqual([])
         expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "user"])
         expect(callText(h.model.last())).toContain("<user>\nheld\n</user>")
@@ -779,10 +813,30 @@ describe("the context limit", () => {
       })
     }
   })
+
+  test("a failed, truncated, or oversized handoff call retries once and builds the next checkpoint window when the retry succeeds", async () => {
+    const truncated: Reply = async function* () {
+      yield new AIMessageChunk({ content: [{ type: "text", text: "Task:\n- cut", index: 0 }], response_metadata: { model_provider: "openai", status: "incomplete" } })
+    }
+    const oversized = say(`Task:\n- ${"x".repeat(HANDOFF_MAX_TEXT_CHARS)}`)
+    for (const firstAttempt of [failWith(new Error("transient")), truncated, oversized]) {
+      await withContext(async (h, aux) => {
+        const id = h.create({ model: mid.id })
+        aux.next("handoff", firstAttempt, say("Task:\n- recovered handoff"))
+        h.model.next(blob(50_000), blob(70_000), overflow(), overflow(), overflow(), say("continued"))
+        h.input(id, "go")
+        await h.turnsEnded(id, 3)
+        expect(aux.calls("handoff")).toHaveLength(2)
+        expect(ofType(h, id, "RUN_ERROR")).toEqual([])
+        expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
+        expect(callText(h.model.last())).toContain("Task:\n- recovered handoff")
+      })
+    }
+  })
 })
 
 describe("compaction entries", () => {
-  test("a closed boundary is summarized once on the compaction model from its messages in order, with markers for turns without a final message", async () => {
+  test("a checkpoint window's dialogue is summarized once on the compaction model in order", async () => {
     await withContext(
       async (h, aux) => {
         const id = h.create({ model: mid.id })
@@ -798,12 +852,13 @@ describe("compaction entries", () => {
         h.input(id, "five")
         await h.calls(6)
         await h.restart()
-        await turn(h, id, "six", blob(61_000), say("six done"))
-        await eventually(h, id, "TIMELINE_ENTRY")
+        await turn(h, id, "six", blob(73_000), say("six done"))
+        await turn(h, id, "seven", blob(7_000), say("in order"), say("continued"))
+        await h.turnsEnded(id, 8)
         const calls = aux.calls("compaction")
         expect(calls).toHaveLength(1)
         expect(calls[0]!.model).toBe(large.id)
-        expect(calls[0]!.maxOutputTokens).toBe(8_000)
+        expect(calls[0]!.maxOutputTokens).toBe(32_000)
         expect(callText(calls[0]!)).toBe(
           [
             "<primary_timeline>",
@@ -813,18 +868,18 @@ describe("compaction entries", () => {
             "<user>one</user>",
             "<agent>reply one</agent>",
             "<user>two</user>",
-            '<no_reply reason="rejected"/>',
             "<user>three</user>",
-            '<no_reply reason="canceled"/>',
             "<user>four</user>",
-            '<no_reply reason="failed"/>',
             "<user>five</user>",
-            '<no_reply reason="restarted"/>',
             "<user>six</user>",
+            "<agent>six done</agent>",
+            "<user>seven</user>",
             "</conversation>",
           ].join("\n"),
         )
-        expect(ofType(h, id, "TIMELINE_ENTRY")).toMatchObject([{ entry: { number: 1, kind: "compaction", fields: { Text: "Requests:\n- the user's request" } } }])
+        expect(ofType(h, id, "TIMELINE_ENTRY")).toMatchObject([
+          { entry: { number: 1, kind: "compaction", fields: { Text: "<user>\nthe user's request\n</user>" } } },
+        ])
         const compactionManifest = h.hub.store.conversation
           .successfulManifests(id)
           .find((entry) => (entry.manifest as any).purpose === "compaction")!.manifest as any
@@ -839,80 +894,185 @@ describe("compaction entries", () => {
         for (const part of compactionManifest.contributions) {
           expect(h.hub.store.conversation.contentBytes(part.rendered.contentId)).not.toBeNull()
         }
-        const [boundary] = h.hub.store.timeline.boundaries(id)
-        expect(boundary!.closedThrough).not.toBeNull()
-        // The next user message starts a new boundary.
-        await turn(h, id, "seven", say("seven done"))
-        expect(h.hub.store.timeline.boundaries(id)).toHaveLength(2)
-        expect(h.hub.store.timeline.openBoundary(id)).not.toBeNull()
       },
       { auxiliaryModels: { compaction: large.id } },
     )
   })
 
-  test("trimming the open boundary's entry closes the boundary, so the next user message starts another", async () => {
+  test("per-window compaction passes short single-user prompts through verbatim, skips empty continuation windows, invokes the model for long single-user prompts, and skips entries on <none/>", async () => {
+    // 1. Short single unanswered user prompt (<= 6,000 chars) -> verbatim passthrough with 0 LLM calls;
+    //    then continuation window with no dialogue -> 0 LLM calls and 0 new entries.
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      await fill(h, id)
-      aux.next("compaction", say(`Requests:\n- ${filler(2_000, "q")}`))
-      const held = gate()
-      const file = () => {
-        const entries = h.hub.store.timeline.entries(id)
-        const render = entryRenderer(entries)
-        writeFileSync(draftPath(h, id, "work.md"), `---\ndescription: Early work\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
-      }
-      h.model.next(blob(5_000), hold(held.promise, say("in order")), doing(file, say("filed")), say("continued"))
-      h.input(id, "second")
-      await eventually(h, id, "TIMELINE_ENTRY", 2)
-      const [, second] = runIds(h, id)
-      // A long entry after the open boundary's entry stands in for a long-running timeline.
-      h.db.transaction(() => {
-        h.hub.store.timeline.append(id, { runId: second!, windowPosition: 1 }, { kind: "handoff", fields: { Text: filler(58_500, "h") } }, null, Date.now())
-      })()
-      held.open()
+      h.model.next(
+        blob(85_000),
+        say("window 1 organized"),
+        // Continuation turn in window 2 has no user message and hits reserve directly.
+        blob(85_000),
+        say("window 2 organized"),
+        say("done in window 3"),
+      )
+      h.input(id, "Implement the exact spec verbatim.")
+      await h.turnsEnded(id, 5)
+      expect(aux.calls("compaction")).toEqual([])
+      expect(h.hub.store.timeline.entries(id).map((entry) => [entry.number, entry.kind, entry.fields.Text])).toEqual([
+        [1, "compaction", "<user>\nImplement the exact spec verbatim.\n</user>"],
+      ])
+      const revision = h.db
+        .query<{ prompt_revision: string | null }, [string]>("SELECT prompt_revision FROM timeline_entries WHERE session_id = ? AND number = 1")
+        .get(id)!.prompt_revision
+      expect(revision).toBeNull()
+      expect(windows(h, id)).toBe(3)
+    })
+
+    // 2. Single unanswered user prompt over 6,000 code points invokes the compaction model,
+    //    and <none/> skips creating any timeline entry.
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      aux.next("compaction", say("<none/>"))
+      h.model.next(blob(85_000), say("organized"), say("continued"))
+      h.input(id, "x".repeat(6_001))
       await h.turnsEnded(id, 3)
-      expect(components(h, id, "Timelines Trimmed")[0].text).toContain("trimmed entries #1 to #2")
-      const [boundary] = h.hub.store.timeline.boundaries(id).slice(-1)
-      expect(boundary!.closedThrough).not.toBeNull()
-      expect(h.hub.store.timeline.openBoundary(id)).toBeNull()
-      await turn(h, id, "third", say("third done"))
-      expect(h.hub.store.timeline.openBoundary(id)).not.toBeNull()
-      expect(ofType(h, id, "TIMELINE_ENTRY_REPLACED")).toEqual([])
-      expect(h.hub.store.timeline.entries(id).find((entry) => entry.number === 2)!.fields.Text).toBe(`Requests:\n- ${filler(2_000, "q")}`)
+      expect(aux.calls("compaction")).toHaveLength(1)
+      expect(h.hub.store.timeline.entries(id)).toEqual([])
+      expect(windows(h, id)).toBe(2)
     })
   })
 
-  test("a rewind reopens a partly removed boundary with its earlier entry text, and discards a running summary call", async () => {
+  test("peer direct and subscribed-final messages use session-id tags in compaction I/O and normalize to <agent session_id>", async () => {
+    // 1. Short single direct peer message passes through verbatim as <agent session_id="..."> with 0 LLM calls.
+    await withContext(async (h, aux) => {
+      const worker = h.create({ model: mid.id })
+      const coordinator = h.create({ model: mid.id })
+      await turn(h, coordinator, "init", say("ready"))
+      const peerRun = {
+        sessionId: coordinator,
+        runId: h.hub.store.turns(coordinator)[0]!.runId,
+        title: "coordinator",
+        modelId: mid.id,
+        temperature: null,
+        reasoningEffort: null,
+        maxCheckpointWindowSize: null,
+      } as any
+      h.model.next(blob(85_000), say("organized"), say("continued"))
+      h.hub.message(peerRun, { sessionId: worker, text: "Run the exact migration check." })
+      await h.turnsEnded(worker, 3)
+      expect(aux.calls("compaction")).toEqual([])
+      expect(h.hub.store.timeline.entries(worker).map((entry) => [entry.number, entry.kind, entry.fields.Text])).toEqual([
+        [1, "compaction", `<agent session_id="${coordinator}">\nRun the exact migration check.\n</agent>`],
+      ])
+    })
+
+    // 2. Multi-message window with direct peer and subscribed final messages tags peers by <session-id> in I/O,
+    //    skips subscribed intermediate messages, and renders surviving peer blocks as <agent session_id="...">.
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      const directPeer = h.create({ model: mid.id })
+      const subPeer = h.create({ model: mid.id })
+      await turn(h, directPeer, "init direct", say("direct ready"))
+      await turn(h, id, "start", say("started"))
+      h.hub.communication.subscribe(
+        id,
+        subPeer,
+        true,
+        id,
+        h.hub.store.turns(id)[0]!.runId,
+        Date.now(),
+      )
+      const directRun = {
+        sessionId: directPeer,
+        runId: h.hub.store.turns(directPeer)[0]!.runId,
+        title: "reviewer",
+        modelId: mid.id,
+        temperature: null,
+        reasoningEffort: null,
+        maxCheckpointWindowSize: null,
+      } as any
+      h.model.next(say("noted direct"))
+      h.hub.message(directRun, { sessionId: id, text: "direct finding" })
+      await h.turnsEnded(id, 2)
+
+      // Hold a turn on `id` while `subPeer` runs so subscribed intermediate + final notifications queue deterministically.
+      const release = gate()
+      h.model.next(hold(release.promise, say("held done")))
+      h.input(id, "wait for peer")
+      await waitFor("id turn running", () => (h.hub.isRunning(id) ? true : undefined))
+
+      const intermediateWithTool: Reply = async function* () {
+        yield new AIMessageChunk({
+          content: [{ type: "text", text: "intermediate chatter", index: 0 }],
+          tool_call_chunks: [{ type: "tool_call_chunk", index: 0, id: "call_sub_echo_1", name: "echo", args: '{"text":"ping"}' }],
+          response_metadata: { model_provider: "openai" },
+        })
+        yield new AIMessageChunk({
+          content: [],
+          response_metadata: { model_provider: "openai" },
+          usage_metadata: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+        } as any)
+      }
+      h.model.next(intermediateWithTool, say("subscribed final report"))
+      h.input(subPeer, "inspect")
+      await h.turnsEnded(subPeer, 1)
+      await waitFor("both subscribed notifications queued", () =>
+        h.hub.store.conversation.waiting(id).filter((entry) => entry.kind === "notification").length >= 2 ? true : undefined,
+      )
+
+      // Release `id`, let it react to both queued notifications, then trigger ContextManagement.
+      h.model.next(say("ack notifications"), blob(85_000), say("organized"), say("continued"))
+      aux.next(
+        "compaction",
+        say(`<user>start</user>\n<${directPeer}>direct finding</${directPeer}>\n<${subPeer}>subscribed final report</${subPeer}>\n<agent>ack notifications</agent>`),
+      )
+      release.open()
+      await waitFor("id settled after notifications", () =>
+        !h.hub.isRunning(id) && h.hub.store.conversation.waiting(id).length === 0 ? true : undefined,
+      )
+      h.input(id, "wrap up")
+      await waitFor("window 2 built", () => (windows(h, id) >= 2 ? true : undefined))
+      await waitFor("id idle", () => (!h.hub.isRunning(id) ? true : undefined))
+      const calls = aux.calls("compaction")
+      expect(calls).toHaveLength(1)
+      const payload = callText(calls[0]!)
+      expect(payload).toContain(`<${directPeer}>direct finding</${directPeer}>`)
+      expect(payload).toContain(`<${subPeer}>subscribed final report</${subPeer}>`)
+      expect(payload).not.toContain("intermediate chatter")
+      const compactionEntry = h.hub.store.timeline.entries(id).find((entry) => entry.kind === "compaction")!
+      expect(compactionEntry.fields.Text).toBe(
+        [
+          "<user>\nstart\n</user>",
+          `<agent session_id="${directPeer}">\ndirect finding\n</agent>`,
+          `<agent session_id="${subPeer}">\nsubscribed final report\n</agent>`,
+          "<agent>\nack notifications\n</agent>",
+        ].join("\n"),
+      )
+    })
+  }, 15_000)
+
+  test("invalid compaction output retries once and a rewind discards a running compaction call", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
-      aux.next("compaction", say("Requests:\n- the second request"), say("Requests:\n- second and third"))
-      await turn(h, id, "second", blob(5_000), say("in order"), say("continuing"))
-      await h.turnsEnded(id, 3)
-      await turn(h, id, "third", blob(66_000), say("third done"))
-      await eventually(h, id, "TIMELINE_ENTRY_REPLACED")
-      const entry = () => h.hub.store.timeline.entries(id).find((candidate) => candidate.number === 2)!
-      expect(entry().fields.Text).toBe("Requests:\n- second and third")
-      const third = userRunIds(h, id)[2]!
-      h.model.next(say("third again"))
-      h.hub.rewind(id, third, undefined, h.sender)
+      aux.next("compaction", say("not valid xml"), say("<user>recovered summary</user>"))
+      await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
       await h.turnsEnded(id, 4)
-      expect(entry().fields.Text).toBe("Requests:\n- the second request")
-      expect(h.hub.store.timeline.openBoundary(id)).toMatchObject({ closedThrough: null })
-      expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => event.entry.number)).toEqual([1, 2])
+      expect(aux.calls("compaction")).toHaveLength(2)
+      expect(h.hub.store.timeline.entries(id).map((entry) => entry.fields.Text)).toEqual(["<user>\nrecovered summary\n</user>"])
 
-      // A boundary closing just before a rewind: its summary call's output is discarded.
+      // Start another workflow with a slow compaction call, cancel, rewind past it, and release the call: its output is discarded.
       const slow = gate()
-      aux.next("compaction", hold(slow.promise, say("Requests:\n- discarded")))
-      await turn(h, id, "fourth", blob(61_000), say("fourth done"))
+      aux.next("compaction", hold(slow.promise, say("<user>discarded</user>")))
+      await turn(h, id, "third", blob(65_000), say("third done"))
+      h.model.next(blob(12_000), hold(new Promise(() => {})))
+      h.input(id, "fourth")
+      await waitFor("workflow started", () => (ofType(h, id, "WORKFLOW_STARTED").length >= 2 ? true : undefined))
+      h.hub.cancel(id)
+      await waitFor("workflow canceled", () => (!h.hub.isRunning(id) ? true : undefined))
       const fourth = userRunIds(h, id).at(-1)!
       h.model.next(say("fourth again"))
       h.hub.rewind(id, fourth, "edited", h.sender)
-      // The rewind removed the fourth turn's events, so its rerun is the fifth ended turn.
-      await h.turnsEnded(id, 5)
+      await waitFor("rewound turn idle", () => (!h.hub.isRunning(id) && ofType(h, id, "INPUT_RECEIVED").at(-1)?.text === "edited" ? true : undefined))
       slow.open()
       await turn(h, id, "fifth", say("fifth done"))
-      expect(aux.calls("compaction")).toHaveLength(4)
       expect(JSON.stringify(h.hub.store.timeline.entries(id))).not.toContain("discarded")
     })
   })
@@ -1241,13 +1401,14 @@ describe("open items", () => {
   // Long texts, so trimming them frees more than the line counting trimmed open items takes.
   const PARSER = `Write the parser for the configuration format, covering every section the schema names ${"and more".repeat(3)}`
   const BUILD = `The build fails on the generated schema step because the generator reads a stale cache ${"again".repeat(4)}`
-  const DONE = `[DONE #8]\nText: Docs and build done\nResolves: #4 [OPEN] Publish the docs\nResolves: #2 [PROBLEM] ${BUILD}`
+  const DONE = `[DONE #7]\nText: Docs and build done\nResolves: #4 [OPEN] Publish the docs\nResolves: #2 [PROBLEM] ${BUILD}`
   const getOpen = (id = "open") => callTools([{ name: "context_get_open_items", args: {}, id }])
   const resultOf = (h: AgentHarness, id: string, toolCallId: string) => ofType(h, id, "TOOL_CALL_RESULT").find((event) => event.toolCallId === toolCallId).content
 
   test("an invalid entry appends none, a done entry restates an open and a trimmed problem entry, and open items carry their marks", async () => {
-    await withContext(async (h) => {
+    await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
+      aux.next("compaction", say("<user>second</user>"))
       await turn(
         h,
         id,
@@ -1261,9 +1422,9 @@ describe("open items", () => {
         ),
         say("one done"),
       )
-      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 120.")
+      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 180.")
       expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => event.entry.number)).toEqual([1, 2, 3, 4])
-      await fill(h, id)
+      await fill(h, id, 71_000)
       const held = gate()
       const file = () => {
         const entries = h.hub.store.timeline.entries(id)
@@ -1279,22 +1440,21 @@ describe("open items", () => {
         say("continued"),
       )
       h.input(id, "second")
-      // The first boundary's entry #5 and the open boundary's #6 exist. A long entry #7 then makes the first idle
-      // trim #1 to #3 and leaves room for the done entry #8.
-      await eventually(h, id, "TIMELINE_ENTRY", 6)
+      await waitFor("workflow started", () => (ofType(h, id, "WORKFLOW_STARTED").length >= 1 ? true : undefined))
       const second = runIds(h, id)[2]!
       const entries = h.hub.store.timeline.entries(id)
       const render = entryRenderer(entries)
       const part = (entry: (typeof entries)[number]) => estimateText(`${render(entry)}\n\n`)
       const kept = entries.slice(3).reduce((sum, entry) => sum + part(entry), 0)
+      const compaction = estimateText("[COMPACTION #6]\n<user>\nsecond\n</user>\n\n")
       const done = estimateText(`${DONE}\n\n`)
-      const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/early.md", description: "Early work" }], 1) - kept - done
+      const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/early.md", description: "Early work" }], 1) - kept - compaction - done
       const header = `[HANDOFF #${entries.length + 1}]\n`.length
       h.db.transaction(() => {
         h.hub.store.timeline.append(id, { runId: second, windowPosition: 1 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
       })()
       held.open()
-      await h.turnsEnded(id, 4)
+      await h.turnsEnded(id, 5)
       expect(components(h, id, "Timelines Trimmed").map((component: any) => component.text.match(/entries #\d+ to #\d+/)[0])).toEqual(["entries #1 to #3"])
       expect(resultOf(h, id, "done")).toBe(DONE)
       expect(resultOf(h, id, "open")).toBe(`[OPEN #1]\nText: ${PARSER}\n(trimmed)`)
@@ -1416,25 +1576,173 @@ describe("research entries", () => {
       expect(h.hub.store.conversation.baseline(id, 2)).toEqual(baseline)
     })
   })
+
+  test("invalid research files defer research calls until fixed and ContextManagement inlines unresolved open items", async () => {
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      const researchPath = join(h.sessionDir(id), "research", "audit.md")
+      const writeBroken = () => writeFileSync(researchPath, "---\ndescription: QuickJS: unquoted colon\n---\nFinding.\n")
+      const fixResearch = () => writeFileSync(researchPath, '---\ndescription: "QuickJS: quoted colon"\n---\nFinding.\n')
+      await turn(
+        h,
+        id,
+        "first",
+        doing(writeBroken, append({ kind: "open", Text: "Finish audit" }, { kind: "problem", Text: "Parser crash" })),
+        blob(73_000),
+        say("first done"),
+      )
+      let callsAtStart = -1
+      let callsAfterFirstFail = -1
+      h.model.next(
+        blob(7_000),
+        doing(() => (callsAtStart = aux.calls("research").length), say("checked")),
+        doing(() => {
+          callsAfterFirstFail = aux.calls("research").length
+          fixResearch()
+        }, say("fixed")),
+        say("continued"),
+      )
+      h.input(id, "second")
+      await waitFor("window 2 idle", () => (windows(h, id) === 2 && !h.hub.isRunning(id) ? true : undefined), 10_000)
+
+      const cmComponent = components(h, id, "Context Management")[0]!.text as string
+      expect(cmComponent).toContain("`[OPEN #1]` Finish audit")
+      expect(cmComponent).toContain("`[PROBLEM #2]` Parser crash")
+      expect(cmComponent).toContain("Stop working on the user's task until the next checkpoint window begins")
+      expect(cmComponent).toContain("wrap values containing `: ` or `#` in double quotes")
+      expect(callsAtStart).toBe(0)
+      expect(callsAfterFirstFail).toBe(0)
+      expect(aux.calls("research")).toHaveLength(1)
+      expect(ofType(h, id, "VALIDATION_FAILED")).toHaveLength(1)
+      expect(ofType(h, id, "VALIDATION_FAILED")[0].violations[0]).toContain("its frontmatter is not valid YAML:")
+      const researchEntries = ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "research")
+      expect(researchEntries).toHaveLength(1)
+      expect(researchEntries[0].entry.fields.FileName).toBe("audit.md")
+    })
+  })
+
+  test("invalid research files are excluded from new window baselines and do not appear deleted to sibling research calls", async () => {
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      const research = (name: string) => join(h.sessionDir(id), "research", name)
+      aux.otherwise("research", (call, signal) => {
+        const name = /<file name="([^"]+)"/.exec(callText(call))![1]!
+        return say(`Summary for ${name}.`)(call, signal)
+      })
+
+      // Window 1: create one valid research file so it enters window 2's baseline.
+      await turn(h, id, "seed valid", doing(() => writeFileSync(research("existing.md"), notes("Existing", "original body")), blob(73_000)), say("seeded"))
+      h.model.next(blob(7_000), say("organized"), say("continued"))
+      h.input(id, "roll over to window 2")
+      await waitFor("window 2 idle", () => (windows(h, id) === 2 && !h.hub.isRunning(id) ? true : undefined), 10_000)
+      expect(h.hub.store.conversation.baseline(id, 2).map((file) => file.name)).toEqual(["existing.md"])
+
+      // Window 2: corrupt existing.md's frontmatter, add an invalid new file broken.md, and add valid sibling.md.
+      // Fail validation three times so fallback constructs window 3 while broken.md and existing.md remain invalid.
+      const beforeW2 = aux.calls("research").length
+      const mutateResearch = () => {
+        writeFileSync(research("existing.md"), "---\ndescription: Broken: unquoted\n---\nupdated body\n")
+        writeFileSync(research("broken.md"), "---\ndescription: New: unquoted\n---\nFull brand-new research body.\n")
+        writeFileSync(research("sibling.md"), notes("Sibling", "sibling body"))
+      }
+      await turn(h, id, "mutate", doing(mutateResearch, blob(65_000)), say("mutated"))
+      h.model.next(blob(15_000), say("try 1"), say("try 2"), say("try 3"), say("continued in window 3"))
+      h.input(id, "trigger fallback")
+      await waitFor("window 3 idle", () => (windows(h, id) === 3 && !h.hub.isRunning(id) ? true : undefined), 10_000)
+
+      // sibling.md's research call must not list temporarily-invalid existing.md as deleted.
+      const siblingCalls = aux.calls("research").slice(beforeW2).map(callText)
+      expect(siblingCalls).toHaveLength(1)
+      expect(siblingCalls[0]).toContain('<file name="sibling.md" change="created">')
+      expect(siblingCalls[0]).not.toContain("<deleted>existing.md</deleted>")
+      // Window 3's baseline excludes un-summarized broken.md and keeps existing.md at its prior valid digest.
+      const w2Existing = h.hub.store.conversation.baseline(id, 2).find((file) => file.name === "existing.md")!
+      const w3Baseline = h.hub.store.conversation.baseline(id, 3)
+      expect(w3Baseline.map((file) => file.name).sort()).toEqual(["existing.md", "sibling.md"])
+      expect(w3Baseline.find((file) => file.name === "existing.md")!.sha256).toBe(w2Existing.sha256)
+
+      // Window 3: fix both broken.md and existing.md; broken.md must arrive as change="created" with full body,
+      // and existing.md as change="changed" diffed against its original valid body.
+      const beforeW3 = aux.calls("research").length
+      const fixAll = () => {
+        writeFileSync(research("broken.md"), '---\ndescription: "New: quoted"\n---\nFull brand-new research body.\n')
+        writeFileSync(research("existing.md"), '---\ndescription: "Existing: fixed"\n---\nupdated body\n')
+      }
+      await turn(h, id, "fix", doing(fixAll, blob(65_000)), say("fixed"))
+      h.model.next(blob(15_000), say("organized w3"), say("continued in window 4"))
+      h.input(id, "roll over to window 4")
+      await waitFor("window 4 idle", () => (windows(h, id) === 4 && !h.hub.isRunning(id) ? true : undefined), 10_000)
+
+      const w3Calls = aux.calls("research").slice(beforeW3).map(callText)
+      const brokenCall = w3Calls.find((text) => text.includes('<file name="broken.md"'))!
+      const existingCall = w3Calls.find((text) => text.includes('<file name="existing.md"'))!
+      expect(brokenCall).toContain('<file name="broken.md" change="created">')
+      expect(brokenCall).toContain("Full brand-new research body.")
+      expect(existingCall).toContain('<file name="existing.md" change="changed">')
+      expect(existingCall).toContain("-original body\n+updated body")
+    })
+  })
 })
 
 describe("auxiliary models", () => {
-  test("an auxiliary call goes to its configured model with that model's effort, else to the latest turn's model with its effort", async () => {
-    const thinker = configuredModel("test/thinker", { contextLimit: 400_000, efforts: ["low", "high"], settings: { maxCheckpointWindowSize: 120_000 } })
+  test("session title generation uses the model's lowest auxiliary effort", async () => {
+    const thinker = configuredModel("test/thinker", {
+      contextLimit: 400_000,
+      efforts: ["none", "minimal", "low", "high"],
+      settings: { maxCheckpointWindowSize: 120_000, reasoningEffort: "high" },
+    })
+    const seenTitleCalls: Array<any> = []
+    let h: AgentHarness | undefined
+    h = new AgentHarness({
+      models: [thinker],
+      autoTitle: true,
+      port: {
+        stream: (call, signal) => {
+          if (call.instructions === TITLE_INITIAL_PROMPT.text) {
+            seenTitleCalls.push(call)
+            return say("Refactor Auth")(call, signal)
+          }
+          return h!.model.stream(call, signal)
+        },
+      },
+    })
+    try {
+      const id = h.create({ model: thinker.id, reasoningEffort: "high" })
+      h.model.next(say("Done."))
+      h.input(id, "Refactor auth middleware")
+      await h.turnsEnded(id, 1)
+      await waitFor("auto title call", () => (seenTitleCalls.length >= 1 ? true : undefined), 5_000)
+      expect(seenTitleCalls[0]).toMatchObject({ model: thinker.id, reasoning: { effort: "low", summary: "auto" } })
+    } finally {
+      await h.cleanup()
+    }
+  })
+  test("auxiliary calls always use the model's lowest auxiliary effort rather than the main turn's or model entry's effort", async () => {
+    const thinker = configuredModel("test/thinker", {
+      contextLimit: 400_000,
+      efforts: ["low", "high", "max"],
+      settings: { maxCheckpointWindowSize: 120_000, reasoningEffort: "max" },
+    })
     const helper = configuredModel("test/helper", { contextLimit: 400_000, efforts: ["minimal", "medium"], settings: { reasoningEffort: "medium" } })
-    for (const configured of [true, false]) {
+    const helperDefault = configuredModel("test/helper-default", { contextLimit: 400_000, efforts: ["none", "minimal", "high"] })
+    const cases = [
+      { auxiliaryModels: { compaction: thinker.id }, expected: { model: thinker.id, reasoning: { effort: "low", summary: "auto" } } },
+      { auxiliaryModels: { compaction: helper.id }, expected: { model: helper.id, reasoning: { effort: "minimal", summary: "auto" } } },
+      { auxiliaryModels: { compaction: helperDefault.id }, expected: { model: helperDefault.id, reasoning: { effort: "minimal", summary: "auto" } } },
+      { auxiliaryModels: {}, expected: { model: thinker.id, reasoning: { effort: "low", summary: "auto" } } },
+    ]
+    for (const scenario of cases) {
       await withContext(
         async (h, aux) => {
           const id = h.create({ model: thinker.id, reasoningEffort: "high" })
-          await turn(h, id, "first", blob(61_000), say("first done"))
-          await eventually(h, id, "TIMELINE_ENTRY")
+          await turn(h, id, "first", blob(73_000), say("first done"))
+          await turn(h, id, "second", blob(7_000), say("in order"), say("continued"))
+          await h.turnsEnded(id, 4)
           expect(h.model.last().reasoning).toEqual({ effort: "high", summary: "auto" })
           const [compaction] = aux.calls("compaction")
-          expect(compaction).toMatchObject(
-            configured ? { model: helper.id, reasoning: { effort: "medium", summary: "auto" } } : { model: thinker.id, reasoning: { effort: "high", summary: "auto" } },
-          )
+          expect(compaction).toMatchObject(scenario.expected)
         },
-        { models: [thinker, helper], ...(configured ? { auxiliaryModels: { compaction: helper.id } } : {}) },
+        { models: [thinker, helper, helperDefault], auxiliaryModels: scenario.auxiliaryModels },
       )
     }
   })
@@ -1514,6 +1822,168 @@ describe("provider token usage and ContextManagement trigger", () => {
       await h.turnsEnded(id, 3)
       expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "threshold" }])
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
+    })
+  })
+
+  test("developer-only continuation turn emits exactly one Continuation component", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      await fill(h, id)
+      await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
+      await h.turnsEnded(id, 3)
+      const continuationRun = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
+      expect(continuationRun.userMessageIds).toEqual([])
+      const devComponents = ofType(h, id, "DEVELOPER_MESSAGE")
+        .filter((event) => event.runId === continuationRun.runId)
+        .flatMap((event) => event.components)
+      expect(devComponents.filter((component: any) => component.heading === "Continuation")).toHaveLength(1)
+      const continuationText = callText(h.model.last())
+      expect(continuationText.match(/# Continuation/g)).toHaveLength(1)
+    })
+  })
+
+  test("single-call provider input spike does not prematurely trigger ContextManagement, while a sustained jump does", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      // Call 1 establishes baseline (~10k). Call 2 spikes to 95k (> 80k threshold) with tiny delta -> ignored.
+      await turn(h, id, "one", say("r1", { inputTokens: 10_000, outputTokens: 200 }))
+      await turn(h, id, "two", say("r2", { inputTokens: 95_000, outputTokens: 200 }))
+      // Call 3 must run normally (no ContextManagement) and return to normal usage.
+      await turn(h, id, "three", say("r3", { inputTokens: 12_000, outputTokens: 200 }))
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toEqual([])
+
+      // Two consecutive elevated calls confirm the jump and trigger ContextManagement on the following call.
+      await turn(h, id, "four", say("r4", { inputTokens: 90_000, outputTokens: 200 }))
+      await turn(h, id, "five", say("r5", { inputTokens: 91_000, outputTokens: 200 }))
+      h.model.next(say("in order"), say("continued"))
+      h.input(id, "six")
+      await h.turnsEnded(id, 7)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "threshold" }])
+    })
+  })
+
+  test("post-clearing checkpointWindowSize preserves observed tokenizer calibration ratio and prevents overflow", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      // Establish a ~1.5x provider/local ratio across committed calls before clearing.
+      // mid maxCheckpointWindowSize = 120_000.
+      // Total clearable = 30k + 14k + 65k = 109k. Clearing #1 targets ceil(0.25 * 109k) = 27.25k,
+      // clearing only the first 30k blob and leaving ~85.5k local (< 120k raw, but ~85.5k * 1.5 = ~128k >= 120k).
+      // Calibrated post-clearing accounting therefore triggers clearing #2 automatically before sending the call!
+      h.model.next(
+        callTools([{ name: "blob", args: { tokens: 30_000, letter: "a" } }], { inputTokens: 9_800, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 14_000, letter: "b" } }], { inputTokens: 54_500, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 65_000, letter: "c" } }], { inputTokens: 75_500, outputTokens: 200 }),
+        say("in order", { inputTokens: 4_500, outputTokens: 100 }),
+        say("continued"),
+      )
+      h.input(id, "go")
+      await h.turnsEnded(id, 2)
+      expect(ofType(h, id, "WORKFLOW_STARTED")).toMatchObject([{ workflow: "context_management", trigger: "limit" }])
+      expect(ofType(h, id, "TOOL_RESULTS_CLEARED").map((event) => event.attempt)).toEqual([1, 2])
+      const anchor = h.hub.store.conversation.latestCommittedCallAnchor(id, 1)!
+      expect(anchor.calibrationRatio).toBeGreaterThan(1.4)
+      expect(anchor.calibrationRatio).toBeLessThanOrEqual(2)
+    })
+  })
+
+  test("observe().checkpointWindowSize drops after tool results are cleared instead of counting cleared results whole", async () => {
+    await withContext(async (h) => {
+      const id = h.create({ model: mid.id })
+      let sizeAfterClearing = -1
+      // Establish a ~1.5x ratio while staying below the 80k threshold, then cross 120k with a 65k blob so
+      // clearings #1 and #2 clear the 30k + 14k + 65k blobs. Before the cleared-context call commits,
+      // observe().checkpointWindowSize must count only cleared placeholders (well under 30k), not ~115k * 1.5.
+      h.model.next(
+        callTools([{ name: "blob", args: { tokens: 30_000, letter: "a" } }], { inputTokens: 9_800, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 14_000, letter: "b" } }], { inputTokens: 54_500, outputTokens: 200 }),
+        callTools([{ name: "blob", args: { tokens: 65_000, letter: "c" } }], { inputTokens: 75_500, outputTokens: 200 }),
+        doing(() => {
+          sizeAfterClearing = h.hub.observe(id).checkpointWindow.checkpointWindowSize
+        }, say("in order", { inputTokens: 4_500, outputTokens: 100 })),
+        say("continued"),
+      )
+      h.input(id, "go")
+      await h.turnsEnded(id, 2)
+      expect(ofType(h, id, "TOOL_RESULTS_CLEARED").map((event) => event.attempt)).toEqual([1, 2])
+      expect(sizeAfterClearing).toBeGreaterThan(0)
+      expect(sizeAfterClearing).toBeLessThan(30_000)
+    })
+  })
+
+  test("auxiliary model calls persist provider token usage without perturbing the checkpoint window anchor", async () => {
+    await withContext(async (h, aux) => {
+      const id = h.create({ model: mid.id })
+      writeFileSync(join(h.sessionDir(id), "research", "notes.md"), "---\ndescription: Architecture findings\n---\n\nDetails.\n")
+      aux.next(
+        "research",
+        say("Captured architecture findings.", { inputTokens: 900, outputTokens: 30, cachedTokens: 200, reasoningTokens: 5 }),
+      )
+      aux.next(
+        "compaction",
+        say("stray invalid text", { inputTokens: 1_100, outputTokens: 20, cachedTokens: 300, reasoningTokens: 10 }),
+        say("<user>first</user>\n<agent>done</agent>", { inputTokens: 1_200, outputTokens: 40, cachedTokens: 600, reasoningTokens: 15 }),
+      )
+      // Trigger ContextManagement via provider-reported usage (82,500 > 80,000 threshold).
+      h.model.next(
+        say("done", { inputTokens: 82_000, outputTokens: 500, cachedTokens: 40_000, reasoningTokens: 50 }),
+        say("in order", { inputTokens: 83_000, outputTokens: 100, cachedTokens: 50_000, reasoningTokens: 25 }),
+        say("continued", { inputTokens: 5_000, outputTokens: 80, cachedTokens: 1_000, reasoningTokens: 10 }),
+      )
+      h.input(id, "first")
+      await h.turnsEnded(id, 1)
+      h.input(id, "second")
+      await h.turnsEnded(id, 3)
+
+      // Auxiliary rows (including rejected retry attempt) persisted their provider usage.
+      const rows = h.db
+        .query<{
+          outcome: string
+          provider_input_tokens: number | null
+          provider_output_tokens: number | null
+          provider_total_tokens: number | null
+          provider_cached_tokens: number | null
+          provider_reasoning_tokens: number | null
+          body: Uint8Array
+        }, [string]>(
+          `SELECT m.outcome, m.provider_input_tokens, m.provider_output_tokens, m.provider_total_tokens,
+                  m.provider_cached_tokens, m.provider_reasoning_tokens, c.data AS body
+            FROM model_calls m
+            JOIN request_manifests r ON r.session_id = m.session_id AND r.model_call_id = m.model_call_id
+            JOIN contents c ON c.sha256 = r.body_ref
+            WHERE m.session_id = ?
+            ORDER BY m.started_at ASC, m.rowid ASC`,
+        )
+        .all(id)
+      const auxRows = rows
+        .map((row) => ({ ...row, parsed: JSON.parse(Buffer.from(row.body).toString("utf8")) as { purpose?: string } }))
+        .filter((row) => row.parsed.purpose !== undefined)
+      expect(auxRows.map((row) => [
+        row.parsed.purpose,
+        row.outcome,
+        row.provider_input_tokens,
+        row.provider_output_tokens,
+        row.provider_total_tokens,
+        row.provider_cached_tokens,
+        row.provider_reasoning_tokens,
+      ])).toEqual([
+        ["research", "success", 900, 30, 930, 200, 5],
+        ["compaction", "failed", 1_100, 20, 1_120, 300, 10],
+        ["compaction", "success", 1_200, 40, 1_240, 600, 15],
+      ])
+
+      // Session providerUsage totals include main + ContextManagement + all auxiliary attempts.
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 82_000 + 83_000 + 5_000 + 900 + 1_100 + 1_200,
+        outputTokens: 500 + 100 + 80 + 30 + 20 + 40,
+        cachedTokens: 40_000 + 50_000 + 1_000 + 200 + 300 + 600,
+        reasoningTokens: 50 + 25 + 10 + 5 + 10 + 15,
+      })
+
+      // Window 1's checkpoint anchor ignores auxiliary manifests (900/1200) and stays anchored on window 1's checkpoint call.
+      const anchor = h.hub.store.conversation.latestCommittedCallAnchor(id, 1)!
+      expect(anchor.providerInputTokens).toBe(83_000)
+      expect(anchor.providerOutputTokens).toBe(100)
     })
   })
 })

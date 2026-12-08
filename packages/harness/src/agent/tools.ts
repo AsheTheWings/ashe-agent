@@ -450,3 +450,76 @@ export const invokeTool = async (
     if (onAbort !== null) run.signal.removeEventListener("abort", onAbort)
   }
 }
+
+const levenshtein = (a: string, b: string): number => {
+  if (a === b) return 0
+  if (a.length === 0) return b.length
+  if (b.length === 0) return a.length
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  let curr = new Array<number>(b.length + 1)
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+  return prev[b.length]!
+}
+
+const toolNameTokens = (name: string): ReadonlySet<string> =>
+  new Set(name.split(/[_-]+/).filter((token) => token.length > 0))
+
+const splitToolPrefix = (name: string): { readonly prefix: string | null; readonly rest: string } => {
+  const idx = name.indexOf("_")
+  return idx > 0 && idx < name.length - 1
+    ? { prefix: name.slice(0, idx), rest: name.slice(idx + 1) }
+    : { prefix: null, rest: name }
+}
+
+/**
+ * Returns the closest offered tool name when one clearly resembles `requested`,
+ * or `null` when no offered tool is a close match.
+ */
+export const closestOfferedTool = (requested: string, offered: ReadonlyArray<string>): string | null => {
+  const query = requested.trim().toLowerCase()
+  if (query.length === 0 || offered.length === 0) return null
+  const queryTokens = toolNameTokens(query)
+  const queryParts = splitToolPrefix(query)
+  let best: { readonly name: string; readonly score: number; readonly distance: number } | null = null
+
+  for (const candidate of offered) {
+    const target = candidate.toLowerCase()
+    if (target.length === 0) continue
+    const distance = levenshtein(query, target)
+    const editSim = 1 - distance / Math.max(query.length, target.length)
+    const targetTokens = toolNameTokens(target)
+    let shared = 0
+    for (const token of queryTokens) if (targetTokens.has(token)) shared += 1
+    const union = queryTokens.size + targetTokens.size - shared
+    const tokenJaccard = union > 0 ? shared / union : 0
+
+    // Prevent a shared namespace prefix alone (e.g. `db_`, `file_`) from suggesting an unrelated tool.
+    const targetParts = splitToolPrefix(target)
+    if (queryParts.prefix !== null && queryParts.prefix === targetParts.prefix) {
+      const restDist = levenshtein(queryParts.rest, targetParts.rest)
+      const restSim = 1 - restDist / Math.max(queryParts.rest.length, targetParts.rest.length)
+      if (restSim < 0.6 && tokenJaccard < 0.5) continue
+    }
+
+    const score = Math.max(editSim, tokenJaccard)
+    if (score < 0.6) continue
+    if (
+      best === null ||
+      score > best.score ||
+      (score === best.score && distance < best.distance) ||
+      (score === best.score && distance === best.distance && candidate < best.name)
+    ) {
+      best = { name: candidate, score, distance }
+    }
+  }
+  return best?.name ?? null
+}

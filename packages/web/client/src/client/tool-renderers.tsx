@@ -498,7 +498,7 @@ const ContextToolRenderer = ({ entry }: { readonly entry: SemanticToolEntry }) =
 const SPECIALIZED_TOOLS = new Set([
   "file_patch",
   "file_read",
-  "shell_exec_command",
+  "shell_command",
   "shell_write_stdin",
   "execute",
   "web_search",
@@ -526,7 +526,7 @@ export const SpecializedToolView = ({
   switch (entry.tool.name) {
     case "file_patch":
       return <FilePatchRenderer entry={entry} />
-    case "shell_exec_command":
+    case "shell_command":
     case "shell_write_stdin":
       return <ShellRenderer entry={entry} />
     case "file_read":

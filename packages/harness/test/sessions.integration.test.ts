@@ -12,6 +12,7 @@ import { ModelCallError } from "../src/agent/model.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { cancelSession, Client, forkSession, rewindSession, waitFor } from "./support/cli.ts"
 import { callTools, failWith, FakeModel, say, testTools } from "./support/agent.ts"
+import { RoutedModel } from "./support/context.ts"
 import { models, SessionView, TestServer } from "./support/server.ts"
 
 /** Runs `body` against a fresh in-process server and cleans up. */
@@ -90,10 +91,11 @@ const turnStatuses = (server: TestServer, id: string) => {
 describe("sessions", () => {
   test("a minimal client reads owner semantics across an intermediate request, fork, rewind, and restart", async () => {
     const model = new FakeModel()
+    const routed = new RoutedModel(model)
     const server = new TestServer({ shell: "deny" }, {
       models,
-      runner: agentRunner({ port: model, models }),
-      modelPort: model,
+      runner: agentRunner({ port: routed, models }),
+      modelPort: routed,
       tools: testTools,
     })
     try {
@@ -150,11 +152,9 @@ describe("sessions", () => {
         say("continued"),
       )
       await afterRestart.request("session.input", { sessionId: id, text: "start a context request" })
-      await source.waitFor("ContextManagement workflow", (value) => {
-        const workflow = value.events.filter((event) => event.event.type === "WORKFLOW_STARTED").at(-1)
-        return workflow !== undefined && value.events.some((event) =>
-          event.event.type === "RUN_FINISHED" && event.event.runId === workflow.event.runId)
-      }, 15_000)
+      await source.waitFor("ContextManagement workflow", (value) =>
+        value.events.some((event) => event.event.type === "CHECKPOINT_WINDOW_SEEDED" && event.event.checkpointWindow === 2),
+      15_000)
       const withContext = await afterRestart.request("session.semantics", { sessionId: id })
       expect(withContext.error).toBeUndefined()
       expect(Schema.decodeUnknownExit(SemanticHistory)(withContext.result)._tag).toBe("Success")

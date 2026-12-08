@@ -379,7 +379,7 @@ export class ShellProcesses {
       const process = self.sessions.get(options.sessionId)?.get(options.processId)
       if (process === undefined) return null
       if (!process.tty && options.chars !== "" && options.chars !== "\u0003") {
-        return yield* Effect.fail(new StdinClosed("stdin is closed for this process; rerun shell_exec_command with tty=true to keep stdin open."))
+        return yield* Effect.fail(new StdinClosed("stdin is closed for this process; rerun shell_command with tty=true to keep stdin open."))
       }
       return yield* process.lock.withPermits(1)(
         Effect.gen(function* () {

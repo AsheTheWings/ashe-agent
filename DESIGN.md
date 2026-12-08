@@ -177,10 +177,11 @@ the parent session's forked turn) separated by horizontal hairline dividers
 (`divide-y`) without card backgrounds. Session renders `SYSTEM-MESSAGE`,
 `DEVELOPER-MESSAGE` (including fenced, syntax-highlighted TypeScript code blocks
 for Code Mode Catalog signatures and visible harness block delimiters),
-`AGENT-THOUGHT`, `AGENT-MESSAGE`, and peer-agent `USER-MESSAGE` as safe compact
+`AGENT-THOUGHT`, and `AGENT-MESSAGE` (local and external-agent) as safe compact
 GFM Markdown while keeping human `USER-MESSAGE` as plain text; every Session
 block is individually collapsible via `Collapsible` and honors per-block-type
-`Show` / `Collapse` / `Hide` rules configured in **Secondary Window → Display**.
+`Show` / `Collapse` / `Hide` rules configured in **Secondary Window → Display**
+(with external-agent blocks grouped under `Agent`).
 Window snapshots omits fork/parent
 indicators and keeps raw text payloads so every block reflects the model-facing request payload. Every block
 groups its header details together inline on the left (icon, kind label,
@@ -205,8 +206,8 @@ expanded, maximizing scannable width for traces, developer components
 (including foreign-owner transcripts), diffs, and cleared tool results while
 omitting empty text-less agent carrier entries. `DEVELOPER-MESSAGE`,
 `SYSTEM-MESSAGE`, and human `USER-MESSAGE` headers omit agent/model identity;
-peer-agent `USER-MESSAGE` headers display the `AA` brand monogram, sending
-agent's identity, and session link. `AGENT-TOOL` merges kind, tool name,
+external-agent `AGENT-MESSAGE` headers use the user-block title color (`text-brand`)
+with the `AA` brand monogram, sending agent's identity, and session link. `AGENT-TOOL` merges kind, tool name,
 colored outcome badge (`success`, `failed`, `running`), and right-aligned agent
 identity onto one header row above Codex-style rendered tool views with a
 `Rendered` / `Raw` toggle (raw mode uses equal-height `208px` baseline panes,

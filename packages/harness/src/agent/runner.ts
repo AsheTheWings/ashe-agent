@@ -12,7 +12,7 @@ import { REQUEST_INSTRUCTIONS } from "./blocks.ts"
 import { IntegrityFailure, TurnFailure } from "./failure.ts"
 import { ModelCallError, type ModelPort } from "./model.ts"
 import { unfinishedResult } from "./notes.ts"
-import { failedResult, invokeTool, type Tool, type ToolResult } from "./tools.ts"
+import { closestOfferedTool, failedResult, invokeTool, type Tool, type ToolResult } from "./tools.ts"
 import { defaultImagePolicy, type ImagePolicy } from "../content/conversion.ts"
 import type { ProjectedAttachment } from "../content/media.ts"
 import { observeToolResult, type ContentPolicy } from "../content/retention.ts"
@@ -304,7 +304,6 @@ class TurnEvents {
       }
       this.streamingCalls.clear()
       this.committed = true
-      this.context.afterCommit()
     }
   }
 
@@ -807,23 +806,27 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     const currentClearedCount = window.items.filter((item) => item.kind === "result" && item.cleared === true).length
     const anchor = context.checkpointWindowAnchor(window.position)
     const checkpointWindowSize =
-      anchor !== null && anchor.modelId === turn.model && anchor.clearedCount === currentClearedCount
-        ? anchor.providerInputTokens +
-          anchor.providerOutputTokens +
-          window.items
-            .filter((item) => item.position > anchor.maxEntryPosition)
-            .reduce(
-              (sum, item) =>
-                sum +
-                itemTokens(item, estimatorOptions, (candidate) =>
-                  projectedItemMedia(
-                    candidate,
-                    { image: model.imageInput, pdf: model.pdfInput },
-                    options.pagesPerWindow,
-                  ),
-                ),
-              0,
+      anchor !== null && anchor.modelId === turn.model
+        ? anchor.clearedCount === currentClearedCount
+          ? anchor.providerInputTokens +
+            anchor.providerOutputTokens +
+            Math.round(
+              window.items
+                .filter((item) => item.position > anchor.maxEntryPosition)
+                .reduce(
+                  (sum, item) =>
+                    sum +
+                    itemTokens(item, estimatorOptions, (candidate) =>
+                      projectedItemMedia(
+                        candidate,
+                        { image: model.imageInput, pdf: model.pdfInput },
+                        options.pagesPerWindow,
+                      ),
+                    ),
+                  0,
+                ) * anchor.calibrationRatio,
             )
+          : Math.round(measurement.knownSubtotal * anchor.calibrationRatio)
         : measurement.knownSubtotal
     if (checkpointWindowSize >= context.maxCheckpointWindowSize) {
       if ((await context.limitReached(signal)) !== "retry") return { status: "finished" }
@@ -1046,9 +1049,12 @@ const runTool = async (
   }
   let result: ToolResult
   if (tool === undefined) {
+    const offeredNames = offered.map((spec) => spec.name)
+    const suggestion = closestOfferedTool(name, offeredNames)
+    const hint = suggestion === null ? "" : ` Did you mean \`${suggestion}\`?`
     result = {
       outcome: "failed",
-      content: `\`${name}\` is not offered in this request, so the call did not run.\nOffered tools: ${offered.map((spec) => spec.name).join(", ")}.`,
+      content: `\`${name}\` is not offered in this request, so the call did not run.${hint}\nOffered tools: ${offeredNames.join(", ")}.`,
     }
   } else {
     try {

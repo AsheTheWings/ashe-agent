@@ -409,7 +409,7 @@ describe("the bundle", () => {
 
   test("its binary migrates, authenticates an API token, routes a permission action, crosses a steering boundary, times out a shell call, and reads a docx", async () => {
     const replies = [
-      callReply("1", "shell_exec_command", JSON.stringify({ cmd: "sleep 1; echo qualified-$((6*7))" })),
+      callReply("1", "shell_command", JSON.stringify({ cmd: "sleep 1; echo qualified-$((6*7))" })),
       callReply("2", "file_read", JSON.stringify({ path: docx, limit: 3 })),
       textReply("3", "steered done"),
     ]
@@ -431,7 +431,7 @@ describe("the bundle", () => {
     const run = new CliRun(
       {
         ASHE_AGENT_PERMISSION: JSON.stringify({ shell: "ask" }),
-        ASHE_AGENT_TOOL_TIMEOUT_OVERRIDES: JSON.stringify({ shell_exec_command: 300 }),
+        ASHE_AGENT_TOOL_TIMEOUT_OVERRIDES: JSON.stringify({ shell_command: 300 }),
       },
       [binary],
       `http://127.0.0.1:${api.port}/v1`,
@@ -489,7 +489,7 @@ describe("the bundle", () => {
 
   test("its aa binary scopes config under ASHE_AGENT_HOME and runs exec --local via sibling bin/ashe-agent", async () => {
     const replies = [
-      callReply("cli1", "shell_exec_command", JSON.stringify({ cmd: "echo aa-qualified-ok" })),
+      callReply("cli1", "shell_command", JSON.stringify({ cmd: "echo aa-qualified-ok" })),
       textReply("cli2", "aa-local-complete"),
     ]
     const api = Bun.serve({

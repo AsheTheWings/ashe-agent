@@ -11,7 +11,7 @@ import { executeTool } from "../src/tools/codemode/execute.ts"
 import { sessionTools } from "../src/tools/session/index.ts"
 import { dbTools } from "../src/tools/db/index.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
-import { AgentHarness, configuredModel, say, testTools } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, say, testTools } from "./support/agent.ts"
 
 const processes = () => new ShellProcesses({ shell: "/bin/sh", envFile: null, env: {}, maxProcesses: 4 })
 
@@ -27,7 +27,7 @@ const refusingRun = (checks: Array<PermissionCheck>): ToolRun => ({
   sessionId: "s",
   runId: "r",
   toolCallId: "c",
-  // An existing directory, since `shell_exec_command` checks its directory before authorizing.
+  // An existing directory, since `shell_command` checks its directory before authorizing.
   cwd: tmpdir(),
   imageInput: false,
   signal: new AbortController().signal,
@@ -49,7 +49,7 @@ const sampleArgs: Record<string, unknown> = {
   file_read: { path: "notes.md" },
   file_patch: { patch: "*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch" },
   skill: { name: "demo" },
-  shell_exec_command: { cmd: "true" },
+  shell_command: { cmd: "true" },
   shell_write_stdin: { process_id: 1 },
   web_search: { query: "q" },
   web_fetch: { urls: ["https://example.com/"] },
@@ -86,7 +86,7 @@ describe("tool names", () => {
         "file_read",
         "file_patch",
         "skill",
-        "shell_exec_command",
+        "shell_command",
         "shell_write_stdin",
         "web_search",
         "web_fetch",
@@ -126,7 +126,7 @@ describe("tool names", () => {
         file_read: "read",
         file_patch: "edit",
         skill: "skill",
-        shell_exec_command: "shell",
+        shell_command: "shell",
         shell_write_stdin: null,
         web_search: "web",
         web_fetch: "web",
@@ -147,10 +147,10 @@ describe("tool names", () => {
     }
   })
 
-  test("shell_exec_command offers no shell argument and refuses a call naming one", async () => {
+  test("shell_command offers no shell argument and refuses a call naming one", async () => {
     const shell = processes()
     try {
-      const exec = builtin(shell).find((tool) => tool.spec.name === "shell_exec_command")!
+      const exec = builtin(shell).find((tool) => tool.spec.name === "shell_command")!
       const parameters = exec.spec.parameters as { properties: Record<string, unknown>; additionalProperties?: unknown }
       expect(Object.keys(parameters.properties).sort()).toEqual(["cmd", "login", "max_output_tokens", "tty", "workdir", "yield_time_ms"])
       expect(parameters.additionalProperties).toBe(false)
@@ -258,7 +258,43 @@ describe("tool names", () => {
       expect(byName.get("session_list")?.spec.description).toContain(
         "Returns { sessions: Record<string, unknown>[], database: { available: boolean, database: string, queries: Record<string, unknown>[] } }.",
       )
+      for (const tool of dbTools({} as any)) {
+        expect(tool.spec.description, tool.spec.name).toContain("agent-dbs")
+        expect(tool.spec.description, tool.spec.name).toContain("arbitrary filesystem")
+      }
     } finally {
+      shell.stopAll()
+    }
+  })
+
+  test("an unknown tool call includes a closest-match suggestion when one resembles an offered tool", async () => {
+    const shell = processes()
+    const h = new AgentHarness({ tools: builtin(shell) })
+    try {
+      const id = h.create()
+      h.model.next(
+        callTools([
+          { name: "shell_exec_command", args: { cmd: "true" } },
+          { name: "totally_unrelated", args: {} },
+        ]),
+        say("done"),
+      )
+      h.input(id, "run")
+      await h.turnsEnded(id, 1)
+      const results = h
+        .events(id)
+        .map((entry) => entry.event)
+        .filter((event): event is Extract<typeof event, { type: "TOOL_CALL_RESULT" }> => event.type === "TOOL_CALL_RESULT")
+      expect(results[0]).toMatchObject({
+        outcome: "failed",
+        content: expect.stringContaining("`shell_exec_command` is not offered in this request, so the call did not run. Did you mean `shell_command`?"),
+      })
+      expect(results[1]).toMatchObject({
+        outcome: "failed",
+        content: expect.stringMatching(/^`totally_unrelated` is not offered in this request, so the call did not run\.\nOffered tools: /),
+      })
+    } finally {
+      await h.cleanup()
       shell.stopAll()
     }
   })

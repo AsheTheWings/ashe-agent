@@ -13,4 +13,4 @@ Write what the agent needs to continue without redoing work:
 - exact files, commands, values, errors, and identifiers it depends on;
 - open problems.
 
-Write plain lines under the labels `Task:`, `Done:`, `In progress:`, `Next:`, `Facts:`, and `Problems:`, each followed by `- ` bullets, and leave out a label with nothing under it. Use no Markdown headings and no tags. Never add what the transcript does not show. Write only the handoff, as short as its content allows, and at most 6,000 words; a handoff cut off at the output limit is discarded.
+Write plain lines under the labels `Task:`, `Done:`, `In progress:`, `Next:`, `Facts:`, and `Problems:`, each followed by `- ` bullets, and leave out a label with nothing under it. Use no Markdown headings and no tags. Never add what the transcript does not show. Write only the handoff, as short as its content allows, and under 24,000 characters; a handoff that exceeds 24,000 characters or stops at the output limit is discarded.

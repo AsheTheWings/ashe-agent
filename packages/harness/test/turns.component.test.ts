@@ -702,13 +702,13 @@ describe("turn admission ownership", () => {
     }
   })
 
-  test("a post-admission context failure settles the turn instead of leaving it running", async () => {
+  test("a post-admission launch failure settles the turn instead of leaving it running", async () => {
     const h = new AgentHarness()
     try {
       const id = h.create()
-      const context = (h.hub as unknown as { context: { afterItems: () => void } }).context
-      context.afterItems = () => {
-        throw new Error("context hook failed")
+      const hub = h.hub as unknown as { launchTurn: () => void }
+      hub.launchTurn = () => {
+        throw new Error("launch hook failed")
       }
       h.model.next(say("must not run"))
       h.input(id, "admit then fail")

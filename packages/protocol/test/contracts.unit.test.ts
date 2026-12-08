@@ -92,7 +92,7 @@ describe("owned semantic content", () => {
       modelCallId: "mc-1",
       providerCallId: "call_1",
       parentInvocationId: null,
-      name: "shell_exec_command",
+      name: "shell_command",
       arguments: { id: "args-1", kind: "structured", value: { command: "printf hi" } },
       startedAt: 1,
       settledAt: 2,
