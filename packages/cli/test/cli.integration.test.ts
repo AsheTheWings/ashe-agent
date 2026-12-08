@@ -123,6 +123,7 @@ describe("aa CLI integration", () => {
 
   let replySeq = 0
   let failOnceForRetry = true
+  let retryProgressPhase = 0
   let apiServer!: ReturnType<typeof Bun.serve>
   let harnessProc: ReturnType<typeof Bun.spawn> | null = null
   let wsUrl = ""
@@ -185,16 +186,48 @@ describe("aa CLI integration", () => {
           })
         }
 
+        if (latestUserText.includes("trigger-always-fail")) {
+          return new Response(JSON.stringify({ error: { message: "persistent mock failure" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          })
+        }
+
+        if (latestUserText.includes("trigger-retry-after-progress")) {
+          retryProgressPhase += 1
+          if (retryProgressPhase === 1) {
+            return new Response(JSON.stringify({ error: { message: "first transient mock failure" } }), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (retryProgressPhase === 2) {
+            return new Response(
+              sse(callReply(`r${++replySeq}`, "shell_command", JSON.stringify({ cmd: "echo progress-step" }))),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }
+          if (retryProgressPhase === 3) {
+            return new Response(JSON.stringify({ error: { message: "post-progress transient mock failure" } }), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          return new Response(sse(textReply(`r${++replySeq}`, "recovered-after-progress")), {
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
+
         if (latestUserText.includes("trigger-slow-shell") && !hasTurnToolOutput) {
           return new Response(
-            sse(callReply(`r${++replySeq}`, "shell_exec_command", JSON.stringify({ cmd: "sleep 30" }))),
+            sse(callReply(`r${++replySeq}`, "shell_command", JSON.stringify({ cmd: "sleep 30" }))),
             { headers: { "content-type": "text/event-stream" } },
           )
         }
 
         if (latestUserText.includes("trigger-permission") && !hasTurnToolOutput) {
           return new Response(
-            sse(callReply(`r${++replySeq}`, "shell_exec_command", JSON.stringify({ cmd: "echo permitted-ok" }))),
+            sse(callReply(`r${++replySeq}`, "shell_command", JSON.stringify({ cmd: "echo permitted-ok" }))),
             { headers: { "content-type": "text/event-stream" } },
           )
         }
@@ -645,5 +678,90 @@ describe("aa CLI integration", () => {
       )
       return checkTokens.code === 0 && checkTokens.stdout.trim() === "" ? true : undefined
     })
+
+    // SIGTERM during an active local exec cancels the turn, flushes --out artifacts, and revokes the token.
+    const termOutDir = join(dir, "local-exec-sigterm-out")
+    const termProc = Bun.spawn(
+      [
+        process.execPath,
+        cliMain,
+        "--home",
+        localHome,
+        "exec",
+        "--local",
+        "--out",
+        termOutDir,
+        "--auto-approve",
+        "once",
+        "trigger-slow-shell",
+      ],
+      {
+        env: baseEnv(),
+        cwd: dir,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const eventsPath = join(termOutDir, "events.jsonl")
+    await waitFor("slow shell tool execution start", () =>
+      existsSync(eventsPath) && readFileSync(eventsPath, "utf8").includes("TOOL_EXECUTION_STARTED") ? true : undefined,
+    )
+    termProc.kill("SIGTERM")
+    const termCode = await termProc.exited
+    expect(termCode).toBe(1)
+    for (const file of ["events.jsonl", "observe.json", "timelines.json", "windows.json", "snapshots.json", "usage.json", "meta.json"]) {
+      expect(existsSync(join(termOutDir, file))).toBe(true)
+    }
+    const termMeta = JSON.parse(readFileSync(join(termOutDir, "meta.json"), "utf8"))
+    expect(termMeta.error).toBe("interrupted")
+    await waitFor("ephemeral token cleanup after SIGTERM local exec", async () => {
+      const checkTokens = await runCmd(
+        [process.execPath, harnessMain, "token", "list"],
+        baseEnv({ ASHE_AGENT_HOME: localHome, ASHE_AGENT_PROFILE: "development" }),
+        dir,
+      )
+      return checkTokens.code === 0 && checkTokens.stdout.trim() === "" ? true : undefined
+    })
+  }, 60_000)
+
+  test("aa exec resets consecutive retry backoff after committed model calls while enforcing consecutive caps", async () => {
+    const common = ["--home", clientHome, "--server", wsUrl, "--token-file", tokenFile]
+
+    // Two consecutive failures without a committed model call exhaust --max-retries 1.
+    const failOut = join(dir, "retry-exhausted-out")
+    const exhausted = await aa([
+      ...common,
+      "exec",
+      "--max-retries",
+      "1",
+      "--out",
+      failOut,
+      "trigger-always-fail",
+    ])
+    expect(exhausted.code).toBe(1)
+    const failMeta = JSON.parse(readFileSync(join(failOut, "meta.json"), "utf8"))
+    expect(failMeta.retries).toBe(1)
+    expect(failMeta.error).toContain("persistent mock failure")
+
+    // Two transient failures separated by a committed model call both recover under --max-retries 1.
+    retryProgressPhase = 0
+    const progressOut = join(dir, "retry-progress-out")
+    const recovered = await aa([
+      ...common,
+      "exec",
+      "--max-retries",
+      "1",
+      "--auto-approve",
+      "once",
+      "--out",
+      progressOut,
+      "trigger-retry-after-progress",
+    ])
+    expect(recovered.code).toBe(0)
+    expect(recovered.stdout).toContain("recovered-after-progress")
+    const progressMeta = JSON.parse(readFileSync(join(progressOut, "meta.json"), "utf8"))
+    expect(progressMeta.retries).toBe(2)
+    expect(progressMeta.error).toBeNull()
   }, 60_000)
 })

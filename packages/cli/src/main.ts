@@ -62,6 +62,7 @@ import {
   formatTitles,
 } from "./format.ts"
 import { startLocalHarnessServer } from "./local.ts"
+import { createRetryBudget } from "./retry.ts"
 
 declare const ASHE_AGENT_REVISION: string | undefined
 const revision = typeof ASHE_AGENT_REVISION === "undefined" ? "unknown" : ASHE_AGENT_REVISION
@@ -266,6 +267,7 @@ const createSessionDriver = (opts: {
   let actionChain = Promise.resolve()
   const actionControllers = new Map<string, AbortController>()
   const canceledActions = new Set<string>()
+  let onModelCallCommitted: (() => void) | null = null
 
   const eventsFile = opts.outDir !== undefined ? join(opts.outDir, "events.jsonl") : null
   if (opts.outDir !== undefined) {
@@ -302,6 +304,8 @@ const createSessionDriver = (opts: {
         lastAssistantText = full
         if (!opts.jsonMode && !isReplay && !full.endsWith("\n")) process.stdout.write("\n")
       }
+    } else if (e.type === "MODEL_CALL_COMMITTED" && !isReplay) {
+      onModelCallCommitted?.()
     } else if (e.type === "RUN_FINISHED" && !isReplay) {
       pushSignal({ kind: "finished", detail: e })
     } else if (e.type === "RUN_ERROR" && !isReplay) {
@@ -401,70 +405,108 @@ const createSessionDriver = (opts: {
     const client = activeClient!
     const sessionId = activeSessionId!
     const deadline = startedAt + timeoutSec * 1000
-    let retries = 0
+    const retryBudget = createRetryBudget(maxRetries)
     let finalError: string | null = null
+    onModelCallCommitted = () => retryBudget.noteProgress()
 
     const initialObs = await client.rpc("session.observe", { sessionId })
     const waiting = isSessionActive(initialObs) || terminalQueue.length > 0
 
-    while (waiting) {
-      const remaining = deadline - Date.now()
-      const sig = await waitNext(remaining)
-      if (sig.kind === "finished") {
-        const outcome = (sig.detail as { outcome?: { type?: string } } | undefined)?.outcome?.type
-        if (outcome === "cancelled") {
-          finalError = "turn cancelled"
+    try {
+      while (waiting) {
+        const remaining = deadline - Date.now()
+        const sig = await waitNext(remaining)
+        if (sig.kind === "finished") {
+          const outcome = (sig.detail as { outcome?: { type?: string } } | undefined)?.outcome?.type
+          if (outcome === "cancelled") {
+            finalError = "turn cancelled"
+            break
+          }
+          if (terminalQueue.length > 0) continue
+          if (!client.connected) {
+            finalError = "WebSocket closed before session settled"
+            break
+          }
+          const obs = await client.rpc("session.observe", { sessionId })
+          if (terminalQueue.length > 0) continue
+          if (isSessionActive(obs)) continue
           break
         }
-        if (terminalQueue.length > 0) continue
-        if (!client.connected) {
+        if (sig.kind === "timeout") {
+          if (client.connected) {
+            const obs = await client.rpc("session.observe", { sessionId }).catch(() => null)
+            const activeTurn = obs?.execution.activeTurnId ?? null
+            if (activeTurn !== null) {
+              await client.rpc("session.cancel", { sessionId, expectedTurnId: activeTurn }).catch(() => {})
+            }
+          }
+          finalError = `timed out after ${timeoutSec}s`
+          break
+        }
+        if (sig.kind === "error") {
+          const detail = sig.detail as { message?: string } | undefined
+          if (client.connected) {
+            const obs = await client.rpc("session.observe", { sessionId }).catch(() => null)
+            if (obs?.execution.canRetry) {
+              const delayMs = retryBudget.planDelayMs(deadline - Date.now())
+              if (delayMs !== null) {
+                const waitSig = await waitNext(delayMs)
+                if (waitSig.kind === "aborted") {
+                  finalError = typeof waitSig.detail === "string" ? waitSig.detail : "interrupted"
+                  break
+                }
+                if (waitSig.kind === "closed") {
+                  finalError = "WebSocket closed before session settled"
+                  break
+                }
+                if (waitSig.kind !== "timeout") {
+                  terminalQueue.unshift(waitSig)
+                  continue
+                }
+                if (!client.connected) {
+                  finalError = "WebSocket closed before session settled"
+                  break
+                }
+                retryBudget.recordRetry()
+                try {
+                  await client.rpc("session.retry", { sessionId })
+                  continue
+                } catch (err) {
+                  finalError = err instanceof Error ? err.message : String(err)
+                  break
+                }
+              }
+            }
+          }
+          finalError = detail?.message ?? "turn failed"
+          break
+        }
+        if (sig.kind === "closed") {
           finalError = "WebSocket closed before session settled"
           break
         }
-        const obs = await client.rpc("session.observe", { sessionId })
-        if (terminalQueue.length > 0) continue
-        if (isSessionActive(obs)) continue
-        break
-      }
-      if (sig.kind === "timeout") {
-        if (client.connected) {
-          const obs = await client.rpc("session.observe", { sessionId }).catch(() => null)
-          const activeTurn = obs?.execution.activeTurnId ?? null
-          if (activeTurn !== null) {
-            await client.rpc("session.cancel", { sessionId, expectedTurnId: activeTurn }).catch(() => {})
+        if (sig.kind === "aborted") {
+          if (client.connected) {
+            const obs = await client.rpc("session.observe", { sessionId }).catch(() => null)
+            const activeTurn = obs?.execution.activeTurnId ?? null
+            if (activeTurn !== null) {
+              await client.rpc("session.cancel", { sessionId, expectedTurnId: activeTurn }).catch(() => {})
+            }
           }
+          finalError = typeof sig.detail === "string" ? sig.detail : "interrupted"
+          break
         }
-        finalError = `timed out after ${timeoutSec}s`
-        break
-      }
-      if (sig.kind === "error") {
-        const detail = sig.detail as { message?: string } | undefined
-        if (retries < maxRetries && client.connected) {
-          const obs = await client.rpc("session.observe", { sessionId })
-          if (obs.execution.canRetry) {
-            retries += 1
-            await Bun.sleep(2_000)
-            await client.rpc("session.retry", { sessionId })
-            continue
-          }
+        if (sig.kind === "interrupted") {
+          finalError = "turn interrupted"
+          break
         }
-        finalError = detail?.message ?? "turn failed"
         break
       }
-      if (sig.kind === "closed") {
-        finalError = "WebSocket closed before session settled"
-        break
-      }
-      if (sig.kind === "aborted") {
-        finalError = typeof sig.detail === "string" ? sig.detail : "interrupted"
-        break
-      }
-      if (sig.kind === "interrupted") {
-        finalError = "turn interrupted"
-        break
-      }
-      break
+    } finally {
+      onModelCallCommitted = null
     }
+
+    const retries = retryBudget.total()
 
     await actionChain
     const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(1))
@@ -809,13 +851,20 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         actions: advertisedActions,
         ...(driver === null ? {} : { handlers: driver.handlers }),
       })
+      let waitingForIdle = false
+      let shuttingDown = false
       const stopSend = () => {
+        if (shuttingDown || !waitingForIdle) {
+          driver?.abort("interrupted")
+          client.close()
+          return
+        }
+        shuttingDown = true
         driver?.abort("interrupted")
-        client.close()
       }
       if (driver !== null) {
-        process.once("SIGINT", stopSend)
-        process.once("SIGTERM", stopSend)
+        process.on("SIGINT", stopSend)
+        process.on("SIGTERM", stopSend)
       }
       try {
         const attachments = await uploadAttachments(client, attachPaths)
@@ -837,6 +886,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
           else out(`sent ${submitted.inputId} (${submitted.receipt.disposition})`)
           return 0
         }
+        waitingForIdle = true
         const res = await driver.waitToIdle(timeoutSec, maxRetries)
         if (res.finalError !== null) {
           process.stderr.write(`aa: ${res.finalError}\n`)
@@ -844,6 +894,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         }
         return 0
       } finally {
+        waitingForIdle = false
         if (driver !== null) {
           process.off("SIGINT", stopSend)
           process.off("SIGTERM", stopSend)
@@ -1396,7 +1447,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       const autoApprove = parseAutoApprove(oneValue(f, "--auto-approve")) ?? "reject"
       const onQuestion = parseOnQuestion(oneValue(f, "--on-question")) ?? "skip"
       const timeoutSec = parseIntFlag(f, "--timeout", { min: 1 }) ?? 3600
-      const maxRetries = parseIntFlag(f, "--max-retries", { min: 0 }) ?? 2
+      const maxRetries = parseIntFlag(f, "--max-retries", { min: 0 }) ?? 4
       const outDir = oneValue(f, "--out")
 
       let localHandle: Awaited<ReturnType<typeof startLocalHarnessServer>> | null = null
@@ -1409,13 +1460,20 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         ...(outDir === undefined ? {} : { outDir }),
       })
 
+      let waitingForIdle = false
+      let shuttingDown = false
       const shutdown = () => {
+        if (shuttingDown || !waitingForIdle) {
+          driver.abort("interrupted")
+          client?.close()
+          void localHandle?.stop()
+          return
+        }
+        shuttingDown = true
         driver.abort("interrupted")
-        client?.close()
-        void localHandle?.stop()
       }
-      process.once("SIGINT", shutdown)
-      process.once("SIGTERM", shutdown)
+      process.on("SIGINT", shutdown)
+      process.on("SIGTERM", shutdown)
 
       try {
         let wsUrl: string
@@ -1452,6 +1510,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
           ...(attachments.length === 0 ? {} : { attachments: [...attachments] }),
         })
 
+        waitingForIdle = true
         const result = await driver.waitToIdle(timeoutSec, maxRetries)
         if (result.finalError !== null) {
           process.stderr.write(`aa: exec failed: ${result.finalError}\n`)
@@ -1459,6 +1518,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         }
         return 0
       } finally {
+        waitingForIdle = false
         process.off("SIGINT", shutdown)
         process.off("SIGTERM", shutdown)
         client?.close()
