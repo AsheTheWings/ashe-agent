@@ -1,4 +1,10 @@
-import type { SessionSummary, Title } from "@ashe-agent/protocol"
+import type { SemanticEntry, SessionSummary, Title } from "@ashe-agent/protocol"
+import {
+  DEVELOPER_COMPONENT_KINDS,
+  developerEntryComponentKind,
+  normalizeDeveloperComponentKind,
+  type DeveloperComponentKind,
+} from "../session/live-views.ts"
 import type { SessionProjection } from "../session/projection.ts"
 
 export type ViewName = "chat" | "session" | "window-snapshots"
@@ -147,6 +153,13 @@ export const saveShortcutPreferences = (prefs: ShortcutPreferences): void => {
   }
 }
 
+export {
+  DEVELOPER_COMPONENT_KINDS,
+  developerEntryComponentKind,
+  normalizeDeveloperComponentKind,
+  type DeveloperComponentKind,
+}
+
 export type SessionBlockKind =
   | "system-message"
   | "developer-message"
@@ -155,10 +168,13 @@ export type SessionBlockKind =
   | "agent-tool"
   | "agent-message"
 
+export type NonDeveloperSessionBlockKind = Exclude<SessionBlockKind, "developer-message">
+
 export type SessionBlockDisplayMode = "show" | "collapse" | "hide"
 
 export type SessionDisplayPreferences = {
-  readonly blocks: Readonly<Record<SessionBlockKind, SessionBlockDisplayMode>>
+  readonly blocks: Readonly<Record<NonDeveloperSessionBlockKind, SessionBlockDisplayMode>>
+  readonly developerComponents: Readonly<Record<DeveloperComponentKind, SessionBlockDisplayMode>>
 }
 
 export const SESSION_BLOCK_KINDS: ReadonlyArray<SessionBlockKind> = [
@@ -170,39 +186,95 @@ export const SESSION_BLOCK_KINDS: ReadonlyArray<SessionBlockKind> = [
   "agent-message",
 ]
 
+export const NON_DEVELOPER_SESSION_BLOCK_KINDS: ReadonlyArray<NonDeveloperSessionBlockKind> = [
+  "system-message",
+  "user-message",
+  "agent-thought",
+  "agent-tool",
+  "agent-message",
+]
+
+export const DEVELOPER_COMPONENT_LABEL: Readonly<Record<DeveloperComponentKind, string>> = {
+  seed: "Seed",
+  notification: "Notification",
+  state: "State",
+}
+
 export const DEFAULT_SESSION_DISPLAY_PREFERENCES: SessionDisplayPreferences = {
   blocks: {
     "system-message": "collapse",
-    "developer-message": "show",
     "user-message": "show",
     "agent-thought": "show",
     "agent-tool": "show",
     "agent-message": "show",
+  },
+  developerComponents: {
+    seed: "collapse",
+    notification: "show",
+    state: "show",
   },
 }
 
 const isSessionBlockDisplayMode = (value: unknown): value is SessionBlockDisplayMode =>
   value === "show" || value === "collapse" || value === "hide"
 
+export const resolveDeveloperSummaryDisplayMode = (
+  prefs: SessionDisplayPreferences,
+): SessionBlockDisplayMode | null => {
+  const first = prefs.developerComponents[DEVELOPER_COMPONENT_KINDS[0]!]
+  return DEVELOPER_COMPONENT_KINDS.every((kind) => prefs.developerComponents[kind] === first) ? first : null
+}
+
+export const resolveSessionBlockDisplayMode = (
+  entry: SemanticEntry,
+  prefs: SessionDisplayPreferences,
+): SessionBlockDisplayMode => {
+  if (entry.kind === "developer-message") {
+    return prefs.developerComponents[developerEntryComponentKind(entry)]
+  }
+  const kind: NonDeveloperSessionBlockKind =
+    entry.kind === "user-message" && entry.sender?.kind === "session" ? "agent-message" : entry.kind
+  return prefs.blocks[kind]
+}
+
 export const countActiveSessionDisplayRules = (prefs: SessionDisplayPreferences): number =>
-  SESSION_BLOCK_KINDS.reduce(
+  NON_DEVELOPER_SESSION_BLOCK_KINDS.reduce(
     (count, kind) => count + (prefs.blocks[kind] === DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks[kind] ? 0 : 1),
+    0,
+  ) +
+  DEVELOPER_COMPONENT_KINDS.reduce(
+    (count, kind) =>
+      count + (prefs.developerComponents[kind] === DEFAULT_SESSION_DISPLAY_PREFERENCES.developerComponents[kind] ? 0 : 1),
     0,
   )
 
 export const loadSessionDisplayPreferences = (): SessionDisplayPreferences => {
   try {
     const raw = JSON.parse(window.localStorage.getItem(SESSION_DISPLAY_KEY) ?? "null") as {
-      readonly blocks?: Partial<Record<SessionBlockKind, unknown>>
+      readonly blocks?: Partial<Record<NonDeveloperSessionBlockKind, unknown>>
+      readonly developerComponents?: Partial<Record<DeveloperComponentKind, unknown>>
     } | null
     const blocks = { ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks }
-    if (raw !== null && typeof raw === "object" && raw.blocks !== undefined && raw.blocks !== null) {
-      for (const kind of SESSION_BLOCK_KINDS) {
-        const candidate = raw.blocks[kind]
-        if (isSessionBlockDisplayMode(candidate)) blocks[kind] = candidate
+    const developerComponents = { ...DEFAULT_SESSION_DISPLAY_PREFERENCES.developerComponents }
+    if (raw !== null && typeof raw === "object") {
+      if (raw.blocks !== undefined && raw.blocks !== null && typeof raw.blocks === "object") {
+        for (const kind of NON_DEVELOPER_SESSION_BLOCK_KINDS) {
+          const candidate = raw.blocks[kind]
+          if (isSessionBlockDisplayMode(candidate)) blocks[kind] = candidate
+        }
+      }
+      if (
+        raw.developerComponents !== undefined &&
+        raw.developerComponents !== null &&
+        typeof raw.developerComponents === "object"
+      ) {
+        for (const kind of DEVELOPER_COMPONENT_KINDS) {
+          const candidate = raw.developerComponents[kind]
+          if (isSessionBlockDisplayMode(candidate)) developerComponents[kind] = candidate
+        }
       }
     }
-    return { blocks }
+    return { blocks, developerComponents }
   } catch {
     return DEFAULT_SESSION_DISPLAY_PREFERENCES
   }

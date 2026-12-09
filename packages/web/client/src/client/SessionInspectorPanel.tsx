@@ -35,9 +35,14 @@ import { MarkdownText } from "./markdown.tsx"
 import { BlockKindIcon } from "./SessionView.tsx"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  DEVELOPER_COMPONENT_KINDS,
+  DEVELOPER_COMPONENT_LABEL,
   SESSION_BLOCK_KINDS,
   countActiveSessionDisplayRules,
   formatTitleLabel,
+  resolveDeveloperSummaryDisplayMode,
+  type DeveloperComponentKind,
+  type NonDeveloperSessionBlockKind,
   type SessionBlockDisplayMode,
   type SessionBlockKind,
   type SessionDisplayPreferences,
@@ -587,6 +592,38 @@ const SESSION_BLOCK_DISPLAY_LABEL: Readonly<Record<SessionBlockKind, string>> = 
   "agent-message": "Agent",
 }
 
+const DisplayModeSegmentedControl = ({
+  value,
+  ariaLabel,
+  onChange,
+}: {
+  readonly value: SessionBlockDisplayMode | null
+  readonly ariaLabel: string
+  readonly onChange: (nextMode: SessionBlockDisplayMode) => void
+}) => (
+  <Tabs
+    className="shrink-0"
+    value={value}
+    onValueChange={(next) => {
+      if (next === "show" || next === "collapse" || next === "hide") {
+        onChange(next)
+      }
+    }}
+  >
+    <TabsList aria-label={ariaLabel} className="h-7 p-[2px]">
+      <TabsTrigger value="show" className="px-2 text-[11px]">
+        Show
+      </TabsTrigger>
+      <TabsTrigger value="collapse" className="px-2 text-[11px]">
+        Collapse
+      </TabsTrigger>
+      <TabsTrigger value="hide" className="px-2 text-[11px]">
+        Hide
+      </TabsTrigger>
+    </TabsList>
+  </Tabs>
+)
+
 const SessionDisplayTab = ({
   preferences,
   onChange,
@@ -595,14 +632,41 @@ const SessionDisplayTab = ({
   readonly onChange?: ((next: SessionDisplayPreferences) => void) | undefined
 }) => {
   const activeRules = countActiveSessionDisplayRules(preferences)
+  const developerSummaryMode = resolveDeveloperSummaryDisplayMode(preferences)
 
-  const handleBlockModeChange = (kind: SessionBlockKind, nextMode: SessionBlockDisplayMode) => {
+  const handleBlockModeChange = (kind: NonDeveloperSessionBlockKind, nextMode: SessionBlockDisplayMode) => {
     if (onChange === undefined || preferences.blocks[kind] === nextMode) return
     onChange({
       ...preferences,
       blocks: {
         ...preferences.blocks,
         [kind]: nextMode,
+      },
+    })
+  }
+
+  const handleAllDeveloperModeChange = (nextMode: SessionBlockDisplayMode) => {
+    if (onChange === undefined || developerSummaryMode === nextMode) return
+    onChange({
+      ...preferences,
+      developerComponents: {
+        seed: nextMode,
+        notification: nextMode,
+        state: nextMode,
+      },
+    })
+  }
+
+  const handleDeveloperComponentModeChange = (
+    componentKind: DeveloperComponentKind,
+    nextMode: SessionBlockDisplayMode,
+  ) => {
+    if (onChange === undefined || preferences.developerComponents[componentKind] === nextMode) return
+    onChange({
+      ...preferences,
+      developerComponents: {
+        ...preferences.developerComponents,
+        [componentKind]: nextMode,
       },
     })
   }
@@ -633,6 +697,55 @@ const SessionDisplayTab = ({
         <div className="bg-card divide-y divide-border/60 rounded-lg border border-border/70">
           {SESSION_BLOCK_KINDS.map((kind) => {
             const label = SESSION_BLOCK_DISPLAY_LABEL[kind]
+            if (kind === "developer-message") {
+              return (
+                <div
+                  key={kind}
+                  data-slot="session-display-block-row"
+                  data-block-kind={kind}
+                  data-mixed={developerSummaryMode === null ? "true" : undefined}
+                  className="flex flex-col"
+                >
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                    <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+                      <BlockKindIcon kind={kind} />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <DisplayModeSegmentedControl
+                      value={developerSummaryMode}
+                      ariaLabel={`${label} block display`}
+                      onChange={handleAllDeveloperModeChange}
+                    />
+                  </div>
+                  <div className="px-2.5 pb-2">
+                    <div className="ml-[7px] flex flex-col gap-1.5 border-l border-border/60 pl-3.5">
+                      {DEVELOPER_COMPONENT_KINDS.map((componentKind) => {
+                        const componentLabel = DEVELOPER_COMPONENT_LABEL[componentKind]
+                        return (
+                          <div
+                            key={componentKind}
+                            data-slot="session-display-developer-row"
+                            data-developer-type={componentKind}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate text-xs text-muted-foreground">
+                              {componentLabel}
+                            </span>
+                            <DisplayModeSegmentedControl
+                              value={preferences.developerComponents[componentKind]}
+                              ariaLabel={`Developer ${componentLabel} display`}
+                              onChange={(nextMode) =>
+                                handleDeveloperComponentModeChange(componentKind, nextMode)
+                              }
+                            />
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )
+            }
             const mode = preferences.blocks[kind]
             return (
               <div
@@ -645,30 +758,11 @@ const SessionDisplayTab = ({
                   <BlockKindIcon kind={kind} />
                   <span className="truncate">{label}</span>
                 </span>
-                <Tabs
-                  className="shrink-0"
+                <DisplayModeSegmentedControl
                   value={mode}
-                  onValueChange={(value) => {
-                    if (value === "show" || value === "collapse" || value === "hide") {
-                      handleBlockModeChange(kind, value)
-                    }
-                  }}
-                >
-                  <TabsList
-                    aria-label={`${label} block display`}
-                    className="h-7 p-[2px]"
-                  >
-                    <TabsTrigger value="show" className="px-2 text-[11px]">
-                      Show
-                    </TabsTrigger>
-                    <TabsTrigger value="collapse" className="px-2 text-[11px]">
-                      Collapse
-                    </TabsTrigger>
-                    <TabsTrigger value="hide" className="px-2 text-[11px]">
-                      Hide
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
+                  ariaLabel={`${label} block display`}
+                  onChange={(nextMode) => handleBlockModeChange(kind, nextMode)}
+                />
               </div>
             )
           })}
