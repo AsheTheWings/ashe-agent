@@ -104,8 +104,9 @@ plus **Insights** and **Display** in Session, defaulting to **Title** and preloa
 session open; **Title** renders configured instructions as compact Markdown inside a
 bounded scroll area (`max-h-64`) with plain uppercase section headings (`Instructions`,
 `Permissions`); **Display** hosts Session view UI preferences including per-block-type
-`Show` / `Collapse` / `Hide` controls persisted in browser storage, with `SYSTEM-MESSAGE`
-collapsed by default; when an artifact is open, **Artifacts** replaces the Secondary
+`Show` / `Collapse` / `Hide` controls persisted in browser storage (with `SYSTEM-MESSAGE`
+and developer `Seed` blocks collapsed by default, and nested `Seed`, `Notification`, and
+`State` controls under a bulk `Developer` row); when an artifact is open, **Artifacts** replaces the Secondary
 Window's `44px` header bar with a single unified Claude-style artifact header
 (middle-truncated filename, Zoom menu, Download, Close to return to the
 Artifacts picker and normal tabs header, Expand to modal, and the Secondary
@@ -175,13 +176,15 @@ the `AA` brand monogram icon, `AGENT-THOUGHT`, `AGENT-TOOL`, plus a compact
 history from local turns with a clickable parent session link that navigates to
 the parent session's forked turn) separated by horizontal hairline dividers
 (`divide-y`) without card backgrounds. Session renders `SYSTEM-MESSAGE`,
-`DEVELOPER-MESSAGE` (including fenced, syntax-highlighted TypeScript code blocks
+`DEVELOPER-MESSAGE` (grouped by component type with `Seed`, `Notification`, or `State`
+header subtitles, including fenced, syntax-highlighted TypeScript code blocks
 for Code Mode Catalog signatures and visible harness block delimiters),
 `AGENT-THOUGHT`, and `AGENT-MESSAGE` (local and external-agent) as safe compact
 GFM Markdown while keeping human `USER-MESSAGE` as plain text; every Session
 block is individually collapsible via `Collapsible` and honors per-block-type
 `Show` / `Collapse` / `Hide` rules configured in **Secondary Window → Display**
-(with external-agent blocks grouped under `Agent`).
+(including independent `Seed`, `Notification`, and `State` rules under `Developer`,
+and grouping external-agent blocks under `Agent`).
 Window snapshots omits fork/parent
 indicators and keeps raw text payloads so every block reflects the model-facing request payload. Every block
 groups its header details together inline on the left (icon, kind label,

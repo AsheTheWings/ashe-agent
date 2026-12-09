@@ -283,8 +283,15 @@ describe("live-views unified tail + streaming builders", () => {
     expect(activity.tool).toBeNull()
   })
 
-  test("buildSessionEntries merges adjoining developer-message components of one <developer> block and preserves separate turns", () => {
-    const devEntry = (id: string, position: number, turnId: string | null, heading: string, text: string): SemanticPageEntry => ({
+  test("buildSessionEntries groups adjoining developer-message components by component type and preserves separate turns", () => {
+    const devEntry = (
+      id: string,
+      position: number,
+      turnId: string | null,
+      type: "seed" | "state" | "notification",
+      heading: string,
+      text: string,
+    ): SemanticPageEntry => ({
       body: null,
       entry: {
         id,
@@ -295,27 +302,59 @@ describe("live-views unified tail + streaming builders", () => {
         authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
         ownership: { kind: "local" },
         createdAt: position * 10,
-        components: [{ id: `dc-${id}`, type: turnId === null ? "seed" : "state", heading, text }],
+        components: [{ id: `dc-${id}`, type, heading, text }],
       },
     })
     const merged = buildSessionEntries(
       [
-        devEntry("d1", 1, null, "User Instructions", "# User Instructions\n\nFollow rules."),
-        devEntry("d2", 2, null, "Session Facts", "# Session Facts\n\n- Session id: `s1`"),
-        devEntry("d3", 3, "r1", "Dates Changed", "# Dates Changed\n\n- Server date: 2026-12-01"),
-        devEntry("d4", 4, "r2", "Rewind", "# Rewind\n\nRewound."),
+        devEntry("d1", 1, null, "seed", "User Instructions", "# User Instructions\n\nFollow rules."),
+        devEntry("d2", 2, null, "seed", "Session Facts", "# Session Facts\n\n- Session id: `s1`"),
+        devEntry("d3", 3, "r1", "state", "Dates Changed", "# Dates Changed\n\n- Server date: 2026-12-01"),
+        devEntry("d4", 4, "r1", "state", "Subscribers", "# Subscribers\n\nNo subscribers."),
+        devEntry("d5", 5, "r1", "notification", "Rewind", "# Rewind\n\nRewound."),
+        devEntry("d6", 6, "r2", "notification", "Continuation", "# Continuation\n\nContinue."),
       ],
       undefined,
     )
-    expect(merged).toHaveLength(2)
-    expect(merged[0]!.mergedItems).toHaveLength(3)
+    expect(merged).toHaveLength(4)
+    expect(merged[0]!.mergedItems).toHaveLength(2)
     expect(merged[0]!.item.entry.kind).toBe("developer-message")
     if (merged[0]!.item.entry.kind === "developer-message") {
+      expect(merged[0]!.item.entry.components.map((c) => c.type)).toEqual(["seed", "seed"])
       expect(formatDeveloperMessageText(merged[0]!.item.entry.components)).toBe(
-        "# User Instructions\n\nFollow rules.\n\n# Session Facts\n\n- Session id: `s1`\n\n# Dates Changed\n\n- Server date: 2026-12-01",
+        "# User Instructions\n\nFollow rules.\n\n# Session Facts\n\n- Session id: `s1`",
       )
     }
-    expect(merged[1]!.item.entry.id).toBe("d4")
+    expect(merged[1]!.mergedItems).toHaveLength(2)
+    if (merged[1]!.item.entry.kind === "developer-message") {
+      expect(merged[1]!.item.entry.components.map((c) => c.type)).toEqual(["state", "state"])
+    }
+    expect(merged[2]!.item.entry.id).toBe("d5")
+    expect(merged[3]!.item.entry.id).toBe("d6")
+
+    // A single entry with mixed component types splits into contiguous per-type blocks while keeping mergedItems.
+    const mixedEntry: SemanticPageEntry = {
+      body: null,
+      entry: {
+        id: "d-mixed",
+        contentId: "c-mixed",
+        position: 7,
+        turnId: "r3",
+        kind: "developer-message",
+        authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+        ownership: { kind: "local" },
+        createdAt: 70,
+        components: [
+          { id: "c-seed", type: "seed", heading: "Session Facts", text: "# Session Facts\n\nFacts." },
+          { id: "c-note", type: "notification", heading: "Rewind", text: "# Rewind\n\nRewound." },
+          { id: "c-state", type: "state", heading: "Dates Changed", text: "# Dates Changed\n\nToday." },
+        ],
+      },
+    }
+    const split = buildSessionEntries([mixedEntry], undefined)
+    expect(split).toHaveLength(3)
+    expect(split.map((entry) => entry.item.entry.id)).toEqual(["d-mixed", "d-mixed:notification:1", "d-mixed:state:2"])
+    expect(split.every((entry) => entry.mergedItems?.length === 1 && entry.mergedItems[0] === mixedEntry)).toBe(true)
   })
 
   test("shouldDelayPendingQueueReveal delays idle sends without delaying while-running steer or queue entries", () => {

@@ -36,13 +36,16 @@ import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSeman
 import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
+  DEVELOPER_COMPONENT_LABEL,
   decodeBase64,
+  developerEntryComponentKind,
   formatTitleLabel,
   formatBytes,
   formatHumanDateTime,
   formatPrimaryClickModifier,
   isPrimaryModifierClick,
   isPrimaryModifierKey,
+  resolveSessionBlockDisplayMode,
   type SessionDisplayPreferences,
 } from "./types.ts"
 
@@ -354,6 +357,7 @@ const blockLabelClass = (kind: SemanticEntry["kind"]): string => {
 
 export const SemanticBlockHeader = ({
   entry,
+  subtitle,
   onOpenSession,
   toolViewMode,
   onToggleToolViewMode,
@@ -363,6 +367,7 @@ export const SemanticBlockHeader = ({
   onHeaderClick,
 }: {
   readonly entry: SemanticEntry
+  readonly subtitle?: string | undefined
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
   readonly toolViewMode?: "rendered" | "raw" | undefined
   readonly onToggleToolViewMode?: (() => void) | undefined
@@ -398,7 +403,7 @@ export const SemanticBlockHeader = ({
             <button
               type="button"
               data-slot="session-block-toggle"
-              aria-label={`${open ? "Collapse" : "Expand"} ${SEMANTIC_BLOCK_LABEL[effectiveKind]}`}
+              aria-label={`${open ? "Collapse" : "Expand"} ${SEMANTIC_BLOCK_LABEL[effectiveKind]}${subtitle !== undefined ? ` (${subtitle})` : ""}`}
               onClick={(event) => event.stopPropagation()}
               className="focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm py-0.5 text-start outline-none transition-colors focus-visible:ring-2"
             />
@@ -419,6 +424,12 @@ export const SemanticBlockHeader = ({
         <>
           <span className="text-muted-foreground/50" aria-hidden="true">·</span>
           <span className="text-muted-foreground/80 font-normal">Harness instructions</span>
+        </>
+      )}
+      {subtitle !== undefined && (
+        <>
+          <span className="text-muted-foreground/50" aria-hidden="true">·</span>
+          <span className="text-muted-foreground/80 font-normal">{subtitle}</span>
         </>
       )}
       {entry.kind === "agent-tool" && (
@@ -792,9 +803,14 @@ const SessionBlock = memo(({
       return hydratedById.get(item.entry.id) ?? item.entry
     }
     if (item.entry.kind !== "developer-message") return item.entry
+    const expectedIds = new Set(item.entry.components.map((component) => component.id))
     const components = mergedItems.flatMap((part) => {
       const resolved = hydratedById.get(part.entry.id) ?? part.entry
-      return resolved.kind === "developer-message" ? resolved.components : []
+      if (resolved.kind !== "developer-message") return []
+      const partHadIds = part.entry.kind === "developer-message" && part.entry.components.length > 0
+      return expectedIds.size === 0 || !partHadIds
+        ? resolved.components
+        : resolved.components.filter((component) => expectedIds.has(component.id))
     })
     return { ...item.entry, components }
   }, [hydratedById, item.entry, mergedItems])
@@ -804,11 +820,14 @@ const SessionBlock = memo(({
 
   if (!pendingBody && !hasVisibleSemanticContent(entry)) return null
 
-  const tokenCount = constituents.reduce((sum, part) => {
-    const resolved = hydratedById.get(part.entry.id)
-    if (resolved !== undefined) return sum + estimateEntryTokens({ entry: resolved, body: null })
-    return sum + estimateEntryTokens(part)
-  }, 0)
+  const developerKind = entry.kind === "developer-message" ? developerEntryComponentKind(entry) : undefined
+  const tokenCount = !pendingBody
+    ? estimateEntryTokens({ entry, body: null })
+    : constituents.reduce((sum, part) => {
+        const resolved = hydratedById.get(part.entry.id)
+        if (resolved !== undefined) return sum + estimateEntryTokens({ entry: resolved, body: null })
+        return sum + estimateEntryTokens(part)
+      }, 0)
   const inspectCallId =
     !live && (entry.kind === "agent-message" || entry.kind === "agent-thought")
       ? entry.modelCallId
@@ -847,6 +866,7 @@ const SessionBlock = memo(({
       data-entry-id={entry.id}
       data-content-id={entry.contentId}
       data-kind={displayBlockKind(entry)}
+      data-developer-type={developerKind}
       data-sender-kind={isExternalAgentEntry(entry) ? "session" : undefined}
       data-collapsed={open ? undefined : "true"}
       data-live={live ? "true" : undefined}
@@ -859,6 +879,7 @@ const SessionBlock = memo(({
       <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col">
         <SemanticBlockHeader
           entry={entry}
+          subtitle={developerKind !== undefined ? DEVELOPER_COMPONENT_LABEL[developerKind] : undefined}
           collapsible
           open={open}
           onHeaderClick={handleHeaderClick}
@@ -1068,10 +1089,12 @@ export const SessionView = ({
     )
   }, [entries, liveEntries])
 
-  const blockModes = displayPreferences.blocks
   const visibleEntries = useMemo<ReadonlyArray<SessionViewEntry>>(
-    () => unfilteredEntries.filter(({ item }) => blockModes[displayBlockKind(item.entry)] !== "hide"),
-    [blockModes, unfilteredEntries],
+    () =>
+      unfilteredEntries.filter(
+        ({ item }) => resolveSessionBlockDisplayMode(item.entry, displayPreferences) !== "hide",
+      ),
+    [displayPreferences, unfilteredEntries],
   )
   const hiddenByDisplayCount = unfilteredEntries.length - visibleEntries.length
 
@@ -1192,7 +1215,7 @@ export const SessionView = ({
                 live={entry.live}
                 pinAnchor={entry.pinAnchor}
                 deferOffscreen={index < exactTailStart}
-                defaultCollapsed={blockModes[displayBlockKind(entry.item.entry)] === "collapse"}
+                defaultCollapsed={resolveSessionBlockDisplayMode(entry.item.entry, displayPreferences) === "collapse"}
                 forceExpanded={ensureVisibleEntryId === entry.item.entry.id}
                 modHeld={modHeld}
                 onOpenSession={onOpenSession}

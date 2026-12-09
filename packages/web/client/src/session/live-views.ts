@@ -1,6 +1,7 @@
 import type {
   AgentToolOutcome,
   MessageSender,
+  SemanticDeveloperComponent,
   SemanticEntry,
   SemanticPageEntry,
 } from "@ashe-agent/protocol"
@@ -16,6 +17,25 @@ import type {
   UserAttachmentRef,
   UserItem,
 } from "./projection.ts"
+
+export type DeveloperComponentKind = "seed" | "notification" | "state"
+
+export const DEVELOPER_COMPONENT_KINDS: ReadonlyArray<DeveloperComponentKind> = [
+  "seed",
+  "notification",
+  "state",
+]
+
+export const normalizeDeveloperComponentKind = (
+  type: SemanticDeveloperComponent["type"] | undefined,
+): DeveloperComponentKind => {
+  if (type === "seed" || type === "notification" || type === "state") return type
+  return "state"
+}
+
+export const developerEntryComponentKind = (
+  entry: Extract<SemanticEntry, { kind: "developer-message" }>,
+): DeveloperComponentKind => normalizeDeveloperComponentKind(entry.components[0]?.type)
 
 export type SessionViewEntry = {
   readonly item: SemanticPageEntry
@@ -360,41 +380,78 @@ export const sessionPinAnchorForEntry = (entry: SemanticEntry): string | null =>
   return null
 }
 
-const pushSessionEntry = (list: Array<SessionViewEntry>, next: SessionViewEntry) => {
-  const prev = list.at(-1)
-  if (
-    prev !== undefined &&
-    prev.item.entry.kind === "developer-message" &&
-    next.item.entry.kind === "developer-message" &&
-    prev.item.entry.ownership.kind === next.item.entry.ownership.kind &&
-    (prev.item.entry.turnId === next.item.entry.turnId || prev.item.entry.turnId === null)
-  ) {
-    const prevItems = prev.mergedItems ?? [prev.item]
-    const nextItems = next.mergedItems ?? [next.item]
-    const prevEntry = prev.item.entry
-    const nextEntry = next.item.entry
-    const mergedEntry: SemanticEntry = {
-      ...prevEntry,
-      turnId: nextEntry.turnId ?? prevEntry.turnId,
-      createdAt: prevEntry.createdAt > 0 ? prevEntry.createdAt : nextEntry.createdAt,
-      components: [...prevEntry.components, ...nextEntry.components],
+const splitSessionDeveloperEntry = (next: SessionViewEntry): ReadonlyArray<SessionViewEntry> => {
+  const { entry } = next.item
+  if (entry.kind !== "developer-message" || entry.components.length <= 1) return [next]
+  const runs: Array<{
+    readonly kind: DeveloperComponentKind
+    readonly components: Array<SemanticDeveloperComponent>
+  }> = []
+  for (const component of entry.components) {
+    const kind = normalizeDeveloperComponentKind(component.type)
+    const prev = runs.at(-1)
+    if (prev !== undefined && prev.kind === kind) {
+      prev.components.push(component)
+    } else {
+      runs.push({ kind, components: [component] })
     }
-    list[list.length - 1] = {
-      item: { entry: mergedEntry, body: null },
-      mergedItems: [...prevItems, ...nextItems],
-      live: prev.live || next.live,
-      pinAnchor: nextEntry.turnId !== null ? next.pinAnchor : (prev.pinAnchor ?? next.pinAnchor),
-    }
-    return
   }
-  list.push(next)
+  if (runs.length <= 1) return [next]
+  const sourceItems = next.mergedItems ?? [next.item]
+  return runs.map((run, index) => ({
+    item: {
+      entry: {
+        ...entry,
+        id: index === 0 ? entry.id : `${entry.id}:${run.kind}:${index}`,
+        components: run.components,
+      },
+      body: null,
+    },
+    mergedItems: sourceItems,
+    live: next.live,
+    pinAnchor: next.pinAnchor,
+  }))
+}
+
+const pushSessionEntry = (list: Array<SessionViewEntry>, next: SessionViewEntry) => {
+  for (const piece of splitSessionDeveloperEntry(next)) {
+    const prev = list.at(-1)
+    if (
+      prev !== undefined &&
+      prev.item.entry.kind === "developer-message" &&
+      piece.item.entry.kind === "developer-message" &&
+      prev.item.entry.ownership.kind === piece.item.entry.ownership.kind &&
+      developerEntryComponentKind(prev.item.entry) === developerEntryComponentKind(piece.item.entry) &&
+      (prev.item.entry.turnId === piece.item.entry.turnId || prev.item.entry.turnId === null)
+    ) {
+      const prevItems = prev.mergedItems ?? [prev.item]
+      const nextItems = piece.mergedItems ?? [piece.item]
+      const prevEntry = prev.item.entry
+      const nextEntry = piece.item.entry
+      const mergedEntry: SemanticEntry = {
+        ...prevEntry,
+        turnId: nextEntry.turnId ?? prevEntry.turnId,
+        createdAt: prevEntry.createdAt > 0 ? prevEntry.createdAt : nextEntry.createdAt,
+        components: [...prevEntry.components, ...nextEntry.components],
+      }
+      list[list.length - 1] = {
+        item: { entry: mergedEntry, body: null },
+        mergedItems: [...prevItems, ...nextItems],
+        live: prev.live || piece.live,
+        pinAnchor: nextEntry.turnId !== null ? piece.pinAnchor : (prev.pinAnchor ?? piece.pinAnchor),
+      }
+      continue
+    }
+    list.push(piece)
+  }
 }
 
 /**
  * Merges canonical committed `semanticEntries` with live streaming events from `projection`
  * so SessionView streams developer messages, user/peer messages, thoughts, agent messages,
  * and tool calls in real time just like ChatView, then seamlessly hands off on commit.
- * Adjoining developer components belonging to one `<developer>` block merge into one entry.
+ * Adjoining developer components sharing a component type (`seed`, `notification`, `state`)
+ * merge into one entry, while mixed types split into separate per-type blocks.
  */
 export const buildSessionEntries = (
   semanticEntries: ReadonlyArray<SemanticPageEntry>,

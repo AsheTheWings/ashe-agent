@@ -6,6 +6,9 @@ import { prepareSessionMarkdown } from "../src/client/markdown.tsx"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
   countActiveSessionDisplayRules,
+  normalizeDeveloperComponentKind,
+  resolveDeveloperSummaryDisplayMode,
+  resolveSessionBlockDisplayMode,
   type SessionDisplayPreferences,
 } from "../src/client/types.ts"
 
@@ -199,19 +202,77 @@ describe("code syntax highlighting", () => {
 })
 
 describe("session display preferences helpers", () => {
-  test("defaults system blocks to collapsed and counts non-default block visibility rules", () => {
+  test("defaults system and developer seed blocks to collapsed and counts non-default rules", () => {
     expect(DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks["system-message"]).toBe("collapse")
-    expect(DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks["developer-message"]).toBe("show")
+    expect(DEFAULT_SESSION_DISPLAY_PREFERENCES.developerComponents).toEqual({
+      seed: "collapse",
+      notification: "show",
+      state: "show",
+    })
+    expect(resolveDeveloperSummaryDisplayMode(DEFAULT_SESSION_DISPLAY_PREFERENCES)).toBeNull()
     expect(countActiveSessionDisplayRules(DEFAULT_SESSION_DISPLAY_PREFERENCES)).toBe(0)
     const custom: SessionDisplayPreferences = {
       blocks: {
         ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
         "system-message": "show",
-        "developer-message": "collapse",
         "agent-thought": "hide",
       },
+      developerComponents: {
+        seed: "collapse",
+        notification: "show",
+        state: "hide",
+      },
     }
+    expect(resolveDeveloperSummaryDisplayMode(custom)).toBeNull()
     expect(countActiveSessionDisplayRules(custom)).toBe(3)
+
+    const allCollapsedDev: SessionDisplayPreferences = {
+      ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
+      developerComponents: { seed: "collapse", notification: "collapse", state: "collapse" },
+    }
+    expect(resolveDeveloperSummaryDisplayMode(allCollapsedDev)).toBe("collapse")
+    expect(countActiveSessionDisplayRules(allCollapsedDev)).toBe(2)
+
+    const allShownDev: SessionDisplayPreferences = {
+      ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
+      developerComponents: { seed: "show", notification: "show", state: "show" },
+    }
+    expect(resolveDeveloperSummaryDisplayMode(allShownDev)).toBe("show")
+    expect(countActiveSessionDisplayRules(allShownDev)).toBe(1)
+
+    expect(normalizeDeveloperComponentKind("seed")).toBe("seed")
+    expect(normalizeDeveloperComponentKind("notification")).toBe("notification")
+    expect(normalizeDeveloperComponentKind("state")).toBe("state")
+    expect(normalizeDeveloperComponentKind("transcript")).toBe("state")
+    expect(normalizeDeveloperComponentKind(undefined)).toBe("state")
+
+    const baseEntry = {
+      id: "e1",
+      contentId: "c1",
+      position: 1,
+      turnId: "r1",
+      authorship: { sessionId: "s1", title: "untitled", model: { id: null, temperature: null, reasoningEffort: null } },
+      ownership: { kind: "local" as const },
+      createdAt: 1,
+    }
+    expect(
+      resolveSessionBlockDisplayMode(
+        { ...baseEntry, kind: "developer-message", components: [{ id: "dc1", type: "seed", heading: "Seed", text: "a" }] },
+        custom,
+      ),
+    ).toBe("collapse")
+    expect(
+      resolveSessionBlockDisplayMode(
+        { ...baseEntry, kind: "developer-message", components: [{ id: "dc2", type: "notification", heading: "Note", text: "b" }] },
+        custom,
+      ),
+    ).toBe("show")
+    expect(
+      resolveSessionBlockDisplayMode(
+        { ...baseEntry, kind: "developer-message", components: [{ id: "dc3", type: "state", heading: "State", text: "c" }] },
+        custom,
+      ),
+    ).toBe("hide")
   })
 })
 

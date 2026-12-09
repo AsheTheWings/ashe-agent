@@ -397,6 +397,7 @@ describe("owned three-view rendering", () => {
       createElement(SessionView, {
         entries: [sampleEntries[1]!, peerEntry],
         displayPreferences: {
+          ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
           blocks: {
             ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
             "user-message": "hide",
@@ -411,6 +412,7 @@ describe("owned three-view rendering", () => {
       createElement(SessionView, {
         entries: [sampleEntries[1]!, peerEntry],
         displayPreferences: {
+          ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
           blocks: {
             ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
             "agent-message": "hide",
@@ -425,6 +427,7 @@ describe("owned three-view rendering", () => {
       createElement(SessionView, {
         entries: [peerEntry],
         displayPreferences: {
+          ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
           blocks: {
             ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
             "agent-message": "collapse",
@@ -3821,6 +3824,12 @@ describe("owned three-view rendering", () => {
               heading: "Session Message",
               text: "# Session Message\n\n<user>\nhello <script>alert(1)</script>\n</user>",
             },
+            {
+              id: "dc-state",
+              type: "state",
+              heading: "Dates Changed",
+              text: "# Dates Changed\n\n- Server date: 2026-12-09",
+            },
           ],
         },
       },
@@ -3841,16 +3850,12 @@ describe("owned three-view rendering", () => {
       },
     ]
 
-    // Default SessionView starts SYSTEM-MESSAGE collapsed without changing its vertical spacing class.
+    // Default SessionView starts SYSTEM-MESSAGE and developer Seed blocks collapsed without changing spacing.
     const defaultSessionHtml = render(createElement(SessionView, { entries: markdownEntries }))
     expect(defaultSessionHtml).toContain('data-kind="system-message" data-collapsed="true"')
     expect(defaultSessionHtml).not.toContain("<strong>core</strong>")
-    expect(defaultSessionHtml).toContain('data-slot="code-fence"')
-    expect(defaultSessionHtml).toContain('data-language="ts"')
-    expect(defaultSessionHtml).toContain('data-highlighted="true"')
-    expect(defaultSessionHtml).toContain("@exclusiveMinimum")
-    expect(defaultSessionHtml).toContain("tools.demo.")
-    expect(defaultSessionHtml).toContain(">ping</span>")
+    expect(defaultSessionHtml).toContain('data-kind="developer-message" data-developer-type="seed" data-collapsed="true"')
+    expect(defaultSessionHtml).not.toContain("Code Mode Catalog")
     expect(defaultSessionHtml).toContain("&lt;user&gt;")
     expect(defaultSessionHtml).not.toContain("<script>")
     expect(defaultSessionHtml).toContain("<strong>syntax</strong>")
@@ -3860,12 +3865,22 @@ describe("owned three-view rendering", () => {
         ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
         "system-message": "show",
       },
+      developerComponents: {
+        ...DEFAULT_SESSION_DISPLAY_PREFERENCES.developerComponents,
+        seed: "show",
+      },
     }
     const sessionMdHtml = render(
       createElement(SessionView, { entries: markdownEntries, displayPreferences: expandedSystemPrefs }),
     )
     expect(sessionMdHtml).toContain("<h1")
     expect(sessionMdHtml).toContain("<strong>core</strong>")
+    expect(sessionMdHtml).toContain('data-slot="code-fence"')
+    expect(sessionMdHtml).toContain('data-language="ts"')
+    expect(sessionMdHtml).toContain('data-highlighted="true"')
+    expect(sessionMdHtml).toContain("@exclusiveMinimum")
+    expect(sessionMdHtml).toContain("tools.demo.")
+    expect(sessionMdHtml).toContain(">ping</span>")
 
     // Title tab omits section icons on Instructions and Permissions and renders Instructions as Markdown in its bounded scroll box.
     const mdClient = fakeClient()
@@ -3906,13 +3921,17 @@ describe("owned three-view rendering", () => {
     expect(titleHtml).not.toContain("lucide-book-open")
     expect(titleHtml).not.toContain("lucide-shield-check")
 
-    // Display tab renders in Session mode without a dot indicator and falls back to Title in Chat mode.
+    // Display tab renders in Session mode with per-developer-component controls and falls back to Title in Chat mode.
     const customPrefs: SessionDisplayPreferences = {
       blocks: {
         ...DEFAULT_SESSION_DISPLAY_PREFERENCES.blocks,
         "system-message": "show",
-        "developer-message": "collapse",
         "agent-thought": "hide",
+      },
+      developerComponents: {
+        seed: "collapse",
+        notification: "show",
+        state: "hide",
       },
     }
     const activeTabsHtml = render(
@@ -3938,7 +3957,13 @@ describe("owned three-view rendering", () => {
       }),
     )
     expect(displayBodyHtml).toContain('data-slot="session-display-tab"')
-    expect(displayBodyHtml).toContain('data-block-kind="developer-message"')
+    expect(displayBodyHtml).toContain('data-block-kind="developer-message" data-mixed="true"')
+    expect(displayBodyHtml).toContain('data-slot="session-display-developer-row" data-developer-type="seed"')
+    expect(displayBodyHtml).toContain('data-slot="session-display-developer-row" data-developer-type="notification"')
+    expect(displayBodyHtml).toContain('data-slot="session-display-developer-row" data-developer-type="state"')
+    expect(displayBodyHtml).toContain("Seed")
+    expect(displayBodyHtml).toContain("Notification")
+    expect(displayBodyHtml).toContain("State")
     expect(displayBodyHtml).toContain('data-block-kind="agent-thought"')
     expect(displayBodyHtml).toContain("Show")
     expect(displayBodyHtml).toContain("Collapse")
@@ -3958,7 +3983,7 @@ describe("owned three-view rendering", () => {
     expect(chatFallbackHtml).not.toContain('data-slot="session-display-tab"')
     expect(chatFallbackHtml).toContain('data-slot="title-tab"')
 
-    // SessionView applies collapse and hide modes, auto-expands targeted collapsed anchors, and shows an all-hidden state.
+    // SessionView applies per-developer-component collapse/show/hide modes, labels developer headers, and auto-expands targeted collapsed anchors.
     const filteredHtml = render(
       createElement(SessionView, {
         entries: markdownEntries,
@@ -3967,8 +3992,12 @@ describe("owned three-view rendering", () => {
     )
     expect(filteredHtml).toContain("SYSTEM-MESSAGE")
     expect(filteredHtml).toContain("Follow")
-    expect(filteredHtml).toContain('data-kind="developer-message" data-collapsed="true"')
+    expect(filteredHtml).toContain('data-kind="developer-message" data-developer-type="seed" data-collapsed="true"')
     expect(filteredHtml).not.toContain("Code Mode Catalog")
+    expect(filteredHtml).toContain('data-kind="developer-message" data-developer-type="notification"')
+    expect(filteredHtml).toContain("Session Message")
+    expect(filteredHtml).not.toContain('data-developer-type="state"')
+    expect(filteredHtml).not.toContain("Dates Changed")
     expect(filteredHtml).not.toContain("AGENT-THOUGHT")
 
     const expandedAnchorHtml = render(
@@ -4006,11 +4035,15 @@ describe("owned three-view rendering", () => {
     const allHiddenPrefs: SessionDisplayPreferences = {
       blocks: {
         "system-message": "hide",
-        "developer-message": "hide",
         "user-message": "hide",
         "agent-thought": "hide",
         "agent-tool": "hide",
         "agent-message": "hide",
+      },
+      developerComponents: {
+        seed: "hide",
+        notification: "hide",
+        state: "hide",
       },
     }
     const allHiddenHtml = render(
@@ -4024,7 +4057,7 @@ describe("owned three-view rendering", () => {
     expect(allHiddenHtml).toContain("All blocks are hidden")
     expect(allHiddenHtml).toContain("Show all blocks")
 
-    // Interactive toggle expands a collapsed block and localStorage round-trips valid display preferences safely.
+    // Interactive toggle expands a collapsed block, Display tab updates individual & bulk developer modes, and localStorage round-trips safely.
     const globals = globalThis as Record<string, unknown>
     const priorKeys = [
       "window",
@@ -4051,8 +4084,17 @@ describe("owned three-view rendering", () => {
     try {
       saveSessionDisplayPreferences(customPrefs)
       expect(loadSessionDisplayPreferences()).toEqual(customPrefs)
-      domWindow.localStorage.setItem("ashe-agent.web.session-display.v1", '{"blocks":{"agent-thought":"bogus"}}')
-      expect(loadSessionDisplayPreferences()).toEqual(DEFAULT_SESSION_DISPLAY_PREFERENCES)
+      domWindow.localStorage.setItem(
+        "ashe-agent.web.session-display.v1",
+        '{"blocks":{"agent-thought":"bogus"},"developerComponents":{"seed":"bogus","state":"collapse"}}',
+      )
+      expect(loadSessionDisplayPreferences()).toEqual({
+        ...DEFAULT_SESSION_DISPLAY_PREFERENCES,
+        developerComponents: {
+          ...DEFAULT_SESSION_DISPLAY_PREFERENCES.developerComponents,
+          state: "collapse",
+        },
+      })
       domWindow.localStorage.setItem("ashe-agent.web.session-display.v1", "{bad-json")
       expect(loadSessionDisplayPreferences()).toEqual(DEFAULT_SESSION_DISPLAY_PREFERENCES)
 
@@ -4072,7 +4114,7 @@ describe("owned three-view rendering", () => {
           }),
         )
       })
-      const devBlock = host.querySelector('[data-kind="developer-message"]')
+      const devBlock = host.querySelector('[data-kind="developer-message"][data-developer-type="seed"]')
       const collapsedClass = devBlock?.getAttribute("class")
       expect(devBlock?.getAttribute("data-collapsed")).toBe("true")
       expect(devBlock?.textContent).not.toContain("Code Mode Catalog")
@@ -4084,6 +4126,44 @@ describe("owned three-view rendering", () => {
       expect(devBlock?.getAttribute("data-collapsed")).toBeNull()
       expect(devBlock?.getAttribute("class")).toBe(collapsedClass)
       expect(devBlock?.textContent).toContain("Code Mode Catalog")
+
+      // Interactive Display tab: clicking Developer bulk Hide sets all three; clicking Seed Show switches Developer to mixed.
+      const updates: Array<SessionDisplayPreferences> = []
+      const renderDisplayTab = async (prefs: SessionDisplayPreferences) => {
+        await act(async () => {
+          root.render(
+            createElement(ClientProvider, {
+              client: fakeClient(),
+              children: createElement(SessionInspectorBody, {
+                sessionId: "s1",
+                mode: "session",
+                tab: "display",
+                projection,
+                semanticEntries: markdownEntries,
+                displayPreferences: prefs,
+                onDisplayPreferencesChange: (next) => updates.push(next),
+              }),
+            }),
+          )
+        })
+      }
+      await renderDisplayTab(customPrefs)
+      const bulkHideTab = host.querySelector('[aria-label="Developer block display"] [role="tab"]:nth-child(3)') as unknown as HTMLButtonElement | null
+      expect(bulkHideTab).not.toBeNull()
+      await act(async () => {
+        bulkHideTab?.click()
+      })
+      expect(updates.at(-1)?.developerComponents).toEqual({ seed: "hide", notification: "hide", state: "hide" })
+
+      await renderDisplayTab(updates.at(-1)!)
+      expect(host.querySelector('[data-block-kind="developer-message"]')?.getAttribute("data-mixed")).toBeNull()
+      const seedShowTab = host.querySelector('[aria-label="Developer Seed display"] [role="tab"]:nth-child(1)') as unknown as HTMLButtonElement | null
+      expect(seedShowTab).not.toBeNull()
+      await act(async () => {
+        seedShowTab?.click()
+      })
+      expect(updates.at(-1)?.developerComponents).toEqual({ seed: "show", notification: "hide", state: "hide" })
+
       await act(async () => {
         root.unmount()
       })
