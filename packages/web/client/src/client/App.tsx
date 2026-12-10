@@ -2397,6 +2397,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
             projection={projection}
             selectedTitle={draft?.selection.title ?? projection?.title}
             semanticEntries={semantic?.entries ?? []}
+            providerUsage={observation?.providerUsage}
             displayPreferences={sessionDisplayPreferences}
             onDisplayPreferencesChange={setSessionDisplayPreferences}
             activeArtifact={activeArtifact}
@@ -2458,6 +2459,7 @@ const Workspace = ({ webClient }: { readonly webClient: WebStateClient }) => {
     handleUnlinkArtifact,
     isHistoricalSnapshot,
     latestCheckpointWindowSnapshotId,
+    observation?.providerUsage,
     persistSessionWindow,
     projection,
     semantic?.checkpointWindowSnapshots,

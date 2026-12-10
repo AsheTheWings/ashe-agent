@@ -49,7 +49,7 @@ import { isDegradedWebState, type WebStateView } from "../src/client/web-state-c
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx"
 import { formatPayloadText, resolveScrollPaneHeight, TOOL_PANE_BASE_HEIGHT } from "../src/client/json-view.tsx"
 import { DraftStore, type Draft } from "../src/client/drafts.ts"
-import { computeWindowSnapshotStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
+import { computeCacheHitPercent, computeWindowSnapshotStats, computeSessionStats, formatTokens } from "../src/client/stats.ts"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
   formatTitleLabel,
@@ -437,9 +437,57 @@ describe("owned three-view rendering", () => {
     )
     expect(peerCollapseAgentHtml).toContain('data-kind="agent-message" data-sender-kind="session" data-collapsed="true"')
 
-    const insightsOneThought = render(createElement(SessionInsightsPanel, { entries: [...sampleEntries, thoughtEntry] }))
-    expect(insightsOneThought).toContain("1 thought")
-    expect(insightsOneThought).not.toContain("1 thoughts")
+    const insightsEmpty = render(createElement(SessionInsightsPanel, { entries: [...sampleEntries, thoughtEntry] }))
+    expect(insightsEmpty).toContain("Token usage")
+    expect(insightsEmpty).toContain("No token usage recorded yet")
+    expect(insightsEmpty).not.toContain("Provider usage")
+    expect(insightsEmpty).toContain("Activity")
+    expect(insightsEmpty).toContain("User messages")
+    expect(insightsEmpty).toContain("Agent messages")
+    expect(insightsEmpty).toContain("Developer messages")
+    expect(insightsEmpty).toContain("Thoughts")
+    expect(insightsEmpty).not.toContain("Estimated by block type")
+
+    const insightsPopulated = render(
+      createElement(SessionInsightsPanel, {
+        entries: [...sampleEntries, thoughtEntry],
+        providerUsage: {
+          inputTokens: 12_400,
+          outputTokens: 3_200,
+          reasoningTokens: 450,
+          cachedTokens: 6_000,
+          cacheMeasuredInputTokens: 10_000,
+          modelCalls: 5,
+          rewindCount: 2,
+        },
+      }),
+    )
+    expect(insightsPopulated).toContain("5 calls · 2 rewinds")
+    expect(insightsPopulated).toContain("12,400")
+    expect(insightsPopulated).toContain("6,000")
+    expect(insightsPopulated).toContain("(60%)")
+    expect(insightsPopulated).toContain("3,200")
+    expect(insightsPopulated).toContain("Reasoning")
+    expect(insightsPopulated).toContain("450")
+
+    const insightsNoReasoningNoCache = render(
+      createElement(SessionInsightsPanel, {
+        entries: sampleEntries,
+        providerUsage: {
+          inputTokens: 800,
+          outputTokens: 120,
+          reasoningTokens: null,
+          cachedTokens: null,
+          cacheMeasuredInputTokens: null,
+          modelCalls: 1,
+          rewindCount: 0,
+        },
+      }),
+    )
+    expect(insightsNoReasoningNoCache).toContain("1 call")
+    expect(insightsNoReasoningNoCache).not.toContain("rewinds")
+    expect(insightsNoReasoningNoCache).not.toContain("Reasoning")
+    expect(insightsNoReasoningNoCache).toContain("—")
 
     // Empty agent entries (tool/thought-only model calls with no text) are omitted from Session and stats.
     const emptyAgentEntry: SemanticPageEntry = {
@@ -478,8 +526,55 @@ describe("owned three-view rendering", () => {
     expect(stats.totalMessages).toBe(2)
     expect(stats.userMessages).toBe(1)
     expect(stats.agentMessages).toBe(1)
+    expect(stats.developerMessages).toBe(1)
     expect(stats.toolCalls).toBe(1)
     expect(stats.mostUsedTool?.name).toBe("file_patch")
+
+    expect(computeCacheHitPercent(undefined)).toBeNull()
+    expect(
+      computeCacheHitPercent({
+        inputTokens: 1000,
+        outputTokens: 100,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: 1,
+        rewindCount: 0,
+      }),
+    ).toBeNull()
+    expect(
+      computeCacheHitPercent({
+        inputTokens: 1000,
+        outputTokens: 100,
+        reasoningTokens: null,
+        cachedTokens: 0,
+        cacheMeasuredInputTokens: 0,
+        modelCalls: 1,
+        rewindCount: 0,
+      }),
+    ).toBeNull()
+    expect(
+      computeCacheHitPercent({
+        inputTokens: 1000,
+        outputTokens: 100,
+        reasoningTokens: null,
+        cachedTokens: 0,
+        cacheMeasuredInputTokens: 500,
+        modelCalls: 1,
+        rewindCount: 0,
+      }),
+    ).toBe(0)
+    expect(
+      computeCacheHitPercent({
+        inputTokens: 15_000,
+        outputTokens: 1_000,
+        reasoningTokens: 50,
+        cachedTokens: 5_000,
+        cacheMeasuredInputTokens: 10_000,
+        modelCalls: 2,
+        rewindCount: 1,
+      }),
+    ).toBe(50)
 
     const barHtml = render(
       createElement(WorkspaceHeader, {
@@ -488,7 +583,15 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: sampleEntries,
-        sessionProviderUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null, cacheMeasuredInputTokens: null, modelCalls: 0, rewindCount: 0 },
+        sessionProviderUsage: {
+          inputTokens: 12_400,
+          outputTokens: 3_200,
+          reasoningTokens: 450,
+          cachedTokens: 5_000,
+          cacheMeasuredInputTokens: 10_000,
+          modelCalls: 3,
+          rewindCount: 1,
+        },
         checkpointWindowSnapshot: null,
         checkpointWindowUsage: [],
         sidebarPinned: true,
@@ -498,17 +601,27 @@ describe("owned three-view rendering", () => {
         shortcuts: { typeToFocus: true, sendWhileRunning: "steer-on-enter" },
       }),
     )
+    expect(barHtml).toContain("justify-center")
     expect(barHtml).toContain("2 msgs")
     expect(barHtml).toContain("1 user")
     expect(barHtml).toContain("1 agent")
     expect(barHtml).toContain("1 tool")
     expect(barHtml).not.toContain("file_patch")
+    expect(barHtml).not.toContain("lucide-message-square")
+    expect(barHtml).not.toContain("lucide-wrench")
     expect(barHtml).toContain('data-slot="session-provider-usage"')
+    expect(barHtml).toContain(">R<")
     expect(barHtml).toContain("12.4K")
+    expect(barHtml).toContain(">W<")
     expect(barHtml).toContain("3.2K")
+    expect(barHtml).toContain(">CH<")
+    expect(barHtml).toContain("50%")
     expect(barHtml).toContain("lucide-arrow-up")
     expect(barHtml).toContain("lucide-arrow-down")
     expect(barHtml).not.toContain("token")
+    const viewPanelMatch = barHtml.match(/data-slot="view-panel"[\s\S]*?<\/div>/)?.[0] ?? ""
+    expect(viewPanelMatch).not.toContain("font-medium")
+    expect(viewPanelMatch).not.toContain("font-semibold")
 
     // Canceled tools do not inflate the failed tool counter and ShellRenderer does not duplicate the outcome badge.
     const canceledShellEntry: SemanticPageEntry = {
@@ -699,8 +812,10 @@ describe("owned three-view rendering", () => {
     expect(barHtml).toContain("720")
     expect(barHtml).not.toContain("tokens")
     expect(barHtml).not.toContain("30 out")
-    expect(barHtml).toContain("Harness")
-    expect(barHtml).toContain("Agent output")
+    expect(barHtml).toContain('data-slot="window-snapshots-bar"')
+    expect(barHtml).not.toContain("max-w-44")
+    expect(barHtml).not.toContain("Harness")
+    expect(barHtml).not.toContain("Agent output")
     expect(barHtml).toContain("partial")
     expect(barHtml).toContain("Window 1")
     expect(barHtml).toContain('data-slot="window-snapshots-switcher"')

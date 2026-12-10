@@ -15,7 +15,7 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react"
-import type { EntryBodyReference, SemanticEntry, SemanticPageEntry } from "@ashe-agent/protocol"
+import { estimateStructured, estimateText, type EntryBodyReference, type SemanticEntry, type SemanticPageEntry } from "@ashe-agent/protocol"
 import { cn } from "cn"
 import { useClient, useClientState } from "@/app/client-context.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -32,7 +32,7 @@ import {
   TOOL_PANE_BASE_HEIGHT,
 } from "./json-view.tsx"
 import { MarkdownText, PlainText, prepareSessionMarkdown, type EmbeddedMarkdownImage } from "./markdown.tsx"
-import { estimateEntryTokens, formatTokens, formatTokensTooltip, hasVisibleSemanticContent } from "./stats.ts"
+import { formatTokens, formatTokensTooltip, hasVisibleSemanticContent } from "./stats.ts"
 import { hasSpecializedToolRenderer, SpecializedToolView } from "./tool-renderers.tsx"
 import {
   DEFAULT_SESSION_DISPLAY_PREFERENCES,
@@ -50,6 +50,33 @@ import {
 } from "./types.ts"
 
 type SemanticToolEntry = Extract<SemanticEntry, { kind: "agent-tool" }>
+
+/** Estimates tokens for one Session block header indicator. */
+const estimateEntryTokens = (item: SemanticPageEntry): number => {
+  if (item.body !== null) return Math.ceil(item.body.byteLength / 4)
+  const { entry } = item
+  switch (entry.kind) {
+    case "system-message":
+      return estimateText(entry.content.text)
+    case "developer-message":
+      return estimateText(formatDeveloperMessageText(entry.components))
+    case "user-message":
+      return entry.parts.reduce((sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500), 0)
+    case "agent-message":
+      return entry.parts.reduce((sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500), 0)
+    case "agent-thought":
+      return estimateText(entry.text)
+    case "agent-tool": {
+      const argTokens = estimateStructured(entry.tool.arguments.value)
+      const resultTokens =
+        entry.tool.result?.content.reduce(
+          (sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500),
+          0,
+        ) ?? 0
+      return argTokens + resultTokens
+    }
+  }
+}
 
 const MAX_HYDRATED_CACHE = 120
 const hydratedBodyCache = new Map<string, SemanticEntry>()
