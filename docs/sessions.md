@@ -334,8 +334,10 @@ fork copies the source's remembered per-title settings (`session_title_settings`
 It also keeps the conversation state that no copied turn or a copied turn
 owns, preserving inherited authorship while sharing immutable content, and
 the source's [session grants](permissions.md#session-grants). The source's
-`SESSION_REWOUND` and `SELECTION_CHANGED` events, pending input, active
-client actions, and shell processes are not copied. Its first eligible
+`SESSION_REWOUND` and `SELECTION_CHANGED` events, `session_rewound_usage`,
+pending input, active client actions, and shell processes are not copied, so
+the branch starts with its copied prefix's model-call usage and `rewindCount`
+equal to `0`. Its first eligible
 delivery carries the fork component, which reconciles identity and file
 generations without starting a model call by itself.
 
@@ -359,7 +361,9 @@ subscriptions, pending input, live processes, executing interpreter state,
 or delegated actions. Each branch changes grants independently. A fork
 creates no subscription.
 
-`session.rewind` removes a rewind point's turn and every later turn with
+`session.rewind` folds the removed turns' model-call usage into
+`session_rewound_usage` and increments `rewindCount`, then removes a rewind
+point's turn and every later turn with
 their events, the conversation state they own, and the `INPUT_WAITING`
 events of the messages they took, so no client can read them again. In
 the same transaction, it stores the rewind component and the removed

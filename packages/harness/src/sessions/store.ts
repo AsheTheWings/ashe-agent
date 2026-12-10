@@ -976,13 +976,63 @@ export class SessionStore {
   }
 
   /**
-   * Removes `turn` and every later turn, with their events, the
+   * Folds removed turns' model-call usage into `session_rewound_usage` and
+   * removes `turn` and every later turn, with their events, the
    * `INPUT_WAITING` events of the user messages they took, and every row of
    * conversation state they own, which their foreign keys delete with them.
    * The counter keeps its value, so no removed number is used again; the
    * caller appends the rewound event in the same transaction.
    */
   removeFrom(sessionId: string, turn: TurnRecord) {
+    this.db
+      .query(
+        `INSERT INTO session_rewound_usage (
+          session_id,
+          input_tokens,
+          output_tokens,
+          reasoning_tokens,
+          cached_tokens,
+          cache_measured_input_tokens,
+          model_calls,
+          rewind_count
+        )
+        SELECT
+          ?,
+          SUM(m.provider_input_tokens),
+          SUM(m.provider_output_tokens),
+          SUM(m.provider_reasoning_tokens),
+          SUM(m.provider_cached_tokens),
+          SUM(CASE WHEN m.provider_cached_tokens IS NOT NULL AND m.provider_input_tokens IS NOT NULL THEN m.provider_input_tokens ELSE NULL END),
+          COUNT(CASE WHEN m.provider_input_tokens IS NOT NULL OR m.provider_output_tokens IS NOT NULL THEN 1 ELSE NULL END),
+          1
+        FROM model_calls m
+        JOIN turns t ON t.session_id = m.session_id AND t.run_id = m.turn_id
+        WHERE t.session_id = ? AND t.position >= ?
+        ON CONFLICT (session_id) DO UPDATE SET
+          input_tokens = CASE
+            WHEN session_rewound_usage.input_tokens IS NULL AND excluded.input_tokens IS NULL THEN NULL
+            ELSE coalesce(session_rewound_usage.input_tokens, 0) + coalesce(excluded.input_tokens, 0)
+          END,
+          output_tokens = CASE
+            WHEN session_rewound_usage.output_tokens IS NULL AND excluded.output_tokens IS NULL THEN NULL
+            ELSE coalesce(session_rewound_usage.output_tokens, 0) + coalesce(excluded.output_tokens, 0)
+          END,
+          reasoning_tokens = CASE
+            WHEN session_rewound_usage.reasoning_tokens IS NULL AND excluded.reasoning_tokens IS NULL THEN NULL
+            ELSE coalesce(session_rewound_usage.reasoning_tokens, 0) + coalesce(excluded.reasoning_tokens, 0)
+          END,
+          cached_tokens = CASE
+            WHEN session_rewound_usage.cached_tokens IS NULL AND excluded.cached_tokens IS NULL THEN NULL
+            ELSE coalesce(session_rewound_usage.cached_tokens, 0) + coalesce(excluded.cached_tokens, 0)
+          END,
+          cache_measured_input_tokens = CASE
+            WHEN session_rewound_usage.cache_measured_input_tokens IS NULL AND excluded.cache_measured_input_tokens IS NULL THEN NULL
+            ELSE coalesce(session_rewound_usage.cache_measured_input_tokens, 0) + coalesce(excluded.cache_measured_input_tokens, 0)
+          END,
+          model_calls = session_rewound_usage.model_calls + excluded.model_calls,
+          rewind_count = session_rewound_usage.rewind_count + 1`,
+      )
+      .run(sessionId, sessionId, turn.position)
     const removed = this.turns(sessionId).filter((candidate) => candidate.position >= turn.position)
     const taken = JSON.stringify(removed.flatMap((candidate) => candidate.userMessageIds))
     this.db

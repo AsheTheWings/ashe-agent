@@ -1346,32 +1346,57 @@ export class Conversation {
       }))
   }
 
-  /** Summed provider-reported token usage across retained model calls owned by this session. */
+  /** Summed lifetime provider-reported token usage across retained and rewound model calls owned by this session. */
   sessionProviderUsage(sessionId: string): {
     readonly inputTokens: number | null
     readonly outputTokens: number | null
     readonly reasoningTokens: number | null
     readonly cachedTokens: number | null
+    readonly cacheMeasuredInputTokens: number | null
+    readonly modelCalls: number
+    readonly rewindCount: number
   } {
-    const row = this.db
+    const retained = this.db
       .query<{
         input_tokens: number | null
         output_tokens: number | null
         reasoning_tokens: number | null
         cached_tokens: number | null
+        cache_measured_input_tokens: number | null
+        model_calls: number
       }, [string]>(
         `SELECT SUM(provider_input_tokens) AS input_tokens,
                 SUM(provider_output_tokens) AS output_tokens,
                 SUM(provider_reasoning_tokens) AS reasoning_tokens,
-                SUM(provider_cached_tokens) AS cached_tokens
+                SUM(provider_cached_tokens) AS cached_tokens,
+                SUM(CASE WHEN provider_cached_tokens IS NOT NULL AND provider_input_tokens IS NOT NULL THEN provider_input_tokens ELSE NULL END) AS cache_measured_input_tokens,
+                COUNT(CASE WHEN provider_input_tokens IS NOT NULL OR provider_output_tokens IS NOT NULL THEN 1 ELSE NULL END) AS model_calls
           FROM model_calls WHERE session_id = ?`,
       )
       .get(sessionId)
+    const rewound = this.db
+      .query<{
+        input_tokens: number | null
+        output_tokens: number | null
+        reasoning_tokens: number | null
+        cached_tokens: number | null
+        cache_measured_input_tokens: number | null
+        model_calls: number
+        rewind_count: number
+      }, [string]>(
+        `SELECT input_tokens, output_tokens, reasoning_tokens, cached_tokens,
+                cache_measured_input_tokens, model_calls, rewind_count
+          FROM session_rewound_usage WHERE session_id = ?`,
+      )
+      .get(sessionId)
     return {
-      inputTokens: row?.input_tokens ?? null,
-      outputTokens: row?.output_tokens ?? null,
-      reasoningTokens: row?.reasoning_tokens ?? null,
-      cachedTokens: row?.cached_tokens ?? null,
+      inputTokens: sumNullable(retained?.input_tokens, rewound?.input_tokens),
+      outputTokens: sumNullable(retained?.output_tokens, rewound?.output_tokens),
+      reasoningTokens: sumNullable(retained?.reasoning_tokens, rewound?.reasoning_tokens),
+      cachedTokens: sumNullable(retained?.cached_tokens, rewound?.cached_tokens),
+      cacheMeasuredInputTokens: sumNullable(retained?.cache_measured_input_tokens, rewound?.cache_measured_input_tokens),
+      modelCalls: (retained?.model_calls ?? 0) + (rewound?.model_calls ?? 0),
+      rewindCount: rewound?.rewind_count ?? 0,
     }
   }
 
@@ -2366,3 +2391,6 @@ export class Conversation {
       .run(target, source, target)
   }
 }
+
+const sumNullable = (a: number | null | undefined, b: number | null | undefined): number | null =>
+  a == null && b == null ? null : (a ?? 0) + (b ?? 0)

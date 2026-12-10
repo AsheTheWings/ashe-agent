@@ -45,6 +45,10 @@ turn.
 `model_calls` records each request's ordinal, checkpoint window, offered
 tool definitions, lifecycle outcome, provider replay payload, and nullable
 provider usage counts (`input`, `output`, `total`, `reasoning`, `cached`).
+`session_rewound_usage` accumulates provider usage counts
+(`input_tokens`, `output_tokens`, `reasoning_tokens`, `cached_tokens`,
+`cache_measured_input_tokens`, `model_calls`) and `rewind_count` folded from
+removed turns on rewind.
 `request_manifests` freezes the request's wire payload (`providerInput` and
 fixed `instructions`) alongside its ordered semantic `CheckpointWindowSnapshot`
 items and offered tools before a request; only session calls with a successful
@@ -92,7 +96,9 @@ representations by the original attachment's identity, shared by every
 projection that needs them. [Content](content.md) owns when each is written
 and reused.
 
-A rewind deletes the removed turns' rows, and the foreign keys delete
+A rewind first folds the removed turns' `model_calls` usage into
+`session_rewound_usage` and increments `rewind_count`, then deletes the removed
+turns' rows, and the foreign keys delete
 every row they own with them, so the conversation is again what the kept
 turns and creation made: a removed context management workflow's checkpoint window,
 clearings, trims, timeline entries, model calls, and manifests go, so the
@@ -102,7 +108,8 @@ references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.
 A fork copies the rows that no turn owns and those owned by its settled prefix
 (including `session_title_settings`, `session_grants`,
-`session_title_snapshots`, and `session_stored_contents`), excluding rows
+`session_title_snapshots`, and `session_stored_contents`), excluding
+`session_rewound_usage` and rows
 created by the next UserTurn and later work, and preserves inherited
 authorship while sharing immutable content. A context workflow's durable state follows its
 participating turns without making a later window or auxiliary result part

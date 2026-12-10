@@ -293,6 +293,7 @@ describe("migrations on a real SQLite file", () => {
         "0048_client_primitives.sql",
         "0049_remove_artifacts.sql",
         "0050_remove_chat_boundaries.sql",
+        "0051_session_lifetime_usage.sql",
       ])
 
       const tables = new Set(
@@ -497,7 +498,10 @@ describe("migrations on a real SQLite file", () => {
           VALUES ('s1', 10, 1, '{"type":"TIMELINE_ENTRY","entry":{"number":1,"kind":"compaction","fields":{"Text":"<user>old</user>"},"resolves":[]}}'),
                  ('s1', 11, 2, '{"type":"TIMELINE_ENTRY_REPLACED","number":1,"text":"<user>latest</user>"}')`,
       )
-      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual(["0050_remove_chat_boundaries.sql"])
+      expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual([
+        "0050_remove_chat_boundaries.sql",
+        "0051_session_lifetime_usage.sql",
+      ])
       expect(
         db
           .query<{ fields: string; window_position: number; prompt_revision: string | null }, []>(
@@ -516,6 +520,60 @@ describe("migrations on a real SQLite file", () => {
       expect(tables).not.toContain("compaction_texts")
       expect(tables).not.toContain("chat_boundary_closings")
       expect(tables).not.toContain("chat_boundaries")
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
+      expect(applyMigrations(db, migrations)).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  test("0051_session_lifetime_usage upgrades cleanly from position 50 and reruns as a no-op", () => {
+    const path = freshPath("upgrade-50-to-51.db")
+    const db = openDatabase(path)
+    try {
+      const upTo50 = migrations.filter((migration) => migration.position <= 50)
+      expect(applyMigrations(db, upTo50)).toHaveLength(50)
+      const store = new SessionStore(db, join(runDir, "sessions-50"))
+      store.createSession(
+        {
+          id: "s-50",
+          titleKey: "untitled",
+          model: "test/alpha",
+          temperature: null,
+          reasoningEffort: null,
+          maxCheckpointWindowSize: null,
+          permission: null,
+          createdAt: 1,
+        },
+        null,
+      )
+
+      const applied = applyMigrations(db, migrations)
+      expect(applied.map((m) => m.name)).toEqual(["0051_session_lifetime_usage.sql"])
+
+      const columns = db
+        .query<{ name: string }, []>("PRAGMA table_info(session_rewound_usage)")
+        .all()
+        .map((row) => row.name)
+      expect(columns).toEqual([
+        "session_id",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "cached_tokens",
+        "cache_measured_input_tokens",
+        "model_calls",
+        "rewind_count",
+      ])
+      expect(store.conversation.sessionProviderUsage("s-50")).toEqual({
+        inputTokens: null,
+        outputTokens: null,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: 0,
+        rewindCount: 0,
+      })
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       expect(applyMigrations(db, migrations)).toEqual([])
     } finally {

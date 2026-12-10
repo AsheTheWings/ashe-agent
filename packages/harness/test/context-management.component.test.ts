@@ -1978,6 +1978,9 @@ describe("provider token usage and ContextManagement trigger", () => {
         outputTokens: 500 + 100 + 80 + 30 + 20 + 40,
         cachedTokens: 40_000 + 50_000 + 1_000 + 200 + 300 + 600,
         reasoningTokens: 50 + 25 + 10 + 5 + 10 + 15,
+        cacheMeasuredInputTokens: 82_000 + 83_000 + 5_000 + 900 + 1_100 + 1_200,
+        modelCalls: 6,
+        rewindCount: 0,
       })
 
       // Window 1's checkpoint anchor ignores auxiliary manifests (900/1200) and stays anchored on window 1's checkpoint call.

@@ -208,12 +208,19 @@ export const CheckpointWindowState = Schema.Struct({
 
 export type CheckpointWindowState = typeof CheckpointWindowState.Type
 
-/** Summed provider-reported token counts across retained model calls of a session; null when unreported. */
+/**
+ * Summed lifetime provider-reported token counts and call totals across retained and
+ * rewound model calls of a session (starting from the copied prefix on fork);
+ * token fields are null when unreported.
+ */
 export const SessionProviderUsage = Schema.Struct({
   inputTokens: Schema.NullOr(Count),
   outputTokens: Schema.NullOr(Count),
   reasoningTokens: Schema.NullOr(Count),
   cachedTokens: Schema.NullOr(Count),
+  cacheMeasuredInputTokens: Schema.NullOr(Count),
+  modelCalls: Count,
+  rewindCount: Count,
 })
 
 export type SessionProviderUsage = typeof SessionProviderUsage.Type

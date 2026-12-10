@@ -1091,3 +1091,219 @@ describe("model switching", () => {
     )
   })
 })
+
+describe("lifetime provider usage", () => {
+  test("accumulates across rewinds, excludes unmeasured calls from cache denominator, and resets rewindCount on fork", async () => {
+    await withHarness(async (h) => {
+      const id = h.create()
+
+      // Turn 1: cache-reporting call (500 cached of 1_000 input).
+      h.model.next(say("r1", { inputTokens: 1_000, outputTokens: 100, cachedTokens: 500, reasoningTokens: 20 }))
+      h.input(id, "t1")
+      await h.turnsEnded(id, 1)
+
+      // Turn 2: model call that does NOT report cached_tokens or reasoning_tokens.
+      h.model.next(say("r2", { inputTokens: 2_000, outputTokens: 200 }))
+      h.input(id, "t2")
+      await h.turnsEnded(id, 2)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 3_000,
+        outputTokens: 300,
+        reasoningTokens: 20,
+        cachedTokens: 500,
+        cacheMeasuredInputTokens: 1_000,
+        modelCalls: 2,
+        rewindCount: 0,
+      })
+
+      // Turn 3: another cache-reporting call (600 cached of 1_500 input).
+      h.model.next(say("r3", { inputTokens: 1_500, outputTokens: 150, cachedTokens: 600, reasoningTokens: 30 }))
+      h.input(id, "t3")
+      await h.turnsEnded(id, 3)
+
+      const [, second] = runIds(h, id)
+
+      // Rewind to Turn 2: folds Turn 2 + Turn 3 into session_rewound_usage, increments rewindCount, and reruns Turn 2.
+      h.model.next(say("r2-rewound", { inputTokens: 800, outputTokens: 80, cachedTokens: 400 }))
+      h.hub.rewind(id, second!, undefined, h.sender)
+      await h.turnsEnded(id, 2)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 5_300,
+        outputTokens: 530,
+        reasoningTokens: 50,
+        cachedTokens: 1_500,
+        cacheMeasuredInputTokens: 3_300,
+        modelCalls: 4,
+        rewindCount: 1,
+      })
+
+      // Fork through Turn 1: inherits ONLY Turn 1's usage with rewindCount: 0 (excludes parent's rewound history).
+      const [first] = runIds(h, id)
+      const forked = h.hub.fork(id, first!).id
+      expect(h.hub.observe(forked).providerUsage).toEqual({
+        inputTokens: 1_000,
+        outputTokens: 100,
+        reasoningTokens: 20,
+        cachedTokens: 500,
+        cacheMeasuredInputTokens: 1_000,
+        modelCalls: 1,
+        rewindCount: 0,
+      })
+
+      // Rewinding a held active turn with 0 completed model calls in the fork increments fork's rewindCount without changing parent.
+      const open = gate()
+      const before = h.model.calls.length
+      h.model.next(hold(open.promise))
+      h.input(forked, "held")
+      await h.calls(before + 1)
+      const heldTurn = runIds(h, forked).at(-1)!
+      h.model.next(say("fork-after-rewind", { inputTokens: 400, outputTokens: 40, cachedTokens: 200 }))
+      await h.hub.rewind(forked, heldTurn, "edited", h.sender)
+      await waitFor("fork active rewind settled", () => (!h.hub.isRunning(forked) ? true : undefined))
+      open.open()
+      await h.turnsEnded(forked, 2)
+
+      expect(h.hub.observe(forked).providerUsage).toEqual({
+        inputTokens: 1_400,
+        outputTokens: 140,
+        reasoningTokens: 20,
+        cachedTokens: 700,
+        cacheMeasuredInputTokens: 1_400,
+        modelCalls: 2,
+        rewindCount: 1,
+      })
+      // Parent stays unaffected by the fork's rewind.
+      expect(h.hub.observe(id).providerUsage.rewindCount).toBe(1)
+    })
+  })
+
+  test("accumulates nullable and non-null token columns across consecutive rewinds", async () => {
+    await withHarness(async (h) => {
+      const id = h.create()
+
+      // Retained Turn 1 (no cached or reasoning tokens).
+      h.model.next(say("t1", { inputTokens: 100, outputTokens: 10 }))
+      h.input(id, "t1")
+      await h.turnsEnded(id, 1)
+
+      // Rewind #1: held Turn 2 with 0 completed calls inserts all-NULL token totals, rewindCount = 1.
+      const open1 = gate()
+      let before = h.model.calls.length
+      h.model.next(hold(open1.promise))
+      h.input(id, "held-1")
+      await h.calls(before + 1)
+      let target = runIds(h, id).at(-1)!
+      h.model.next(say("t2-a", { inputTokens: 200, outputTokens: 20 }))
+      await h.hub.rewind(id, target, "t2-a", h.sender)
+      await waitFor("rewind 1 settled", () => (!h.hub.isRunning(id) ? true : undefined))
+      open1.open()
+      await h.turnsEnded(id, 2)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 300,
+        outputTokens: 30,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: 2,
+        rewindCount: 1,
+      })
+
+      // Rewind #2: held Turn 3 with 0 completed calls exercises ON CONFLICT NULL + NULL across all 5 token columns.
+      const open2 = gate()
+      before = h.model.calls.length
+      h.model.next(hold(open2.promise))
+      h.input(id, "held-2")
+      await h.calls(before + 1)
+      target = runIds(h, id).at(-1)!
+      h.model.next(say("t3-a", { inputTokens: 50, outputTokens: 5 }))
+      await h.hub.rewind(id, target, "t3-a", h.sender)
+      await waitFor("rewind 2 settled", () => (!h.hub.isRunning(id) ? true : undefined))
+      open2.open()
+      await h.turnsEnded(id, 3)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 350,
+        outputTokens: 35,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: 3,
+        rewindCount: 2,
+      })
+
+      // Rewind #3: folds Turn 2 + Turn 3 (NULL + N for input/output, NULL + NULL for reasoning/cached/measured).
+      target = runIds(h, id)[1]!
+      h.model.next(say("t2-b", { inputTokens: 400, outputTokens: 40, cachedTokens: 150, reasoningTokens: 25 }))
+      await h.hub.rewind(id, target, "t2-b", h.sender)
+      await h.turnsEnded(id, 2)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 750,
+        outputTokens: 75,
+        reasoningTokens: 25,
+        cachedTokens: 150,
+        cacheMeasuredInputTokens: 400,
+        modelCalls: 4,
+        rewindCount: 3,
+      })
+
+      // Rewind #4: folds Turn 2 (N + M for input/output, NULL + N for reasoning/cached/measured).
+      target = runIds(h, id)[1]!
+      h.model.next(say("t2-c", { inputTokens: 500, outputTokens: 50 }))
+      await h.hub.rewind(id, target, "t2-c", h.sender)
+      await h.turnsEnded(id, 2)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 1_250,
+        outputTokens: 125,
+        reasoningTokens: 25,
+        cachedTokens: 150,
+        cacheMeasuredInputTokens: 400,
+        modelCalls: 5,
+        rewindCount: 4,
+      })
+
+      // Rewind #5: held Turn 3 exercises ON CONFLICT N + NULL across all 5 token columns.
+      const open3 = gate()
+      before = h.model.calls.length
+      h.model.next(hold(open3.promise))
+      h.input(id, "held-3")
+      await h.calls(before + 1)
+      target = runIds(h, id).at(-1)!
+      h.model.next(say("t3-b", { inputTokens: 600, outputTokens: 60, cachedTokens: 300, reasoningTokens: 35 }))
+      await h.hub.rewind(id, target, "t3-b", h.sender)
+      await waitFor("rewind 5 settled", () => (!h.hub.isRunning(id) ? true : undefined))
+      open3.open()
+      await h.turnsEnded(id, 3)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 1_850,
+        outputTokens: 185,
+        reasoningTokens: 60,
+        cachedTokens: 450,
+        cacheMeasuredInputTokens: 1_000,
+        modelCalls: 6,
+        rewindCount: 5,
+      })
+
+      // Rewind #6: folds Turn 3 (N + M across all 5 token columns).
+      target = runIds(h, id)[2]!
+      h.model.next(say("t3-c", { inputTokens: 80, outputTokens: 8 }))
+      await h.hub.rewind(id, target, "t3-c", h.sender)
+      await h.turnsEnded(id, 3)
+
+      expect(h.hub.observe(id).providerUsage).toEqual({
+        inputTokens: 1_930,
+        outputTokens: 193,
+        reasoningTokens: 60,
+        cachedTokens: 450,
+        cacheMeasuredInputTokens: 1_000,
+        modelCalls: 7,
+        rewindCount: 6,
+      })
+    })
+  })
+})
