@@ -318,7 +318,7 @@ export const CheckpointWindowFailed = event("CHECKPOINT_WINDOW_FAILED", {
   message: Schema.String,
 })
 
-/** A ContextManagement workflow's check `attempt` of `research/` and `memory-draft/` found violations. */
+/** A ContextManagement workflow's check `attempt` of `research/` and `timelines-draft/` found violations. */
 export const ValidationFailed = event("VALIDATION_FAILED", {
   runId: Id,
   attempt: Seq,

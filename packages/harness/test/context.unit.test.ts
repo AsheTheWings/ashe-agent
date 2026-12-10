@@ -26,7 +26,7 @@ import { answerEntries, questionProblems } from "../src/context/questions.ts"
 import { clearingPlan, itemTokens, projectedItemMedia, resolveWindowAnchor, resultTokens, type CommittedCallSample } from "../src/context/sizes.ts"
 import { lowestAuxiliaryEffort } from "../src/models/registry.ts"
 import { toolDefinitionsIssue } from "../src/context/seed.ts"
-import { memoryViolations, researchViolations } from "../src/context/validation.ts"
+import { researchViolations, timelinesViolations } from "../src/context/validation.ts"
 import { contextTools, type AskArgs } from "../src/context/tools.ts"
 import type { Item, ItemBody } from "../src/sessions/conversation.ts"
 import { randomSessionId } from "../src/sessions/hub.ts"
@@ -210,7 +210,7 @@ describe("secondary timeline validation", () => {
   const render = entryRenderer(stored)
   const file = (description: string | null, ...numbers: Array<number>) =>
     `${description === null ? "" : `---\ndescription: ${description}\n---\n\n`}${numbers.map((number) => `${render(stored[number - 1]!)}\n`).join("\n")}`
-  const check = (draft: Array<{ name: string; text: string | null }>) => memoryViolations(draft, stored, render)
+  const check = (draft: Array<{ name: string; text: string | null }>) => timelinesViolations(draft, stored, render)
 
   test("a draft holding every trimmed entry verbatim, in order, once, under a description is accepted", () => {
     expect(check([{ name: "work.md", text: file("The work", 1, 2) }])).toEqual([])
@@ -281,34 +281,34 @@ describe("secondary timeline validation", () => {
     const renderAnswer = entryRenderer([answer])
     expect(renderAnswer(answer)).toBe("[ANSWER #1]\nQuestion: Which?\n\nUserNote: Keep it local.\n\nAnd small.")
     const text = `---\ndescription: Answers\n---\n\n${renderAnswer(answer)}\n`
-    expect(memoryViolations([{ name: "answers.md", text }], [answer], renderAnswer)).toEqual([])
+    expect(timelinesViolations([{ name: "answers.md", text }], [answer], renderAnswer)).toEqual([])
   })
 
   test("each violation is named: not Markdown, no description, stray text, unseparated, changed, out-of-order, missing, or repeated entries, a long path, too many files", () => {
     expect(check([{ name: "dir", text: null }, { name: "work.md", text: file("W", 1, 2) }])).toEqual([
-      "`memory-draft/dir` is not a Markdown file directly inside `research/` or `memory-draft/`.",
+      "`timelines-draft/dir` is not a Markdown file directly inside `research/` or `timelines-draft/`.",
     ])
-    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 280 characters."])
+    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`timelines-draft/work.md` has no `description:` frontmatter of 1 to 280 characters."])
     expect(check([{ name: "work.md", text: file("W", 1, 2).replace("---\n\n", "---\nstray\n\n") }])).toEqual([
-      "`memory-draft/work.md` holds text other than entries, at line 4.",
+      "`timelines-draft/work.md` holds text other than entries, at line 4.",
     ])
     expect(check([{ name: "work.md", text: `---\ndescription: W\n---\n${render(stored[0]!)}\n${render(stored[1]!)}\n` }])).toEqual([
-      "`memory-draft/work.md`: no blank line separates entry #2 from the entry before it.",
+      "`timelines-draft/work.md`: no blank line separates entry #2 from the entry before it.",
     ])
     expect(check([{ name: "work.md", text: file("W", 1, 2).replace("first", "changed") }])).toEqual([
-      "`memory-draft/work.md`: entry #1 differs from entry #1 as recorded.",
+      "`timelines-draft/work.md`: entry #1 differs from entry #1 as recorded.",
     ])
-    expect(check([{ name: "work.md", text: file("W", 2, 1) }])).toEqual(["`memory-draft/work.md`: entry #1 comes after a later entry."])
+    expect(check([{ name: "work.md", text: file("W", 2, 1) }])).toEqual(["`timelines-draft/work.md`: entry #1 comes after a later entry."])
     expect(check([{ name: "work.md", text: file("W", 1) }])).toEqual(["Entry #2 is in no secondary timeline."])
     expect(check([{ name: "a.md", text: file("A", 1, 2) }, { name: "b.md", text: file("B", 2) }])).toEqual([
-      "Entry #2 is in `memory-draft/a.md` and `memory-draft/b.md`.",
+      "Entry #2 is in `timelines-draft/a.md` and `timelines-draft/b.md`.",
     ])
-    expect(check([{ name: `${"p".repeat(278)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(278)}.md\`: the path is over 280 characters.`])
+    expect(check([{ name: `${"p".repeat(278)}.md`, text: file("W", 1, 2) }])).toEqual([`\`timelines-draft/${"p".repeat(278)}.md\`: the path is over 280 characters.`])
     const many = Array.from({ length: 65 }, (_, index) => ({ name: `f${index}.md`, text: index === 0 ? file("W", 1, 2) : file("F") }))
-    expect(check(many)).toEqual(["`memory-draft/` holds 65 files; at most 64 are allowed."])
+    expect(check(many)).toEqual(["`timelines-draft/` holds 65 files; at most 64 are allowed."])
     expect(researchViolations([{ name: "notes.md", text: "no frontmatter" }, { name: "image.png", text: null }])).toEqual([
       "`research/notes.md` has no `description:` frontmatter of 1 to 280 characters.",
-      "`research/image.png` is not a Markdown file directly inside `research/` or `memory-draft/`.",
+      "`research/image.png` is not a Markdown file directly inside `research/` or `timelines-draft/`.",
     ])
   })
 })
@@ -605,7 +605,7 @@ describe("sizes", () => {
     expect(trimmed.text).not.toContain(`<system>`)
 
     const draft = `---\ndescription: Compacted\n---\n\n${render(entries[0]!)}\n\n${render(entries[2]!)}\n\n${render(entries[4]!)}\n`
-    expect(memoryViolations([{ name: "compacted.md", text: draft }], entries, render)).toEqual([])
+    expect(timelinesViolations([{ name: "compacted.md", text: draft }], entries, render)).toEqual([])
   })
 
   test("clearings free 25%, 50%, then all of the clearable tokens before the first, oldest results first", () => {
@@ -655,14 +655,14 @@ describe("sizes", () => {
   test("a checkpoint at exactly its section allowances fits its component allowance, with and without the trimmed open items line", () => {
     for (const trimmedOpen of [0, 1]) {
       const prefix = trimmedOpen === 0 ? [] : [entry(1, "open", { Text: "only in memory" }, { trimmed: true })]
-      const overhead = timelinesOverhead("s1", [{ path: "memory/a.md", description: "A" }], trimmedOpen)
+      const overhead = timelinesOverhead("s1", [{ path: "timelines/a.md", description: "A" }], trimmedOpen)
       const number = prefix.length + 1
       // An entry part is its rendering and a blank line; the header line is `[COMPACTION #n]` and a line break.
       const header = `[COMPACTION #${number}]\n`.length
       const text = "c".repeat((TIMELINES_ALLOWANCE - overhead) * 4 - header - 2)
       const entries = [...prefix, entry(number, "compaction", { Text: text })]
       const render = entryRenderer(entries)
-      const timelines = [{ path: "memory/a.md", description: "A" }]
+      const timelines = [{ path: "timelines/a.md", description: "A" }]
       expect(trimPlan("s1", entries, timelines, render)).toEqual([])
       const over = [...prefix, entry(number, "compaction", { Text: `${text}c` })]
       expect(trimPlan("s1", over, timelines, entryRenderer(over))).toEqual([number])

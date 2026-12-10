@@ -1,8 +1,8 @@
 import { parseFrontmatter } from "../titles/frontmatter.ts"
-import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
+import { ENTRY_FIELD_MAX_LENGTH, TIMELINES_FILES_MAX } from "./constants.ts"
 import { codePoints, frontmatterDescription, parseHeader, type Entry } from "./entries.ts"
 
-/** One entry of `research/` or `memory-draft/`: its name and, for a regular Markdown file, its text. */
+/** One entry of `research/` or `timelines-draft/`: its name and, for a regular Markdown file, its text. */
 export interface AreaEntry {
   readonly name: string
   /** The file's text, or null for anything but a regular `.md` file. */
@@ -12,18 +12,18 @@ export interface AreaEntry {
 /** What validation found: the research violations, the secondary timeline violations, and the draft's entry count. */
 export interface Violations {
   readonly research: ReadonlyArray<string>
-  readonly memory: ReadonlyArray<string>
-  /** How many entries `memory-draft/` holds. */
+  readonly timelines: ReadonlyArray<string>
+  /** How many entries `timelines-draft/` holds. */
   readonly count: number
 }
 
-export const violationCount = (violations: Violations) => violations.research.length + violations.memory.length
+export const violationCount = (violations: Violations) => violations.research.length + violations.timelines.length
 
-const notMarkdown = (path: string) => `\`${path}\` is not a Markdown file directly inside \`research/\` or \`memory-draft/\`.`
+const notMarkdown = (path: string) => `\`${path}\` is not a Markdown file directly inside \`research/\` or \`timelines-draft/\`.`
 const noDescription = (path: string) => `\`${path}\` has no \`description:\` frontmatter of 1 to ${ENTRY_FIELD_MAX_LENGTH} characters.`
 
 /** The over-count violation, which a ContextManagement component states on its own line. */
-export const overCount = (count: number) => `\`memory-draft/\` holds ${count} files; at most ${MEMORY_FILES_MAX} are allowed.`
+export const overCount = (count: number) => `\`timelines-draft/\` holds ${count} files; at most ${TIMELINES_FILES_MAX} are allowed.`
 
 const describedProblem = (path: string, text: string): string | null => {
   const parsed = parseFrontmatter(text)
@@ -87,14 +87,14 @@ const parseTimeline = (text: string, first: number) => {
 }
 
 /**
- * The secondary timeline violations of a memory draft: entries other than
+ * The secondary timeline violations of a timelines draft: entries other than
  * regular Markdown files, paths over 280 code points, missing
  * descriptions, text other than entries identical to the stored ones,
  * entries no blank line separates, entries out of number order, trimmed
  * entries missing or repeated, and more than 64 files. `entries` are all
  * the session's stored entries, and `render` renders one as stored.
  */
-export const memoryViolations = (
+export const timelinesViolations = (
   draft: ReadonlyArray<AreaEntry>,
   entries: ReadonlyArray<Entry>,
   render: (entry: Entry) => string,
@@ -103,7 +103,7 @@ export const memoryViolations = (
   const found = new Map<number, Array<string>>()
   const violations: Array<string> = []
   for (const entry of draft) {
-    const path = `memory-draft/${entry.name}`
+    const path = `timelines-draft/${entry.name}`
     if (entry.text === null) {
       violations.push(notMarkdown(path))
       continue
@@ -133,11 +133,11 @@ export const memoryViolations = (
     if (paths.length === 0) violations.push(`Entry #${entry.number} is in no secondary timeline.`)
     else if (paths.length > 1) violations.push(`Entry #${entry.number} is in \`${paths[0]}\` and \`${paths[1]}\`.`)
   }
-  if (draft.length > MEMORY_FILES_MAX) violations.push(overCount(draft.length))
+  if (draft.length > TIMELINES_FILES_MAX) violations.push(overCount(draft.length))
   return violations
 }
 
-/** Validates `research/` and `memory-draft/`. */
+/** Validates `research/` and `timelines-draft/`. */
 export const validateFiles = (
   research: ReadonlyArray<AreaEntry>,
   draft: ReadonlyArray<AreaEntry>,
@@ -145,6 +145,6 @@ export const validateFiles = (
   render: (entry: Entry) => string,
 ): Violations => ({
   research: researchViolations(research),
-  memory: memoryViolations(draft, entries, render),
+  timelines: timelinesViolations(draft, entries, render),
   count: draft.length,
 })

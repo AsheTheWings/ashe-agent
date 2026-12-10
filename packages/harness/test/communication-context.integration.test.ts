@@ -62,7 +62,7 @@ describe("cross-session input through a context workflow restart", () => {
           if (!sent) {
             sent = true
             await hub.message(peerRun, { sessionId: source, text: "peer held" })
-            writeFileSync(join(server.sessionsDir, source, "memory-draft", "notes.md"), "---\ndescription: Notes\n---\n")
+            writeFileSync(join(server.sessionsDir, source, "timelines-draft", "notes.md"), "---\ndescription: Notes\n---\n")
           }
           yield* hold(new Promise(() => {}))(call, signal)
         },
@@ -96,7 +96,7 @@ describe("cross-session input through a context workflow restart", () => {
         )
         expect(restored.events.filter(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held"))
           .toHaveLength(1)
-        expect(existsSync(join(server.sessionsDir, source, "memory-draft"))).toBe(false)
+        expect(existsSync(join(server.sessionsDir, source, "timelines-draft"))).toBe(false)
       } finally {
         afterRestart.close()
       }

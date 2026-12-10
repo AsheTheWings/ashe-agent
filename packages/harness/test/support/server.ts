@@ -126,7 +126,7 @@ export class TestServer {
   readonly origins = ["http://allowed.test"]
   readonly databasePath: string
   readonly sessionsDir: string
-  readonly memoryDir: string
+  readonly timelinesDir: string
   readonly scratchRoot: string
   readonly script = new ScriptedRunner()
   private runtime: ManagedRuntime.ManagedRuntime<ProtocolServer | Sessions | Store, never> | null = null
@@ -140,7 +140,7 @@ export class TestServer {
     this.dir = options.dir ?? mkdtempSync(join(tmpdir(), "ashe-agent-server-"))
     this.databasePath = join(this.dir, "ashe-agent.db")
     this.sessionsDir = join(this.dir, "sessions")
-    this.memoryDir = join(this.dir, "memory")
+    this.timelinesDir = join(this.dir, "timelines")
     this.scratchRoot = join(this.dir, "scratch")
     openMigratedTestDatabase(this.databasePath).close()
   }
@@ -173,7 +173,7 @@ export class TestServer {
           permission: this.permission,
           home: this.dir,
           sessionsDir: this.sessionsDir,
-          memoryDir: this.memoryDir,
+          timelinesDir: this.timelinesDir,
           scratchRoot: this.scratchRoot,
           autoTitle: false,
         }),

@@ -21,22 +21,22 @@ import {
 import { join } from "node:path"
 import type { FileMetadata } from "../titles/titles.ts"
 
-/** A research or memory file: its name in its directory, its bytes, and their SHA-256. */
+/** A research or secondary timeline file: its name in its directory, its bytes, and their SHA-256. */
 export interface StoredFile {
   readonly name: string
   readonly data: Uint8Array
   readonly sha256: string
 }
 
-/** A memory generation's file as recorded: its digest and its metadata as published. */
+/** A secondary timelines generation's file as recorded: its digest and its metadata as published. */
 export interface RecordedFile {
   readonly name: string
   readonly sha256: string
   readonly metadata: FileMetadata
 }
 
-/** What a memory check found: nothing, or the paths that differ from the current generation. */
-export type MemoryCheck = { readonly ok: true } | { readonly ok: false; readonly paths: ReadonlyArray<string> }
+/** What a timelines check found: nothing, or the paths that differ from the current generation. */
+export type TimelinesCheck = { readonly ok: true } | { readonly ok: false; readonly paths: ReadonlyArray<string> }
 
 /** What a scratch copy did: how many entries it skipped as sockets, FIFOs, or devices. */
 export interface ScratchCopy {
@@ -47,7 +47,7 @@ export interface ScratchCopy {
 const SESSION_ID = /^[a-z0-9]{12}$/
 
 const GENERATION_MODE = 0o555
-const MEMORY_FILE_MODE = 0o444
+const TIMELINES_FILE_MODE = 0o444
 
 export const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
 
@@ -71,7 +71,7 @@ const lstat = (path: string): Stats | null => {
   }
 }
 
-/** Whether `name` names a research or memory file: Markdown, directly in its directory. */
+/** Whether `name` names a research or secondary timeline file: Markdown, directly in its directory. */
 const markdownName = (name: string) => name.endsWith(".md")
 
 /**
@@ -114,15 +114,15 @@ export const removeTree = (path: string) => {
 
 /**
  * A session's files: its directory under the sessions directory, holding
- * `research/`, the `memory` symlink to its current memory generation
- * under the memory directory, and the `scratch` symlink to its target
- * under the scratch root. Every operation is synchronous and follows no
- * symlink it does not own.
+ * `research/`, the `timelines` symlink to its current secondary timelines
+ * generation under the timelines directory, and the `scratch` symlink to
+ * its target under the scratch root. Every operation is synchronous and
+ * follows no symlink it does not own.
  */
 export class SessionFiles {
   constructor(
     readonly sessionsDir: string,
-    readonly memoryDir: string,
+    readonly timelinesDir: string,
     readonly scratchRoot: string,
   ) {}
 
@@ -131,15 +131,25 @@ export class SessionFiles {
   }
 
   generationDir(id: string, generation: number) {
-    return join(this.memoryDir, id, String(generation))
+    return join(this.timelinesDir, id, String(generation))
   }
 
   scratchTarget(id: string) {
     return join(this.scratchRoot, id)
   }
 
+  /** Whether `<session-dir>/timelines` exists as any filesystem entry (including a broken symlink). */
+  hasTimelinesEntry(id: string) {
+    return lstat(join(this.sessionDir(id), "timelines")) !== null
+  }
+
+  /** Whether the published generation directory exists on disk. */
+  hasGenerationDir(id: string, generation: number) {
+    return lstat(this.generationDir(id, generation))?.isDirectory() === true
+  }
+
   /**
-   * Creates a new session's directory with `research/`, its memory
+   * Creates a new session's directory with `research/`, its timelines
    * directory, and its scratch target with the `scratch` symlink to it;
    * returns the removal of exactly what it created. None of them may
    * exist yet.
@@ -150,8 +160,8 @@ export class SessionFiles {
       for (const path of created.reverse()) removeTree(path)
     }
     try {
-      for (const root of [this.sessionsDir, this.memoryDir, this.scratchRoot]) mkdirSync(root, { recursive: true, mode: 0o700 })
-      for (const path of [this.sessionDir(id), join(this.memoryDir, id), this.scratchTarget(id)]) {
+      for (const root of [this.sessionsDir, this.timelinesDir, this.scratchRoot]) mkdirSync(root, { recursive: true, mode: 0o700 })
+      for (const path of [this.sessionDir(id), join(this.timelinesDir, id), this.scratchTarget(id)]) {
         mkdirSync(path, { mode: 0o700 })
         created.push(path)
       }
@@ -167,32 +177,32 @@ export class SessionFiles {
   }
 
   /**
-   * Writes the memory generation `generation` of the session `id`, a
-   * read-only directory of read-only `files`, and returns each file's
+   * Writes the secondary timelines generation `generation` of the session `id`,
+   * a read-only directory of read-only `files`, and returns each file's
    * metadata as written. A leftover directory of that generation, from an
    * interrupted publish, is replaced.
    */
   writeGeneration(id: string, generation: number, files: ReadonlyArray<StoredFile>): ReadonlyArray<RecordedFile> {
     const dir = this.generationDir(id, generation)
-    mkdirSync(join(this.memoryDir, id), { recursive: true, mode: 0o700 })
+    mkdirSync(join(this.timelinesDir, id), { recursive: true, mode: 0o700 })
     removeTree(dir)
     mkdirSync(dir, { mode: 0o700 })
     for (const file of files) {
       const path = join(dir, file.name)
       writeFileSync(path, file.data, { mode: 0o600, flag: "wx" })
-      chmodSync(path, MEMORY_FILE_MODE)
+      chmodSync(path, TIMELINES_FILE_MODE)
     }
     chmodSync(dir, GENERATION_MODE)
     return files.map((file) => ({ name: file.name, sha256: file.sha256, metadata: metadataOf(lstatSync(join(dir, file.name))) }))
   }
 
-  /** Points the session's `memory` symlink at `generation` by renaming a new symlink over it. */
-  pointMemory(id: string, generation: number) {
-    const link = join(this.sessionDir(id), "memory")
-    const temporary = join(this.sessionDir(id), `.memory-${randomUUID()}`)
+  /** Points the session's `timelines` symlink at `generation` by renaming a new symlink over it. */
+  pointTimelines(id: string, generation: number) {
+    const link = join(this.sessionDir(id), "timelines")
+    const temporary = join(this.sessionDir(id), `.timelines-${randomUUID()}`)
     symlinkSync(this.generationDir(id, generation), temporary)
     try {
-      // A rename cannot replace a directory, so one at `memory` goes first, without following anything in it.
+      // A rename cannot replace a directory, so one at `timelines` goes first, without following anything in it.
       if (lstat(link)?.isDirectory()) removeTree(link)
       renameSync(temporary, link)
     } catch (error) {
@@ -201,47 +211,47 @@ export class SessionFiles {
     }
   }
 
-  /** Removes every memory generation directory of the session `id` but `generation`. */
+  /** Removes every secondary timelines generation directory of the session `id` but `generation`. */
   removeOtherGenerations(id: string, generation: number) {
-    const dir = join(this.memoryDir, id)
+    const dir = join(this.timelinesDir, id)
     if (lstat(dir) === null) return
     for (const entry of readdirSync(dir)) if (entry !== String(generation)) removeTree(join(dir, entry))
   }
 
-  /** Removes every file of the session `id`: its directory, memory generations, and scratch target. */
+  /** Removes every file of the session `id`: its directory, timelines generations, and scratch target. */
   removeSession(id: string) {
-    for (const path of [this.sessionDir(id), join(this.memoryDir, id), this.scratchTarget(id)]) removeTree(path)
+    for (const path of [this.sessionDir(id), join(this.timelinesDir, id), this.scratchTarget(id)]) removeTree(path)
   }
 
   /**
-   * Compares the session's `memory` with its current `generation` as
-   * `recorded`: `memory` must be a symlink to the generation's directory,
+   * Compares the session's `timelines` with its current `generation` as
+   * `recorded`: `timelines` must be a symlink to the generation's directory,
    * which must be read-only and hold exactly the recorded files, each a
    * read-only regular file whose metadata equals the recorded, or whose
    * content still hashes to the recorded digest. Returns the paths that
-   * differ, `memory` itself when the symlink does.
+   * differ, `timelines` itself when the symlink does.
    */
-  checkMemory(id: string, generation: number, recorded: ReadonlyArray<RecordedFile>): MemoryCheck {
-    const link = join(this.sessionDir(id), "memory")
+  checkTimelines(id: string, generation: number, recorded: ReadonlyArray<RecordedFile>): TimelinesCheck {
+    const link = join(this.sessionDir(id), "timelines")
     const dir = this.generationDir(id, generation)
     const linkStat = lstat(link)
-    if (linkStat === null || !linkStat.isSymbolicLink() || readlinkSync(link) !== dir) return { ok: false, paths: ["memory"] }
+    if (linkStat === null || !linkStat.isSymbolicLink() || readlinkSync(link) !== dir) return { ok: false, paths: ["timelines"] }
     const dirStat = lstat(dir)
-    if (dirStat === null || !dirStat.isDirectory()) return { ok: false, paths: ["memory"] }
+    if (dirStat === null || !dirStat.isDirectory()) return { ok: false, paths: ["timelines"] }
     const paths = new Set<string>()
-    if ((dirStat.mode & 0o777) !== GENERATION_MODE) paths.add("memory")
+    if ((dirStat.mode & 0o777) !== GENERATION_MODE) paths.add("timelines")
     const expected = new Map(recorded.map((file) => [file.name, file]))
     let entries: Array<string>
     try {
       entries = readdirSync(dir)
     } catch {
       // A directory that cannot be listed, such as one of mode 000, is a mismatch to republish.
-      return { ok: false, paths: ["memory"] }
+      return { ok: false, paths: ["timelines"] }
     }
     for (const entry of entries) {
       const file = expected.get(entry)
       if (file === undefined) {
-        paths.add(`memory/${entry}`)
+        paths.add(`timelines/${entry}`)
         continue
       }
       expected.delete(entry)
@@ -252,10 +262,10 @@ export class SessionFiles {
         read = null
       }
       // A file whose metadata changed but whose bytes still hash to the recorded digest is unchanged.
-      if (read === null || read.data === null || (read.stat.mode & 0o777) !== MEMORY_FILE_MODE) paths.add(`memory/${entry}`)
-      else if (!sameMetadata(metadataOf(read.stat), file.metadata) && sha256(read.data) !== file.sha256) paths.add(`memory/${entry}`)
+      if (read === null || read.data === null || (read.stat.mode & 0o777) !== TIMELINES_FILE_MODE) paths.add(`timelines/${entry}`)
+      else if (!sameMetadata(metadataOf(read.stat), file.metadata) && sha256(read.data) !== file.sha256) paths.add(`timelines/${entry}`)
     }
-    for (const name of expected.keys()) paths.add(`memory/${name}`)
+    for (const name of expected.keys()) paths.add(`timelines/${name}`)
     return paths.size === 0 ? { ok: true } : { ok: false, paths: [...paths].sort() }
   }
 
@@ -301,18 +311,18 @@ export class SessionFiles {
     }
   }
 
-  /** The session's memory draft directory, which a ContextManagement workflow edits. */
+  /** The session's timelines draft directory, which a ContextManagement workflow edits. */
   draftDir(id: string) {
-    return join(this.sessionDir(id), "memory-draft")
+    return join(this.sessionDir(id), "timelines-draft")
   }
 
   /**
    * Every entry directly inside the session's `research/` or
-   * `memory-draft/`, by name, with its text when it is a regular Markdown
+   * `timelines-draft/`, by name, with its text when it is a regular Markdown
    * file read without following a symlink; empty when the directory is
    * missing.
    */
-  listArea(id: string, area: "research" | "memory-draft"): ReadonlyArray<{ readonly name: string; readonly file: StoredFile | null }> {
+  listArea(id: string, area: "research" | "timelines-draft"): ReadonlyArray<{ readonly name: string; readonly file: StoredFile | null }> {
     const dir = join(this.sessionDir(id), area)
     if (lstat(dir)?.isDirectory() !== true) return []
     return readdirSync(dir)
@@ -324,7 +334,7 @@ export class SessionFiles {
       })
   }
 
-  /** Writes the session's memory draft as a writable copy of `files`, replacing any draft left before. */
+  /** Writes the session's timelines draft as a writable copy of `files`, replacing any draft left before. */
   writeDraft(id: string, files: ReadonlyArray<StoredFile>) {
     const dir = this.draftDir(id)
     removeTree(dir)
@@ -332,12 +342,12 @@ export class SessionFiles {
     for (const file of files) writeFileSync(join(dir, file.name), file.data, { mode: 0o600, flag: "wx" })
   }
 
-  /** Whether the session has a memory draft. */
+  /** Whether the session has a timelines draft. */
   hasDraft(id: string) {
     return lstat(this.draftDir(id)) !== null
   }
 
-  /** Removes the session's memory draft, whatever it holds. */
+  /** Removes the session's timelines draft, whatever it holds. */
   removeDraft(id: string) {
     removeTree(this.draftDir(id))
   }
@@ -396,12 +406,12 @@ export class SessionFiles {
   }
 
   /**
-   * Removes each direct entry of the sessions directory, the memory
+   * Removes each direct entry of the sessions directory, the timelines
    * directory, and the scratch root that is named like a session id for
    * which `recorded` is false, following no symlink; other entries stay.
    */
   sweep(recorded: (id: string) => boolean) {
-    for (const root of [this.sessionsDir, this.memoryDir, this.scratchRoot]) {
+    for (const root of [this.sessionsDir, this.timelinesDir, this.scratchRoot]) {
       if (!lstat(root)?.isDirectory()) continue
       for (const entry of readdirSync(root)) if (SESSION_ID.test(entry) && !recorded(entry)) removeTree(join(root, entry))
     }

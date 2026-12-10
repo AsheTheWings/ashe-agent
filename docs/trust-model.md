@@ -47,8 +47,8 @@ states how far that reach goes and what limits it.
   permission-checked; they only record and read the session's timeline
   entries. The user's answers to `context_ask_question` are recorded as
   entries in the timelines, so they reach later checkpoint windows and
-  `memory/`.
-- Rewind and fork restore a session's research and memory files to the
+  `timelines/`.
+- Rewind and fork restore a session's research and secondary timeline files to the
   turn they return to, and change nothing else: other files the removed
   turns wrote, `scratch/`, `<state-dir>/agent-dbs/`, commands they ran, and
   every other effect stay as they are. A forked session's history may still
@@ -61,8 +61,8 @@ states how far that reach goes and what limits it.
   reads, per-database `PRAGMA max_page_count` ceilings, and per-database `"db"`
   permission rules ([storage](storage.md#agent-databases)). Like other state
   files, they remain readable by processes running as the server's OS user.
-- A memory generation is read-only by file mode alone, which processes
-  of the server's user can change. The memory check at each turn start
+- A timelines generation is read-only by file mode alone, which processes
+  of the server's user can change. The timelines check at each turn start
   and step boundary republishes the generation when its symlink, a mode,
   a file's metadata and content, or the set of files differs; a change
   that keeps a file's metadata goes undetected.

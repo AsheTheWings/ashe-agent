@@ -396,7 +396,7 @@ cover what AG-UI does not:
 | `TIMELINE_ENTRY` | A timeline entry recorded in a run: its number, kind, fields, and for a `done` entry the entries it resolves. |
 | `WORKFLOW_STARTED` | A session workflow started (`workflow: "context_management"`), with its trigger (`threshold` when the reserve ran short, `limit` at the context limit) and `runId`. |
 | `TOOL_RESULTS_CLEARED` | A context management clearing, its attempt from 1 to 3, and the estimated tokens it freed. |
-| `VALIDATION_FAILED` | A context management check of `research/` and `memory-draft/` found violations, with its attempt and each violation. |
+| `VALIDATION_FAILED` | A context management check of `research/` and `timelines-draft/` found violations, with its attempt and each violation. |
 | `CHECKPOINT_WINDOW_FAILED` | Context management could not build the next checkpoint window, and the session keeps its current one. |
 | `ACTION_ASSIGNED` | A live client action opened on the session (session-owned or assigned to a capable connection), with its action id and name. |
 | `ACTION_SETTLED` | That action's one terminal outcome. |

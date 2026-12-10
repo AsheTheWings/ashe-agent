@@ -76,7 +76,7 @@ export interface SeedSources {
   readonly sessionId: string
   readonly dates: Dates
   readonly scratchGeneration: number
-  readonly memoryRestoreGeneration: number
+  readonly timelinesRestoreGeneration: number
   /** The session checkpoint, which every checkpoint window after the first ends its seed with. */
   readonly checkpoint?: Component
   /** The tool definitions to check, or null when the construction leaves them to each model call. */
@@ -105,7 +105,7 @@ export const renderSeed = (
       title: sources.title,
       dates: sources.dates,
       scratchGeneration: sources.scratchGeneration,
-      memoryRestoreGeneration: sources.memoryRestoreGeneration,
+      timelinesRestoreGeneration: sources.timelinesRestoreGeneration,
     }),
     sources.checkpoint ?? null,
   ].filter((component) => component !== null)

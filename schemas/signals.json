@@ -33,8 +33,8 @@
         "research_failed",
         "handoff_failed",
         "checkpoint_window_failed",
-        "memory_check_failed",
-        "memory_publish_failed",
+        "timelines_check_failed",
+        "timelines_publish_failed",
         "snapshot_failed",
         "restore_failed",
         "user_instructions_unreadable",
@@ -523,8 +523,8 @@
     "research_failed",
     "handoff_failed",
     "checkpoint_window_failed",
-    "memory_check_failed",
-    "memory_publish_failed",
+    "timelines_check_failed",
+    "timelines_publish_failed",
     "snapshot_failed",
     "restore_failed",
     "user_instructions_unreadable",
@@ -671,32 +671,32 @@
       ]
     },
     "ashe_agent.validation": {
-      "description": "One validation of ContextManagement's research files and memory draft.",
+      "description": "One validation of ContextManagement's research files and timelines draft.",
       "attributes": [
         "ashe_agent.validation.attempt",
         "ashe_agent.validation.result"
       ]
     },
-    "ashe_agent.memory_check": {
-      "description": "Checking a session's memory against its current generation.",
+    "ashe_agent.timelines_check": {
+      "description": "Checking a session's secondary timelines against its current generation.",
       "attributes": [
         "error.type"
       ]
     },
-    "ashe_agent.memory_publish": {
-      "description": "Publishing a session's next memory generation.",
+    "ashe_agent.timelines_publish": {
+      "description": "Publishing a session's next secondary timelines generation.",
       "attributes": [
         "error.type"
       ]
     },
     "ashe_agent.snapshot": {
-      "description": "Reading a session's research and memory files for a turn's snapshot.",
+      "description": "Reading a session's research and secondary timeline files for a turn's snapshot.",
       "attributes": [
         "error.type"
       ]
     },
     "ashe_agent.restore": {
-      "description": "Completing a rewind's pending restore of research and memory files.",
+      "description": "Completing a rewind's pending restore of research and secondary timeline files.",
       "attributes": [
         "error.type"
       ]

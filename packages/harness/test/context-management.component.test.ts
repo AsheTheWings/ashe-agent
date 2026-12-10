@@ -15,7 +15,7 @@ import { entryRenderer, openItems } from "../src/context/entries.ts"
 import { TITLE_INITIAL_PROMPT } from "../src/sessions/titles.ts"
 import { noTitles } from "../src/sessions/setup.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
-import { blobTool, contextHarness, filler, publishMemory, windowModel, type RoutedModel } from "./support/context.ts"
+import { blobTool, contextHarness, filler, publishTimelines, windowModel, type RoutedModel } from "./support/context.ts"
 
 /** A checkpoint window of 120,000 tokens: ContextManagement starts past 80,000. */
 const mid = windowModel("test/mid", 120_000)
@@ -68,11 +68,11 @@ const fill = async (h: AgentHarness, id: string, tokens = 73_000) => {
 
 const NO_DESCRIPTION = "---\ntitle: Notes\n---\n"
 const KEEP = "---\ndescription: Kept notes\n---\n"
-const memoryFiles = (h: AgentHarness, id: string) => {
-  const dir = join(h.sessionDir(id), "memory")
+const timelinesFiles = (h: AgentHarness, id: string) => {
+  const dir = join(h.sessionDir(id), "timelines")
   return Object.fromEntries(readdirSync(dir).sort().map((name) => [name, readFileSync(join(dir, name), "utf8")]))
 }
-const draftPath = (h: AgentHarness, id: string, name: string) => join(h.sessionDir(id), "memory-draft", name)
+const draftPath = (h: AgentHarness, id: string, name: string) => join(h.sessionDir(id), "timelines-draft", name)
 const components = (h: AgentHarness, id: string, heading: string) =>
   ofType(h, id, "DEVELOPER_MESSAGE").flatMap((event) => event.components).filter((component: any) => component.heading === heading)
 
@@ -197,7 +197,7 @@ describe("ContextManagement workflows", () => {
       expect(continuation).not.toContain("# Context Management")
       expect(continuation).not.toContain("Context in order.")
       expect(continuation).not.toContain("first done\n</agent>\n\n## Recent")
-      expect(existsSync(join(h.sessionDir(id), "memory-draft"))).toBe(false)
+      expect(existsSync(join(h.sessionDir(id), "timelines-draft"))).toBe(false)
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
     })
   })
@@ -213,7 +213,7 @@ describe("ContextManagement workflows", () => {
         rmSync(draftPath(h, id, "bad.md"))
         const workflowTurn = runIds(h, id).at(-1)!
         const entries = h.hub.store.timeline.entries(id)
-        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/work.md", description: "Parser work" }], 1) - 100
+        const tokens = 60_000 - timelinesOverhead(id, [{ path: "timelines/work.md", description: "Parser work" }], 1) - 100
         const header = `[HANDOFF #${entries.length + 1}]\n`.length
         h.db.transaction(() => {
           h.hub.store.timeline.append(id, { runId: workflowTurn, windowPosition: 1 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
@@ -222,7 +222,7 @@ describe("ContextManagement workflows", () => {
       const file = () => {
         const entries = h.hub.store.timeline.entries(id)
         const render = entryRenderer(entries)
-        const draft = join(h.sessionDir(id), "memory-draft")
+        const draft = join(h.sessionDir(id), "timelines-draft")
         writeFileSync(join(draft, "work.md"), `---\ndescription: Parser work\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
       }
       // First idle writes [COMPACTION #2] in window 1 and hits a draft validation error; second idle trims #1 and #2 and delivers #2's unescaped XML.
@@ -244,12 +244,12 @@ describe("ContextManagement workflows", () => {
       expect(trimmed.text).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
       expect(trimmed.text).not.toContain("&lt;user>")
       expect(ofType(h, id, "VALIDATION_FAILED")).toHaveLength(1)
-      expect(readFileSync(join(h.sessionDir(id), "memory", "work.md"), "utf8")).toContain("[OPEN #1]\nText: Finish the parser")
-      expect(readFileSync(join(h.sessionDir(id), "memory", "work.md"), "utf8")).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
+      expect(readFileSync(join(h.sessionDir(id), "timelines", "work.md"), "utf8")).toContain("[OPEN #1]\nText: Finish the parser")
+      expect(readFileSync(join(h.sessionDir(id), "timelines", "work.md"), "utf8")).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
       const nextWindow = callText(h.model.last())
       expectInOrder(nextWindow, [
         "# Session Checkpoint",
-        "- `memory/work.md`: Parser work",
+        "- `timelines/work.md`: Parser work",
         "1 open items are only in secondary timelines",
         "[HANDOFF #3]",
         "Text: Recorded before the trim",
@@ -334,7 +334,7 @@ describe("ContextManagement workflows", () => {
     await withContext(async (h) => {
       const id = h.create({ model: mid.id })
       await fill(h, id)
-      const draft = join(h.sessionDir(id), "memory-draft")
+      const draft = join(h.sessionDir(id), "timelines-draft")
       let heldId = ""
       h.model.next(
         blob(5_000),
@@ -363,7 +363,7 @@ describe("ContextManagement workflows", () => {
       ])
       expect(callText(h.model.calls[4]!.call)).toContain("<user>\nheld\n</user>")
       expect(existsSync(draft)).toBe(false)
-      expect(readFileSync(join(h.sessionDir(id), "memory", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
+      expect(readFileSync(join(h.sessionDir(id), "timelines", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
     })
   })
 
@@ -407,10 +407,10 @@ describe("ContextManagement workflows", () => {
 })
 
 describe("validation", () => {
-  test("failed checks continue ContextManagement, and the third falls back to the earlier memory with the trimmed entries unsorted", async () => {
+  test("failed checks continue ContextManagement, and the third falls back to the earlier timelines with the trimmed entries unsorted", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
-      publishMemory(h, id, { "keep.md": KEEP })
+      publishTimelines(h, id, { "keep.md": KEEP })
       const trimmedBody = filler(4_000, "o")
       const trimmedText = `<user>\n${trimmedBody}\n</user>`
       aux.next("compaction", say(`<user>${trimmedBody}</user>`), say("<none/>"))
@@ -421,7 +421,7 @@ describe("validation", () => {
         rmSync(draftPath(h, id, "keep.md"))
         writeFileSync(draftPath(h, id, "bad.md"), NO_DESCRIPTION)
         const workflowTurn = runIds(h, id).at(-1)!
-        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/bad.md", description: "" }], 0) - 500
+        const tokens = 60_000 - timelinesOverhead(id, [{ path: "timelines/bad.md", description: "" }], 0) - 500
         const header = "[HANDOFF #2]\n".length
         h.db.transaction(() => {
           h.hub.store.timeline.append(id, { runId: workflowTurn, windowPosition: 2 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
@@ -436,31 +436,31 @@ describe("validation", () => {
       const failures = ofType(h, id, "VALIDATION_FAILED")
       expect(failures.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(failures[0].violations).toEqual([
-        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 280 characters.",
+        "`timelines-draft/bad.md` has no `description:` frontmatter of 1 to 280 characters.",
         "Entry #1 is in no secondary timeline.",
       ])
       const checks = components(h, id, "Context Check Failed")
       expect(checks.map((component: any) => component.text.match(/failed check (\d) of 3/)[1])).toEqual(["1", "2"])
       expect(checks[0].text).toContain("- Entry #1 is in no secondary timeline.")
-      const memory = memoryFiles(h, id)
-      expect(Object.keys(memory)).toEqual(["keep.md", "unsorted-1-1.md"])
-      expect(memory["keep.md"]).toBe(KEEP)
-      expect(memory["unsorted-1-1.md"]).toStartWith('---\ndescription: "Entries #1 to #1, trimmed during ContextManagement and not yet sorted"\n---\n\n[COMPACTION #1]\n')
-      expect(memory["unsorted-1-1.md"]).toContain(trimmedText)
+      const timelines = timelinesFiles(h, id)
+      expect(Object.keys(timelines)).toEqual(["keep.md", "unsorted-1-1.md"])
+      expect(timelines["keep.md"]).toBe(KEEP)
+      expect(timelines["unsorted-1-1.md"]).toStartWith('---\ndescription: "Entries #1 to #1, trimmed during ContextManagement and not yet sorted"\n---\n\n[COMPACTION #1]\n')
+      expect(timelines["unsorted-1-1.md"]).toContain(trimmedText)
       const continuation = callText(h.model.last())
-      expect(continuation).toContain("with entries #1 to #1 added in `memory/unsorted-1-1.md`")
-      expect(continuation).toContain("- `memory/unsorted-1-1.md`: Entries #1 to #1")
+      expect(continuation).toContain("with entries #1 to #1 added in `timelines/unsorted-1-1.md`")
+      expect(continuation).toContain("- `timelines/unsorted-1-1.md`: Entries #1 to #1")
     })
   })
 
-  test("a third failure with only research violations publishes the draft; without trimmed entries an invalid draft keeps the earlier memory", async () => {
-    for (const broken of ["research", "memory"] as const) {
+  test("a third failure with only research violations publishes the draft; without trimmed entries an invalid draft keeps the earlier timelines", async () => {
+    for (const broken of ["research", "timelines"] as const) {
       await withContext(async (h) => {
         const id = h.create({ model: mid.id })
-        publishMemory(h, id, { "keep.md": KEEP })
+        publishTimelines(h, id, { "keep.md": KEEP })
         await fill(h, id)
         const work = () => {
-          writeFileSync(draftPath(h, id, "new.md"), broken === "memory" ? NO_DESCRIPTION : "---\ndescription: New notes\n---\n")
+          writeFileSync(draftPath(h, id, "new.md"), broken === "timelines" ? NO_DESCRIPTION : "---\ndescription: New notes\n---\n")
           if (broken === "research") writeFileSync(join(h.sessionDir(id), "research", "nodesc.md"), NO_DESCRIPTION)
         }
         h.model.next(blob(5_000), doing(work, say("checked")), say("again"), say("again"), say("continued"))
@@ -470,24 +470,24 @@ describe("validation", () => {
           Array(3).fill([
             broken === "research"
               ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 280 characters."
-              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 280 characters.",
+              : "`timelines-draft/new.md` has no `description:` frontmatter of 1 to 280 characters.",
           ]),
         )
-        expect(memoryFiles(h, id)).toEqual(broken === "research" ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
+        expect(timelinesFiles(h, id)).toEqual(broken === "research" ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
         expect(callText(h.model.last())).not.toContain("unsorted")
-        expect(existsSync(join(h.sessionDir(id), "memory-draft"))).toBe(false)
+        expect(existsSync(join(h.sessionDir(id), "timelines-draft"))).toBe(false)
       })
     }
   })
 
-  test("a fallback keeping memory with more secondary timelines than the draft trims further, so the next checkpoint's timelines fit", async () => {
+  test("a fallback keeping timelines with more secondary timelines than the draft trims further, so the next checkpoint's timelines fit", async () => {
     await withContext(async (h, aux) => {
       const id = h.create({ model: mid.id })
       const description = (index: number) => `${"Long notes on one part of the work ".repeat(3)}${index}`
       const files = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`f${String(index).padStart(2, "0")}.md`, `---\ndescription: ${description(index)}\n---\n`]))
-      publishMemory(h, id, files)
-      const full = Object.keys(files).map((name, index) => ({ path: `memory/${name}`, description: description(index) }))
-      const small = timelinesOverhead(id, [{ path: "memory/bad.md", description: "" }], 0)
+      publishTimelines(h, id, files)
+      const full = Object.keys(files).map((name, index) => ({ path: `timelines/${name}`, description: description(index) }))
+      const small = timelinesOverhead(id, [{ path: "timelines/bad.md", description: "" }], 0)
       expect(timelinesOverhead(id, full, 0) - small).toBeGreaterThan(1_500)
       aux.next("compaction", say(`<user>${filler(4_000, "o")}</user>`), say("<none/>"))
       await fill(h, id)
@@ -513,9 +513,9 @@ describe("validation", () => {
       await waitFor("window 3 settled", () => (windows(h, id) === 3 && !h.hub.isRunning(id) ? true : undefined), 10_000)
       expect(components(h, id, "Timelines Trimmed")).toEqual([])
       expect(ofType(h, id, "VALIDATION_FAILED").map((event) => event.attempt)).toEqual([1, 2, 3])
-      expect(Object.keys(memoryFiles(h, id))).toEqual([...Object.keys(files), "unsorted-1-1.md"])
+      expect(Object.keys(timelinesFiles(h, id))).toEqual([...Object.keys(files), "unsorted-1-1.md"])
       const continuation = callText(h.model.last())
-      expect(continuation).toContain("- `memory/unsorted-1-1.md`: Entries #1 to #1")
+      expect(continuation).toContain("- `timelines/unsorted-1-1.md`: Entries #1 to #1")
       expect(continuation).not.toContain("[COMPACTION #1]")
       expect(continuation).toContain("[HANDOFF #2]")
     })
@@ -525,7 +525,7 @@ describe("validation", () => {
     for (const valid of [true, false]) {
       await withContext(async (h) => {
         const id = h.create({ model: mid.id })
-        publishMemory(h, id, { "keep.md": KEEP })
+        publishTimelines(h, id, { "keep.md": KEEP })
         await fill(h, id)
         const work = () => writeFileSync(draftPath(h, id, "new.md"), valid ? "---\ndescription: New notes\n---\n" : NO_DESCRIPTION)
         h.model.next(blob(5_000), doing(work, hold(new Promise(() => {}))))
@@ -542,8 +542,8 @@ describe("validation", () => {
         h.hub.sendNowWaitingInput(id, heldInput.inputId)
         await h.turnsEnded(id, 4)
         expect(ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
-        expect(memoryFiles(h, id)).toEqual(valid ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
-        expect(existsSync(join(h.sessionDir(id), "memory-draft"))).toBe(false)
+        expect(timelinesFiles(h, id)).toEqual(valid ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
+        expect(existsSync(join(h.sessionDir(id), "timelines-draft"))).toBe(false)
         expect(ofType(h, id, "RUN_STARTED").filter((event) => event.cause === "user").length).toBeGreaterThanOrEqual(3)
         expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
         expect(h.model.calls.some((call) => callText(call.call).includes("<user>\nheld\n</user>"))).toBe(true)
@@ -1448,7 +1448,7 @@ describe("open items", () => {
       const kept = entries.slice(3).reduce((sum, entry) => sum + part(entry), 0)
       const compaction = estimateText("[COMPACTION #6]\n<user>\nsecond\n</user>\n\n")
       const done = estimateText(`${DONE}\n\n`)
-      const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/early.md", description: "Early work" }], 1) - kept - compaction - done
+      const tokens = 60_000 - timelinesOverhead(id, [{ path: "timelines/early.md", description: "Early work" }], 1) - kept - compaction - done
       const header = `[HANDOFF #${entries.length + 1}]\n`.length
       h.db.transaction(() => {
         h.hub.store.timeline.append(id, { runId: second, windowPosition: 1 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())
@@ -1536,7 +1536,7 @@ describe("research entries", () => {
           60_000 -
           timelinesOverhead(
             id,
-            [{ path: "memory/all.md", description: "Everything so far" }],
+            [{ path: "timelines/all.md", description: "Everything so far" }],
             0,
             [
               { path: "research/new.md", description: "New notes" },

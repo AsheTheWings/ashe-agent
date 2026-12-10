@@ -62,13 +62,13 @@ import {
   datesChanged,
   forkComponent,
   harnessInstructions,
-  memoryRestored,
   rewindComponent,
   sessionMessage,
   scratchLost,
   sameDates,
   sameSubscribers,
   subscribersChanged,
+  timelinesRestored,
   type Component,
   type SourceStates,
 } from "../context/components.ts"
@@ -677,12 +677,12 @@ export class SessionHub {
   start() {
     this.files.sweep((id) => this.store.getSession(id) !== null)
     this.recoverForkIntents()
-    for (const { id } of this.store.sessions()) this.reportingFailure(id, "memory_publish_failed", () => this.completePublish(id))
+    for (const { id } of this.store.sessions()) this.reportingFailure(id, "timelines_publish_failed", () => this.completePublish(id))
     const failed = new Set(this.fileState.sessionsPendingRestore().filter((id) => !this.restoreIfPending(id)))
     this.context.settleAtStart()
     this.recover()
     for (const { id } of this.store.sessions()) {
-      if (!failed.has(id)) this.reportingFailure(id, "memory_check_failed", () => this.checkMemory(id))
+      if (!failed.has(id)) this.reportingFailure(id, "timelines_check_failed", () => this.checkTimelines(id))
     }
     this.starting = false
     this.restoreSubscriptionTimeouts()
@@ -736,24 +736,24 @@ export class SessionHub {
     try {
       work()
     } catch (error) {
-      const message = `${code === "memory_publish_failed" ? "completing the memory publish" : "checking memory"} failed: ${error instanceof Error ? error.message : String(error)}`
+      const message = `${code === "timelines_publish_failed" ? "completing the timelines publish" : "checking timelines"} failed: ${error instanceof Error ? error.message : String(error)}`
       try {
         this.commit(sessionId, (append) => append({ type: "SESSION_ERROR", code, message }))
       } catch {
-        // Nothing more can be recorded; the next turn start checks memory again.
+        // Nothing more can be recorded; the next turn start checks timelines again.
       }
     }
   }
 
   /**
-   * Publishes `files` as the session's next memory generation: writes its
+   * Publishes `files` as the session's next timelines generation: writes its
    * directory, records it as current, with `also` in the same transaction,
-   * renames a new `memory` symlink over the old one, and removes the
+   * renames a new `timelines` symlink over the old one, and removes the
    * session's other generation directories.
    */
   private publish(sessionId: string, files: ReadonlyArray<StoredFile>, also: () => void = () => {}) {
-    traced("ashe_agent.memory_publish", {}, this.traceOf(sessionId), "memory_publish_failed", () => {
-      const next = this.fileState.generations(sessionId).memory + 1
+    traced("ashe_agent.timelines_publish", {}, this.traceOf(sessionId), "timelines_publish_failed", () => {
+      const next = this.fileState.generations(sessionId).timelines + 1
       const recorded = this.files.writeGeneration(sessionId, next, files)
       this.store.db.transaction(() => {
         this.fileState.recordGeneration(sessionId, next, recorded, this.now())
@@ -763,11 +763,21 @@ export class SessionHub {
     })
   }
 
-  /** Completes a publish a stop interrupted: points `memory` at the current generation and removes the others. */
+  /**
+   * Completes a publish a stop interrupted, or republishes a session lacking
+   * both `<session-dir>/timelines` and its recorded generation directory from
+   * stored DB contents, then points `timelines` at the current generation
+   * and removes other generations.
+   */
   private completePublish(sessionId: string) {
-    const current = this.fileState.generations(sessionId).memory
+    const current = this.fileState.generations(sessionId).timelines
     if (current === 0) return
-    this.files.pointMemory(sessionId, current)
+    if (!this.files.hasTimelinesEntry(sessionId) && !this.files.hasGenerationDir(sessionId, current)) {
+      const recorded = this.fileState.generationFiles(sessionId, current)
+      this.publish(sessionId, this.fileState.files(recorded))
+      return
+    }
+    this.files.pointTimelines(sessionId, current)
     this.files.removeOtherGenerations(sessionId, current)
   }
 
@@ -851,21 +861,21 @@ export class SessionHub {
   }
 
   /**
-   * Checks the session's memory against its current generation and, on a
-   * mismatch, republishes that generation, raises the memory restore
-   * generation, and queues a memory restored component naming the paths
-   * that differed.
+   * Checks the session's secondary timelines against its current generation
+   * and, on a mismatch, republishes that generation, raises the timelines
+   * restore generation, and queues a timelines restored component naming the
+   * paths that differed.
    */
-  private checkMemory(sessionId: string) {
-    traced("ashe_agent.memory_check", {}, this.traceOf(sessionId), "memory_check_failed", () => {
+  private checkTimelines(sessionId: string) {
+    traced("ashe_agent.timelines_check", {}, this.traceOf(sessionId), "timelines_check_failed", () => {
       const generations = this.fileState.generations(sessionId)
-      const recorded = this.fileState.generationFiles(sessionId, generations.memory)
-      const check = this.files.checkMemory(sessionId, generations.memory, recorded)
+      const recorded = this.fileState.generationFiles(sessionId, generations.timelines)
+      const check = this.files.checkTimelines(sessionId, generations.timelines, recorded)
       if (check.ok) return
-      const restore = generations.memoryRestore + 1
+      const restore = generations.timelinesRestore + 1
       this.publish(sessionId, this.fileState.files(recorded), () => {
-        this.fileState.setGenerations(sessionId, { memoryRestore: restore })
-        this.queue(sessionId, memoryRestored(restore, check.paths))
+        this.fileState.setGenerations(sessionId, { timelinesRestore: restore })
+        this.queue(sessionId, timelinesRestored(restore, check.paths))
       })
     })
   }
@@ -882,7 +892,7 @@ export class SessionHub {
 
   /**
    * Queues, in a transaction the caller holds, the reconciled
-   * notifications a rewind or fork leaves due: scratch lost and memory
+   * notifications a rewind or fork leaves due: scratch lost and timelines
    * restored, without paths, when the session's generation exceeds the one
    * the current checkpoint window knows.
    */
@@ -890,8 +900,8 @@ export class SessionHub {
     const generations = this.fileState.generations(sessionId)
     const known = this.conversation.knownStates(sessionId, this.conversation.currentWindow(sessionId)!.position)
     if (generations.scratch > (known.scratchGeneration ?? 0)) this.queue(sessionId, scratchLost(generations.scratch, true), trigger)
-    if (generations.memoryRestore > (known.memoryRestoreGeneration ?? 0)) {
-      this.queue(sessionId, memoryRestored(generations.memoryRestore, null), trigger)
+    if (generations.timelinesRestore > (known.timelinesRestoreGeneration ?? 0)) {
+      this.queue(sessionId, timelinesRestored(generations.timelinesRestore, null), trigger)
     }
   }
 
@@ -917,7 +927,7 @@ export class SessionHub {
       })
       return true
     } catch (error) {
-      const message = `the rewind's restore of research and memory files failed and stays pending: ${error instanceof Error ? error.message : String(error)}`
+      const message = `the rewind's restore of research and timelines files failed and stays pending: ${error instanceof Error ? error.message : String(error)}`
       try {
         this.commit(sessionId, (append) => append({ type: "SESSION_ERROR", code: "restore_failed", message }))
       } catch {
@@ -927,16 +937,16 @@ export class SessionHub {
     }
   }
 
-  /** The research files of the session now and the files of its current memory generation, as a snapshot records them. */
+  /** The research files of the session now and the files of its current timelines generation, as a snapshot records them. */
   private currentFiles(sessionId: string): { readonly research: ReadonlyArray<StoredFile>; readonly refs: ReadonlyArray<FileRef> } {
     return traced("ashe_agent.snapshot", {}, this.traceOf(sessionId), "snapshot_failed", () => {
       const research = this.files.readResearch(sessionId)
-      const memory = this.fileState.generationFiles(sessionId, this.fileState.generations(sessionId).memory)
+      const timelines = this.fileState.generationFiles(sessionId, this.fileState.generations(sessionId).timelines)
       return {
         research,
         refs: [
           ...research.map((file) => ({ area: "research" as const, name: file.name, sha256: file.sha256 })),
-          ...memory.map((file) => ({ area: "memory" as const, name: file.name, sha256: file.sha256 })),
+          ...timelines.map((file) => ({ area: "memory" as const, name: file.name, sha256: file.sha256 })),
         ],
       }
     })
@@ -1806,7 +1816,7 @@ export class SessionHub {
         sessionId: session.id,
         dates: this.dates(),
         scratchGeneration: generations.scratch,
-        memoryRestoreGeneration: generations.memoryRestore,
+        timelinesRestoreGeneration: generations.timelinesRestore,
       },
       errors,
     }
@@ -2043,7 +2053,7 @@ export class SessionHub {
         sessionId: id,
         dates: this.dates(),
         scratchGeneration: 0,
-        memoryRestoreGeneration: 0,
+        timelinesRestoreGeneration: 0,
         tools: this.offeredTools(rules, id, titleKey).map((tool) => tool.spec),
       })
       if (!seed.ok) throw invalid(`the session's first checkpoint window cannot be built: ${allowanceMessage(seed.issue)}`)
@@ -2051,8 +2061,8 @@ export class SessionHub {
     })
     const createdAt = this.now()
     this.withSessionFiles(id, () => {
-      const memory = this.options.files.writeGeneration(id, 1, [])
-      this.options.files.pointMemory(id, 1)
+      const timelines = this.options.files.writeGeneration(id, 1, [])
+      this.options.files.pointTimelines(id, 1)
       this.store.db.transaction(() => {
         this.store.createSession(
           {
@@ -2067,7 +2077,7 @@ export class SessionHub {
           },
           null,
         )
-        this.fileState.recordGeneration(id, 1, memory, createdAt)
+        this.fileState.recordGeneration(id, 1, timelines, createdAt)
         this.persistTitleSnapshot(id, resolvedTitle, createdAt)
         if (instructions !== null) this.conversation.putContent(instructions.sha256, instructions.text)
         const window = this.conversation.insertWindow(id, null, harness, createdAt)
@@ -3110,13 +3120,13 @@ export class SessionHub {
     }
     const files = this.currentFiles(sourceSessionId)
     const research = files.research
-    const memory = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
+    const timelines = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
     const generations = this.fileState.generations(sourceSessionId)
     this.files.removeSession(branchId)
     return this.withSessionFiles(branchId, () => {
       this.files.writeResearch(branchId, research)
-      const recorded = this.files.writeGeneration(branchId, 1, memory)
-      this.files.pointMemory(branchId, 1)
+      const recorded = this.files.writeGeneration(branchId, 1, timelines)
+      this.files.pointTimelines(branchId, 1)
       const { skipped } = this.files.copyScratch(sourceSessionId, branchId)
       this.contentReferences.copyFiles(sourceSessionId, branchId)
       return { recorded, generations, skipped }
@@ -3160,7 +3170,7 @@ export class SessionHub {
       this.fileState.recordGeneration(input.branchId, 1, input.prepared.recorded, createdAt)
       this.fileState.setGenerations(input.branchId, {
         scratch: input.prepared.generations.scratch,
-        memoryRestore: input.prepared.generations.memoryRestore,
+        timelinesRestore: input.prepared.generations.timelinesRestore,
         forkSkipped: input.prepared.skipped,
       })
       const window = this.conversation.currentWindow(input.branchId)!
@@ -3288,7 +3298,7 @@ export class SessionHub {
     if (!this.restoreIfPending(sessionId)) return
     try {
       this.checkScratch(sessionId)
-      this.checkMemory(sessionId)
+      this.checkTimelines(sessionId)
       const waiting = this.conversation.waiting(sessionId)
       const target = waiting.find((entry) => entry.kind === "user" && entry.inputId === inputId)
       if (target === undefined) return
@@ -3311,7 +3321,7 @@ export class SessionHub {
     try {
       otelContext.with(withSpan(admission), () => {
         this.checkScratch(sessionId)
-        this.checkMemory(sessionId)
+        this.checkTimelines(sessionId)
         const snapshot = this.currentFiles(sessionId)
         const runId = crypto.randomUUID()
         const current = this.session(sessionId)
@@ -3423,17 +3433,17 @@ export class SessionHub {
     if (workflow === null && options.ignoreFrozen !== true && this.isPendingFrozen(sessionId)) return
     try {
       this.checkScratch(sessionId)
-      this.checkMemory(sessionId)
+      this.checkTimelines(sessionId)
       const waiting = this.conversation.waiting(sessionId)
       if (workflow !== null) {
         const own = waiting.filter(
           (entry) => entry.kind === "notification" && entry.trigger === "context" && entry.workflowId === workflow.id,
         )
         if (own.length === 0) return
-        const memory = waiting.filter(
-          (entry) => entry.kind === "notification" && entry.component.name === "memory_restored",
+        const restored = waiting.filter(
+          (entry) => entry.kind === "notification" && entry.component.name === "timelines_restored",
         )
-        const selected = new Set([...own, ...memory])
+        const selected = new Set([...own, ...restored])
         this.startTurn(sessionId, waiting.filter((entry) => selected.has(entry)), this.currentFiles(sessionId))
         return
       }
@@ -3469,7 +3479,7 @@ export class SessionHub {
       return waiting.some(
         (entry) =>
           (entry.kind === "notification" && entry.trigger === "context" && entry.workflowId === workflow.id) ||
-          (entry.kind === "notification" && entry.component.name === "memory_restored"),
+          (entry.kind === "notification" && entry.component.name === "timelines_restored"),
       )
     }
     if (this.isPendingFrozen(sessionId)) return false
@@ -3961,10 +3971,10 @@ export class SessionHub {
       },
       deliver: () => {
         this.checkScratch(sessionId)
-        this.checkMemory(sessionId)
+        this.checkTimelines(sessionId)
         const waiting = this.conversation.waiting(sessionId)
         return this.context.isContextManagement(turn.runId)
-          ? waiting.some((entry) => entry.kind === "notification" && entry.component.name === "memory_restored")
+          ? waiting.some((entry) => entry.kind === "notification" && entry.component.name === "timelines_restored")
           : waiting.some(isIndependent) || waiting.some(isContinuation) || waiting.some(isContextInput)
       },
       isCancelled: () => live.cancelled,
@@ -4237,7 +4247,7 @@ export class SessionHub {
         ? this.currentFiles(sessionId)
         : { research: [], refs: this.fileState.snapshot(sessionId, next.runId) }
     const research = next === undefined ? files.research : this.fileState.files(files.refs.filter((ref) => ref.area === "research"))
-    const memory = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
+    const timelines = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
     const generations = this.fileState.generations(sessionId)
     const id = this.newSessionId()
     if (options !== undefined && fingerprint !== null) {
@@ -4245,8 +4255,8 @@ export class SessionHub {
     }
     this.withSessionFiles(id, () => {
       this.files.writeResearch(id, research)
-      const recorded = this.files.writeGeneration(id, 1, memory)
-      this.files.pointMemory(id, 1)
+      const recorded = this.files.writeGeneration(id, 1, timelines)
+      this.files.pointTimelines(id, 1)
       const { skipped } = this.files.copyScratch(sessionId, id)
       this.contentReferences.copyFiles(sessionId, id)
       this.store.db.transaction(() => {
@@ -4254,7 +4264,7 @@ export class SessionHub {
         this.store.fork(source, { id, createdAt }, point.runId)
         this.contentReferences.cleanup(id)
         this.fileState.recordGeneration(id, 1, recorded, createdAt)
-        this.fileState.setGenerations(id, { scratch: generations.scratch, memoryRestore: generations.memoryRestore, forkSkipped: skipped })
+        this.fileState.setGenerations(id, { scratch: generations.scratch, timelinesRestore: generations.timelinesRestore, forkSkipped: skipped })
         this.queueReconciledNotifications(id, "fork")
       })()
     })
@@ -4682,8 +4692,8 @@ export class Sessions extends Context.Service<Sessions, SessionHub>()("ashe-agen
     options: Omit<HubOptions, "files"> & {
       /** The directory holding each session's directory. */
       readonly sessionsDir: string
-      /** The directory holding each session's memory generations. */
-      readonly memoryDir: string
+      /** The directory holding each session's secondary timelines generations. */
+      readonly timelinesDir: string
       /** The directory holding each session's scratch target. */
       readonly scratchRoot: string
     },
@@ -4694,7 +4704,7 @@ export class Sessions extends Context.Service<Sessions, SessionHub>()("ashe-agen
         const { db } = yield* Store
         return yield* Effect.acquireRelease(
           Effect.sync(() => {
-            const files = new SessionFiles(options.sessionsDir, options.memoryDir, options.scratchRoot)
+            const files = new SessionFiles(options.sessionsDir, options.timelinesDir, options.scratchRoot)
             const hub = new SessionHub(new SessionStore(db, options.sessionsDir), { ...options, files })
             hub.start()
             return hub

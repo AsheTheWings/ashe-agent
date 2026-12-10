@@ -42,9 +42,9 @@ import {
   COMPACTION_PASSTHROUGH_MAX_CHARS,
   HANDOFF_ATTEMPTS,
   HANDOFF_MAX_TEXT_CHARS,
-  MEMORY_FILES_MAX,
   RESERVE,
   SUMMARY_MAX_OUTPUT_TOKENS,
+  TIMELINES_FILES_MAX,
   VALIDATION_ATTEMPTS,
 } from "../context/constants.ts"
 import {
@@ -64,7 +64,7 @@ import { allowanceMessage, renderSeed, seedTokens, unifiedDiff, type SeedSources
 import { clearingPlan, resultTokens, type ItemMediaFor } from "../context/sizes.ts"
 import { answerEntries, questionProblems } from "../context/questions.ts"
 import { CONTEXT_TOOLS, contextTools, type AskArgs } from "../context/tools.ts"
-import { memoryViolations, overCount, researchViolations, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
+import { overCount, researchViolations, timelinesViolations, validateFiles, violationCount, type AreaEntry } from "../context/validation.ts"
 import type { AuxiliaryModels, AuxiliaryTask } from "../inputs/shapes.ts"
 import {
   callSettings,
@@ -91,7 +91,7 @@ export interface ContextHost {
   readonly now: () => number
   /** Runs `write` in one transaction and sends the events it appended once it commits. */
   readonly commit: <A>(sessionId: string, write: (append: Append) => A) => A
-  /** Publishes `files`, whose bytes are stored, as the session's next memory generation. */
+  /** Publishes `files`, whose bytes are stored, as the session's next timelines generation. */
   readonly publish: (sessionId: string, files: ReadonlyArray<StoredFile>) => void
   /**
    * The seed sources of a construction after a ContextManagement workflow in the
@@ -272,9 +272,9 @@ export class ContextManagement {
     const open = new Set(openItems(entries).map((entry) => entry.number))
     const trimmedOpenCount = entries.filter((entry) => entry.trimmed && open.has(entry.number)).length
     const fileState = this.store.files
-    const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)
+    const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).timelines)
     const secondaryTimelines = generation.map((file) => ({
-      path: `memory/${file.name}`,
+      path: `timelines/${file.name}`,
       description: frontmatterDescription(this.conversation.content(file.sha256) ?? "")?.description ?? "",
     }))
     const primaryTimeline = entries
@@ -751,19 +751,19 @@ export class ContextManagement {
   // ContextManagement workflows.
 
   /** The entries directly inside an area as validation reads them. */
-  private area(sessionId: string, area: "research" | "memory-draft"): ReadonlyArray<AreaEntry> {
+  private area(sessionId: string, area: "research" | "timelines-draft"): ReadonlyArray<AreaEntry> {
     return this.host.files
       .listArea(sessionId, area)
       .map((entry) => ({ name: entry.name, text: entry.file === null ? null : Buffer.from(entry.file.data).toString("utf8") }))
   }
 
   private draftFiles(sessionId: string): ReadonlyArray<StoredFile> {
-    return this.host.files.listArea(sessionId, "memory-draft").flatMap((entry) => (entry.file === null ? [] : [entry.file]))
+    return this.host.files.listArea(sessionId, "timelines-draft").flatMap((entry) => (entry.file === null ? [] : [entry.file]))
   }
 
   private validate(sessionId: string) {
     const entries = this.timeline.entries(sessionId)
-    return validateFiles(this.area(sessionId, "research"), this.area(sessionId, "memory-draft"), entries, this.render(entries))
+    return validateFiles(this.area(sessionId, "research"), this.area(sessionId, "timelines-draft"), entries, this.render(entries))
   }
 
   /** The workflow's validation `attempt`, traced, counting a failure. */
@@ -881,7 +881,7 @@ export class ContextManagement {
     this.byTurn.set(turn.runId, id)
     if (trigger === "limit") this.clear(turn)
     const fileState = this.store.files
-    this.host.files.writeDraft(sessionId, fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)))
+    this.host.files.writeDraft(sessionId, fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).timelines)))
     const violations = this.validate(sessionId)
     const unresolved = openItems(this.timeline.entries(sessionId)).map((entry) => ({
       number: entry.number,
@@ -893,9 +893,9 @@ export class ContextManagement {
       trigger,
       reserve: RESERVE,
       openItems: unresolved,
-      violations: [...violations.research, ...violations.memory.filter((line) => line !== overCount(violations.count))],
+      violations: [...violations.research, ...violations.timelines.filter((line) => line !== overCount(violations.count))],
       count: violations.count,
-      maxFiles: MEMORY_FILES_MAX,
+      maxFiles: TIMELINES_FILES_MAX,
     })
     this.host.commit(sessionId, (append) => {
       this.store.markContextWorkflow(sessionId, turn.runId, id, startItem)
@@ -1105,10 +1105,10 @@ export class ContextManagement {
       }))
   }
 
-  /** The secondary timelines the memory draft holds, as the checkpoint lists them. */
+  /** The secondary timelines the timelines draft holds, as the checkpoint lists them. */
   private draftTimelines(sessionId: string): ReadonlyArray<SecondaryTimeline> {
-    return this.area(sessionId, "memory-draft").flatMap((entry) =>
-      entry.text === null ? [] : [{ path: `memory/${entry.name}`, description: frontmatterDescription(entry.text)?.description ?? "" }],
+    return this.area(sessionId, "timelines-draft").flatMap((entry) =>
+      entry.text === null ? [] : [{ path: `timelines/${entry.name}`, description: frontmatterDescription(entry.text)?.description ?? "" }],
     )
   }
 
@@ -1177,7 +1177,7 @@ export class ContextManagement {
       return "ended"
     }
     state.validations += 1
-    const lines = [...violations.research, ...violations.memory]
+    const lines = [...violations.research, ...violations.timelines]
     if (state.validations < VALIDATION_ATTEMPTS) {
       this.host.commit(sessionId, (append) => {
         this.queueOwn(state, validationFailed(state.validations, VALIDATION_ATTEMPTS, lines))
@@ -1264,7 +1264,7 @@ export class ContextManagement {
       this.construct(session, turn, state, { handoff: handoff!.number })
       return
     }
-    const lines = [...violations.research, ...violations.memory]
+    const lines = [...violations.research, ...violations.timelines]
     this.host.commit(sessionId, (append) => append({ type: "VALIDATION_FAILED", runId: turn.runId, attempt: 1, violations: lines }))
     const unsorted = this.settleDraft(sessionId, state.turnIds, true)
     this.construct(session, turn, state, { handoff: handoff!.number, ...(unsorted === undefined ? {} : { unsorted }) })
@@ -1297,12 +1297,12 @@ export class ContextManagement {
     const files = this.host.files
     if (!files.hasDraft(sessionId)) return undefined
     const stored = this.timeline.entries(sessionId)
-    if (memoryViolations(this.area(sessionId, "memory-draft"), stored, this.render(stored)).length === 0) {
+    if (timelinesViolations(this.area(sessionId, "timelines-draft"), stored, this.render(stored)).length === 0) {
       this.publishDraft(sessionId)
       return undefined
     }
     const fileState = this.store.files
-    const current = fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).memory))
+    const current = fileState.files(fileState.generationFiles(sessionId, fileState.generations(sessionId).timelines))
     const unsortedFile = () => {
       const entries = this.timeline.entries(sessionId)
       const trimmed = new Set(runIds.flatMap((runId) => this.timeline.trimmedBy(sessionId, runId)))
@@ -1319,7 +1319,7 @@ export class ContextManagement {
       [...current.filter((other) => other.name !== unsorted?.file.name), ...(unsorted === null ? [] : [unsorted.file])]
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
         .map((other) => ({
-          path: `memory/${other.name}`,
+          path: `timelines/${other.name}`,
           description:
             other === unsorted?.file ? unsorted.description : (frontmatterDescription(Buffer.from(other.data).toString("utf8"))?.description ?? ""),
         }))
@@ -1334,7 +1334,7 @@ export class ContextManagement {
     fileState.putFiles(published)
     this.host.publish(sessionId, published)
     files.removeDraft(sessionId)
-    return { first, last, path: `memory/${file.name}` }
+    return { first, last, path: `timelines/${file.name}` }
   }
 
   /**
@@ -1371,13 +1371,13 @@ export class ContextManagement {
       .filter((item) => item.position < state.startItem && !seedComponent(item))
     const entries = this.timeline.entries(sessionId)
     const fileState = this.store.files
-    const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)
+    const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).timelines)
     const allResearch = this.host.files.readResearch(sessionId)
     const research = this.validResearchFiles(allResearch)
     const checkpoint = checkpointComponent({
       sessionId,
       timelines: generation.map((file) => ({
-        path: `memory/${file.name}`,
+        path: `timelines/${file.name}`,
         description: frontmatterDescription(this.conversation.content(file.sha256) ?? "")?.description ?? "",
       })),
       researchFiles: this.researchCatalog(research),

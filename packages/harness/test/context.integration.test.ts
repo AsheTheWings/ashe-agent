@@ -62,12 +62,12 @@ describe("conversation state rows on a real SQLite database", () => {
       const file = () => {
         const entries = h.hub.store.timeline.entries(id)
         const render = entryRenderer(entries)
-        writeFileSync(join(h.sessionDir(id), "memory-draft", "all.md"), `---\ndescription: Everything\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
+        writeFileSync(join(h.sessionDir(id), "timelines-draft", "all.md"), `---\ndescription: Everything\n---\n\n${entries.filter((entry) => entry.trimmed).map(render).join("\n\n")}\n`)
       }
       const long = () => {
         const sixth = runIds(h, id).at(-1)!
         const entries = h.hub.store.timeline.entries(id)
-        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/all.md", description: "Everything" }], 0)
+        const tokens = 60_000 - timelinesOverhead(id, [{ path: "timelines/all.md", description: "Everything" }], 0)
         const header = `[HANDOFF #${entries.length + 1}]\n`.length
         h.db.transaction(() => {
           h.hub.store.timeline.append(id, { runId: sixth, windowPosition: 2 }, { kind: "handoff", fields: { Text: filler(tokens).slice(0, tokens * 4 - header - 2) } }, null, Date.now())

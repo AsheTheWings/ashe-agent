@@ -82,20 +82,20 @@ export const contextHarness = (options: ConstructorParameters<typeof AgentHarnes
   return { h, aux: routed }
 }
 
-/** Publishes `files` as the session's next memory generation, as a workflow's passed validation does. */
-export const publishMemory = (h: AgentHarness, id: string, files: Record<string, string>) => {
+/** Publishes `files` as the session's next timelines generation, as a workflow's passed validation does. */
+export const publishTimelines = (h: AgentHarness, id: string, files: Record<string, string>) => {
   const state = h.hub.store.files
   const stored = Object.entries(files).map(([name, text]) => {
     const data = Buffer.from(text)
     return { name, data, sha256: sha256(data) }
   })
-  const next = state.generations(id).memory + 1
+  const next = state.generations(id).timelines + 1
   const recorded = h.files.writeGeneration(id, next, stored)
   h.db.transaction(() => {
     state.putFiles(stored)
     state.recordGeneration(id, next, recorded, Date.now())
   })()
-  h.files.pointMemory(id, next)
+  h.files.pointTimelines(id, next)
   h.files.removeOtherGenerations(id, next)
   return next
 }

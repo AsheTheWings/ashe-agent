@@ -82,8 +82,8 @@ export const RESEARCH_SUMMARY_MAX_LENGTH = 240
 /** The characters a research call's diff or content keeps from each end. */
 export const RESEARCH_INPUT_CLIP = 16_000
 
-/** The memory files a memory draft holds at most. */
-export const MEMORY_FILES_MAX = 64
+/** The secondary timeline files a timelines draft holds at most. */
+export const TIMELINES_FILES_MAX = 64
 /** The validations ContextManagement fails before it falls back. */
 export const VALIDATION_ATTEMPTS = 3
 /** The attempts a handoff call makes before failing the turn. */

@@ -22,11 +22,11 @@ Use `context_append` incrementally as events happen rather than waiting for Cont
 Sessions live in `{{sessionsDir}}`, each in a directory named by its id, which the session facts give. Shell commands start in this session's directory. It holds:
 
 - `research/`: detailed durable findings, code maps, API/schema inventories, specs, and verification notes, one flat Markdown file per topic, such as `research/auth-flow.md`, each starting with valid one-line YAML frontmatter `description:` (aim for ~180 characters; at most 280; wrap values containing `: ` or `#` in double quotes). Write durable analysis here as you discover it so later windows consult `research/` instead of re-reading unchanged files; the harness lists valid `research/` files in the session checkpoint and records what each checkpoint window changed.
-- `memory/`: the secondary timelines, which hold the primary timeline's older entries. It is read-only; the ContextManagement workflow edits it in `memory-draft/`.
+- `timelines/`: the secondary timelines, which hold the primary timeline's older entries. It is read-only; the ContextManagement workflow edits it in `timelines-draft/`.
 - `scratch/`: working files, such as clones, builds, downloads, and logs, not meant for the user; put deliverables where the user asks. Its contents may be lost, and the harness tells you when.
 
 Embed local or workspace raster images (PNG, JPEG, GIF, WebP) inline in replies with Markdown image syntax, such as `![Chart](scratch/chart.png)` or an absolute path; the harness snapshots them on commit.
 
-Forks and rewinds restore `research/` and `memory/` to the turn they return to. `scratch/` and every other file, process, and effect of turns no longer in your history may still exist.
+Forks and rewinds restore `research/` and `timelines/` to the turn they return to. `scratch/` and every other file, process, and effect of turns no longer in your history may still exist.
 
 When little room is left, a ContextManagement component starts the ContextManagement workflow. It stops work on the user's task until the next checkpoint window begins: record your context updates, finish ContextManagement promptly, and resume the task in the next window. The next checkpoint window holds these instructions, fresh developer components, and the session checkpoint, which explains its own sections.
