@@ -153,18 +153,21 @@ compact `36px` strip below the primary bar.
     tool call only when the tool call is newer than the latest thought; a new
     thought takes the full bar, persistent when idle, with no `"Working…"`
     placeholder).
-  - **Session:** Compact session insights (total/user/agent messages, tool call
-    count with true `failed` count, provider-reported input/output token counts
-    with up/down arrows); clicking toggles the shared **Session inspector**
-    Secondary Window (**Title**, **Timelines**, **Artifacts**, **Insights**, and **Display** tabs).
-  - **Window snapshots:** Input-only compact token count, a stacked horizontal
-    distribution bar grouped into **Harness** (System message, Tool
-    definitions, Developer messages, Tool results), **Agent output**, and **User
-    messages**, and the snapshot label `Window <N> · <time>` (plus a `Latest`
-    reset control when viewing a historical snapshot); clicking toggles the
-    **Window snapshots** Secondary Window showing **Window breakdown** (`est.
-    · ~4 chars/token`), **Windows** tabs when multiple windows
-    exist, the stacked horizontal bar and 3-group breakdown, and the
+  - **Session:** Centered compact session insights (total/user/agent messages,
+    tool call count with true `failed` count, lifetime provider-reported
+    `R <in>↑` / `W <out>↓` token counts and `CH <pct>%` cache hit percentage
+    when measurable, plus exact tooltip totals); clicking toggles the shared
+    **Session inspector** Secondary Window (**Title**, **Timelines**,
+    **Artifacts**, **Insights** with lifetime **Token usage**, retained
+    **Activity**, and tool counts, and **Display** tabs).
+  - **Window snapshots:** Input-only compact token count, a full-width stacked
+    horizontal distribution bar with a hover tooltip summarizing **Harness**
+    (System message, Tool definitions, Developer messages, Tool results), **Agent
+    output**, and **User messages**, and the snapshot label `Window <N> ·
+    <time>` (plus a `Latest` reset control when viewing a historical snapshot);
+    clicking toggles the **Window snapshots** Secondary Window showing **Window
+    breakdown** (`est. · ~4 chars/token`), **Windows** tabs when multiple
+    windows exist, the stacked horizontal bar and 3-group breakdown, and the
     timestamped snapshot switcher.
 
 ### Inspection Views, Timestamps & Cross-View Navigation

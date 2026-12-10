@@ -7,9 +7,8 @@ import {
   type OfferedToolDefinition,
   type SemanticEntry,
   type SemanticPageEntry,
+  type SessionProviderUsage,
 } from "@ashe-agent/protocol"
-
-import { formatDeveloperMessageText } from "@/session/live-views.ts"
 
 /** Formats a token count compactly (`754`, `~754`, `4.7K`, `79.1K`, `1.2M`). */
 export const formatTokens = (tokens: number, estimated = false): string => {
@@ -38,59 +37,30 @@ export type SessionToolStat = {
   readonly failed: number
 }
 
-export type SessionKindTokenStat = {
-  readonly kind: SemanticEntry["kind"]
-  readonly label: string
-  readonly count: number
-  readonly tokens: number
-}
-
 export type SessionStats = {
   readonly totalMessages: number
   readonly userMessages: number
   readonly agentMessages: number
+  readonly developerMessages: number
+  readonly thoughts: number
   readonly toolCalls: number
   readonly failedTools: number
-  readonly thoughts: number
   readonly mostUsedTool: SessionToolStat | null
   readonly topTools: ReadonlyArray<SessionToolStat>
-  readonly estimatedTokens: number
-  readonly byKind: ReadonlyArray<SessionKindTokenStat>
 }
 
-const KIND_LABELS: Record<SemanticEntry["kind"], string> = {
-  "system-message": "System",
-  "developer-message": "Developer",
-  "user-message": "User messages",
-  "agent-message": "Agent messages",
-  "agent-thought": "Thoughts",
-  "agent-tool": "Tool calls",
-}
-
-export const estimateEntryTokens = (item: SemanticPageEntry): number => {
-  if (item.body !== null) return Math.ceil(item.body.byteLength / 4)
-  const { entry } = item
-  switch (entry.kind) {
-    case "system-message":
-      return estimateText(entry.content.text)
-    case "developer-message":
-      return estimateText(formatDeveloperMessageText(entry.components))
-    case "user-message":
-      return entry.parts.reduce((sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500), 0)
-    case "agent-message":
-      return entry.parts.reduce((sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500), 0)
-    case "agent-thought":
-      return estimateText(entry.text)
-    case "agent-tool": {
-      const argTokens = estimateStructured(entry.tool.arguments.value)
-      const resultTokens =
-        entry.tool.result?.content.reduce(
-          (sum, part) => sum + (part.kind === "text" ? estimateText(part.text) : 1_500),
-          0,
-        ) ?? 0
-      return argTokens + resultTokens
-    }
+/** Computes rounded cache hit percentage (`0`–`100`) across cache-reporting calls, or `null` when unavailable. */
+export const computeCacheHitPercent = (usage: SessionProviderUsage | undefined): number | null => {
+  if (
+    usage?.cachedTokens === null ||
+    usage?.cachedTokens === undefined ||
+    usage.cacheMeasuredInputTokens === null ||
+    usage.cacheMeasuredInputTokens === undefined ||
+    usage.cacheMeasuredInputTokens <= 0
+  ) {
+    return null
   }
+  return Math.min(100, Math.max(0, Math.round((usage.cachedTokens / usage.cacheMeasuredInputTokens) * 100)))
 }
 
 /** Whether a semantic entry carries visible content to display in Session or count as an agent message. */
@@ -104,31 +74,24 @@ export const hasVisibleSemanticContent = (entry: SemanticEntry): boolean => {
   return true
 }
 
-/** Computes high-value session insights from canonical semantic entries. */
+/** Computes retained session activity counts from canonical semantic entries. */
 export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): SessionStats => {
   let userMessages = 0
   let agentMessages = 0
+  let developerMessages = 0
   let toolCalls = 0
   let failedTools = 0
   let thoughts = 0
-  let estimatedTokens = 0
 
   const toolsMap = new Map<string, { count: number; failed: number }>()
-  const kindMap = new Map<SemanticEntry["kind"], { count: number; tokens: number }>()
 
   for (const item of entries) {
     const { entry } = item
     if (item.body === null && !hasVisibleSemanticContent(entry)) continue
-    const tokens = estimateEntryTokens(item)
-    estimatedTokens += tokens
-
-    const kindBucket = kindMap.get(entry.kind) ?? { count: 0, tokens: 0 }
-    kindBucket.count += 1
-    kindBucket.tokens += tokens
-    kindMap.set(entry.kind, kindBucket)
 
     if (entry.kind === "user-message") userMessages += 1
     else if (entry.kind === "agent-message") agentMessages += 1
+    else if (entry.kind === "developer-message") developerMessages += 1
     else if (entry.kind === "agent-thought") thoughts += 1
     else if (entry.kind === "agent-tool") {
       toolCalls += 1
@@ -145,26 +108,16 @@ export const computeSessionStats = (entries: ReadonlyArray<SemanticPageEntry>): 
     .map(([name, bucket]) => ({ name, count: bucket.count, failed: bucket.failed }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
 
-  const byKind: Array<SessionKindTokenStat> = [...kindMap.entries()]
-    .map(([kind, bucket]) => ({
-      kind,
-      label: KIND_LABELS[kind],
-      count: bucket.count,
-      tokens: bucket.tokens,
-    }))
-    .sort((a, b) => b.tokens - a.tokens)
-
   return {
     totalMessages: userMessages + agentMessages,
     userMessages,
     agentMessages,
+    developerMessages,
+    thoughts,
     toolCalls,
     failedTools,
-    thoughts,
     mostUsedTool: topTools[0] ?? null,
     topTools,
-    estimatedTokens,
-    byKind,
   }
 }
 

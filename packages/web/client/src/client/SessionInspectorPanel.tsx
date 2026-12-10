@@ -10,6 +10,7 @@ import {
 import type {
   ResolvedPermissionRule,
   SemanticPageEntry,
+  SessionProviderUsage,
   TitleInstructions,
 } from "@ashe-agent/protocol"
 import { cn } from "cn"
@@ -780,6 +781,7 @@ export const SessionInspectorBody = ({
   projection,
   selectedTitle,
   semanticEntries,
+  providerUsage,
   displayPreferences = DEFAULT_SESSION_DISPLAY_PREFERENCES,
   onDisplayPreferencesChange,
   activeArtifact = null,
@@ -799,6 +801,7 @@ export const SessionInspectorBody = ({
   readonly projection: SessionProjection | undefined
   readonly selectedTitle?: string | undefined
   readonly semanticEntries: ReadonlyArray<SemanticPageEntry>
+  readonly providerUsage?: SessionProviderUsage | undefined
   readonly displayPreferences?: SessionDisplayPreferences | undefined
   readonly onDisplayPreferencesChange?: ((next: SessionDisplayPreferences) => void) | undefined
   readonly activeArtifact?: ArtifactItem | null
@@ -833,7 +836,7 @@ export const SessionInspectorBody = ({
     )
   }
   if (effectiveTab === "insights" && mode === "session") {
-    return <SessionInsightsPanel entries={semanticEntries} />
+    return <SessionInsightsPanel entries={semanticEntries} providerUsage={providerUsage} />
   }
   if (effectiveTab === "display" && mode === "session") {
     return <SessionDisplayTab preferences={displayPreferences} onChange={onDisplayPreferencesChange} />

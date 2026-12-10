@@ -172,15 +172,20 @@ appear in `NotificationBar` and never overlay the page.
   the latest tool call only when that tool call is newer than the latest
   thought (a new thought takes the full bar, and no `"Working…"` placeholder is
   shown); clicking a preview switches to Session and scrolls its matching block.
-- **Session:** summarizes high-value session insights—total, user, and agent
-  message counts, tool call count with true `failed` count, and
-  provider-reported input/output token counts with up/down arrows (`754`,
-  `4.7K`, `1.2M`, or `—` when unavailable, with exact tooltips); clicking
-  toggles the Secondary Window's **Insights** tab.
+- **Session:** centers retained session activity—total, user, and agent
+  message counts, tool call count with true `failed` count—and lifetime
+  provider-reported input (`R <in>↑`) and output (`W <out>↓`) token counts
+  (`754`, `4.7K`, `1.2M`, or `—` when unavailable) plus cache hit percentage
+  (`CH <pct>%`) when measurable (with an exact comma-formatted tooltip showing
+  input, cached, output, reasoning when reported, model call count, and rewind
+  count when non-zero); clicking toggles the Secondary Window's **Insights** tab,
+  which presents lifetime **Token usage**, retained **Activity** counts (user,
+  agent, and developer messages, thoughts, and tool calls), and per-tool
+  counts.
 - **Window snapshots:** summarizes the selected snapshot's input token total,
-  coverage, a stacked horizontal distribution bar grouped into **Harness**
-  (System message, Tool definitions, Developer messages, Tool results),
-  **Agent output**, and **User messages**, and the snapshot label
+  coverage, a spanning stacked horizontal distribution bar whose hover tooltip
+  breaks down **Harness** (System message, Tool definitions, Developer messages,
+  Tool results), **Agent output**, and **User messages**, and the snapshot label
   `Window <N> · <time>` (an inline window switcher dropdown when multiple
   checkpoint windows exist, plus a `Latest` reset control when viewing a
   historical snapshot); clicking toggles the **Window snapshots** Secondary

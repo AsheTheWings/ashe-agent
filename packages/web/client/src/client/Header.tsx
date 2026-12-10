@@ -10,7 +10,6 @@ import {
   CircleDotIcon,
   LayersIcon,
   Loader2Icon,
-  MessageSquareIcon,
   RotateCcwIcon,
   WrenchIcon,
   XCircleIcon,
@@ -38,6 +37,7 @@ import { findLatestActivity } from "@/session/live-views.ts"
 import { SecondaryWindowIcon, SidebarPaneIcon } from "./icons.tsx"
 import { NotificationBar, type NotificationEntry } from "./NotificationBar.tsx"
 import {
+  computeCacheHitPercent,
   computeWindowSnapshotStats,
   computeSessionStats,
   formatTokens,
@@ -165,7 +165,7 @@ const ActivityPreviewContent = ({
                 WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent 100%)",
               }}
             >
-              <span className="font-mono text-[11px] font-medium text-foreground">{tool.name}</span>
+              <span className="font-mono text-[11px] text-foreground">{tool.name}</span>
               {toolSummary !== "" && <span className="text-muted-foreground"> · {toolSummary}</span>}
             </span>
           </TooltipTrigger>
@@ -181,20 +181,105 @@ const ActivityPreviewContent = ({
 /** Secondary-window panel body for Session insights. */
 export const SessionInsightsPanel = ({
   entries,
+  providerUsage,
 }: {
   readonly entries: ReadonlyArray<SemanticPageEntry>
+  readonly providerUsage?: SessionProviderUsage | undefined
 }) => {
   const stats = useMemo(() => computeSessionStats(entries), [entries])
+  const cacheHitPercent = computeCacheHitPercent(providerUsage)
+  const hasProviderIn = providerUsage?.inputTokens !== null && providerUsage?.inputTokens !== undefined
+  const hasProviderOut = providerUsage?.outputTokens !== null && providerUsage?.outputTokens !== undefined
+  const hasProviderCached = providerUsage?.cachedTokens !== null && providerUsage?.cachedTokens !== undefined
+  const hasProviderReasoning = providerUsage?.reasoningTokens !== null && providerUsage?.reasoningTokens !== undefined
+  const hasUsage = hasProviderIn || hasProviderOut
+  const modelCalls = providerUsage?.modelCalls ?? 0
+  const rewindCount = providerUsage?.rewindCount ?? 0
 
   return (
     <div data-slot="session-insights-panel" className="flex flex-col gap-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-muted-foreground text-xs tabular-nums">
-          {stats.totalMessages} {stats.totalMessages === 1 ? "message" : "messages"} ({stats.userMessages} user · {stats.agentMessages} agent)
-        </span>
-        <span className="text-muted-foreground tabular-nums text-[11px]">
-          {formatTokens(stats.estimatedTokens, true)} · {stats.thoughts} {stats.thoughts === 1 ? "thought" : "thoughts"}
-        </span>
+      <div data-slot="session-insights-usage" className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">Token usage</span>
+          {(hasUsage || modelCalls > 0 || rewindCount > 0) && (
+            <span className="text-muted-foreground text-[11px] tabular-nums">
+              {modelCalls} {modelCalls === 1 ? "call" : "calls"}
+              {rewindCount > 0 ? ` · ${rewindCount} ${rewindCount === 1 ? "rewind" : "rewinds"}` : ""}
+            </span>
+          )}
+        </div>
+        {!hasUsage ? (
+          <p className="text-muted-foreground text-xs">No token usage recorded yet</p>
+        ) : (
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="text-muted-foreground">Input</span>
+              <span className="font-mono text-[11px] text-foreground">
+                {hasProviderIn ? providerUsage!.inputTokens!.toLocaleString() : "—"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="text-muted-foreground">Cached</span>
+              <span className="font-mono text-[11px] text-foreground">
+                {hasProviderCached ? (
+                  <>
+                    {providerUsage!.cachedTokens!.toLocaleString()}
+                    {cacheHitPercent !== null && (
+                      <span className="text-muted-foreground"> ({cacheHitPercent}%)</span>
+                    )}
+                  </>
+                ) : (
+                  "—"
+                )}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="text-muted-foreground">Output</span>
+              <span className="font-mono text-[11px] text-foreground">
+                {hasProviderOut ? providerUsage!.outputTokens!.toLocaleString() : "—"}
+              </span>
+            </div>
+            {hasProviderReasoning && (
+              <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                <span className="text-muted-foreground">Reasoning</span>
+                <span className="font-mono text-[11px] text-foreground">
+                  {providerUsage!.reasoningTokens!.toLocaleString()}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div data-slot="session-insights-activity" className="flex flex-col gap-1.5 border-t pt-3">
+        <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">Activity</span>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="text-muted-foreground">User messages</span>
+            <span className="font-mono text-[11px] text-foreground">{stats.userMessages}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="text-muted-foreground">Agent messages</span>
+            <span className="font-mono text-[11px] text-foreground">{stats.agentMessages}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="text-muted-foreground">Developer messages</span>
+            <span className="font-mono text-[11px] text-foreground">{stats.developerMessages}</span>
+          </div>
+          {stats.thoughts > 0 && (
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="text-muted-foreground">Thoughts</span>
+              <span className="font-mono text-[11px] text-foreground">{stats.thoughts}</span>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="text-muted-foreground">Tool calls</span>
+            <span className="font-mono text-[11px] text-foreground">
+              {stats.toolCalls}
+              {stats.failedTools > 0 && <span className="text-destructive"> ({stats.failedTools} failed)</span>}
+            </span>
+          </div>
+        </div>
       </div>
 
       {stats.topTools.length > 0 && (
@@ -208,22 +293,6 @@ export const SessionInsightsPanel = ({
                   {tool.count}
                   {tool.failed > 0 && <span className="text-destructive"> ({tool.failed} failed)</span>}
                 </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {stats.byKind.length > 0 && (
-        <div className="flex flex-col gap-1.5 border-t pt-3">
-          <span className="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">Estimated by block type</span>
-          <div className="flex flex-col gap-1">
-            {stats.byKind.map((row) => (
-              <div key={row.kind} className="flex items-center justify-between gap-2 text-xs tabular-nums">
-                <span className="text-foreground">
-                  {row.label} <span className="text-muted-foreground">({row.count})</span>
-                </span>
-                <span className="font-mono text-[11px] text-muted-foreground">{formatTokens(row.tokens, true)}</span>
               </div>
             ))}
           </div>
@@ -246,8 +315,13 @@ const SessionStatsContent = ({
   readonly onToggleSecondaryWindow?: (() => void) | undefined
 }) => {
   const stats = useMemo(() => computeSessionStats(entries), [entries])
+  const cacheHitPercent = computeCacheHitPercent(providerUsage)
   const hasProviderIn = providerUsage?.inputTokens !== null && providerUsage?.inputTokens !== undefined
   const hasProviderOut = providerUsage?.outputTokens !== null && providerUsage?.outputTokens !== undefined
+  const hasProviderCached = providerUsage?.cachedTokens !== null && providerUsage?.cachedTokens !== undefined
+  const hasProviderReasoning = providerUsage?.reasoningTokens !== null && providerUsage?.reasoningTokens !== undefined
+  const modelCalls = providerUsage?.modelCalls ?? 0
+  const rewindCount = providerUsage?.rewindCount ?? 0
 
   return (
     <button
@@ -255,28 +329,24 @@ const SessionStatsContent = ({
       aria-expanded={onToggleSecondaryWindow !== undefined ? secondaryWindowOpen : undefined}
       onClick={onToggleSecondaryWindow}
       className={cn(
-        "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 flex-1 items-center gap-2.5 overflow-hidden rounded-none px-2.5 text-start outline-none transition-colors",
+        "hover:bg-accent/70 focus-visible:bg-accent/70 flex h-full min-w-0 flex-1 items-center justify-center gap-2 overflow-hidden rounded-none px-2 text-start outline-none transition-colors @[440px]/view-panel:gap-2.5 @[440px]/view-panel:px-2.5",
         secondaryWindowOpen && "bg-accent/55",
       )}
     >
-      <span className="text-foreground flex shrink-0 items-center gap-1.5 font-medium tabular-nums">
-        <MessageSquareIcon className="text-muted-foreground size-3.5 shrink-0" />
+      <span className="text-foreground flex shrink-0 items-center gap-1.5 tabular-nums">
         {stats.totalMessages} {stats.totalMessages === 1 ? "msg" : "msgs"}
-        <span className="text-muted-foreground hidden font-normal @[380px]/view-panel:inline">
+        <span className="text-muted-foreground hidden @[440px]/view-panel:inline">
           ({stats.userMessages} user · {stats.agentMessages} agent)
         </span>
       </span>
 
       <span className="bg-border h-3.5 w-px shrink-0" aria-hidden="true" />
 
-      <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
-        <WrenchIcon className="text-muted-foreground size-3.5 shrink-0" />
-        <span className="font-medium text-foreground">
-          {stats.toolCalls} {stats.toolCalls === 1 ? "tool" : "tools"}
-        </span>
+      <span className="text-foreground flex shrink-0 items-center gap-1.5 tabular-nums">
+        {stats.toolCalls} {stats.toolCalls === 1 ? "tool" : "tools"}
       </span>
       {stats.failedTools > 0 && (
-        <span className="text-destructive shrink-0 font-medium">· {stats.failedTools} failed</span>
+        <span className="text-destructive shrink-0">· {stats.failedTools} failed</span>
       )}
 
       <span className="bg-border h-3.5 w-px shrink-0" aria-hidden="true" />
@@ -290,23 +360,57 @@ const SessionStatsContent = ({
             />
           }
         >
-          <span className="inline-flex items-center gap-0.5">
-            <ArrowUpIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span className={cn(hasProviderIn && "font-medium text-foreground")}>
-              {hasProviderIn ? formatTokens(providerUsage.inputTokens!) : "—"}
+          <span className="inline-flex items-center gap-1">
+            <span className="text-muted-foreground">R</span>
+            <span className="inline-flex items-center gap-0.5">
+              <span className={cn(hasProviderIn && "text-foreground")}>
+                {hasProviderIn ? formatTokens(providerUsage.inputTokens!) : "—"}
+              </span>
+              <ArrowUpIcon className="text-muted-foreground size-3 shrink-0" aria-hidden="true" />
             </span>
           </span>
-          <span className="inline-flex items-center gap-0.5">
-            <ArrowDownIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span className={cn(hasProviderOut && "font-medium text-foreground")}>
-              {hasProviderOut ? formatTokens(providerUsage.outputTokens!) : "—"}
+          <span className="inline-flex items-center gap-1">
+            <span className="text-muted-foreground">W</span>
+            <span className="inline-flex items-center gap-0.5">
+              <span className={cn(hasProviderOut && "text-foreground")}>
+                {hasProviderOut ? formatTokens(providerUsage.outputTokens!) : "—"}
+              </span>
+              <ArrowDownIcon className="text-muted-foreground size-3 shrink-0" aria-hidden="true" />
             </span>
           </span>
+          {cacheHitPercent !== null && (
+            <span className="hidden items-center gap-1 @[460px]/view-panel:inline-flex">
+              <span className="text-muted-foreground">CH</span>
+              <span className="text-foreground">{cacheHitPercent}%</span>
+            </span>
+          )}
         </TooltipTrigger>
-        <TooltipContent className="tabular-nums">
-          {hasProviderIn || hasProviderOut
-            ? `Provider-reported: ↑ ${hasProviderIn ? providerUsage.inputTokens!.toLocaleString() : "—"} in · ↓ ${hasProviderOut ? providerUsage.outputTokens!.toLocaleString() : "—"} out`
-            : "Provider-reported usage unavailable"}
+        <TooltipContent className="max-w-xs tabular-nums">
+          {hasProviderIn || hasProviderOut || modelCalls > 0 ? (
+            <div className="flex flex-col gap-0.5 text-xs">
+              <div className="font-medium">
+                Lifetime usage · {modelCalls} {modelCalls === 1 ? "call" : "calls"}
+                {rewindCount > 0 ? ` · ${rewindCount} ${rewindCount === 1 ? "rewind" : "rewinds"}` : ""}
+              </div>
+              <div className="text-muted-foreground flex flex-wrap gap-x-1.5 gap-y-0.5">
+                <span>↑ {hasProviderIn ? providerUsage!.inputTokens!.toLocaleString() : "—"} in</span>
+                {hasProviderCached && (
+                  <span>
+                    ({providerUsage!.cachedTokens!.toLocaleString()} cached
+                    {cacheHitPercent !== null ? `, ${cacheHitPercent}%` : ""})
+                  </span>
+                )}
+                <span>· ↓ {hasProviderOut ? providerUsage!.outputTokens!.toLocaleString() : "—"} out</span>
+                {hasProviderReasoning && (
+                  <span>· {providerUsage!.reasoningTokens!.toLocaleString()} reasoning</span>
+                )}
+              </div>
+            </div>
+          ) : rewindCount > 0 ? (
+            `No token usage recorded yet · ${rewindCount} ${rewindCount === 1 ? "rewind" : "rewinds"}`
+          ) : (
+            "No token usage recorded yet"
+          )}
         </TooltipContent>
       </Tooltip>
     </button>
@@ -316,9 +420,11 @@ const SessionStatsContent = ({
 const WindowSnapshotsDistributionBar = ({
   segments,
   className,
+  showSegmentTitles = true,
 }: {
   readonly segments: ReadonlyArray<WindowSnapshotSegment>
   readonly className?: string
+  readonly showSegmentTitles?: boolean
 }) => (
   <div
     className={cn("bg-muted flex overflow-hidden rounded-full border border-border/60", className)}
@@ -332,7 +438,11 @@ const WindowSnapshotsDistributionBar = ({
           backgroundColor: segment.colorToken,
         }}
         className="h-full border-e border-background/50 last:border-e-0"
-        title={`${segment.label}${segment.detail ? ` (${segment.detail})` : ""}: ${formatTokens(segment.tokens, true)} (${Math.round(segment.share * 100)}%)`}
+        title={
+          showSegmentTitles
+            ? `${segment.label}${segment.detail ? ` (${segment.detail})` : ""}: ${formatTokens(segment.tokens, true)} (${Math.round(segment.share * 100)}%)`
+            : undefined
+        }
       />
     ))}
   </div>
@@ -667,7 +777,7 @@ const WindowSnapshotsStatsContent = ({
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground tabular-nums" />
+              <span className="flex shrink-0 items-center gap-1.5 text-foreground tabular-nums" />
             }
           >
             <LayersIcon className="text-muted-foreground size-3.5 shrink-0" />
@@ -688,14 +798,83 @@ const WindowSnapshotsStatsContent = ({
         {stats.segments.length > 0 && (
           <>
             <span className="bg-border h-3.5 w-px shrink-0" aria-hidden="true" />
-            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <WindowSnapshotsDistributionBar segments={stats.segments} className="h-2 min-w-16 max-w-44 flex-1" />
-              <span className="text-muted-foreground hidden truncate text-[11px] xl:inline">
-                {stats.groups
-                  .map((group) => `${group.label} ${Math.round(group.share * 100)}%`)
-                  .join(" · ")}
-              </span>
-            </div>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <div
+                    data-slot="window-snapshots-bar"
+                    className="flex min-w-0 flex-1 items-center py-1"
+                  />
+                }
+              >
+                <WindowSnapshotsDistributionBar
+                  segments={stats.segments}
+                  showSegmentTitles={false}
+                  className="h-2 min-w-16 flex-1"
+                />
+              </TooltipTrigger>
+              <TooltipContent className="w-64 p-2.5 tabular-nums">
+                <div className="flex w-full flex-col gap-1.5 text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground text-[10px] font-medium uppercase tracking-wider">
+                      Window breakdown
+                    </span>
+                    <span className="text-muted-foreground text-[10px]">est.</span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {stats.groups.map((group) => (
+                      <div key={group.id} className="flex flex-col gap-0.5">
+                        <div
+                          className={cn(
+                            "flex items-center justify-between gap-2",
+                            group.tokens === 0 && "opacity-50",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {group.subgroups.length === 0 && (
+                              <span
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: group.colorToken }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate font-medium text-popover-foreground">{group.label}</span>
+                          </span>
+                          <span className="text-muted-foreground shrink-0 font-mono text-[11px]">
+                            {Math.round(group.share * 100)}% ({formatTokens(group.tokens, true)})
+                          </span>
+                        </div>
+                        {group.subgroups.length > 0 && (
+                          <div className="flex flex-col gap-0.5 ps-3">
+                            {group.subgroups.map((subgroup) => (
+                              <div
+                                key={subgroup.id}
+                                className={cn(
+                                  "flex items-center justify-between gap-2 text-[11px]",
+                                  subgroup.tokens === 0 && "opacity-50",
+                                )}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className="size-1.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: subgroup.colorToken }}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-muted-foreground truncate">{subgroup.label}</span>
+                                </span>
+                                <span className="text-muted-foreground shrink-0 font-mono text-[10px]">
+                                  {Math.round(subgroup.share * 100)}% ({formatTokens(subgroup.tokens, true)})
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </TooltipContent>
+            </Tooltip>
           </>
         )}
 
@@ -722,7 +901,7 @@ const WindowSnapshotsStatsContent = ({
                 type="button"
                 aria-label="Switch checkpoint window"
                 data-slot="window-snapshots-switcher"
-                className="hover:bg-accent/70 focus-visible:bg-accent/70 text-foreground flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] font-medium tabular-nums outline-none transition-colors"
+                className="hover:bg-accent/70 focus-visible:bg-accent/70 text-foreground flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] tabular-nums outline-none transition-colors"
               />
             }
           >
@@ -757,7 +936,7 @@ const WindowSnapshotsStatsContent = ({
               <button
                 type="button"
                 onClick={() => onSelectSnapshot(null)}
-                className="hover:bg-accent/70 focus-visible:bg-accent/70 text-brand flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] font-medium outline-none transition-colors"
+                className="hover:bg-accent/70 focus-visible:bg-accent/70 text-brand flex h-full shrink-0 items-center gap-1 border-s border-border/70 px-2 text-[11px] outline-none transition-colors"
               />
             }
           >
