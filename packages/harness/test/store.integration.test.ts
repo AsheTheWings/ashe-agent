@@ -294,6 +294,7 @@ describe("migrations on a real SQLite file", () => {
         "0049_remove_artifacts.sql",
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
       ])
 
       const tables = new Set(
@@ -501,6 +502,7 @@ describe("migrations on a real SQLite file", () => {
       expect(applyMigrations(db, migrations).map((migration) => migration.name)).toEqual([
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
       ])
       expect(
         db
@@ -549,7 +551,10 @@ describe("migrations on a real SQLite file", () => {
       )
 
       const applied = applyMigrations(db, migrations)
-      expect(applied.map((m) => m.name)).toEqual(["0051_session_lifetime_usage.sql"])
+      expect(applied.map((m) => m.name)).toEqual([
+        "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
+      ])
 
       const columns = db
         .query<{ name: string }, []>("PRAGMA table_info(session_rewound_usage)")
@@ -574,6 +579,56 @@ describe("migrations on a real SQLite file", () => {
         modelCalls: 0,
         rewindCount: 0,
       })
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
+      expect(applyMigrations(db, migrations)).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  test("0052_shared_memory upgrades cleanly from position 51 and reruns as a no-op", () => {
+    const path = freshPath("upgrade-51-to-52.db")
+    const db = openDatabase(path)
+    try {
+      const upTo51 = migrations.filter((migration) => migration.position <= 51)
+      expect(applyMigrations(db, upTo51)).toHaveLength(51)
+      const store = new SessionStore(db, join(runDir, "sessions-51"))
+      store.createSession(
+        {
+          id: "s-51",
+          titleKey: "untitled",
+          model: "test/alpha",
+          temperature: null,
+          reasoningEffort: null,
+          maxCheckpointWindowSize: null,
+          permission: null,
+          createdAt: 1,
+        },
+        null,
+      )
+      store.conversation.insertWindow("s-51", null, "H", 1)
+
+      const applied = applyMigrations(db, migrations)
+      expect(applied.map((m) => m.name)).toEqual(["0052_shared_memory.sql"])
+
+      const tables = new Set(
+        db
+          .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all()
+          .map((row) => row.name),
+      )
+      expect(tables.has("shared_memory_files")).toBe(true)
+      expect(tables.has("shared_memory_revisions")).toBe(true)
+      expect(tables.has("shared_memory_state")).toBe(true)
+      expect(tables.has("session_memory_views")).toBe(true)
+      expect(
+        db.query<{ id: number; head_revision: number; last_verified_revision: number; last_verified_at: number | null }, []>(
+          "SELECT id, head_revision, last_verified_revision, last_verified_at FROM shared_memory_state",
+        ).all(),
+      ).toEqual([{ id: 1, head_revision: 0, last_verified_revision: 0, last_verified_at: null }])
+      expect(
+        db.query<{ memory_dirty: number }, []>("SELECT memory_dirty FROM checkpoint_windows WHERE session_id = 's-51' AND position = 1").get(),
+      ).toEqual({ memory_dirty: 0 })
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       expect(applyMigrations(db, migrations)).toEqual([])
     } finally {
