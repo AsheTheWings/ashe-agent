@@ -124,7 +124,7 @@ const observation: SessionObservation = {
   execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
   userTurnIds: ["r1"],
   checkpointWindow: { position: 1, checkpointWindowSize: 12_000, maxCheckpointWindowSize: 200_000, reserve: 40_000, latestSnapshotId: null },
-  providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
+  providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null, cacheMeasuredInputTokens: null, modelCalls: 0, rewindCount: 0 },
   attention: [],
   pendingActions: [],
 }
@@ -488,7 +488,7 @@ describe("owned three-view rendering", () => {
         onViewChange: () => {},
         notifications: [],
         semanticEntries: sampleEntries,
-        sessionProviderUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null },
+        sessionProviderUsage: { inputTokens: 12_400, outputTokens: 3_200, reasoningTokens: null, cachedTokens: null, cacheMeasuredInputTokens: null, modelCalls: 0, rewindCount: 0 },
         checkpointWindowSnapshot: null,
         checkpointWindowUsage: [],
         sidebarPinned: true,

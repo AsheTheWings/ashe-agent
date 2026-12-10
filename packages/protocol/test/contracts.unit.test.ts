@@ -7,6 +7,7 @@ import {
   ModelCallDiscarded,
   OwnerIdentity,
   SelectionPatch,
+  SessionProviderUsage,
   SessionSummary,
   UploadStatus,
   methods,
@@ -267,5 +268,49 @@ describe("method contracts", () => {
     expect(methods["upload.create"]).toBeDefined()
     expect(methods["upload.append"]).toBeDefined()
     expect(methods["upload.finalize"]).toBeDefined()
+  })
+
+  test("SessionProviderUsage validates lifetime usage and rejects invalid counts", () => {
+    expect(
+      decodes(SessionProviderUsage, {
+        inputTokens: null,
+        outputTokens: null,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: 0,
+        rewindCount: 0,
+      }),
+    ).toBe(true)
+    expect(
+      decodes(SessionProviderUsage, {
+        inputTokens: 12_400,
+        outputTokens: 3_200,
+        reasoningTokens: 420,
+        cachedTokens: 6_000,
+        cacheMeasuredInputTokens: 10_000,
+        modelCalls: 5,
+        rewindCount: 2,
+      }),
+    ).toBe(true)
+    expect(
+      decodes(SessionProviderUsage, {
+        inputTokens: 100,
+        outputTokens: 10,
+        reasoningTokens: null,
+        cachedTokens: null,
+      }),
+    ).toBe(false)
+    expect(
+      decodes(SessionProviderUsage, {
+        inputTokens: 100,
+        outputTokens: 10,
+        reasoningTokens: null,
+        cachedTokens: null,
+        cacheMeasuredInputTokens: null,
+        modelCalls: -1,
+        rewindCount: 0,
+      }),
+    ).toBe(false)
   })
 })

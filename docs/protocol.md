@@ -222,8 +222,10 @@ the next section explains, and then sends any of these:
   rewind and fork eligibility, restore state, selection, current
   `checkpointWindow` state (`position`, `checkpointWindowSize`,
   `maxCheckpointWindowSize`, `reserve`, `latestSnapshotId`), aggregated
-  session `providerUsage` (`inputTokens`, `outputTokens`,
-  `reasoningTokens`, `cachedTokens`, each nullable), live session-owned
+  lifetime session `providerUsage` across retained and rewound model calls
+  starting from the copied prefix on fork (`inputTokens`, `outputTokens`,
+  `reasoningTokens`, `cachedTokens`, `cacheMeasuredInputTokens`, each nullable,
+  plus `modelCalls` and `rewindCount`), live session-owned
   `pendingActions`, and validated live attention hints. `OBSERVATION_CHANGED`
   names its canonical revision; any session event is an invalidation, and the
   snapshot itself creates no model input or agent wakeup.

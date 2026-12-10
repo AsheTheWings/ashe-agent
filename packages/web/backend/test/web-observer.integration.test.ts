@@ -85,7 +85,7 @@ describe("web observer", () => {
               execution: { activeTurnId: "r1", activity: "working", canRetry: false, retryReason: null, canRewind: true, canFork: false, activeWorkflow: "none", restorePending: false },
               userTurnIds: ["r1"],
               checkpointWindow: { position: 1, checkpointWindowSize: 0, maxCheckpointWindowSize: null, reserve: 40_000, latestSnapshotId: null },
-              providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null },
+              providerUsage: { inputTokens: null, outputTokens: null, reasoningTokens: null, cachedTokens: null, cacheMeasuredInputTokens: null, modelCalls: 0, rewindCount: 0 },
               attention: [],
               pendingActions: [],
             })
