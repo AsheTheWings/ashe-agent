@@ -3,6 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./inputs/shapes": {
+      "types": "./src/inputs/shapes.ts",
+      "default": "./src/inputs/shapes.ts"
+    },
+    "./tools/builtin": {
+      "types": "./src/tools/builtin.ts",
+      "default": "./src/tools/builtin.ts"
+    },
+    "./tools/mcp/credentials": {
+      "types": "./src/tools/mcp/credentials.ts",
+      "default": "./src/tools/mcp/credentials.ts"
+    }
+  },
   "dependencies": {
     "@ashe-agent/codemode": "workspace:*",
     "@ashe-agent/platform": "workspace:*",
