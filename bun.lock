@@ -23,6 +23,7 @@
       "name": "@ashe-agent/cli",
       "version": "0.0.0",
       "dependencies": {
+        "@ashe-agent/acp": "workspace:*",
         "@ashe-agent/platform": "workspace:*",
         "@ashe-agent/protocol": "workspace:*",
         "effect": "4.1.0",

@@ -375,8 +375,12 @@ global options:
 
 commands:
   exec [opts] [prompt...]   Run one prompt to completion (remote, or --local ephemeral server;
+                            --session <sid> [--mode steer|queue] to continue an existing session,
                             --auto-approve once|always|reject [default: reject],
                             --on-question skip|fail [default: skip], --harness-bin <path>, --out <dir>)
+  acp [opts]                Run a stable ACP v1 stdio JSON-RPC server (remote, or --local ephemeral server;
+                            --auto-approve ask|once|always|reject [default: ask],
+                            --on-question surface|skip|fail [default: surface], --out <dir>)
   login --password-file <p> Sign in to a development server via password exchange
   logout                    Remove saved development sign-in credentials
   check                     Validate CLI configuration and print resolved paths and server URL
