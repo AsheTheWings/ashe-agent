@@ -1,7 +1,7 @@
 import { Client, ProtocolError, StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client"
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 import { Redacted, Result } from "effect"
-import { appendReturnHint, type Tool, type ToolResult } from "../../agent/tools.ts"
+import { appendReturnHint, type Tool, type ToolResult, type ToolRun } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import type { McpServers } from "../../inputs/shapes.ts"
 import { parseEnvFile, parseHeadersFile, readCredentials } from "./credentials.ts"
@@ -45,6 +45,21 @@ interface Connection {
 
 /** How long a liveness check after a failed request waits for the server's answer. */
 const PROBE_TIMEOUT_MS = 5_000
+
+/**
+ * Maximum signed 32-bit `setTimeout` delay (~24.8 days), passed to
+ * `@modelcontextprotocol/client`'s `callTool` so the SDK's 60-second default
+ * request timer never preempts `ToolExecutionPolicy` (`run.signal`).
+ */
+export const MCP_CALL_TOOL_TIMEOUT_MS = 2_147_483_647
+
+/** Request options for `Client.callTool`, leaving timeout enforcement to `run.signal`. */
+export const callToolRequestOptions = (
+  run: Pick<ToolRun, "signal">,
+): { readonly signal: AbortSignal; readonly timeout: number } => ({
+  signal: run.signal,
+  timeout: MCP_CALL_TOOL_TIMEOUT_MS,
+})
 
 const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -276,7 +291,7 @@ export class McpRegistry {
         try {
           result = (await connection.client.callTool(
             { name: listed.tool, arguments: (args ?? {}) as Record<string, unknown> },
-            { signal: run.signal },
+            callToolRequestOptions(run),
           )) as Record<string, unknown>
         } catch (error) {
           if (run.signal.aborted) throw error

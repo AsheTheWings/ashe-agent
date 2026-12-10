@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { systemToolClock, type Tool, type ToolRun } from "../src/agent/tools.ts"
+import { systemToolClock, toolPolicy, type Tool, type ToolRun } from "../src/agent/tools.ts"
 import type { McpServers } from "../src/inputs/shapes.ts"
 import { McpRegistry, type Collision } from "../src/tools/mcp/servers.ts"
 import { mcpHandler } from "./fixtures/mcp-server.ts"
-import { AgentHarness, callTools, say } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, ManualClock, say } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const fixture = join(import.meta.dir, "fixtures", "mcp-server.ts")
@@ -414,6 +414,51 @@ describe("MCP servers", () => {
       expect(names(registry.tools(true))).toEqual([])
     } finally {
       silent.stop(true)
+    }
+  }, 30_000)
+
+  test("a slow MCP tool call honors ToolExecutionPolicy and leaves the healthy server registered", async () => {
+    const handler = mcpHandler("live", ["slow", "echo"], true)
+    const slowGate = gate()
+    let slowStarted = false
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        const body = request.method === "POST" ? ((await request.clone().json()) as Record<string, any>) : null
+        if (body?.method === "tools/call" && body.params?.name === "slow") {
+          slowStarted = true
+          await slowGate.promise
+          return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "finished" }] } })
+        }
+        return handler.fetch(request)
+      },
+    })
+    const unavailable: Array<string> = []
+    const registry = flakyRegistry(server.port!, unavailable)
+    const clock = new ManualClock()
+    const h = new AgentHarness({ tools: () => registry.tools(true), toolPolicy: toolPolicy(500, { live_slow: 80 }, clock) })
+    try {
+      await registry.start()
+      const id = h.create()
+      h.model.next(callTools([{ name: "live_slow", args: {} }]), say("continued"))
+      h.input(id, "run slow")
+      await waitFor("the slow MCP call to reach the server", () => (slowStarted ? true : undefined))
+      await clock.advance(80)
+      await h.turnsEnded(id, 1)
+      const results = h.events(id).map((event) => event.event as Record<string, unknown>).filter((event) => event.type === "TOOL_CALL_RESULT")
+      expect(results).toHaveLength(1)
+      expect(results[0]).toMatchObject({ outcome: "failed" })
+      expect(String(results[0]!.content)).toContain("timed out after 80 ms")
+      expect(unavailable).toEqual([])
+      expect(names(registry.tools(true))).toEqual(["live_echo", "live_slow"])
+      const echo = registry.tools(true).find((candidate) => candidate.spec.name === "live_echo")!
+      expect(await echo.run({ text: "ok" }, run)).toEqual({ outcome: "success", content: [{ type: "text", text: 'live:echo:{"text":"ok"}' }] })
+    } finally {
+      slowGate.open()
+      await h.cleanup()
+      await registry.stop()
+      server.stop(true)
     }
   }, 30_000)
 

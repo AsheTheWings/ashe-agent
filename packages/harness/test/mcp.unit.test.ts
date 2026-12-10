@@ -1,7 +1,8 @@
+import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client"
 import { describe, expect, test } from "bun:test"
 import { Redacted, Result } from "effect"
 import { parseEnvFile, parseHeadersFile, readCredentials } from "../src/tools/mcp/credentials.ts"
-import { registeredName } from "../src/tools/mcp/servers.ts"
+import { callToolRequestOptions, MCP_CALL_TOOL_TIMEOUT_MS, registeredName } from "../src/tools/mcp/servers.ts"
 
 const file = (text: string, mode = 0o600) => () => ({ kind: "ok" as const, text, mode })
 
@@ -25,5 +26,14 @@ describe("MCP credentials", () => {
   test("registered names join server and tool and replace other characters with _", () => {
     expect(registeredName("docs", "search.v2")).toBe("docs_search_v2")
     expect(registeredName("my-server", "a b/c")).toBe("my-server_a_b_c")
+  })
+
+  test("callTool request options pass a 32-bit-safe timeout above the SDK default and forward the run signal", () => {
+    const controller = new AbortController()
+    const options = callToolRequestOptions({ signal: controller.signal })
+    expect(options.signal).toBe(controller.signal)
+    expect(options.timeout).toBe(MCP_CALL_TOOL_TIMEOUT_MS)
+    expect(options.timeout).toBeGreaterThan(DEFAULT_REQUEST_TIMEOUT_MSEC)
+    expect(options.timeout).toBeLessThanOrEqual(2_147_483_647)
   })
 })
