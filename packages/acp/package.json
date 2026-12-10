@@ -1,0 +1,14 @@
+{
+  "name": "@ashe-agent/acp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.2",
+    "@ashe-agent/protocol": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

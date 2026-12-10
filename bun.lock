@@ -10,6 +10,15 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/acp": {
+      "name": "@ashe-agent/acp",
+      "version": "0.0.0",
+      "dependencies": {
+        "@agentclientprotocol/sdk": "2.13.2",
+        "@ashe-agent/protocol": "workspace:*",
+        "zod": "4.6.7",
+      },
+    },
     "packages/cli": {
       "name": "@ashe-agent/cli",
       "version": "0.0.0",
@@ -154,6 +163,10 @@
     },
   },
   "packages": {
+    "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@2.13.2", "", { "peerDependencies": { "@modelcontextprotocol/server": "^2.4.0", "zod": "^3.25.76 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/server"] }, "sha512-In+QiV+B2u5O4vC1TVTxRojsy+aFI8wdFJOUC7x9n2MdUzpRv6G2mR1O8kxAYhoIChVyTrrfTbi/cCcumWgqSQ=="],
+
+    "@ashe-agent/acp": ["@ashe-agent/acp@workspace:packages/acp"],
+
     "@ashe-agent/cli": ["@ashe-agent/cli@workspace:packages/cli"],
 
     "@ashe-agent/codemode": ["@ashe-agent/codemode@workspace:packages/codemode"],

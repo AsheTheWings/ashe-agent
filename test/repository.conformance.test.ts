@@ -99,6 +99,7 @@ describe("package boundaries", () => {
   test("nested web, cli, platform, and harness packages keep strict dependency and runtime isolation", async () => {
     const platformDeps = manifestDependencies(await readJson("packages/platform/package.json"))
     const harnessDeps = manifestDependencies(await readJson("packages/harness/package.json"))
+    const acpDeps = manifestDependencies(await readJson("packages/acp/package.json"))
     const cliDeps = manifestDependencies(await readJson("packages/cli/package.json"))
     const sharedDeps = manifestDependencies(await readJson("packages/web/shared/package.json"))
     const backendDeps = manifestDependencies(await readJson("packages/web/backend/package.json"))
@@ -109,13 +110,18 @@ describe("package boundaries", () => {
       expect(dep.startsWith("@ashe-agent/")).toBe(false)
     }
 
-    // packages/cli and packages/web/* never depend on @ashe-agent/harness
-    for (const deps of [cliDeps, sharedDeps, backendDeps, clientDeps]) {
+    // packages/acp, packages/cli, and packages/web/* never depend on @ashe-agent/harness
+    for (const deps of [acpDeps, cliDeps, sharedDeps, backendDeps, clientDeps]) {
       expect(deps).not.toContain("@ashe-agent/harness")
     }
 
-    // packages/harness never depends on cli or web packages
+    // packages/acp stays decoupled from CLI and web packages
     for (const forbidden of ["@ashe-agent/cli", "@ashe-agent/web-shared", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
+      expect(acpDeps).not.toContain(forbidden)
+    }
+
+    // packages/harness never depends on acp, cli, or web packages
+    for (const forbidden of ["@ashe-agent/acp", "@ashe-agent/cli", "@ashe-agent/web-shared", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
       expect(harnessDeps).not.toContain(forbidden)
     }
 
@@ -146,7 +152,12 @@ describe("package boundaries", () => {
     expect(clientForbiddenImports).toEqual([])
 
     const nonHarnessImportsOfHarness: Array<string> = []
-    for (const pattern of ["packages/cli/src/**/*.ts", "packages/web/backend/src/**/*.ts", "packages/web/shared/src/**/*.ts"]) {
+    for (const pattern of [
+      "packages/acp/src/**/*.ts",
+      "packages/cli/src/**/*.ts",
+      "packages/web/backend/src/**/*.ts",
+      "packages/web/shared/src/**/*.ts",
+    ]) {
       for await (const path of new Glob(pattern).scan(root)) {
         const text = await read(path)
         if (/["']@ashe-agent\/harness(?:\/[^"']*)?["']/.test(text)) nonHarnessImportsOfHarness.push(path)
