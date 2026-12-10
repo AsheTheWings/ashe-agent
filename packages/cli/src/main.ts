@@ -10,6 +10,15 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { createInterface } from "node:readline/promises"
+import { Readable, Writable } from "node:stream"
+import {
+  createAcpAgent,
+  ndJsonStream,
+  type AcpHarnessListeners,
+  type AcpHarnessPort,
+  type AcpPermissionPolicy,
+  type AcpQuestionPolicy,
+} from "@ashe-agent/acp"
 import {
   methodNames,
   PERMISSION_ACTION,
@@ -48,6 +57,7 @@ import {
   isSessionActive,
   performDevLogin,
   resolveAuthToken,
+  uploadAttachmentBytes,
   uploadLocalFile,
   type ActionExecuteParams,
 } from "./client.ts"
@@ -129,6 +139,18 @@ const parseOnQuestion = (raw: string | undefined): QuestionPolicy => {
   if (raw === undefined) return null
   if (raw === "skip" || raw === "fail") return raw
   throw new UsageError(`--on-question must be skip or fail, got ${JSON.stringify(raw)}`)
+}
+
+const parseAcpPermissionPolicy = (raw: string | undefined): AcpPermissionPolicy => {
+  if (raw === undefined) return "ask"
+  if (raw === "ask" || raw === "once" || raw === "always" || raw === "reject") return raw
+  throw new UsageError(`--auto-approve must be ask, once, always, or reject, got ${JSON.stringify(raw)}`)
+}
+
+const parseAcpQuestionPolicy = (raw: string | undefined): AcpQuestionPolicy => {
+  if (raw === undefined) return "surface"
+  if (raw === "surface" || raw === "skip" || raw === "fail") return raw
+  throw new UsageError(`--on-question must be surface, skip, or fail, got ${JSON.stringify(raw)}`)
 }
 
 const VALID_WAIT_REASONS = new Set(["idle", "action", "workflow", "window_seeded", "error", "any"])
@@ -1410,6 +1432,8 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
     case "exec": {
       const f = parseCommandFlags(args, {
         valueFlags: [
+          "--session",
+          "--mode",
           "--file",
           "--attach",
           "--title",
@@ -1432,18 +1456,32 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       if (prompt === "" && attachPaths.length === 0) {
         throw new UsageError("exec requires a prompt (--file, --stdin, or positional text) or --attach <path>")
       }
+      const existingSessionId = oneValue(f, "--session")
+      const modeRaw = oneValue(f, "--mode")
+      if (modeRaw !== undefined && modeRaw !== "steer" && modeRaw !== "queue") {
+        throw new UsageError(`--mode must be steer or queue, got ${JSON.stringify(modeRaw)}`)
+      }
+      if (modeRaw !== undefined && existingSessionId === undefined) {
+        throw new UsageError("--mode requires --session <sessionId>")
+      }
+      const name = oneValue(f, "--name")
+      if (name !== undefined && existingSessionId !== undefined) {
+        throw new UsageError("--name cannot be combined with --session <sessionId>")
+      }
       const local = f.booleans.has("--local")
       const harnessBinFlag = oneValue(f, "--harness-bin")
       if (harnessBinFlag !== undefined && !isAbsolute(harnessBinFlag)) {
         throw new UsageError("--harness-bin must be an absolute path")
       }
       const harnessBin = harnessBinFlag ?? inputs.cliHarnessBin
-      const selection = buildSelectionPatch(f, {
-        model: inputs.cliDefaultModel,
-        title: inputs.cliDefaultTitle,
-        maxCheckpointWindowSize: inputs.cliMaxCheckpointWindowSize,
-      })
-      const name = oneValue(f, "--name")
+      const selection =
+        existingSessionId === undefined
+          ? buildSelectionPatch(f, {
+              model: inputs.cliDefaultModel,
+              title: inputs.cliDefaultTitle,
+              maxCheckpointWindowSize: inputs.cliMaxCheckpointWindowSize,
+            })
+          : buildSelectionPatch(f)
       const autoApprove = parseAutoApprove(oneValue(f, "--auto-approve")) ?? "reject"
       const onQuestion = parseOnQuestion(oneValue(f, "--on-question")) ?? "skip"
       const timeoutSec = parseIntFlag(f, "--timeout", { min: 1 }) ?? 3600
@@ -1493,10 +1531,15 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         client = new AsheClient(wsUrl, driver.handlers)
         await client.connect(token, [PERMISSION_ACTION, QUESTIONS_ACTION])
 
-        const created = await client.rpc("session.create", selection === undefined ? {} : { selection })
-        const sessionId = created.session.id
-        if (name !== undefined) {
-          await client.rpc("session.setTitle", { sessionId, title: name })
+        let sessionId: string
+        if (existingSessionId !== undefined) {
+          sessionId = existingSessionId
+        } else {
+          const created = await client.rpc("session.create", selection === undefined ? {} : { selection })
+          sessionId = created.session.id
+          if (name !== undefined) {
+            await client.rpc("session.setTitle", { sessionId, title: name })
+          }
         }
         driver.bind(client, sessionId)
         const sub = await client.rpc("session.subscribe", { sessionId, replay: "compact" })
@@ -1507,6 +1550,8 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
           sessionId,
           text: prompt,
           submissionId: crypto.randomUUID(),
+          ...(modeRaw === undefined ? {} : { mode: modeRaw }),
+          ...(existingSessionId !== undefined && selection !== undefined ? { selection } : {}),
           ...(attachments.length === 0 ? {} : { attachments: [...attachments] }),
         })
 
@@ -1519,6 +1564,169 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
         return 0
       } finally {
         waitingForIdle = false
+        process.off("SIGINT", shutdown)
+        process.off("SIGTERM", shutdown)
+        client?.close()
+        if (localHandle !== null) await localHandle.stop()
+      }
+    }
+
+    case "acp": {
+      const f = parseCommandFlags(args, {
+        valueFlags: [
+          "--title",
+          "--model",
+          "--effort",
+          "--temperature",
+          "--max-window",
+          "--auto-approve",
+          "--on-question",
+          "--timeout",
+          "--max-retries",
+          "--out",
+          "--harness-bin",
+        ],
+        boolFlags: ["--local"],
+      })
+      requirePositionals(f, 0, 0, "acp takes no positional arguments")
+      const local = f.booleans.has("--local")
+      const harnessBinFlag = oneValue(f, "--harness-bin")
+      if (harnessBinFlag !== undefined && !isAbsolute(harnessBinFlag)) {
+        throw new UsageError("--harness-bin must be an absolute path")
+      }
+      const harnessBin = harnessBinFlag ?? inputs.cliHarnessBin
+      const defaultSelection = buildSelectionPatch(f, {
+        model: inputs.cliDefaultModel,
+        title: inputs.cliDefaultTitle,
+        maxCheckpointWindowSize: inputs.cliMaxCheckpointWindowSize,
+      })
+      const permissionPolicy = parseAcpPermissionPolicy(oneValue(f, "--auto-approve"))
+      const questionPolicy = parseAcpQuestionPolicy(oneValue(f, "--on-question"))
+      const turnTimeoutSec = parseIntFlag(f, "--timeout", { min: 1 }) ?? 3600
+      const maxConsecutiveRetries = parseIntFlag(f, "--max-retries", { min: 0 }) ?? 4
+      const outDir = oneValue(f, "--out")
+      if (outDir !== undefined) mkdirSync(outDir, { recursive: true })
+
+      let localHandle: Awaited<ReturnType<typeof startLocalHarnessServer>> | null = null
+      let client: AsheClient | null = null
+      let activeConnection: { close: () => void } | null = null
+      const listenerSet = new Set<AcpHarnessListeners>()
+      let primaryExportSessionId: string | null = null
+      let shuttingDown = false
+      const shutdown = () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        activeConnection?.close()
+      }
+      process.on("SIGINT", shutdown)
+      process.on("SIGTERM", shutdown)
+
+      try {
+        let wsUrl: string
+        let token: string
+        if (local) {
+          localHandle = await startLocalHarnessServer({
+            harnessBin,
+            home: inputs.home,
+          })
+          wsUrl = localHandle.wsUrl
+          token = localHandle.token
+        } else {
+          wsUrl = requireServerUrl(inputs)
+          token = await resolveAuthToken(inputs, wsUrl)
+        }
+        if (shuttingDown) return 0
+
+        client = new AsheClient(wsUrl, {
+          onEvent: (ev) => {
+            for (const listener of listenerSet) listener.onEvent(ev)
+          },
+          onAction: (action) => {
+            for (const listener of listenerSet) listener.onAction(action)
+          },
+          onActionCancel: (notice) => {
+            for (const listener of listenerSet) listener.onActionCancel(notice)
+          },
+          onClose: (code, reason) => {
+            for (const listener of listenerSet) listener.onClose(code, reason)
+          },
+        })
+        await client.connect(token, [PERMISSION_ACTION, QUESTIONS_ACTION])
+        if (shuttingDown) return 0
+
+        const activeClient = client
+        const port: AcpHarnessPort = {
+          get connected() {
+            return activeClient.connected
+          },
+          rpc: (method, params, timeoutMs) => activeClient.rpc(method, params, timeoutMs),
+          uploadAttachment: (draftId, attachment) => uploadAttachmentBytes(activeClient, draftId, attachment),
+          subscribeListeners(listeners) {
+            listenerSet.add(listeners)
+            return () => {
+              listenerSet.delete(listeners)
+            }
+          },
+          ...(outDir === undefined
+            ? {}
+            : {
+                async exportSessionArtifacts(sessionId, events, meta) {
+                  if (primaryExportSessionId === null) primaryExportSessionId = sessionId
+                  const targetDir = primaryExportSessionId === sessionId ? outDir : join(outDir, sessionId)
+                  mkdirSync(targetDir, { recursive: true })
+                  writeFileSync(
+                    join(targetDir, "events.jsonl"),
+                    events.length === 0 ? "" : `${events.map((ev) => JSON.stringify(ev)).join("\n")}\n`,
+                  )
+                  if (activeClient.connected) {
+                    const [observe, timelines, windows, snapUsage] = await Promise.all([
+                      activeClient.rpc("session.observe", { sessionId }).catch(() => null),
+                      activeClient.rpc("session.timelines.get", { sessionId }).catch(() => null),
+                      activeClient.rpc("session.checkpointWindows.list", { sessionId }).catch(() => null),
+                      fetchSnapshotsAndUsage(activeClient, sessionId, { includeSamples: true }).catch(() => null),
+                    ])
+                    if (observe !== null) writeFileSync(join(targetDir, "observe.json"), `${JSON.stringify(observe, null, 2)}\n`)
+                    if (timelines !== null) writeFileSync(join(targetDir, "timelines.json"), `${JSON.stringify(timelines, null, 2)}\n`)
+                    if (windows !== null) writeFileSync(join(targetDir, "windows.json"), `${JSON.stringify(windows, null, 2)}\n`)
+                    if (snapUsage !== null) {
+                      writeFileSync(join(targetDir, "snapshots.json"), `${JSON.stringify(snapUsage.snapshots, null, 2)}\n`)
+                      writeFileSync(join(targetDir, "usage.json"), `${JSON.stringify(snapUsage.usageByCallId, null, 2)}\n`)
+                      writeFileSync(
+                        join(targetDir, "sampled-snapshots.json"),
+                        `${JSON.stringify(snapUsage.sampledSnapshots, null, 2)}\n`,
+                      )
+                    }
+                  }
+                  writeFileSync(join(targetDir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`)
+                },
+              }),
+        }
+
+        const runtime = createAcpAgent({
+          port,
+          version: revision,
+          ...(defaultSelection === undefined ? {} : { defaultSelection }),
+          permissionPolicy,
+          questionPolicy,
+          turnTimeoutSec,
+          retry: { maxConsecutiveRetries },
+          onDiagnostic: (msg) => process.stderr.write(`aa acp: ${msg}\n`),
+        })
+
+        const inputStream = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>
+        const outputStream = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>
+        const connection = runtime.app.connect(ndJsonStream(outputStream, inputStream))
+        activeConnection = connection
+        if (shuttingDown) connection.close()
+
+        try {
+          await connection.closed
+        } finally {
+          activeConnection = null
+          await runtime.dispose()
+        }
+        return 0
+      } finally {
         process.off("SIGINT", shutdown)
         process.off("SIGTERM", shutdown)
         client?.close()

@@ -567,6 +567,30 @@ describe("the bundle", () => {
       expect(existsSync(join(outDir, "events.jsonl"))).toBe(true)
       expect(existsSync(join(outDir, "observe.json"))).toBe(true)
 
+      // Qualified bin/aa also serves ACP v1 initialize over stdio using the sibling bin/ashe-agent.
+      const initReq = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })}\n`
+      const acpChild = Bun.spawn([cliBinary, "--home", homeDir, "acp", "--local"], {
+        env,
+        cwd: cliDir,
+        stdin: new TextEncoder().encode(initReq),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [acpStdout, acpStderr, acpCode] = await Promise.all([
+        new Response(acpChild.stdout).text(),
+        new Response(acpChild.stderr).text(),
+        acpChild.exited,
+      ])
+      expect({ acpCode, acpStderr }).toMatchObject({ acpCode: 0 })
+      const initResp = JSON.parse(acpStdout.trim().split("\n")[0]!) as {
+        id: number
+        result: { protocolVersion: number; agentInfo?: { name?: string; version?: string } }
+      }
+      expect(initResp.id).toBe(1)
+      expect(initResp.result.protocolVersion).toBe(1)
+      expect(initResp.result.agentInfo?.name).toBe("ashe-agent")
+      expect(initResp.result.agentInfo?.version).toMatch(/^[0-9a-f]{40}$/)
+
       const tokens = Bun.spawnSync([binary, "token", "list"], {
         env: { ...env, ASHE_AGENT_HOME: homeDir, ASHE_AGENT_PROFILE: "development" },
         cwd: cliDir,

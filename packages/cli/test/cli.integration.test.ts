@@ -656,6 +656,35 @@ describe("aa CLI integration", () => {
     const meta = JSON.parse(readFileSync(join(outDir, "meta.json"), "utf8"))
     expect(meta.error).toBeNull()
 
+    // --session continues the same persisted session across a second aa exec --local invocation.
+    const outDir2 = join(dir, "local-exec-resume-out")
+    const execResumed = await aa([
+      "--home",
+      localHome,
+      "exec",
+      "--local",
+      "--session",
+      meta.sessionId,
+      "--out",
+      outDir2,
+      "--auto-approve",
+      "once",
+      "second local turn",
+    ])
+    expect(execResumed.code).toBe(0)
+    const meta2 = JSON.parse(readFileSync(join(outDir2, "meta.json"), "utf8"))
+    expect(meta2.sessionId).toBe(meta.sessionId)
+    expect(meta2.error).toBeNull()
+    const resumedEvents = readFileSync(join(outDir2, "events.jsonl"), "utf8")
+    expect(resumedEvents).toContain("trigger-permission")
+    expect(resumedEvents).toContain("second local turn")
+
+    // Invalid flag combinations fail with usage code 64.
+    const badMode = await aa(["--home", localHome, "exec", "--local", "--mode", "steer", "hello"])
+    expect(badMode.code).toBe(64)
+    const badName = await aa(["--home", localHome, "exec", "--local", "--session", meta.sessionId, "--name", "nope", "hello"])
+    expect(badName.code).toBe(64)
+
     // Ephemeral API token must be revoked on exit.
     const tokens = await runCmd(
       [process.execPath, harnessMain, "token", "list"],

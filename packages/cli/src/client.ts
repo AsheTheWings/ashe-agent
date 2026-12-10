@@ -308,26 +308,24 @@ export class AsheClient {
 
 const UPLOAD_CHUNK_BYTES = 512 * 1024
 
-/** Uploads a local file through the resumable upload protocol and returns its retained attachment ref. */
-export const uploadLocalFile = async (
+/** Uploads raw bytes through the resumable upload protocol and returns a retained attachment ref. */
+export const uploadAttachmentBytes = async (
   client: AsheClient,
   draftId: string,
-  filePath: string,
+  attachment: { readonly fileName: string; readonly mediaType: string; readonly bytes: Uint8Array },
 ): Promise<RetainedAttachmentRef> => {
-  const bytes = readFileSync(filePath)
-  const digest = createHash("sha256").update(bytes).digest("hex")
-  const name = basename(filePath)
-  const mediaType = guessMediaType(filePath)
+  const buf = Buffer.from(attachment.bytes.buffer, attachment.bytes.byteOffset, attachment.bytes.byteLength)
+  const digest = createHash("sha256").update(buf).digest("hex")
   let upload = (
     await client.rpc("upload.create", {
       draftId,
-      name,
-      mediaType,
-      size: bytes.byteLength,
+      name: attachment.fileName,
+      mediaType: attachment.mediaType,
+      size: buf.byteLength,
     })
   ).upload
-  for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK_BYTES) {
-    const chunk = bytes.subarray(offset, Math.min(bytes.byteLength, offset + UPLOAD_CHUNK_BYTES))
+  for (let offset = 0; offset < buf.byteLength; offset += UPLOAD_CHUNK_BYTES) {
+    const chunk = buf.subarray(offset, Math.min(buf.byteLength, offset + UPLOAD_CHUNK_BYTES))
     upload = (
       await client.rpc("upload.append", {
         uploadId: upload.uploadId,
@@ -339,12 +337,12 @@ export const uploadLocalFile = async (
   upload = (
     await client.rpc("upload.finalize", {
       uploadId: upload.uploadId,
-      size: bytes.byteLength,
+      size: buf.byteLength,
       digest,
     })
   ).upload
   if (upload.attachmentId === undefined || upload.contentId === undefined) {
-    throw new Error(`upload.finalize for ${filePath} did not return a retained attachment identity`)
+    throw new Error(`upload.finalize for ${attachment.fileName} did not return a retained attachment identity`)
   }
   return {
     attachmentId: upload.attachmentId,
@@ -355,6 +353,18 @@ export const uploadLocalFile = async (
     digest,
   }
 }
+
+/** Uploads a local file through the resumable upload protocol and returns its retained attachment ref. */
+export const uploadLocalFile = async (
+  client: AsheClient,
+  draftId: string,
+  filePath: string,
+): Promise<RetainedAttachmentRef> =>
+  uploadAttachmentBytes(client, draftId, {
+    fileName: basename(filePath),
+    mediaType: guessMediaType(filePath),
+    bytes: readFileSync(filePath),
+  })
 
 /** Whether a session still has running turns, active context workflows, queued inputs, or pending actions. */
 export const isSessionActive = (obs: SessionObservation): boolean =>

@@ -18,17 +18,18 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of nine packages. `packages/platform`
+The repository is a Bun workspace of ten packages. `packages/platform`
 holds the shared input layering, OpenTelemetry SDK and signal-catalog
 primitives, SQLite open/dump helpers, and bounded worker-limit utilities;
 `packages/harness` holds the harness input slice, store, WebSocket server,
 turn loop, and the `ashe-agent` command; `packages/protocol` the protocol's
 message schemas; `packages/codemode` the interpreter that runs code mode
-programs; `packages/cli` the stateless `aa` CLI client; and nested
-`packages/web/shared`, `packages/web/chess`, `packages/web/backend`, and
-`packages/web/client` hold the web wire contracts, the first-party Chess
-domain/engine/UI package, the Bun Full BFF web backend, and the built-in
-browser client.
+programs; `packages/acp` the stable ACP v1 adapter over the harness
+protocol; `packages/cli` the stateless `aa` CLI client and ACP entry point;
+and nested `packages/web/shared`, `packages/web/chess`,
+`packages/web/backend`, and `packages/web/client` hold the web wire
+contracts, the first-party Chess domain/engine/UI package, the Bun Full BFF
+web backend, and the built-in browser client.
 
 ## Set up
 
