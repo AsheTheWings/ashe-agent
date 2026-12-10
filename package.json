@@ -15,6 +15,7 @@
     "test:component": "bun scripts/task.ts test:component",
     "test:integration": "bun scripts/task.ts test:integration",
     "test:conformance": "bun scripts/task.ts test:conformance",
+    "test:eval-harbor": "bun scripts/task.ts test:eval-harbor",
     "dev:web": "bun scripts/task.ts dev:web",
     "build:web-client": "bun scripts/task.ts build:web-client",
     "build:web": "bun scripts/task.ts build:web",

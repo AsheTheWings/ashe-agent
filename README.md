@@ -18,7 +18,7 @@ revision.
 
 ## Repository
 
-The repository is a Bun workspace of ten packages. `packages/platform`
+The repository is a Bun workspace of eleven packages. `packages/platform`
 holds the shared input layering, OpenTelemetry SDK and signal-catalog
 primitives, SQLite open/dump helpers, and bounded worker-limit utilities;
 `packages/harness` holds the harness input slice, store, WebSocket server,
@@ -26,10 +26,11 @@ turn loop, and the `ashe-agent` command; `packages/protocol` the protocol's
 message schemas; `packages/codemode` the interpreter that runs code mode
 programs; `packages/acp` the stable ACP v1 adapter over the harness
 protocol; `packages/cli` the stateless `aa` CLI client and ACP entry point;
-and nested `packages/web/shared`, `packages/web/chess`,
-`packages/web/backend`, and `packages/web/client` hold the web wire
-contracts, the first-party Chess domain/engine/UI package, the Bun Full BFF
-web backend, and the built-in browser client.
+nested `packages/web/shared`, `packages/web/chess`, `packages/web/backend`,
+and `packages/web/client` hold the web wire contracts, the first-party
+Chess domain/engine/UI package, the Bun Full BFF web backend, and the
+built-in browser client; and `packages/eval` holds the development-only
+evaluation core and Harbor adapter (excluded from shipped artifacts).
 
 ## Set up
 
@@ -141,3 +142,5 @@ directory; see [commands](docs/commands.md#aa).
 - [Storage](docs/storage.md): the database, its migrations, and dumps.
 - [Testing](docs/testing.md): the fast gate and the command for each test
   class.
+- [Evaluation](docs/evaluation.md): the `@ashe-agent/eval` scorecard/ATIF CLI,
+  Harbor `0.28.0` adapter, and offline Unix-socket LLM bridge.

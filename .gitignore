@@ -1,3 +1,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
+packages/eval/harbor/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/

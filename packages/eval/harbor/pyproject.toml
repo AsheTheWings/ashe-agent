@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ashe-agent-harbor"
+version = "0.0.0"
+description = "Harbor 0.28.0 custom agent adapter and offline Unix-socket LLM bridge for AsheAgent."
+requires-python = ">=3.12"
+dependencies = [
+    "harbor==0.28.0",
+]
+
+[project.scripts]
+ashe-harbor-bridge = "ashe_agent_harbor.bridge:main"
+ashe-harbor-run = "ashe_agent_harbor.runner:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ashe_agent_harbor"]

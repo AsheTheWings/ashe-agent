@@ -312,6 +312,33 @@ const steps = async (all: ReadonlyArray<() => Promise<number>>) => {
   return 0
 }
 
+/** Runs the Python Harbor adapter tests hermetically under `uv --frozen` with an explicit env allowlist. */
+const testEvalHarbor = async () => {
+  process.stdout.write("\n== eval harbor tests ==\n")
+  const uv = Bun.which("uv")
+  if (uv === null) {
+    process.stderr.write("test:eval-harbor requires `uv` on PATH\n")
+    return 1
+  }
+  const home = mkdtempSync(join(tmpdir(), "ashe-agent-eval-harbor-home-"))
+  try {
+    const base = testEnvironment(home)
+    const uvDir = dirname(uv)
+    const harborDir = join(root, "packages/eval/harbor")
+    const env: Record<string, string> = {
+      ...base,
+      PATH: `${uvDir}:${base.PATH}`,
+      PYTHONDONTWRITEBYTECODE: "1",
+    }
+    return await run(
+      [uv, "run", "--frozen", "--project", harborDir, "python3", "-m", "unittest", "discover", "-s", join(harborDir, "tests"), "-t", harborDir, "-v"],
+      env,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
 /** The fast gate: typecheck, then the unit, component, and conformance tests. */
 const gate = () => steps([typecheck, () => test("unit"), () => test("component"), () => test("conformance")])
 
@@ -321,6 +348,7 @@ const tasks: Record<string, () => Promise<number>> = {
   "test:component": () => test("component"),
   "test:integration": () => test("integration"),
   "test:conformance": () => test("conformance"),
+  "test:eval-harbor": testEvalHarbor,
   "dev:web": devWeb,
   "build:web-client": buildWebClient,
   "build:web": buildWeb,
