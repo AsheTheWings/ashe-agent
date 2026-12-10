@@ -1,8 +1,25 @@
 import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+const removeTree = (path: string) => {
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  if (!stat.isDirectory()) {
+    unlinkSync(path)
+    return
+  }
+  chmodSync(path, 0o700)
+  for (const entry of readdirSync(path)) removeTree(join(path, entry))
+  rmdirSync(path)
+}
 import {
   CHESS_MENTOR_TITLE,
   CHESS_PROVIDER_ID,
@@ -335,7 +352,7 @@ done
       await harnessProc.exited
     }
     api?.stop(true)
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    if (dir) removeTree(dir)
   })
 
   test("registers chess-mentor title, enforces scoped toolset isolation, stores PNG snapshot via content.store, and syncs live over /v1/web-state v3", async () => {

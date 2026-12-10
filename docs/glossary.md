@@ -73,7 +73,7 @@ The terms these docs use, with the meaning they have in AsheAgent.
   workflow.
 - **Active workflow**: the session-level workflow currently running
   (`none` or `context_management`). In `context_management`, the agent puts
-  its timelines, research, and memory in order across one or more turns before
+  its timelines and research in order across one or more turns before
   the harness builds the next checkpoint window.
 - **Continuation turn**: the turn that starts a checkpoint window after a
   context management workflow, with the continuation component and the input
@@ -99,8 +99,13 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Recent transcript**: the latest items before a context management workflow
   that a checkpoint carries verbatim.
 - **Session directory**: a session's own directory, its starting working
-  directory, holding `research/`, `timelines`, `scratch`, and during a
-  context management workflow `timelines-draft/`.
+  directory, holding `research/`, `timelines`, `memory`, `scratch`, and during
+  a context management workflow `timelines-draft/`.
+- **Shared memory**: canonical cross-session Markdown files stored in
+  `ashe-agent.db` (built-ins `user.md` and `memory.md` plus custom
+  `<domain>.md` files), exposed read-only at `<session-dir>/memory`, frozen
+  into `# Memory` at checkpoint window open, and updated atomically via
+  `file_patch` under the `memory` permission.
 - **Timelines generation**: one read-only published version of a session's
   secondary timeline files, which `timelines` points to.
 - **Timelines draft**: `timelines-draft/`, the writable copy of the timelines

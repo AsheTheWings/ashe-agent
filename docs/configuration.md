@@ -190,9 +190,11 @@ and `research`, which summarize conversation and research files into
 timeline entries; `handoff`, which summarizes a checkpoint window that
 filled up; and `title`, which generates session titles. Each is optional
 and must be registered; a task without one runs on the model of the
-session's latest turn. Auxiliary calls use their model's lowest
-auxiliary reasoning effort rather than the main turn's or model entry's
-effort. [Model context](model-context.md) explains the tasks.
+session's latest turn. Background shared-memory coherence also has an optional
+registered model input (falling back to the triggering session's model, else
+`defaultModel`). Auxiliary calls use their model's lowest auxiliary reasoning
+effort rather than the main turn's or model entry's effort.
+[Model context](model-context.md) explains the tasks.
 
 The model and graph libraries' own process variables configure nothing:
 `serve` removes them, as [model context](model-context.md) explains.
@@ -255,6 +257,10 @@ The schema names every input; these docs explain what each group does:
 - [Storage](storage.md#agent-databases): bounded agent SQLite database count,
   per-database byte cap (at least one 4096-byte page), query row and result
   byte limits, and SQLite busy timeout.
+- [Storage](storage.md#shared-memory) and
+  [model context](model-context.md#background-memory-coherence): shared memory
+  per-file character limit, maximum file count (at least 2 for built-ins),
+  background coherence idle delay, and optional coherence model.
 - [Code mode](code-mode.md): the limits on each program's tool calls
   and output.
 - [Telemetry](telemetry.md): the exporter for each signal, the OTLP

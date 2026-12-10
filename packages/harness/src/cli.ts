@@ -254,6 +254,13 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
             maxResultBytes: inputs.agentDbMaxResultBytes,
             busyTimeoutMs: inputs.agentDbBusyTimeoutMs,
           },
+          sharedMemoryViewsDir: join(inputs.stateDir, "shared-memory-views"),
+          memoryOptions: {
+            maxFileChars: inputs.memoryMaxFileChars,
+            maxFiles: inputs.memoryMaxFiles,
+            coherenceIdleMs: inputs.memoryCoherenceIdleMs,
+            coherenceModel: inputs.memoryCoherenceModel,
+          },
           contentMediaOptions: {
             ...pdfGeometry,
             pagesPerWindow: inputs.contentPdfPagesPerWindow,

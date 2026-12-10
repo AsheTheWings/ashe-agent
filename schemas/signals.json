@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -60,6 +60,7 @@
         "client_tool_unavailable",
         "client_tool_timeout",
         "client_provider_conflict",
+        "memory_coherence_failed",
         "artifact_bundle_failed",
         "artifact_bundle_timeout",
         "artifact_bundle_limit",
@@ -321,6 +322,25 @@
       ],
       "description": "How a Harness-Client primitive operation ended."
     },
+    "ashe_agent.memory.coherence.trigger": {
+      "type": "string",
+      "values": [
+        "compaction",
+        "idle"
+      ],
+      "description": "What triggered a background shared-memory coherence run."
+    },
+    "ashe_agent.memory.coherence.outcome": {
+      "type": "string",
+      "values": [
+        "clean",
+        "updated",
+        "max_steps",
+        "failed",
+        "canceled"
+      ],
+      "description": "How a background shared-memory coherence run ended."
+    },
     "ashe_agent.artifact.operation": {
       "type": "string",
       "values": [
@@ -550,6 +570,7 @@
     "client_tool_unavailable",
     "client_tool_timeout",
     "client_provider_conflict",
+    "memory_coherence_failed",
     "artifact_bundle_failed",
     "artifact_bundle_timeout",
     "artifact_bundle_limit",
@@ -784,6 +805,15 @@
         "error.type"
       ]
     },
+    "ashe_agent.memory.coherence": {
+      "description": "One background shared-memory coherence verification run.",
+      "attributes": [
+        "ashe_agent.model",
+        "ashe_agent.memory.coherence.trigger",
+        "ashe_agent.memory.coherence.outcome",
+        "error.type"
+      ]
+    },
     "ashe_agent.artifact.bundle": {
       "description": "One bounded custom artifact TSX compilation worker job.",
       "attributes": [
@@ -904,6 +934,15 @@
       "attributes": [
         "ashe_agent.tool",
         "ashe_agent.client.outcome"
+      ]
+    },
+    "ashe_agent.memory.coherence.duration": {
+      "kind": "histogram",
+      "unit": "s",
+      "description": "Duration of one background shared-memory coherence run.",
+      "attributes": [
+        "ashe_agent.memory.coherence.trigger",
+        "ashe_agent.memory.coherence.outcome"
       ]
     },
     "ashe_agent.artifact.bundle.duration": {

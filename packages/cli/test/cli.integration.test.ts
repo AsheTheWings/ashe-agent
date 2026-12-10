@@ -1,7 +1,24 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+
+const removeTree = (path: string) => {
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  if (!stat.isDirectory()) {
+    unlinkSync(path)
+    return
+  }
+  chmodSync(path, 0o700)
+  for (const entry of readdirSync(path)) removeTree(join(path, entry))
+  rmdirSync(path)
+}
 
 const harnessMain = join(import.meta.dir, "../../harness/src/main.ts")
 const cliMain = join(import.meta.dir, "../src/main.ts")
@@ -335,7 +352,7 @@ describe("aa CLI integration", () => {
       await harnessProc.exited
     }
     apiServer?.stop(true)
-    rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   })
 
   test("enforces auth: accepts 0600 token, rejects 0644/invalid token, and supports dev login/logout", async () => {

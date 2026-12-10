@@ -34,6 +34,12 @@ export {
 /** Per-database byte cap of at least one SQLite page (4096 bytes) so `PRAGMA max_page_count` is always >= 1. */
 export const AgentDbMaxBytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(4096))
 
+/** Shared memory per-file character limit: at least 256 so built-in seed files and content always fit. */
+export const MemoryMaxFileChars = Schema.Int.check(Schema.isGreaterThanOrEqualTo(256))
+
+/** Shared memory file count limit: at least 2 so built-in `user.md` and `memory.md` always fit. */
+export const MemoryMaxFiles = Schema.Int.check(Schema.isGreaterThanOrEqualTo(2))
+
 export const PermissionAction = Schema.Literals(["allow", "ask", "deny"])
 
 /**

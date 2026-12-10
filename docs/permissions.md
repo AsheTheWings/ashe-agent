@@ -44,17 +44,21 @@ with.
 
 A tool the session's rules wholly deny is not offered: the model never
 sees it, and a code mode program cannot call it. A rule wholly denies a
-tool when the last rule matching the tool's permission name is a deny for
-the pattern `*`, so a later, narrower allow keeps the tool offered and
-its calls are decided one by one. A tool without a permission of its
-own, such as `shell_write_stdin`, is matched by its own name.
+tool when the last rule matching the tool's permission name (and every extra
+permission it can run under, such as `memory` on `file_read` and `file_patch`)
+is a deny for the pattern `*`, so a later, narrower allow keeps the tool
+offered and its calls are decided one by one. A tool without a permission of
+its own, such as `shell_write_stdin`, is matched by its own name.
 
 An MCP server's tools ask under their own names, `<server>_<tool>`, so
 `"docs_*": "deny"` withholds every tool of the server `docs`. Wholly
 denying `execute` withholds code mode with its catalog, and the catalog
-leaves out each tool the rules wholly deny. The developer message's
-Skills section leaves out each skill denied under the `skill`
-permission.
+leaves out each tool the rules wholly deny. The developer message's Skills section leaves out each skill denied under the
+`skill` permission. The `# Memory` seed component is omitted when `memory` is
+wholly denied, omits any file whose `read:<name>` evaluates to `deny` from both
+built-in bodies and the custom-file catalog, and inlines `user.md` and
+`memory.md` bodies only when their `read:<name>` evaluates to `allow` (so
+`ask` rules are not bypassed by seed inlining).
 
 `context_append` and `context_get_open_items` are never
 permission-checked, so they are offered under any rules, a deny for
@@ -92,10 +96,12 @@ tools) has been allowed by the rules or approved by a client. For
 Harness-Client registered tools, derived primary and extra-permission subjects
 that are non-string, empty, contain `*` or `?`, or fail an optional
 `public_https_origin` check fail before authorization so `"always"` grants
-never widen into wildcards. The `"db"` permission follows the standard
-unmatched-default `allow` policy, so operators and titles can allow, ask, or
-deny per database and operation (for example, `"write:chess": "allow"` or
-`"delete:*": "ask"`). For `artifact_network` (`format: "public_https_origin"`),
+never widen into wildcards. The `"db"` and `"memory"` permissions follow the standard unmatched-default
+`allow` policy, so operators and titles can allow, ask, or deny per database or
+shared-memory file and operation (for example, `"write:chess": "allow"`,
+`"delete:*": "ask"`, or `"read:user.md": "allow"`). The `"memory"` permission
+checks `read:<name>`, `write:<name>`, and `delete:<name>` independently of host
+`read` and `edit` rules. For `artifact_network` (`format: "public_https_origin"`),
 each requested origin must be a canonical public `https://<host>[:<port>]`
 origin (refusing `localhost`, trailing-dot/empty-label hostnames, loopback,
 private, link-local, unspecified, and IPv4-mapped IPv6 literals) and its

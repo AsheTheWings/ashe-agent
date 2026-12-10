@@ -145,6 +145,7 @@ describe("semantic history migrations", () => {
         "0049_remove_artifacts.sql",
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -236,6 +237,7 @@ describe("semantic history migrations", () => {
         "0049_remove_artifacts.sql",
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -346,6 +348,7 @@ describe("semantic history migrations", () => {
         "0049_remove_artifacts.sql",
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
+        "0052_shared_memory.sql",
       ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])

@@ -211,7 +211,7 @@ describe("shell processes", () => {
       const result = h.events(fork).find((event) => event.event.type === "TOOL_CALL_RESULT")!.event as { content: string }
       const lines = output(result.content).split("\n")
       expect(lines[0]).toBe(realpathSync(h.sessionDir(fork)))
-      expect(lines).toEqual(expect.arrayContaining(["memory", "research", "scratch"]))
+      expect(lines).toEqual(expect.arrayContaining(["memory", "research", "scratch", "timelines"]))
       expect(h.sessionDir(fork)).not.toBe(h.sessionDir(id))
     })
   }, 30_000)

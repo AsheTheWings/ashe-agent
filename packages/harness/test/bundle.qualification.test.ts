@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { removeTree } from "../src/sessions/files.ts"
 import { CliRun, Client, waitFor } from "./support/cli.ts"
 import { databaseGuide } from "../src/tools/session/index.ts"
 
@@ -18,7 +19,7 @@ const bundle = process.env.ASHE_AGENT_QUALIFICATION_BUNDLE
 if (bundle === undefined) throw new Error("ASHE_AGENT_QUALIFICATION_BUNDLE names no bundle; run bun run test:qualification")
 
 const dir = mkdtempSync(join(tmpdir(), "ashe-agent-qualification-"))
-afterAll(() => rmSync(dir, { recursive: true, force: true }))
+afterAll(() => removeTree(dir))
 const extracted = join(dir, "bundle")
 const binary = join(extracted, "bin/ashe-agent")
 const cliBinary = join(extracted, "bin/aa")
@@ -573,7 +574,7 @@ describe("the bundle", () => {
       expect(tokens.exitCode).toBe(0)
       expect(tokens.stdout.toString().trim()).toBe("")
     } finally {
-      rmSync(cliDir, { recursive: true, force: true })
+      removeTree(cliDir)
       api.stop(true)
     }
   }, 120_000)
@@ -621,7 +622,7 @@ describe("the bundle", () => {
         dumped.close()
       }
     } finally {
-      rmSync(temp, { recursive: true, force: true })
+      removeTree(temp)
     }
   }, 60_000)
 })

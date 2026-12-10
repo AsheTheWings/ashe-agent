@@ -9,8 +9,8 @@ without running.
 
 | Tool | Permission | Subjects |
 | --- | --- | --- |
-| `file_read` | `read` | each file read, resolved |
-| `file_patch` | `edit` | each path the patch writes, reads to update, or removes, resolved |
+| `file_read` | `read` (or `memory` for `memory/...`) | each host file read, resolved; or `read:<name>` for `memory/<name>.md` |
+| `file_patch` | `edit` (or `memory` for `memory/...`) | each host path written, updated, or removed, resolved; or `write:<name>` / `delete:<name>` for `memory/<name>.md` |
 | `shell_command` | `shell` | the command text, `cmd` |
 | `shell_write_stdin` | none | covered by the check of the command that started the process |
 | `web_search` | `web` | the query |
@@ -145,6 +145,16 @@ else ignoring surrounding whitespace, else after normalizing Unicode
 punctuation and spaces. Unchanged lines keep their line endings, and
 inserted lines take the file's first line ending.
 
+Hunks targeting `<session-dir>/memory/...` route through canonical shared
+memory under the `memory` permission (`write:<name>` and `delete:<name>`),
+cannot be mixed with non-memory paths in the same call, and refuse direct
+patches against internal view paths. Every shared-memory patch validates
+filenames, frontmatter `description:`, built-in non-deletion (`user.md` and
+`memory.md`), character and file-count caps, and per-file compare-and-swap
+baselines atomically in `ashe-agent.db`; a concurrent-modification conflict
+fails cleanly and instructs calling `file_read` on `memory/<name>.md` before
+reapplying ([storage](storage.md#shared-memory)).
+
 The parser and context matching are ported from opencode's patch module,
 and the vendored scenarios of Codex's apply-patch crate, under
 `packages/harness/test/fixtures/codex-apply-patch/`, check that it behaves
@@ -156,7 +166,11 @@ as Codex does.
 patterns, or an `attachmentId` for a retained attachment in the calling
 session. Text reads also accept an optional `offset`, `column`, and `limit`.
 Relative paths resolve against the session directory. Nothing records what a
-session read.
+session read on the host filesystem. Reads targeting `<session-dir>/memory/...`
+(including `memory/*.md` globs) authorize under the `memory` permission
+(`read:<name>`), refuse direct internal view paths, refresh the calling
+session's read-only view and compare-and-swap baseline for each read file to
+canonical `HEAD`, and return the latest content.
 
 An attachment continuation reads the original by its session-scoped identity,
 so it still works after a restart and after the model has moved to a later

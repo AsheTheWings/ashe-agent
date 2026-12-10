@@ -50,9 +50,17 @@ states how far that reach goes and what limits it.
   `timelines/`.
 - Rewind and fork restore a session's research and secondary timeline files to the
   turn they return to, and change nothing else: other files the removed
-  turns wrote, `scratch/`, `<state-dir>/agent-dbs/`, commands they ran, and
-  every other effect stay as they are. A forked session's history may still
-  name its source's paths.
+  turns wrote, `scratch/`, shared `memory/`, `<state-dir>/agent-dbs/`, commands
+  they ran, and every other effect stay as they are. A forked session's history
+  may still name its source's paths.
+- Shared `memory/` is stored canonically in `ashe-agent.db` and materialized
+  per session as a read-only (`0555`/`0444`) symlinked view under
+  `<state-dir>/shared-memory-views/`. `file_read` and `file_patch` route
+  `memory/...` through the dedicated `memory` permission and refuse direct
+  access to internal view paths, while background coherence runs offer only
+  `memory/`-scoped `file_read` and `file_patch`. Like other state files,
+  published views and the database remain readable by processes running as the
+  server's OS user.
 - Named agent SQLite databases under `<state-dir>/agent-dbs/<name>.db` are
   isolated from `<state-dir>/database/ashe-agent.db` through strict naming,
   symlink refusal, single-statement SQL containment (blocking `ATTACH`,
@@ -65,7 +73,10 @@ states how far that reach goes and what limits it.
   of the server's user can change. The timelines check at each turn start
   and step boundary republishes the generation when its symlink, a mode,
   a file's metadata and content, or the set of files differs; a change
-  that keeps a file's metadata goes undetected.
+  that keeps a file's metadata goes undetected. On server start, if both
+  `<session-dir>/timelines` and its recorded generation directory are absent,
+  startup republishes that generation silently from stored database contents
+  without incrementing `timelinesRestore` or queuing `# Timelines Restored`.
 - Any valid token grants all of this reach: every session, every tool,
   and every permission answer. That covers access tokens and API tokens,
   and refresh tokens too, since `auth.refresh` exchanges a valid one for a

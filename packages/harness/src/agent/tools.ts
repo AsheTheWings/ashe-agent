@@ -1,5 +1,6 @@
 import { JsonSchema, Schema } from "effect"
-import { PermissionDenied, PermissionRejected, type PermissionCheck } from "../permissions/rules.ts"
+import type { SharedMemorySessionAccess } from "../memory/index.ts"
+import { PermissionDenied, PermissionRejected, whollyDenied, type PermissionCheck, type Rule } from "../permissions/rules.ts"
 import { IntegrityFailure } from "./failure.ts"
 import type { ToolSpec } from "./model.ts"
 import type { ToolContent, ToolOutcome } from "./window.ts"
@@ -73,6 +74,8 @@ export interface ToolRun {
     readonly prefix: Uint8Array
     readonly load: () => Uint8Array
   } | null
+  /** Session-scoped access to canonical cross-session shared memory under `<cwd>/memory/`. */
+  readonly sharedMemory?: SharedMemorySessionAccess
   /** Aborted when the turn is canceled or the server stops. */
   readonly signal: AbortSignal
   /** The invocation's absolute deadline on the tool clock; `Infinity` when no limit applies. */
@@ -154,6 +157,8 @@ export interface Tool {
   readonly namespace: string | null
   readonly name: string
   readonly permission: string | null
+  /** Additional permissions that can authorize calls to this tool independently of `permission`. */
+  readonly extraPermissions?: ReadonlyArray<string>
   /** A tool the turn coordinator runs once after the response's ordinary tools settle. */
   readonly defer?: "fork"
   /** Declared client actions the tool needs to produce a result; it is offered only when a subscriber supports all of them. */
@@ -168,6 +173,12 @@ export interface Tool {
  * tool that asks none, the name the model calls it by.
  */
 export const withholdingName = (tool: Tool) => tool.permission ?? tool.spec.name
+
+/** Whether the rules wholly deny every permission a tool can run under. */
+export const isToolWithheld = (rules: ReadonlyArray<Rule>, tool: Tool): boolean => {
+  const names = [withholdingName(tool), ...(tool.extraPermissions ?? [])]
+  return names.every((name) => whollyDenied(rules, name))
+}
 
 /** The draft-07 JSON Schema of an Effect Schema, standing alone, its objects closed to other properties. */
 export const draft07 = (schema: Schema.Top): Record<string, unknown> => {
@@ -300,6 +311,7 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
   readonly namespace?: string
   readonly name: string
   readonly permission: string | null
+  readonly extraPermissions?: ReadonlyArray<string>
   readonly description: string
   readonly actions?: ReadonlyArray<string>
   readonly defer?: "fork"
@@ -315,6 +327,7 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
     namespace,
     name: definition.name,
     permission: definition.permission,
+    ...(definition.extraPermissions === undefined ? {} : { extraPermissions: definition.extraPermissions }),
     ...(definition.defer === undefined ? {} : { defer: definition.defer }),
     ...(definition.actions === undefined ? {} : { actions: definition.actions }),
     ...(outputSchema === undefined ? {} : { outputSchema }),

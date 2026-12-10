@@ -55,6 +55,7 @@ export const ERROR_CLASSES = [
   "client_tool_unavailable",
   "client_tool_timeout",
   "client_provider_conflict",
+  "memory_coherence_failed",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -88,6 +89,8 @@ export const CLIENT_PRIMITIVE_OUTCOMES = [
   "invalid",
   "failed",
 ] as const
+export const MEMORY_COHERENCE_TRIGGERS = ["compaction", "idle"] as const
+export const MEMORY_COHERENCE_OUTCOMES = ["clean", "updated", "max_steps", "failed", "canceled"] as const
 
 export const ATTRIBUTES = {
   "rpc.method": { type: "string", description: "The protocol method, or `unknown` for a method the protocol does not define." },
@@ -189,6 +192,16 @@ export const ATTRIBUTES = {
     type: "string",
     values: CLIENT_PRIMITIVE_OUTCOMES,
     description: "How a Harness-Client primitive operation ended.",
+  },
+  "ashe_agent.memory.coherence.trigger": {
+    type: "string",
+    values: MEMORY_COHERENCE_TRIGGERS,
+    description: "What triggered a background shared-memory coherence run.",
+  },
+  "ashe_agent.memory.coherence.outcome": {
+    type: "string",
+    values: MEMORY_COHERENCE_OUTCOMES,
+    description: "How a background shared-memory coherence run ended.",
   },
 } as const
 
@@ -292,6 +305,15 @@ export const SPANS = {
     description: "One dispatched Harness-Client registered tool invocation.",
     attributes: ["ashe_agent.tool", "ashe_agent.client.outcome", "error.type"],
   },
+  "ashe_agent.memory.coherence": {
+    description: "One background shared-memory coherence verification run.",
+    attributes: [
+      "ashe_agent.model",
+      "ashe_agent.memory.coherence.trigger",
+      "ashe_agent.memory.coherence.outcome",
+      "error.type",
+    ],
+  },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const METRICS = {
@@ -344,6 +366,12 @@ export const METRICS = {
     unit: "s",
     description: "Duration of one dispatched Harness-Client registered tool invocation.",
     attributes: ["ashe_agent.tool", "ashe_agent.client.outcome"],
+  },
+  "ashe_agent.memory.coherence.duration": {
+    kind: "histogram",
+    unit: "s",
+    description: "Duration of one background shared-memory coherence run.",
+    attributes: ["ashe_agent.memory.coherence.trigger", "ashe_agent.memory.coherence.outcome"],
   },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>
 

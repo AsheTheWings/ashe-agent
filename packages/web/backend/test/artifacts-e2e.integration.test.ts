@@ -1,8 +1,25 @@
 import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+const removeTree = (path: string) => {
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  if (!stat.isDirectory()) {
+    unlinkSync(path)
+    return
+  }
+  chmodSync(path, 0o700)
+  for (const entry of readdirSync(path)) removeTree(join(path, entry))
+  rmdirSync(path)
+}
 import { WEB_PROTOCOL_VERSION, type WebServerMessage } from "@ashe-agent/web-shared/web-state"
 import { BoundedArtifactCompiler } from "../src/artifacts/compiler.ts"
 import { WebArtifactService } from "../src/artifacts/service.ts"
@@ -313,7 +330,7 @@ describe("Web Backend Harness-Client artifacts end-to-end", () => {
       await harnessProc.exited
     }
     api?.stop(true)
-    if (dir !== "") rmSync(dir, { recursive: true, force: true })
+    if (dir !== "") removeTree(dir)
   })
 
   test("registers artifact_* tools on real Harness, compiles TSX via prlimit, runs HTTP/WS live commands, wakes via session.notify, and cleans up on rewind", async () => {
