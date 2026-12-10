@@ -52,11 +52,11 @@ const reply = (text: string, calls: Array<string> = []) =>
 const result = (callId: string, content: string, runId = "r1") => item({ kind: "result", callId, name: "echo", content, outcome: "success" }, runId)
 
 describe("entries", () => {
-  test("fields hold 1 to 180 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
+  test("fields hold 1 to 280 code points on one line, a call 1 to 16 entries, and an invalid entry refuses the batch", () => {
     const open = (Text: string): AppendInput => ({ kind: "open", Text })
-    expect(validateAppend([open("é".repeat(180))], nothing, never)).toMatchObject({ ok: true })
-    expect(validateAppend([open("x".repeat(181))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 181 characters, not 1 to 180"] })
-    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 180"] })
+    expect(validateAppend([open("é".repeat(280))], nothing, never)).toMatchObject({ ok: true })
+    expect(validateAppend([open("x".repeat(281))], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 281 characters, not 1 to 280"] })
+    expect(validateAppend([open("")], nothing, never)).toEqual({ ok: false, problems: ["entry 1: Text holds 0 characters, not 1 to 280"] })
     expect(validateAppend([open("a"), open("two\nlines")], nothing, never)).toEqual({ ok: false, problems: ["entry 2: Text holds a line break"] })
     expect(validateAppend([{ kind: "decision", Decision: "d", Rationale: "" }], nothing, never)).toMatchObject({ ok: false })
     expect(validateAppend(Array.from({ length: 16 }, () => open("a")), nothing, never)).toMatchObject({ ok: true })
@@ -151,7 +151,7 @@ describe("questions and answers", () => {
     expect(appendSchema.properties.entries.minItems).toBe(1)
     expect(appendSchema.properties.entries.maxItems).toBe(16)
     const openBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("open"))
-    expect(openBranch.properties.Text).toMatchObject({ type: "string", minLength: 1, maxLength: 180 })
+    expect(openBranch.properties.Text).toMatchObject({ type: "string", minLength: 1, maxLength: 280 })
     const doneBranch = appendSchema.properties.entries.items.anyOf.find((branch: any) => branch.properties.kind.enum?.includes("done"))
     expect(doneBranch.properties.resolves).toMatchObject({ type: "array", minItems: 1, maxItems: 16 })
 
@@ -235,16 +235,16 @@ describe("secondary timeline validation", () => {
     expect(unquotedColon[0]).toContain("its frontmatter is not valid YAML:")
     expect(unquotedColon[0]).toContain("wrap values containing `: ` or `#` in double quotes")
     expect(problems("---\ndescription: 5\n---\n")).toEqual([
-      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
+      "`research/notes.md` has no `description:` frontmatter of 1 to 280 characters.",
     ])
     expect(problems("---\ndescription: Notes\n")).toEqual([
       "`research/notes.md`: its frontmatter has no closing ---.",
     ])
     expect(problems('---\ndescription: ""\n---\n')).toEqual([
-      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 180.",
+      "`research/notes.md`'s `description:` frontmatter holds 0 characters, not 1 to 280.",
     ])
-    expect(problems(`---\ndescription: ${"x".repeat(181)}\n---\n`)).toEqual([
-      "`research/notes.md`'s `description:` frontmatter holds 181 characters, not 1 to 180.",
+    expect(problems(`---\ndescription: ${"x".repeat(281)}\n---\n`)).toEqual([
+      "`research/notes.md`'s `description:` frontmatter holds 281 characters, not 1 to 280.",
     ])
     // The body starts after the closing fence, with or without a line break after it.
     expect(check([{ name: "work.md", text: `---\ndescription: The work\n---\n${render(stored[0]!)}\n\n${render(stored[1]!)}` }])).toEqual([])
@@ -269,6 +269,7 @@ describe("secondary timeline validation", () => {
       expect(built.text).not.toContain("When the work is done")
       expect(built.text).toContain("`[OPEN #2]` Finish parser")
       expect(built.text).toContain("`[PROBLEM #4]` Flaky test (trimmed)")
+      expect(built.text.includes("Capture durable code maps")).toBe(trigger === "threshold")
     }
   })
 
@@ -287,7 +288,7 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "dir", text: null }, { name: "work.md", text: file("W", 1, 2) }])).toEqual([
       "`memory-draft/dir` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
-    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 180 characters."])
+    expect(check([{ name: "work.md", text: file(null, 1, 2) }])).toEqual(["`memory-draft/work.md` has no `description:` frontmatter of 1 to 280 characters."])
     expect(check([{ name: "work.md", text: file("W", 1, 2).replace("---\n\n", "---\nstray\n\n") }])).toEqual([
       "`memory-draft/work.md` holds text other than entries, at line 4.",
     ])
@@ -302,11 +303,11 @@ describe("secondary timeline validation", () => {
     expect(check([{ name: "a.md", text: file("A", 1, 2) }, { name: "b.md", text: file("B", 2) }])).toEqual([
       "Entry #2 is in `memory-draft/a.md` and `memory-draft/b.md`.",
     ])
-    expect(check([{ name: `${"p".repeat(178)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(178)}.md\`: the path is over 180 characters.`])
+    expect(check([{ name: `${"p".repeat(278)}.md`, text: file("W", 1, 2) }])).toEqual([`\`memory-draft/${"p".repeat(278)}.md\`: the path is over 280 characters.`])
     const many = Array.from({ length: 65 }, (_, index) => ({ name: `f${index}.md`, text: index === 0 ? file("W", 1, 2) : file("F") }))
     expect(check(many)).toEqual(["`memory-draft/` holds 65 files; at most 64 are allowed."])
     expect(researchViolations([{ name: "notes.md", text: "no frontmatter" }, { name: "image.png", text: null }])).toEqual([
-      "`research/notes.md` has no `description:` frontmatter of 1 to 180 characters.",
+      "`research/notes.md` has no `description:` frontmatter of 1 to 280 characters.",
       "`research/image.png` is not a Markdown file directly inside `research/` or `memory-draft/`.",
     ])
   })
@@ -673,6 +674,24 @@ describe("sizes", () => {
       expect(estimateText(component.text)).toBeLessThanOrEqual(CHECKPOINT_ALLOWANCE)
       expect(componentIssue(component)).toBeNull()
       expect(component.text.includes("open items are only in secondary timelines")).toBe(trimmedOpen === 1)
+      expect(component.text).not.toContain("## Research Files")
     }
+  })
+
+  test("a checkpoint includes ## Research Files only when research files exist and accounts for them in timelinesOverhead", () => {
+    const entries = [entry(1, "open", { Text: "Continue work" })]
+    const render = entryRenderer(entries)
+    const researchFiles = [
+      { path: "research/api.md", description: "API routes and request payloads" },
+      { path: "research/db.md", description: "SQLite schema notes" },
+    ]
+    const withoutResearch = timelinesOverhead("s1", [], 0)
+    const withResearch = timelinesOverhead("s1", [], 0, researchFiles)
+    expect(withResearch).toBeGreaterThan(withoutResearch)
+    const component = checkpointComponent({ sessionId: "s1", timelines: [], researchFiles, entries, render, transcript: [] })
+    expect(component.text).toContain("## Research Files")
+    expect(component.text).toContain("- `research/api.md`: API routes and request payloads")
+    expect(component.text).toContain("- `research/db.md`: SQLite schema notes")
+    expect(componentIssue(component)).toBeNull()
   })
 })

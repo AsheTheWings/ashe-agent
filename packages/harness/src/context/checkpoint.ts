@@ -4,6 +4,7 @@ import { estimateText } from "@ashe-agent/protocol"
 import type { Item } from "../sessions/conversation.ts"
 import primaryExplanation from "./prompts/checkpoint/primary-timeline.md" with { type: "text" }
 import recentExplanation from "./prompts/checkpoint/recent-transcript.md" with { type: "text" }
+import researchExplanation from "./prompts/checkpoint/research-files.md" with { type: "text" }
 import secondaryExplanation from "./prompts/checkpoint/secondary-timelines.md" with { type: "text" }
 import { escapeEntryForContext } from "./auxiliary.ts"
 import type { Component } from "./components.ts"
@@ -16,6 +17,12 @@ export interface SecondaryTimeline {
   readonly description: string
 }
 
+/** A research file as the checkpoint lists it: its path and description. */
+export interface ResearchFile {
+  readonly path: string
+  readonly description: string
+}
+
 const heading = (sessionId: string) =>
   `# Session Checkpoint\n\nThis checkpoint window continues session \`${sessionId}\`. Earlier checkpoint windows are gone from your context; this checkpoint carries what they recorded.\n\n`
 
@@ -23,6 +30,13 @@ const secondarySection = (timelines: ReadonlyArray<SecondaryTimeline>) =>
   `## Secondary Timelines\n\n${secondaryExplanation.trim()}\n\n${timelines
     .map((timeline) => `- \`${escapeTags(timeline.path)}\`: ${escapeTags(timeline.description)}\n`)
     .join("")}${timelines.length === 0 ? "" : "\n"}`
+
+const researchSection = (files: ReadonlyArray<ResearchFile>) =>
+  files.length === 0
+    ? ""
+    : `## Research Files\n\n${researchExplanation.trim()}\n\n${files
+        .map((file) => `- \`${escapeTags(file.path)}\`: ${escapeTags(file.description)}\n`)
+        .join("")}\n`
 
 const primaryHeading = (trimmedOpen: number) =>
   `## Primary Timeline\n\n${primaryExplanation.trim()}\n\n${
@@ -39,21 +53,30 @@ const entryPart = (entry: Pick<Entry, "kind">, rendered: string) =>
 const itemPart = (item: Item) => `${renderTranscript([item])}\n`
 
 /** The estimated tokens of the checkpoint text the timelines allowance covers, the entries excluded. */
-export const timelinesOverhead = (sessionId: string, timelines: ReadonlyArray<SecondaryTimeline>, trimmedOpen: number) =>
-  estimateText(heading(sessionId)) + estimateText(secondarySection(timelines)) + estimateText(primaryHeading(trimmedOpen))
+export const timelinesOverhead = (
+  sessionId: string,
+  timelines: ReadonlyArray<SecondaryTimeline>,
+  trimmedOpen: number,
+  researchFiles: ReadonlyArray<ResearchFile> = [],
+) =>
+  estimateText(heading(sessionId)) +
+  estimateText(secondarySection(timelines)) +
+  estimateText(researchSection(researchFiles)) +
+  estimateText(primaryHeading(trimmedOpen))
 
 /**
  * The oldest entries of the primary timeline to trim so that it, with the
- * secondary timelines section and the checkpoint text the timelines
- * allowance covers, the line counting trimmed open items included when the
- * trim leaves any, fits the timelines allowance. `entries` are all the
- * session's entries, in number order.
+ * secondary timelines and research files sections and the checkpoint text the
+ * timelines allowance covers, the line counting trimmed open items included
+ * when the trim leaves any, fits the timelines allowance. `entries` are all
+ * the session's entries, in number order.
  */
 export const trimPlan = (
   sessionId: string,
   entries: ReadonlyArray<Entry>,
   timelines: ReadonlyArray<SecondaryTimeline>,
   render: (entry: Entry) => string,
+  researchFiles: ReadonlyArray<ResearchFile> = [],
 ): ReadonlyArray<number> => {
   const primary = entries.filter((entry) => !entry.trimmed)
   const tokens = primary.map((entry) => estimateText(entryPart(entry, render(entry))))
@@ -61,7 +84,7 @@ export const trimPlan = (
   let trimmedOpen = entries.filter((entry) => entry.trimmed && open.has(entry.number)).length
   let remaining = tokens.reduce((sum, value) => sum + value, 0)
   let count = 0
-  while (count < primary.length && timelinesOverhead(sessionId, timelines, trimmedOpen) + remaining > TIMELINES_ALLOWANCE) {
+  while (count < primary.length && timelinesOverhead(sessionId, timelines, trimmedOpen, researchFiles) + remaining > TIMELINES_ALLOWANCE) {
     remaining -= tokens[count]!
     if (open.has(primary[count]!.number)) trimmedOpen += 1
     count += 1
@@ -95,6 +118,7 @@ export const recentTranscript = (items: ReadonlyArray<Item>): ReadonlyArray<Item
 export interface CheckpointSources {
   readonly sessionId: string
   readonly timelines: ReadonlyArray<SecondaryTimeline>
+  readonly researchFiles?: ReadonlyArray<ResearchFile>
   /** Every entry of the session, in number order. */
   readonly entries: ReadonlyArray<Entry>
   readonly render: (entry: Entry) => string
@@ -103,8 +127,9 @@ export interface CheckpointSources {
 
 /**
  * The session checkpoint component: its heading and introduction, the
- * secondary timelines, the primary timeline with the count of trimmed open
- * items, and the recent transcript when there is one.
+ * secondary timelines, the research files catalog when non-empty, the
+ * primary timeline with the count of trimmed open items, and the recent
+ * transcript when there is one.
  */
 export const checkpointComponent = (sources: CheckpointSources): Component => {
   const open = new Set(openItems(sources.entries).map((entry) => entry.number))
@@ -112,6 +137,7 @@ export const checkpointComponent = (sources: CheckpointSources): Component => {
   const timelines = [
     heading(sources.sessionId),
     secondarySection(sources.timelines),
+    researchSection(sources.researchFiles ?? []),
     primaryHeading(trimmedOpen),
     ...sources.entries.filter((entry) => !entry.trimmed).map((entry) => entryPart(entry, sources.render(entry))),
   ].join("")

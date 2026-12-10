@@ -474,6 +474,11 @@ export const contextManagementComponent = (options: {
   const unresolved = options.openItems ?? []
   const steps = [
     "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for remaining work, and `decision` or `problem` entries the checkpoint will not show.",
+    ...(options.trigger === "threshold"
+      ? [
+          "- Capture durable code maps, specs, schemas, or verification notes that later checkpoint windows will need in flat Markdown files under `research/<topic>.md` (with one-line YAML frontmatter `description:`), so future turns do not re-read unchanged files; skip if nothing durable needs recording.",
+        ]
+      : []),
     ...(unresolved.length === 0
       ? []
       : [
@@ -559,7 +564,7 @@ export const continuationComponent = (options: {
     "continuation",
     "Continuation",
     [
-      "This checkpoint window continues the session after ContextManagement. Continue the task from the checkpoint, or tell the user it is done.",
+      "This checkpoint window continues the session after ContextManagement. Continue the task from the checkpoint, or tell the user it is done. When the checkpoint lists `research/` files, consult them before re-reading unchanged source files.",
       ...(options.handoff === undefined
         ? []
         : [`The previous checkpoint window filled up before ContextManagement finished; \`[HANDOFF #${options.handoff}]\` summarizes it.`]),

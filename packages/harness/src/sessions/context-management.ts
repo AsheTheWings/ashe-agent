@@ -28,7 +28,7 @@ import {
   type DialogueMessage,
   type Prompt,
 } from "../context/auxiliary.ts"
-import { checkpointComponent, recentTranscript, trimPlan, type SecondaryTimeline } from "../context/checkpoint.ts"
+import { checkpointComponent, recentTranscript, trimPlan, type ResearchFile, type SecondaryTimeline } from "../context/checkpoint.ts"
 import {
   continuationComponent,
   contextManagementComponent,
@@ -1095,6 +1095,16 @@ export class ContextManagement {
     state.research.clear()
   }
 
+  /** The valid research files as the session checkpoint lists them, sorted by name. */
+  private researchCatalog(files: ReadonlyArray<StoredFile>): ReadonlyArray<ResearchFile> {
+    return [...files]
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((file) => ({
+        path: `research/${file.name}`,
+        description: frontmatterDescription(Buffer.from(file.data).toString("utf8"))?.description ?? "",
+      }))
+  }
+
   /** The secondary timelines the memory draft holds, as the checkpoint lists them. */
   private draftTimelines(sessionId: string): ReadonlyArray<SecondaryTimeline> {
     return this.area(sessionId, "memory-draft").flatMap((entry) =>
@@ -1104,13 +1114,18 @@ export class ContextManagement {
 
   /**
    * Trims the oldest primary timeline entries until it fits the timelines
-   * allowance beside the secondary timelines `timelines`, the memory
-   * draft's by default. Returns the trimmed entries, or null when none had
-   * to go.
+   * allowance beside the secondary timelines `timelines` (the memory
+   * draft's by default) and the current valid research files catalog.
+   * Returns the trimmed entries, or null when none had to go.
    */
-  private trim(sessionId: string, runId: string, timelines = this.draftTimelines(sessionId)): ReadonlyArray<Entry> | null {
+  private trim(
+    sessionId: string,
+    runId: string,
+    timelines = this.draftTimelines(sessionId),
+    researchFiles = this.researchCatalog(this.validResearchFiles(this.host.files.readResearch(sessionId))),
+  ): ReadonlyArray<Entry> | null {
     const entries = this.timeline.entries(sessionId)
-    const numbers = trimPlan(sessionId, entries, timelines, this.render(entries))
+    const numbers = trimPlan(sessionId, entries, timelines, this.render(entries), researchFiles)
     if (numbers.length === 0) return null
     this.host.commit(sessionId, () => {
       this.timeline.trim(sessionId, runId, numbers)
@@ -1357,12 +1372,15 @@ export class ContextManagement {
     const entries = this.timeline.entries(sessionId)
     const fileState = this.store.files
     const generation = fileState.generationFiles(sessionId, fileState.generations(sessionId).memory)
+    const allResearch = this.host.files.readResearch(sessionId)
+    const research = this.validResearchFiles(allResearch)
     const checkpoint = checkpointComponent({
       sessionId,
       timelines: generation.map((file) => ({
         path: `memory/${file.name}`,
         description: frontmatterDescription(this.conversation.content(file.sha256) ?? "")?.description ?? "",
       })),
+      researchFiles: this.researchCatalog(research),
       entries,
       render: this.render(entries),
       transcript: recentTranscript(before),
@@ -1380,8 +1398,6 @@ export class ContextManagement {
       this.host.commit(sessionId, (append) => append({ type: "CHECKPOINT_WINDOW_FAILED", runId: turn.runId, message }))
       throw new TurnFailure(message, "checkpoint_window_failed")
     }
-    const allResearch = this.host.files.readResearch(sessionId)
-    const research = this.validResearchFiles(allResearch)
     const nextBaseline = this.researchBaseline(this.conversation.baseline(sessionId, old.position), allResearch, research)
     state.constructed = true
     try {

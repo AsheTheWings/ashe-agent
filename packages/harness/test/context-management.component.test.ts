@@ -436,7 +436,7 @@ describe("validation", () => {
       const failures = ofType(h, id, "VALIDATION_FAILED")
       expect(failures.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(failures[0].violations).toEqual([
-        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 180 characters.",
+        "`memory-draft/bad.md` has no `description:` frontmatter of 1 to 280 characters.",
         "Entry #1 is in no secondary timeline.",
       ])
       const checks = components(h, id, "Context Check Failed")
@@ -469,8 +469,8 @@ describe("validation", () => {
         expect(ofType(h, id, "VALIDATION_FAILED").map((event) => event.violations)).toEqual(
           Array(3).fill([
             broken === "research"
-              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 180 characters."
-              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 180 characters.",
+              ? "`research/nodesc.md` has no `description:` frontmatter of 1 to 280 characters."
+              : "`memory-draft/new.md` has no `description:` frontmatter of 1 to 280 characters.",
           ]),
         )
         expect(memoryFiles(h, id)).toEqual(broken === "research" ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
@@ -1422,7 +1422,7 @@ describe("open items", () => {
         ),
         say("one done"),
       )
-      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 180.")
+      expect(resultOf(h, id, "invalid")).toBe("No entry was appended: entry 2: Text holds 0 characters, not 1 to 280.")
       expect(ofType(h, id, "TIMELINE_ENTRY").map((event) => event.entry.number)).toEqual([1, 2, 3, 4])
       await fill(h, id, 71_000)
       const held = gate()
@@ -1509,6 +1509,12 @@ describe("research entries", () => {
       ])
       const baseline = h.hub.store.conversation.baseline(id, 2)
       expect(baseline.map((file) => file.name)).toEqual(["gone.md", "old.md"])
+      const window2Checkpoint = ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")
+        .flatMap((event) => event.components)
+        .filter((component: any) => component.heading === "Session Checkpoint")[0].text as string
+      expect(window2Checkpoint).toContain("## Research Files")
+      expect(window2Checkpoint).toContain("- `research/gone.md`: Gone notes")
+      expect(window2Checkpoint).toContain("- `research/old.md`: Old notes")
 
       // In the next window: a change, a deletion, and a creation, then a file changed after its call.
       const change = () => {
@@ -1525,8 +1531,18 @@ describe("research entries", () => {
       const long = () => {
         rmSync(draftPath(h, id, "bad.md"))
         const entries = h.hub.store.timeline.entries(id)
-        // The long entry fits exactly beside the secondary timeline the agent files next, so every other entry is trimmed.
-        const tokens = 60_000 - timelinesOverhead(id, [{ path: "memory/all.md", description: "Everything so far" }], 0)
+        // The long entry fits exactly beside the secondary timeline and research catalog, so every other entry is trimmed.
+        const tokens =
+          60_000 -
+          timelinesOverhead(
+            id,
+            [{ path: "memory/all.md", description: "Everything so far" }],
+            0,
+            [
+              { path: "research/new.md", description: "New notes" },
+              { path: "research/old.md", description: "Old notes" },
+            ],
+          )
         const header = `[HANDOFF #${entries.length + 1}]\n`.length
         const fourth = runIds(h, id).at(-1)!
         h.db.transaction(() => {
@@ -1566,6 +1582,14 @@ describe("research entries", () => {
       expect(trimmed).toContain(`[RESEARCH #${entries[1].entry.number}]\nFileName: old.md`)
       expect(trimmed).not.toContain("FileName: gone.md")
       expect(h.hub.store.conversation.baseline(id, 3).map((file) => file.name)).toEqual(["new.md", "old.md"])
+      const window3Checkpoint = ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")
+        .flatMap((event) => event.components)
+        .filter((component: any) => component.heading === "Session Checkpoint")
+        .at(-1)!.text as string
+      expect(window3Checkpoint).toContain("## Research Files")
+      expect(window3Checkpoint).toContain("- `research/new.md`: New notes")
+      expect(window3Checkpoint).toContain("- `research/old.md`: Old notes")
+      expect(window3Checkpoint).not.toContain("research/gone.md")
 
       // A rewind removing the fourth turn keeps the second window with its baseline as its construction recorded it.
       const fourth = runIds(h, id)[5]!
