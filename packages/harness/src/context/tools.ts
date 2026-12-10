@@ -35,14 +35,14 @@ export const ASK_PERMISSION = "context_ask_question"
 /** The names of the `context` tools, whose results no clearing replaces. */
 export const CONTEXT_TOOLS: ReadonlySet<string> = new Set(["context_append", "context_get_open_items", "context_ask_question"])
 
-const APPEND_DESCRIPTION = `Appends 1 to ${APPEND_MAX_ENTRIES} entries to this session's primary timeline. The timelines carry your work into later checkpoint windows; most else in this checkpoint window will be gone from your context. Record entries incrementally as you work rather than waiting for ContextManagement.
+const APPEND_DESCRIPTION = `Appends 1 to ${APPEND_MAX_ENTRIES} entries to this session's primary timeline. The timelines carry your work into later checkpoint windows; most else in this checkpoint window will be gone from your context. Call this incrementally as events happen — right after locking a design or scope choice, finishing a milestone, resolving an item, hitting a blocker, or leaving follow-up work — rather than waiting for ContextManagement.
 
 - \`open\` (\`Text\`): strictly for remaining unfinished work or follow-up steps you will resolve later with \`done\`, never for completed findings or background facts.
 - \`done\` (\`Text\`, optional \`resolves\`): work you finished, such as a passing test run or a pushed branch, for any of the tasks at hand. \`resolves\` lists the numbers of already-recorded \`open\` and \`problem\` entries it settles (never numbers from the same call); the harness restates each under the entry.
-- \`decision\` (\`Decision\`, \`Rationale\`): when you choose an approach, a value, or a scope that later work depends on.
+- \`decision\` (\`Decision\`, \`Rationale\`): when you lock an approach, API name, value, or scope change that later work depends on.
 - \`problem\` (\`Text\`): when an obstacle blocks the task or puts it at risk. Resolve it with a \`done\` entry once it clears.
 
-Each text field holds 1 to ${ENTRY_FIELD_MAX_LENGTH} characters on one line. Write each entry so it makes sense without the rest of this checkpoint window: name files, commands, values, and identifiers exactly. Record each fact once. A call with an invalid entry appends none. The result is the entries as recorded, with their numbers. Put detailed durable findings, schemas, line numbers, or analysis in Markdown files under \`research/\` with a one-line YAML frontmatter \`description:\` (wrap values containing \`: \` or \`#\` in double quotes); changes to \`research/\` need no entry because the harness records them automatically.`
+Aim for concise entries (~180 characters per field; hard limit 1 to ${ENTRY_FIELD_MAX_LENGTH} characters on one line). Write each entry so it makes sense without the rest of this checkpoint window: name files, commands, values, and identifiers exactly. Record each fact once. A call with an invalid entry appends none. The result is the entries as recorded, with their numbers. Keep timelines terse — put detailed durable findings, code maps, API/schema inventories, line numbers, or verification analysis in flat Markdown files under \`research/\` with a one-line YAML frontmatter \`description:\` (wrap values containing \`: \` or \`#\` in double quotes); changes to \`research/\` need no entry because the harness records them automatically.`
 
 const OPEN_ITEMS_DESCRIPTION =
   "Lists this session's open and problem entries that no `done` entry has resolved, oldest first, wherever they are: those still in the primary timeline and those trimmed into secondary timelines."

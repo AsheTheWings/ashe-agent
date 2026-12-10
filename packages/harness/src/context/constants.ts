@@ -47,7 +47,7 @@ export const TITLE_MAX_LENGTH = 64
 export const TITLE_DESCRIPTION_MAX_LENGTH = 1_024
 
 /** The Unicode code points of an entry field, a secondary timeline's description and path, and a research file's description. */
-export const ENTRY_FIELD_MAX_LENGTH = 180
+export const ENTRY_FIELD_MAX_LENGTH = 280
 /** The entries one `context_append` call appends at most. */
 export const APPEND_MAX_ENTRIES = 16
 /** The entries one done entry resolves at most. */

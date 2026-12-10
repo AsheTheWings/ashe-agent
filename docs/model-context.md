@@ -275,7 +275,7 @@ reads as a header gets a leading backslash, so only header lines start
 entries. A `done` entry restates each entry it resolves on a line such
 as `Resolves: #3 [OPEN] Write the parser`.
 
-`context_append` appends 1 to 16 entries. Each text field holds 1 to 180
+`context_append` appends 1 to 16 entries. Each text field holds 1 to 280
 Unicode code points on one line, and a `done` entry's optional
 `resolves` lists 1 to 16 open or problem entries of the session that no
 kept `done` entry resolves and no other `resolves` of the call names. A
@@ -421,9 +421,9 @@ An idle that trims nothing validates `research/` and `memory-draft/`:
 
 - Both hold only regular Markdown files directly inside them.
 - Each research file's YAML frontmatter has a `description` string of 1
-  to 180 characters on one line.
+  to 280 characters on one line.
 - Each secondary timeline has such a description and a path of at most
-  180 characters, holds only entries identical to their stored rendering
+  280 characters, holds only entries identical to their stored rendering
   in number order, separated by blank lines, and every trimmed entry is
   in exactly one of them.
 - `memory-draft/` holds at most 64 files.
@@ -509,7 +509,8 @@ window. A built window belongs to the workflow turn, records its research
 baseline, and emits `CHECKPOINT_WINDOW_SEEDED`.
 
 The session checkpoint holds the secondary timelines with their
-descriptions, the untrimmed primary timeline entries with the count of
+descriptions, the valid `research/` files catalog with their descriptions
+when non-empty, the untrimmed primary timeline entries with the count of
 trimmed open items, and the recent transcript. The recent transcript is
 the items after the old window's last user message and before its
 context management workflow, whole items newest first within its allowance, in
