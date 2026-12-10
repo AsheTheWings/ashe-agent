@@ -4,7 +4,7 @@ import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agen
 import { escapeEntryForContext } from "./auxiliary.ts"
 import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
 import type { EntryKind } from "./entries.ts"
-import harness from "./harness.md" with { type: "text" }
+import harness from "./prompts/harness.md" with { type: "text" }
 
 /** How a developer component is injected: rendered at construction, riding on a delivery, or delivered into a UserTurn. */
 export type ComponentType = "seed" | "state" | "notification"
