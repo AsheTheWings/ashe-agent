@@ -164,14 +164,15 @@ A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
 
 - `research/`: the research files, the regular Markdown files directly
   inside it. The server reads and writes none of them through a symlink.
-- `memory`: a symlink to the session's current memory generation,
-  `<state-dir>/memory/<session-id>/<n>/`, a directory of mode 0555 whose
-  memory files have mode 0444. Publishing a generation writes a new
+- `timelines`: a symlink to the session's current timelines generation,
+  `<state-dir>/timelines/<session-id>/<n>/`, a directory of mode 0555 whose
+  secondary timeline files have mode 0444. Publishing a generation writes a new
   directory from stored contents, records it as current, renames a new
-  symlink over `memory`, and deletes the session's other generations, so
-  a reader of `memory` sees one whole generation. A server start
-  completes a publish a stop interrupted. Each memory file's metadata is
-  recorded when it is published, so the memory check hashes only a file
+  symlink over `timelines`, and deletes the session's other generations, so
+  a reader of `timelines` sees one whole generation. A server start
+  completes a publish a stop interrupted (and republishes any session lacking
+  `timelines` from stored contents). Each secondary timeline file's metadata is
+  recorded when it is published, so the timelines check hashes only a file
   whose metadata differs; a file whose bytes still hash to the recorded
   digest counts as unchanged.
 - `scratch`: a symlink to the session's scratch target,
@@ -181,33 +182,33 @@ A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
 - `references/`: full captured tool output retained by history. Bytes are
   named by their reference id and removed only when no kept entry owns
   them; a fork copies the source's referenced bytes.
-- `memory-draft/`: during a context management workflow, a writable copy of the
-  current memory generation, which replaces it when validation passes. A
+- `timelines-draft/`: during a context management workflow, a writable copy of the
+  current timelines generation, which replaces it when validation passes. A
   workflow that ends early settles it, and a server start settles the draft of
   a context management workflow a stop left running and removes every other
   draft; [model context](model-context.md#context-management-workflow) explains
   how.
 
 Creating or forking a session records it only after its directory,
-first memory generation, and scratch target exist; a failure removes
+first timelines generation, and scratch target exist; a failure removes
 exactly what that attempt created. At start, before serving, the server
-removes each entry of the sessions directory, the memory directory, and
+removes each entry of the sessions directory, the timelines directory, and
 the scratch root that is named like a session id without a session row,
 following no symlink and keeping every other entry.
 
 Before each admitted UserTurn starts, including a steering-created turn,
 the server snapshots the research files and the
-current memory generation's files: their bytes go to the content store
+current timelines generation's files: their bytes go to the content store
 and the turn's snapshot rows name each file and its digest. A rewind
 records a pending restore of the removed turn's snapshot in its
 transaction, then writes each research file under a temporary name and
 renames it into place, deletes the research files the snapshot lacks,
-publishes the snapshot's memory files as the next generation, and drops
+publishes the snapshot's secondary timeline files as the next generation, and drops
 the pending restore with the stored contents nothing references any
 longer. A restore that fails or that a stop interrupts stays pending: the
 session starts no turn and refuses rewinds and forks until a later
 request or server start completes it. A fork writes the research and
-memory files of the snapshot of the source's first turn after the selected
+timelines files of the snapshot of the source's first turn after the selected
 pair, or the source's stable current files when no later turn exists, and copies the
 source's scratch, keeping symlinks, skipping sockets, FIFOs, and devices,
 and refusing a scratch over 2 GiB.

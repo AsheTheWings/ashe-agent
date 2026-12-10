@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import type { Conversation } from "./conversation.ts"
 import type { RecordedFile, StoredFile } from "./files.ts"
 
-/** Which directory a recorded file belongs in. */
+/** Which snapshot area a recorded file belongs in (`memory` stores secondary timelines in SQLite). */
 export type FileArea = "research" | "memory"
 
 /** A recorded file: where it belongs, its name, and its digest. */
@@ -12,18 +12,18 @@ export interface FileRef {
   readonly sha256: string
 }
 
-/** A session's file generations: its current memory generation and how often scratch and memory were found changed. */
+/** A session's file generations: its current timelines generation and how often scratch and timelines were found changed. */
 export interface Generations {
-  readonly memory: number
+  readonly timelines: number
   readonly scratch: number
-  readonly memoryRestore: number
+  readonly timelinesRestore: number
   /** The scratch entries the fork that made the session skipped. */
   readonly forkSkipped: number
 }
 
 /**
- * The database side of sessions' files: memory generations with their
- * files, turn snapshots, pending restores, and the generations
+ * The database side of sessions' files: secondary timeline generations with
+ * their files, turn snapshots, pending restores, and the generations
  * reconciliation compares. Every file's bytes are stored contents.
  */
 export class FileState {
@@ -39,18 +39,18 @@ export class FileState {
       )
       .get(sessionId)!
     return {
-      memory: row.memory_generation,
+      timelines: row.memory_generation,
       scratch: row.scratch_generation,
-      memoryRestore: row.memory_restore_generation,
+      timelinesRestore: row.memory_restore_generation,
       forkSkipped: row.fork_skipped,
     }
   }
 
   setGenerations(sessionId: string, generations: Partial<Generations>) {
     const columns = {
-      memory: "memory_generation",
+      timelines: "memory_generation",
       scratch: "scratch_generation",
-      memoryRestore: "memory_restore_generation",
+      timelinesRestore: "memory_restore_generation",
       forkSkipped: "fork_skipped",
     } as const
     for (const [key, value] of Object.entries(generations) as Array<[keyof Generations, number]>) {
@@ -68,7 +68,7 @@ export class FileState {
     return refs.map((ref) => ({ name: ref.name, sha256: ref.sha256, data: this.conversation.contentBytes(ref.sha256)! }))
   }
 
-  /** Records `generation` as the session's current memory generation, holding `files` as published. */
+  /** Records `generation` as the session's current secondary timelines generation, holding `files` as published. */
   recordGeneration(sessionId: string, generation: number, files: ReadonlyArray<RecordedFile>, at: number) {
     this.db.query("INSERT INTO memory_generations (session_id, generation, created_at) VALUES (?, ?, ?)").run(sessionId, generation, at)
     for (const file of files) {
@@ -77,10 +77,10 @@ export class FileState {
         .run(sessionId, generation, file.name, file.sha256, JSON.stringify(file.metadata))
     }
     this.db.query("DELETE FROM memory_generations WHERE session_id = ? AND generation <> ?").run(sessionId, generation)
-    this.setGenerations(sessionId, { memory: generation })
+    this.setGenerations(sessionId, { timelines: generation })
   }
 
-  /** The files of the session's memory generation `generation`, by name. */
+  /** The files of the session's secondary timelines generation `generation`, by name. */
   generationFiles(sessionId: string, generation: number): ReadonlyArray<RecordedFile> {
     return this.db
       .query<{ name: string; sha256: string; metadata: string }, [string, number]>(

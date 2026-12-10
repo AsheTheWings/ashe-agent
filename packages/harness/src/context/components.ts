@@ -2,7 +2,7 @@ import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
 import { escapeEntryForContext } from "./auxiliary.ts"
-import { ENTRY_FIELD_MAX_LENGTH, MEMORY_FILES_MAX } from "./constants.ts"
+import { ENTRY_FIELD_MAX_LENGTH, TIMELINES_FILES_MAX } from "./constants.ts"
 import type { EntryKind } from "./entries.ts"
 import harness from "./prompts/harness.md" with { type: "text" }
 
@@ -18,7 +18,7 @@ export type SourceName =
   | "dates"
   | "subscribers"
   | "scratchGeneration"
-  | "memoryRestoreGeneration"
+  | "timelinesRestoreGeneration"
 
 /** One session currently subscribed to this session's replies. */
 export interface SubscriberState {
@@ -52,8 +52,8 @@ export interface SourceStates {
   readonly subscribers?: ReadonlyArray<SubscriberState>
   /** How often the session's scratch target was found lost. */
   readonly scratchGeneration?: number
-  /** How often the session's memory was republished after a mismatch. */
-  readonly memoryRestoreGeneration?: number
+  /** How often the session's secondary timelines were republished after a mismatch. */
+  readonly timelinesRestoreGeneration?: number
 }
 
 /** Structured metadata carried by a `session_message` subscription notification component. */
@@ -147,7 +147,7 @@ export const sessionFacts = (facts: {
   readonly title: string | null
   readonly dates: Dates
   readonly scratchGeneration: number
-  readonly memoryRestoreGeneration: number
+  readonly timelinesRestoreGeneration: number
 }): Component =>
   component(
     "seed",
@@ -164,7 +164,7 @@ export const sessionFacts = (facts: {
       identity: { sessionId: facts.sessionId },
       dates: facts.dates,
       scratchGeneration: facts.scratchGeneration,
-      memoryRestoreGeneration: facts.memoryRestoreGeneration,
+      timelinesRestoreGeneration: facts.timelinesRestoreGeneration,
     },
   )
 
@@ -280,7 +280,7 @@ export const forkComponent = (source: string, target: string, skipped = 0): Comp
     "state",
     "fork",
     "Fork",
-    `This session was forked: session \`${target}\` is a copy of session \`${source}\` through the turns above. It has its own session directory, with \`research/\` and \`memory/\` as they stood at that point and a copy of \`scratch/\`${skipped === 0 ? "" : `, without ${skipped} sockets, FIFOs, and devices`}. Absolute paths above, and files in \`scratch/\`, may still refer to the source's directory; arrange what the work needs. Other files, processes, and effects of the source's turns may persist.`,
+    `This session was forked: session \`${target}\` is a copy of session \`${source}\` through the turns above. It has its own session directory, with \`research/\` and \`timelines/\` as they stood at that point and a copy of \`scratch/\`${skipped === 0 ? "" : `, without ${skipped} sockets, FIFOs, and devices`}. Absolute paths above, and files in \`scratch/\`, may still refer to the source's directory; arrange what the work needs. Other files, processes, and effects of the source's turns may persist.`,
     { identity: { sessionId: target } },
   )
 
@@ -390,7 +390,7 @@ export const rewindComponent = (): Component =>
     "notification",
     "rewind",
     "Rewind",
-    "The user rewound this session: later turns were removed from the conversation, and the next message starts again from here. `research/` and `memory/` are back to their state at this point; `scratch/` and other files, processes, and effects of the removed turns may persist.",
+    "The user rewound this session: later turns were removed from the conversation, and the next message starts again from here. `research/` and `timelines/` are back to their state at this point; `scratch/` and other files, processes, and effects of the removed turns may persist.",
   )
 
 /**
@@ -404,24 +404,24 @@ export const scratchLost = (generation: number, recomputed: boolean): Component 
     "notification",
     "scratch_lost",
     "Scratch Lost",
-    `The contents of \`scratch/\` were lost, so files you wrote there earlier are gone. ${recomputed ? "It may hold files written later by turns no longer in your history; check what is there before relying on it. " : ""}Recreate what you need from \`research/\`, \`memory/\`, or the original sources.`,
+    `The contents of \`scratch/\` were lost, so files you wrote there earlier are gone. ${recomputed ? "It may hold files written later by turns no longer in your history; check what is there before relying on it. " : ""}Recreate what you need from \`research/\`, \`timelines/\`, or the original sources.`,
     { scratchGeneration: generation },
   )
 
 /**
- * The memory restored notification component, establishing the memory
+ * The timelines restored notification component, establishing the timelines
  * restore generation it reports: naming the paths a republish put back,
  * or, queued again by a rewind or fork, naming none.
  */
-export const memoryRestored = (generation: number, paths: ReadonlyArray<string> | null): Component =>
+export const timelinesRestored = (generation: number, paths: ReadonlyArray<string> | null): Component =>
   component(
     "notification",
-    "memory_restored",
-    "Memory Restored",
+    "timelines_restored",
+    "Timelines Restored",
     paths === null
-      ? "`memory/` may differ from what turns in your history wrote there; it holds the secondary timelines as last checked."
-      : `These files in \`memory/\` changed outside ContextManagement: ${paths.map((path) => `\`${escapeTags(path)}\``).join(", ")}. The harness put back the secondary timelines as last checked; they change only through \`memory-draft/\` during ContextManagement.`,
-    { memoryRestoreGeneration: generation },
+      ? "`timelines/` may differ from what turns in your history wrote there; it holds the secondary timelines as last checked."
+      : `These files in \`timelines/\` changed outside ContextManagement: ${paths.map((path) => `\`${escapeTags(path)}\``).join(", ")}. The harness put back the secondary timelines as last checked; they change only through \`timelines-draft/\` during ContextManagement.`,
+    { timelinesRestoreGeneration: generation },
   )
 
 /** The day and weekday of `at` in `timeZone`, with the zone's name. */
@@ -470,7 +470,7 @@ export const contextManagementComponent = (options: {
   const opening =
     options.trigger === "threshold"
       ? `Less than ${options.reserve.toLocaleString("en-US")} tokens are left in this checkpoint window, so ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins, and put your context in order:`
-      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins. Only `context_append`, `context_get_open_items`, `shell_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain; use shell and file tools only to organize `research/` and `memory-draft/`. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
+      : "This checkpoint window reached its limit, so the harness replaced the oldest tool results with placeholders, and ContextManagement is now active. Stop working on the user's task until the next checkpoint window begins. Only `context_append`, `context_get_open_items`, `shell_command`, `shell_write_stdin`, `file_read`, and `file_patch` remain; use shell and file tools only to organize `research/` and `timelines-draft/`. If the checkpoint window fills up twice more, the harness summarizes it into a handoff entry and ends this workflow, so organize first and inspect only what you need."
   const unresolved = options.openItems ?? []
   const steps = [
     "- Record your current state in the primary timeline with `context_append`: `done` entries resolving what you finished, `open` entries for remaining work, and `decision` or `problem` entries the checkpoint will not show.",
@@ -488,21 +488,21 @@ export const contextManagementComponent = (options: {
             ),
           )}`,
         ]),
-    "- Make any change to the secondary timelines in `memory-draft/`, a writable copy of `memory/` that replaces it once the check passes.",
-    ...(options.violations.length === 0 ? [] : [`- Fix these problems in \`research/\` and \`memory-draft/\`:\n${subList(options.violations.map(escapeTags))}`]),
-    ...(options.count > options.maxFiles ? [`- \`memory-draft/\` holds ${options.count} files; merge them into at most ${options.maxFiles}.`] : []),
+    "- Make any change to the secondary timelines in `timelines-draft/`, a writable copy of `timelines/` that replaces it once the check passes.",
+    ...(options.violations.length === 0 ? [] : [`- Fix these problems in \`research/\` and \`timelines-draft/\`:\n${subList(options.violations.map(escapeTags))}`]),
+    ...(options.count > options.maxFiles ? [`- \`timelines-draft/\` holds ${options.count} files; merge them into at most ${options.maxFiles}.`] : []),
   ]
   return component(
     "notification",
     "context_management",
     "Context Management",
-    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nOnce your context updates are recorded, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`memory-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
+    `${opening}\n\n${steps.join("\n")}\n\n## Ending Context Management\n\nOnce your context updates are recorded, reply in one line without calling a tool. If the primary timeline is then over its allowance, the harness trims its oldest entries and asks you to file them. Otherwise it checks \`research/\` and \`timelines-draft/\`; when something is wrong, a component lists it and ContextManagement continues, for at most three checks. Messages that arrive meanwhile wait for the next checkpoint window.`,
   )
 }
 
 const SECONDARY_TIMELINE_FORMAT = `## Secondary Timelines
 
-A secondary timeline is a file in \`memory-draft/\` grouping related entries, such as the work on one component:
+A secondary timeline is a file in \`timelines-draft/\` grouping related entries, such as the work on one component:
 
 \`\`\`markdown
 ---
@@ -518,7 +518,7 @@ Text: Lexer passes the fixture suite
 Resolves: #15 [OPEN] Make the lexer pass the fixture suite
 \`\`\`
 
-Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most ${ENTRY_FIELD_MAX_LENGTH} characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most ${MEMORY_FILES_MAX} files. \`research/\` and \`memory-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most ${ENTRY_FIELD_MAX_LENGTH} characters too.`
+Its body holds only entries copied exactly as recorded, in ascending number order, separated by blank lines. Each trimmed entry is in exactly one file. Its \`description:\` says what its entries cover. The path and the description hold at most ${ENTRY_FIELD_MAX_LENGTH} characters each. Create, merge, split, rename, and delete files freely while these rules hold, and keep at most ${TIMELINES_FILES_MAX} files. \`research/\` and \`timelines-draft/\` hold only Markdown files directly inside them, no subdirectories and no symlinks, and each research file has a \`description:\` of at most ${ENTRY_FIELD_MAX_LENGTH} characters too.`
 
 /**
  * The timelines trimmed notification component: the range an idle trimmed,
@@ -534,7 +534,7 @@ export const timelinesTrimmed = (
     "notification",
     "timelines_trimmed",
     "Timelines Trimmed",
-    `The primary timeline is over its allowance, so the harness trimmed entries #${first} to #${last} from it. Copy each into exactly one secondary timeline in \`memory-draft/\`, then reply in one line without calling a tool.${
+    `The primary timeline is over its allowance, so the harness trimmed entries #${first} to #${last} from it. Copy each into exactly one secondary timeline in \`timelines-draft/\`, then reply in one line without calling a tool.${
       entries.length === 0
         ? ""
         : `\n\nThese trimmed entries were written after this checkpoint window began, so nothing above shows them as stored; copy them from here:\n\n${entries.map((entry) => escapeEntryForContext(entry.kind, entry.text)).join("\n\n")}`
@@ -547,7 +547,7 @@ export const validationFailed = (attempt: number, attempts: number, violations: 
     "notification",
     "validation_failed",
     "Context Check Failed",
-    `\`research/\` and \`memory-draft/\` failed check ${attempt} of ${attempts}, so ContextManagement continues. Fix each problem, then reply in one line without calling a tool:\n\n${violations.map((line) => `- ${escapeTags(line)}`).join("\n")}\n\nAfter a third failed check, \`memory-draft/\` replaces \`memory/\` if its secondary timelines pass; otherwise \`memory/\` stays as it was when ContextManagement started, with the trimmed entries added in one unsorted file. Problems left in \`research/\` wait for a later ContextManagement run.`,
+    `\`research/\` and \`timelines-draft/\` failed check ${attempt} of ${attempts}, so ContextManagement continues. Fix each problem, then reply in one line without calling a tool:\n\n${violations.map((line) => `- ${escapeTags(line)}`).join("\n")}\n\nAfter a third failed check, \`timelines-draft/\` replaces \`timelines/\` if its secondary timelines pass; otherwise \`timelines/\` stays as it was when ContextManagement started, with the trimmed entries added in one unsorted file. Problems left in \`research/\` wait for a later ContextManagement run.`,
   )
 
 /**
@@ -571,7 +571,7 @@ export const continuationComponent = (options: {
       ...(options.unsorted === undefined
         ? []
         : [
-            `The secondary timelines failed three checks, so \`memory/\` kept its earlier state, with entries #${options.unsorted.first} to #${options.unsorted.last} added in \`${escapeTags(options.unsorted.path)}\`. Sort them into secondary timelines in a later ContextManagement run.`,
+            `The secondary timelines failed three checks, so \`timelines/\` kept its earlier state, with entries #${options.unsorted.first} to #${options.unsorted.last} added in \`${escapeTags(options.unsorted.path)}\`. Sort them into secondary timelines in a later ContextManagement run.`,
           ]),
     ].join("\n\n"),
   )

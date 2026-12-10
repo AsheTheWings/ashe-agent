@@ -228,7 +228,7 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
           models,
           defaultModel: inputs.defaultModel,
           sessionsDir: join(inputs.stateDir, "sessions"),
-          memoryDir: join(inputs.stateDir, "memory"),
+          timelinesDir: join(inputs.stateDir, "timelines"),
           scratchRoot: inputs.scratchRoot,
           setup: fileSetup({
             titles: new TitleRegistry(inputs.titles, inputs.defaultTitle, inputs.titlesDir),

@@ -81,7 +81,7 @@ signal names.
   a child of its turn's span; each tool result clearing, compaction, research, and
   handoff call, validation, and checkpoint window construction; each
   `context_ask_question` wait; and each reconciliation of a delivery's
-  sources, memory check, memory publish, turn snapshot, and rewind
+  sources, timelines check, timelines publish, turn snapshot, and rewind
   restore, as children of the running turn's span when there is one.
 - Histograms record turn, model call, tool call, and client action durations
   in seconds.

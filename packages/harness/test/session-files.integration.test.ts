@@ -66,34 +66,34 @@ const turn = async (h: AgentHarness, id: string, text: string, act: () => void =
 const research = (h: AgentHarness, id: string) => join(h.sessionDir(id), "research")
 const readResearch = (h: AgentHarness, id: string) =>
   Object.fromEntries(readdirSync(research(h, id)).map((name) => [name, readFileSync(join(research(h, id), name), "utf8")]))
-const roots = (h: AgentHarness) => [h.files.sessionsDir, h.files.memoryDir, h.files.scratchRoot]
+const roots = (h: AgentHarness) => [h.files.sessionsDir, h.files.timelinesDir, h.files.scratchRoot]
 const entries = (h: AgentHarness) => roots(h).map((root) => (existsSync(root) ? readdirSync(root).sort() : []))
 const count = (h: AgentHarness, table: string) => h.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()!.n
 
-/** Publishes `files` as the session's next memory generation, as a workflow's passed validation does. */
-const publishMemory = (h: AgentHarness, id: string, files: Record<string, string>) => {
+/** Publishes `files` as the session's next timelines generation, as a workflow's passed validation does. */
+const publishTimelines = (h: AgentHarness, id: string, files: Record<string, string>) => {
   const state = h.hub.store.files
   const stored = Object.entries(files).map(([name, text]) => {
     const data = Buffer.from(text)
     return { name, data, sha256: sha256(data) }
   })
-  const next = state.generations(id).memory + 1
+  const next = state.generations(id).timelines + 1
   const recorded = h.files.writeGeneration(id, next, stored)
   h.db.transaction(() => {
     state.putFiles(stored)
     state.recordGeneration(id, next, recorded, Date.now())
   })()
-  h.files.pointMemory(id, next)
+  h.files.pointTimelines(id, next)
   h.files.removeOtherGenerations(id, next)
   return next
 }
 
 /**
- * Makes the session's memory directory a file, so writing a memory
+ * Makes the session's timelines directory a file, so writing a timelines
  * generation fails; returns its repair.
  */
-const breakMemoryDir = (h: AgentHarness, id: string) => {
-  const dir = join(h.files.memoryDir, id)
+const breakTimelinesDir = (h: AgentHarness, id: string) => {
+  const dir = join(h.files.timelinesDir, id)
   removeTree(dir)
   writeFileSync(dir, "not a directory")
   return () => {
@@ -181,17 +181,17 @@ describe("snapshots and restores", () => {
       const outside = mkdtempSync(join(tmpdir(), "ashe-agent-outside-"))
       try {
         await turn(h, id, "t1", () => writeFileSync(join(research(h, id), "a.md"), "A1"))
-        publishMemory(h, id, { "timeline.md": "T1" })
+        publishTimelines(h, id, { "timeline.md": "T1" })
         await turn(h, id, "t2", () => {
           writeFileSync(join(research(h, id), "a.md"), "A2")
           writeFileSync(join(research(h, id), "b.md"), "B2")
           writeFileSync(join(h.sessionDir(id), "scratch", "work.txt"), "kept")
         })
-        publishMemory(h, id, { "timeline.md": "T2", "other.md": "O2" })
+        publishTimelines(h, id, { "timeline.md": "T2", "other.md": "O2" })
         unlinkSync(join(research(h, id), "a.md"))
         writeFileSync(join(outside, "target.md"), "OUTSIDE")
         symlinkSync(join(outside, "target.md"), join(research(h, id), "a.md"))
-        const generation = h.hub.store.files.generations(id).memory
+        const generation = h.hub.store.files.generations(id).timelines
 
         let seen: Record<string, string> = {}
         h.model.next(doing(() => (seen = readResearch(h, id)), "again"))
@@ -201,10 +201,10 @@ describe("snapshots and restores", () => {
         expect(lstatSync(join(research(h, id), "a.md")).isFile()).toBe(true)
         expect(readFileSync(join(outside, "target.md"), "utf8")).toBe("OUTSIDE")
         expect(readFileSync(join(h.sessionDir(id), "scratch", "work.txt"), "utf8")).toBe("kept")
-        expect(h.hub.store.files.generations(id).memory).toBe(generation + 1)
-        expect(readdirSync(join(h.sessionDir(id), "memory"))).toEqual(["timeline.md"])
-        expect(readFileSync(join(h.sessionDir(id), "memory", "timeline.md"), "utf8")).toBe("T1")
-        expect(readdirSync(join(h.files.memoryDir, id))).toEqual([String(generation + 1)])
+        expect(h.hub.store.files.generations(id).timelines).toBe(generation + 1)
+        expect(readdirSync(join(h.sessionDir(id), "timelines"))).toEqual(["timeline.md"])
+        expect(readFileSync(join(h.sessionDir(id), "timelines", "timeline.md"), "utf8")).toBe("T1")
+        expect(readdirSync(join(h.files.timelinesDir, id))).toEqual([String(generation + 1)])
         expect(h.hub.store.files.pendingRestore(id)).toBeNull()
         // Contents only the removed turn's snapshot and the replaced generation held are gone.
         expect(h.hub.store.conversation.contentBytes(sha256(Buffer.from("O2")))).toBeNull()
@@ -250,7 +250,7 @@ describe("snapshots and restores", () => {
       await h.turnsEnded(id, 3)
       expect(seen).toEqual({ ".notes.md": "N1" })
       expect(h.hub.store.files.pendingRestore(id)).toBeNull()
-      expect(readlinkSync(join(h.sessionDir(id), "memory"))).toBe(join(h.files.memoryDir, id, String(h.hub.store.files.generations(id).memory)))
+      expect(readlinkSync(join(h.sessionDir(id), "timelines"))).toBe(join(h.files.timelinesDir, id, String(h.hub.store.files.generations(id).timelines)))
     })
   })
 
@@ -258,7 +258,7 @@ describe("snapshots and restores", () => {
     await withHarness(async (h) => {
       const id = h.create()
       await turn(h, id, "t1", () => writeFileSync(join(research(h, id), "a.md"), "A1"))
-      publishMemory(h, id, { "timeline.md": "T1" })
+      publishTimelines(h, id, { "timeline.md": "T1" })
       // A turn started by a notification alone changes research after the fork point.
       h.hub.store.conversation.addWaiting(
         id,
@@ -273,25 +273,25 @@ describe("snapshots and restores", () => {
       h.model.next(doing(() => writeFileSync(join(research(h, id), "a.md"), "A-later")))
       h.hub.resumeWaiting()
       await h.turnsEnded(id, 2)
-      publishMemory(h, id, { "timeline.md": "T-later" })
+      publishTimelines(h, id, { "timeline.md": "T-later" })
 
       const atPoint = h.hub.fork(id, runIds(h, id)[0]!).id
       expect(readResearch(h, atPoint)).toEqual({ "a.md": "A1" })
-      expect(readFileSync(join(h.sessionDir(atPoint), "memory", "timeline.md"), "utf8")).toBe("T1")
-      expect(readlinkSync(join(h.sessionDir(atPoint), "memory"))).toBe(join(h.files.memoryDir, atPoint, "1"))
+      expect(readFileSync(join(h.sessionDir(atPoint), "timelines", "timeline.md"), "utf8")).toBe("T1")
+      expect(readlinkSync(join(h.sessionDir(atPoint), "timelines"))).toBe(join(h.files.timelinesDir, atPoint, "1"))
 
       const whole = h.hub.fork(id, undefined).id
       expect(readResearch(h, whole)).toEqual({ "a.md": "A1" })
-      expect(readFileSync(join(h.sessionDir(whole), "memory", "timeline.md"), "utf8")).toBe("T1")
+      expect(readFileSync(join(h.sessionDir(whole), "timelines", "timeline.md"), "utf8")).toBe("T1")
       expect(readResearch(h, id)).toEqual({ "a.md": "A-later" })
 
       const current = h.create()
       await turn(h, current, "only")
       writeFileSync(join(research(h, current), "a.md"), "A-current")
-      publishMemory(h, current, { "timeline.md": "T-current" })
+      publishTimelines(h, current, { "timeline.md": "T-current" })
       const latest = h.hub.fork(current, undefined).id
       expect(readResearch(h, latest)).toEqual({ "a.md": "A-current" })
-      expect(readFileSync(join(h.sessionDir(latest), "memory", "timeline.md"), "utf8")).toBe("T-current")
+      expect(readFileSync(join(h.sessionDir(latest), "timelines", "timeline.md"), "utf8")).toBe("T-current")
     })
   })
 
@@ -300,7 +300,7 @@ describe("snapshots and restores", () => {
       const id = h.create()
       await turn(h, id, "t1", () => writeFileSync(join(research(h, id), "a.md"), "A1"))
       await turn(h, id, "t2", () => writeFileSync(join(research(h, id), "a.md"), "A2"))
-      const repair = breakMemoryDir(h, id)
+      const repair = breakTimelinesDir(h, id)
       h.hub.rewind(id, runIds(h, id)[1]!, "t2 edited", h.sender)
       expect(ofType(h.events(id), "SESSION_ERROR").at(-1)).toMatchObject({ code: "restore_failed" })
       expect(ofType(h.events(id), "SESSION_ERROR").at(-1).runId).toBeUndefined()
@@ -328,7 +328,7 @@ describe("snapshots and restores", () => {
       const id = h.create()
       await turn(h, id, "t1", () => writeFileSync(join(research(h, id), "a.md"), "A1"))
       await turn(h, id, "t2", () => writeFileSync(join(research(h, id), "a.md"), "A2"))
-      const repair = breakMemoryDir(h, id)
+      const repair = breakTimelinesDir(h, id)
       h.hub.rewind(id, runIds(h, id)[1]!, undefined, h.sender)
       await h.hub.stop()
       repair()
@@ -341,18 +341,18 @@ describe("snapshots and restores", () => {
     })
   })
 
-  test("a restore failing at server start defers the memory check and turns until a later input completes it", async () => {
+  test("a restore failing at server start defers the timelines check and turns until a later input completes it", async () => {
     await withHarness(async (h) => {
       const id = h.create()
       await turn(h, id, "t1")
       await turn(h, id, "t2")
-      const repair = breakMemoryDir(h, id)
+      const repair = breakTimelinesDir(h, id)
       h.hub.rewind(id, runIds(h, id)[1]!, undefined, h.sender)
       const errors = ofType(h.events(id), "SESSION_ERROR").length
       await h.restart()
-      expect(ofType(h.events(id), "SESSION_ERROR").slice(errors).map((event) => event.code)).toEqual(["memory_publish_failed", "restore_failed"])
+      expect(ofType(h.events(id), "SESSION_ERROR").slice(errors).map((event) => event.code)).toEqual(["timelines_publish_failed", "restore_failed"])
       expect(h.hub.isRunning(id)).toBe(false)
-      expect(h.hub.store.files.generations(id).memoryRestore).toBe(0)
+      expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
       expect(h.hub.store.conversation.waiting(id).some((entry) => entry.kind === "user")).toBe(true)
 
       repair()
@@ -360,12 +360,12 @@ describe("snapshots and restores", () => {
       h.input(id, "later", "queue")
       await h.turnsEnded(id, 3)
       expect(ofType(h.events(id), "INPUT_RECEIVED").map((event) => event.text)).toEqual(["t1", "t2", "later"])
-      expect(h.model.calls.slice(-2).map(({ call }) => call.messages.map(messageText).join("\n")).join("\n")).not.toContain("Memory Restored")
-      expect(h.hub.store.files.generations(id).memoryRestore).toBe(0)
+      expect(h.model.calls.slice(-2).map(({ call }) => call.messages.map(messageText).join("\n")).join("\n")).not.toContain("Timelines Restored")
+      expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
     })
   })
 
-  test("a server start settles a pending restore, interrupted results, and a memory mismatch before any turn starts", async () => {
+  test("a server start settles a pending restore, interrupted results, and a timelines mismatch before any turn starts", async () => {
     await withHarness(async (h) => {
       const restoring = h.create()
       await turn(h, restoring, "t1")
@@ -376,20 +376,20 @@ describe("snapshots and restores", () => {
       await h.turnsEnded(running, 1)
       const mismatched = h.create()
       await turn(h, mismatched, "m1")
-      publishMemory(h, mismatched, { "timeline.md": "T" })
+      publishTimelines(h, mismatched, { "timeline.md": "T" })
 
-      const repair = breakMemoryDir(h, restoring)
+      const repair = breakTimelinesDir(h, restoring)
       h.hub.rewind(restoring, runIds(h, restoring)[1]!, undefined, h.sender)
       repair()
       // A ContextManagement workflow whose draft holds a new secondary timeline is left running.
-      const draft = join(h.sessionDir(running), "memory-draft", "notes.md")
+      const draft = join(h.sessionDir(running), "timelines-draft", "notes.md")
       h.model.next(blob(7_000), hold(new Promise(() => {})))
       h.input(running, "long")
       await waitFor("ContextManagement workflow", () => (ofType(h.events(running), "WORKFLOW_STARTED").length > 0 ? true : undefined))
       writeFileSync(draft, "---\ndescription: Notes\n---\n")
       expect(h.hub.isRunning(running)).toBe(true)
       h.input(running, "after restart", "queue")
-      const generation = join(h.files.memoryDir, mismatched, String(h.hub.store.files.generations(mismatched).memory))
+      const generation = join(h.files.timelinesDir, mismatched, String(h.hub.store.files.generations(mismatched).timelines))
       chmodSync(generation, 0o755)
       writeFileSync(join(generation, "stray.md"), "stray")
       chmodSync(generation, 0o555)
@@ -397,7 +397,7 @@ describe("snapshots and restores", () => {
       // The interrupted turn pauses automatic draining; sendNow runs the queued input through ContextManagement and continuation.
       h.model.next(say("rerun"), say("restored"), say("after"), say("continued"))
       await h.restart()
-      expect(readFileSync(join(h.sessionDir(running), "memory", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
+      expect(readFileSync(join(h.sessionDir(running), "timelines", "notes.md"), "utf8")).toBe("---\ndescription: Notes\n---\n")
       await h.turnsEnded(restoring, 2)
       await h.turnsEnded(mismatched, 2)
       const frozen = h.hub.observe(running)
@@ -410,24 +410,24 @@ describe("snapshots and restores", () => {
       const types = h.types(running)
       expect(types.indexOf("RUN_STARTED", types.indexOf("RUN_INTERRUPTED"))).toBeGreaterThan(types.indexOf("RUN_INTERRUPTED"))
       expect(h.hub.store.files.pendingRestore(restoring)).toBeNull()
-      const restored = h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n")).find((text) => text.includes("# Memory Restored"))!
-      expect(restored).toContain("These files in `memory/` changed outside ContextManagement: `memory/stray.md`.")
+      const restored = h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n")).find((text) => text.includes("# Timelines Restored"))!
+      expect(restored).toContain("These files in `timelines/` changed outside ContextManagement: `timelines/stray.md`.")
       expect(ofType(h.events(mismatched), "RUN_STARTED").at(-1)).toMatchObject({ cause: "notification", userMessageIds: [] })
-      expect(readdirSync(join(h.sessionDir(mismatched), "memory"))).toEqual(["timeline.md"])
+      expect(readdirSync(join(h.sessionDir(mismatched), "timelines"))).toEqual(["timeline.md"])
     })
   })
 })
 
-describe("memory generations", () => {
+describe("timelines generations", () => {
   test("a ContextManagement workflow whose validation passes publishes its draft as the next read-only generation", async () => {
     await withHarness(async (h) => {
       const id = h.create()
-      publishMemory(h, id, { "old.md": "---\ndescription: Old\n---\n" })
-      const before = h.hub.store.files.generations(id).memory
+      publishTimelines(h, id, { "old.md": "---\ndescription: Old\n---\n" })
+      const before = h.hub.store.files.generations(id).timelines
       h.model.next(blob(72_000), say("filled"))
       h.input(id, "fill")
       await h.turnsEnded(id, 1)
-      const draft = join(h.sessionDir(id), "memory-draft")
+      const draft = join(h.sessionDir(id), "timelines-draft")
       const edit = () => {
         expect(readdirSync(draft).sort()).toEqual(["old.md"])
         rmSync(join(draft, "old.md"))
@@ -436,89 +436,89 @@ describe("memory generations", () => {
       h.model.next(blob(7_000), doing(edit, "in order"), say("continued"))
       h.input(id, "go")
       await h.turnsEnded(id, 3)
-      const generation = h.hub.store.files.generations(id).memory
+      const generation = h.hub.store.files.generations(id).timelines
       expect(generation).toBe(before + 1)
-      const memory = join(h.sessionDir(id), "memory")
-      expect(readlinkSync(memory)).toBe(join(h.files.memoryDir, id, String(generation)))
-      expect(readdirSync(memory)).toEqual(["new.md"])
-      expect(lstatSync(join(memory, "new.md")).mode & 0o777).toBe(0o444)
+      const timelines = join(h.sessionDir(id), "timelines")
+      expect(readlinkSync(timelines)).toBe(join(h.files.timelinesDir, id, String(generation)))
+      expect(readdirSync(timelines)).toEqual(["new.md"])
+      expect(lstatSync(join(timelines, "new.md")).mode & 0o777).toBe(0o444)
       expect(existsSync(draft)).toBe(false)
-      expect(readdirSync(join(h.files.memoryDir, id))).toEqual([String(generation)])
-      expect(lastText(h)).not.toContain("# Memory Restored")
+      expect(readdirSync(join(h.files.timelinesDir, id))).toEqual([String(generation)])
+      expect(lastText(h)).not.toContain("# Timelines Restored")
     })
   })
 
-  test("memory is read-only, and a changed, added, or relinked file is republished with a memory restored component", async () => {
+  test("timelines is read-only, and a changed, added, or relinked file is republished with a timelines restored component", async () => {
     await withHarness(async (h) => {
       const id = h.create()
-      publishMemory(h, id, { "a.md": "A", "b.md": "B" })
-      const memory = join(h.sessionDir(id), "memory")
-      expect(() => writeFileSync(join(memory, "new.md"), "x")).toThrow()
-      expect(() => writeFileSync(join(memory, "a.md"), "x")).toThrow()
-      expect(lstatSync(memory).isSymbolicLink()).toBe(true)
+      publishTimelines(h, id, { "a.md": "A", "b.md": "B" })
+      const timelines = join(h.sessionDir(id), "timelines")
+      expect(() => writeFileSync(join(timelines, "new.md"), "x")).toThrow()
+      expect(() => writeFileSync(join(timelines, "a.md"), "x")).toThrow()
+      expect(lstatSync(timelines).isSymbolicLink()).toBe(true)
 
-      const generation = () => join(h.files.memoryDir, id, String(h.hub.store.files.generations(id).memory))
+      const generation = () => join(h.files.timelinesDir, id, String(h.hub.store.files.generations(id).timelines))
       const restoredPaths = () => {
         const text = lastText(h)
-        return text.slice(text.lastIndexOf("# Memory Restored")).split("\n")[2]
+        return text.slice(text.lastIndexOf("# Timelines Restored")).split("\n")[2]
       }
       chmodSync(join(generation(), "a.md"), 0o644)
       writeFileSync(join(generation(), "a.md"), "changed")
       await turn(h, id, "t1")
-      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory/a.md`.")
-      expect(readFileSync(join(memory, "a.md"), "utf8")).toBe("A")
-      expect(lstatSync(join(memory, "a.md")).mode & 0o777).toBe(0o444)
+      expect(restoredPaths()).toStartWith("These files in `timelines/` changed outside ContextManagement: `timelines/a.md`.")
+      expect(readFileSync(join(timelines, "a.md"), "utf8")).toBe("A")
+      expect(lstatSync(join(timelines, "a.md")).mode & 0o777).toBe(0o444)
 
       chmodSync(generation(), 0o755)
       writeFileSync(join(generation(), "added.md"), "added")
       chmodSync(generation(), 0o555)
       await turn(h, id, "t2")
-      expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory/added.md`.")
-      expect(readdirSync(memory).sort()).toEqual(["a.md", "b.md"])
+      expect(restoredPaths()).toStartWith("These files in `timelines/` changed outside ContextManagement: `timelines/added.md`.")
+      expect(readdirSync(timelines).sort()).toEqual(["a.md", "b.md"])
 
       const elsewhere = mkdtempSync(join(tmpdir(), "ashe-agent-elsewhere-"))
       try {
-        unlinkSync(memory)
-        symlinkSync(elsewhere, memory)
+        unlinkSync(timelines)
+        symlinkSync(elsewhere, timelines)
         await turn(h, id, "t3")
-        expect(restoredPaths()).toStartWith("These files in `memory/` changed outside ContextManagement: `memory`.")
-        expect(readlinkSync(memory)).toBe(generation())
+        expect(restoredPaths()).toStartWith("These files in `timelines/` changed outside ContextManagement: `timelines`.")
+        expect(readlinkSync(timelines)).toBe(generation())
         expect(readdirSync(elsewhere)).toEqual([])
       } finally {
         rmSync(elsewhere, { recursive: true, force: true })
       }
-      expect(h.hub.store.files.generations(id).memoryRestore).toBe(3)
-      expect(readdirSync(join(h.files.memoryDir, id))).toHaveLength(1)
+      expect(h.hub.store.files.generations(id).timelinesRestore).toBe(3)
+      expect(readdirSync(join(h.files.timelinesDir, id))).toHaveLength(1)
     })
   })
 
-  test("a missing memory directory, an unlistable generation, and a directory at `memory` are republished, and a touch is not", async () => {
+  test("a missing timelines directory, an unlistable generation, and a directory at `timelines` are republished, and a touch is not", async () => {
     await withHarness(async (h) => {
       const id = h.create()
-      publishMemory(h, id, { "a.md": "A" })
-      const memory = join(h.sessionDir(id), "memory")
-      const generation = () => join(h.files.memoryDir, id, String(h.hub.store.files.generations(id).memory))
-      const restores = () => h.hub.store.files.generations(id).memoryRestore
+      publishTimelines(h, id, { "a.md": "A" })
+      const timelines = join(h.sessionDir(id), "timelines")
+      const generation = () => join(h.files.timelinesDir, id, String(h.hub.store.files.generations(id).timelines))
+      const restores = () => h.hub.store.files.generations(id).timelinesRestore
 
-      // The memory check at server start republishes into a recreated memory directory.
-      removeTree(join(h.files.memoryDir, id))
+      // The timelines check at server start republishes into a recreated timelines directory.
+      removeTree(join(h.files.timelinesDir, id))
       h.model.next(say("noted"))
       await h.restart()
       await h.turnsEnded(id, 1)
       expect(restores()).toBe(1)
-      expect(readFileSync(join(memory, "a.md"), "utf8")).toBe("A")
+      expect(readFileSync(join(timelines, "a.md"), "utf8")).toBe("A")
 
       chmodSync(generation(), 0o000)
       await turn(h, id, "t1")
       expect(restores()).toBe(2)
-      expect(lastText(h)).toContain("changed outside ContextManagement: `memory`.")
+      expect(lastText(h)).toContain("changed outside ContextManagement: `timelines`.")
 
-      unlinkSync(memory)
-      mkdirSync(join(memory, "inner"), { recursive: true })
+      unlinkSync(timelines)
+      mkdirSync(join(timelines, "inner"), { recursive: true })
       await turn(h, id, "t2")
       expect(restores()).toBe(3)
-      expect(lstatSync(memory).isSymbolicLink()).toBe(true)
-      expect(readFileSync(join(memory, "a.md"), "utf8")).toBe("A")
+      expect(lstatSync(timelines).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(timelines, "a.md"), "utf8")).toBe("A")
 
       // Changed metadata with the recorded bytes is no mismatch.
       utimesSync(join(generation(), "a.md"), new Date(0), new Date(0))
@@ -527,15 +527,29 @@ describe("memory generations", () => {
     })
   })
 
+  test("an upgraded session lacking timelines/ and its generation dir self-heals on start without raising timelinesRestore", async () => {
+    await withHarness(async (h) => {
+      const id = h.create()
+      publishTimelines(h, id, { "history.md": "---\ndescription: History\n---\n" })
+      unlinkSync(join(h.sessionDir(id), "timelines"))
+      removeTree(join(h.files.timelinesDir, id))
+      await h.restart()
+      expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
+      expect(h.hub.store.conversation.waiting(id)).toEqual([])
+      expect(lstatSync(join(h.sessionDir(id), "timelines")).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(h.sessionDir(id), "timelines", "history.md"), "utf8")).toBe("---\ndescription: History\n---\n")
+    })
+  })
+
   test("a publish a crash interrupted is completed at server start, and a reader of the old generation reads it whole", async () => {
     await withHarness(async (h) => {
       const id = h.create()
-      publishMemory(h, id, { "a.md": "A".repeat(100_000) })
-      const reader = openSync(join(h.sessionDir(id), "memory", "a.md"), "r")
+      publishTimelines(h, id, { "a.md": "A".repeat(100_000) })
+      const reader = openSync(join(h.sessionDir(id), "timelines", "a.md"), "r")
       try {
         const state = h.hub.store.files
         const stored = [{ name: "a.md", data: Buffer.from("NEW"), sha256: sha256(Buffer.from("NEW")) }]
-        const next = state.generations(id).memory + 1
+        const next = state.generations(id).timelines + 1
         const recorded = h.files.writeGeneration(id, next, stored)
         h.db.transaction(() => {
           state.putFiles(stored)
@@ -543,9 +557,9 @@ describe("memory generations", () => {
         })()
         // The server stops before the symlink is renamed into place.
         await h.restart()
-        expect(readlinkSync(join(h.sessionDir(id), "memory"))).toBe(join(h.files.memoryDir, id, String(next)))
-        expect(readdirSync(join(h.files.memoryDir, id))).toEqual([String(next)])
-        expect(readFileSync(join(h.sessionDir(id), "memory", "a.md"), "utf8")).toBe("NEW")
+        expect(readlinkSync(join(h.sessionDir(id), "timelines"))).toBe(join(h.files.timelinesDir, id, String(next)))
+        expect(readdirSync(join(h.files.timelinesDir, id))).toEqual([String(next)])
+        expect(readFileSync(join(h.sessionDir(id), "timelines", "a.md"), "utf8")).toBe("NEW")
         expect(h.hub.store.conversation.waiting(id)).toEqual([])
         const buffer = Buffer.alloc(200_000)
         expect(buffer.subarray(0, readSync(reader, buffer)).toString()).toBe("A".repeat(100_000))
@@ -622,7 +636,7 @@ describe("scratch", () => {
             mkdirSync(join(root, crashed, "inner"), { recursive: true })
             symlinkSync(outside, join(root, crashed, "inner", "link"))
           }
-          chmodSync(join(h.files.memoryDir, crashed, "inner"), 0o555)
+          chmodSync(join(h.files.timelinesDir, crashed, "inner"), 0o555)
         }
         mkdirSync(join(h.files.sessionsDir, "not-a-session"))
         await h.restart()
@@ -630,7 +644,7 @@ describe("scratch", () => {
           expect(readdirSync(root).sort()).toEqual(root === h.files.sessionsDir ? [id, "not-a-session"].sort() : [id])
         }
         expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep")
-        expect(readdirSync(h.sessionDir(id)).sort()).toEqual(["memory", "research", "scratch"])
+        expect(readdirSync(h.sessionDir(id)).sort()).toEqual(["research", "scratch", "timelines"])
       } finally {
         rmSync(outside, { recursive: true, force: true })
       }

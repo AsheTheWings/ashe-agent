@@ -84,7 +84,7 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Clearing**: replacing the oldest tool results of a checkpoint window
   with a placeholder at the context limit.
 - **Primary timeline**: a session's numbered entries not trimmed from it;
-  **secondary timeline**: a file in `memory/` holding entries trimmed
+  **secondary timeline**: a file in `timelines/` holding entries trimmed
   from it; **timelines**: both.
 - **Open item**: an `open` or `problem` entry no `done` entry resolves.
 - **Compaction entry**, **research entry**, **answer entry**, and
@@ -99,11 +99,11 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Recent transcript**: the latest items before a context management workflow
   that a checkpoint carries verbatim.
 - **Session directory**: a session's own directory, its starting working
-  directory, holding `research/`, `memory`, `scratch`, and during a
-  context management workflow `memory-draft/`.
-- **Memory generation**: one read-only published version of a session's
-  memory files, which `memory` points to.
-- **Memory draft**: `memory-draft/`, the writable copy of the memory
+  directory, holding `research/`, `timelines`, `scratch`, and during a
+  context management workflow `timelines-draft/`.
+- **Timelines generation**: one read-only published version of a session's
+  secondary timeline files, which `timelines` points to.
+- **Timelines draft**: `timelines-draft/`, the writable copy of the timelines
   generation a context management workflow edits.
 - **Scratch**: a session's disposable files, outside the state directory.
 - **Developer component**: one unit of harness content under its own `#`

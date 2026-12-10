@@ -881,16 +881,16 @@ describe("fork and rewind", () => {
     await withHarness(async (h) => {
       const id = await threeTurns(h)
       const [first] = runIds(h, id)
-      // A scratch loss and a memory mismatch arrive with the next turn.
+      // A scratch loss and a timelines mismatch arrive with the next turn.
       rmSync(h.files.scratchTarget(id), { recursive: true })
-      const memory = join(h.sessionDir(id), "memory")
-      unlinkSync(memory)
-      symlinkSync(h.dir, memory)
+      const timelines = join(h.sessionDir(id), "timelines")
+      unlinkSync(timelines)
+      symlinkSync(h.dir, timelines)
       h.model.next(say("r4"))
       h.input(id, "t4")
       await h.turnsEnded(id, 4)
-      expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Scratch Lost", "# Memory Restored"])
-      expect(texts(h.model.last()).at(-1)).toContain("changed outside ContextManagement: `memory`.")
+      expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Scratch Lost", "# Timelines Restored"])
+      expect(texts(h.model.last()).at(-1)).toContain("changed outside ContextManagement: `timelines`.")
 
       const fork = h.hub.fork(id, first!).id
       expect(h.hub.isRunning(fork)).toBe(false)
@@ -900,16 +900,16 @@ describe("fork and rewind", () => {
       await h.calls(copiedCalls + 1)
       await waitFor("the fork turn", () => (!h.hub.isRunning(fork) ? true : undefined))
       const forked = texts(h.model.last()).at(-1)!
-      expect(headings(forked)).toEqual(["# Fork", "# Scratch Lost", "# Memory Restored"])
+      expect(headings(forked)).toEqual(["# Fork", "# Scratch Lost", "# Timelines Restored"])
       expect(forked).toContain("It may hold files written later by turns no longer in your history")
-      expect(forked).toContain("`memory/` may differ from what turns in your history wrote there")
+      expect(forked).toContain("`timelines/` may differ from what turns in your history wrote there")
       expect(ofType(h.events(fork), "RUN_STARTED").at(-1)).toMatchObject({ cause: "user" })
 
       const fourth = runIds(h, id)[3]!
       h.model.next(say("r4 again"))
       h.hub.rewind(id, fourth, undefined, h.sender)
       await h.turnsEnded(id, 4)
-      expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Rewind", "# Scratch Lost", "# Memory Restored"])
+      expect(headings(texts(h.model.last()).at(-1)!)).toEqual(["# Rewind", "# Scratch Lost", "# Timelines Restored"])
       expect(texts(h.model.last()).at(-1)).not.toContain("changed outside ContextManagement")
 
       // Rewinding past that rewind delivers the rewind component once and nothing it carried.
@@ -917,7 +917,7 @@ describe("fork and rewind", () => {
       h.hub.rewind(id, runIds(h, id)[2]!, undefined, h.sender)
       await h.turnsEnded(id, 3)
       const again = texts(h.model.last()).at(-1)!
-      expect(headings(again)).toEqual(["# Rewind", "# Scratch Lost", "# Memory Restored"])
+      expect(headings(again)).toEqual(["# Rewind", "# Scratch Lost", "# Timelines Restored"])
       expect(again.match(/# Rewind/g)).toHaveLength(1)
       expect(texts(h.model.last()).join("\n").match(/# Rewind/g)).toHaveLength(1)
     })

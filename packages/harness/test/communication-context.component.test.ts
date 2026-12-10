@@ -31,7 +31,7 @@ describe("cross-session input through context workflows", () => {
       h.input(sender, "sender ready")
       await h.turnsEnded(sender, 1)
       await fill(h, id)
-      const draft = join(h.sessionDir(id), "memory-draft")
+      const draft = join(h.sessionDir(id), "timelines-draft")
       const peerRun = {
         sessionId: sender,
         runId: h.hub.store.turns(sender)[0]!.runId,

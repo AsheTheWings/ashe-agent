@@ -265,7 +265,7 @@ A session's primary timeline is its entries, numbered from 1 in one
 sequence across their kinds. The agent appends `open`, `done`,
 `decision`, and `problem` entries; the harness writes `compaction`,
 `research`, `answer`, and `handoff` entries. Secondary timelines are the
-files in `memory/` that hold entries trimmed from the primary timeline;
+files in `timelines/` that hold entries trimmed from the primary timeline;
 the timelines are both.
 
 An entry renders as one block: its header line, such as `[OPEN #3]`,
@@ -389,17 +389,17 @@ Before a model call whose `checkpointWindowSize` leaves less than the reserve
 within `maxCheckpointWindowSize` while `activeWorkflow` is `"none"`, the server
 ends the current AgentTurn and admits the context management component as a new
 UserTurn, starting the multi-turn `context_management` workflow and emitting
-`WORKFLOW_STARTED`. The server writes `memory-draft/` as a copy of the current
-memory generation, and the component tells the agent to stop working on the
+`WORKFLOW_STARTED`. The server writes `timelines-draft/` as a copy of the current
+timelines generation, and the component tells the agent to stop working on the
 user's task until the next checkpoint window begins, lists unresolved open
 and problem items, asks the agent to record its state with `context_append`
-and file entries in `memory-draft/`, and lists any research and memory
+and file entries in `timelines-draft/`, and lists any research and timelines
 problems found at start. Research (for valid files) and compaction calls
 start with it.
 
 User messages and unrelated notification components that arrive while
 `activeWorkflow` is `"context_management"` wait for its continuation turn,
-except the workflow's own components and memory restored components. The
+except the workflow's own components and timelines restored components. The
 continuation joins held steering input before held queued input, or becomes a
 developer-only turn.
 
@@ -417,7 +417,7 @@ timelines trimmed component naming the trimmed range, with the stored
 text of each trimmed compaction or research entry written in the current
 checkpoint window, and the workflow continues.
 
-An idle that trims nothing validates `research/` and `memory-draft/`:
+An idle that trims nothing validates `research/` and `timelines-draft/`:
 
 - Both hold only regular Markdown files directly inside them.
 - Each research file's YAML frontmatter has a `description` string of 1
@@ -426,17 +426,17 @@ An idle that trims nothing validates `research/` and `memory-draft/`:
   280 characters, holds only entries identical to their stored rendering
   in number order, separated by blank lines, and every trimmed entry is
   in exactly one of them.
-- `memory-draft/` holds at most 64 files.
+- `timelines-draft/` holds at most 64 files.
 
-When validation passes, the draft becomes the next memory generation and
+When validation passes, the draft becomes the next timelines generation and
 the server builds the next checkpoint window. When it fails, a context
 check failed component lists each violation, `VALIDATION_FAILED`
 records them, and the workflow continues. After the third failure,
 the server falls back: a draft whose secondary timelines pass is
 published; otherwise, when the workflow trimmed entries, the current
 generation is published with them added as
-`unsorted-<first>-<last>.md`; otherwise memory keeps its current
-generation. When the memory it publishes or keeps lists secondary
+`unsorted-<first>-<last>.md`; otherwise timelines keeps its current
+generation. When the timelines it publishes or keeps list secondary
 timelines the draft did not, the workflow first trims further, into
 the unsorted file, until the primary timeline fits beside them. The next
 checkpoint window is built either way.

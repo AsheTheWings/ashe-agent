@@ -18,7 +18,7 @@ import { McpRegistry } from "../src/tools/mcp/servers.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
 import { AgentHarness, callTools, failWith, hold, ManualClock, say, testTools, type Reply } from "./support/agent.ts"
 import { Client, waitFor } from "./support/cli.ts"
-import { contextHarness, publishMemory, windowModel } from "./support/context.ts"
+import { contextHarness, publishTimelines, windowModel } from "./support/context.ts"
 import { TestServer } from "./support/server.ts"
 import { exportedText, memoryTelemetry, offCatalog } from "./support/telemetry.ts"
 
@@ -417,9 +417,9 @@ describe("telemetry", () => {
         return then(call, signal)
       }
     try {
-      // A session with questions, an entry, memory, research, a compaction call, and a ContextManagement workflow whose second validation passes.
+      // A session with questions, an entry, timelines, research, a compaction call, and a ContextManagement workflow whose second validation passes.
       const id = h.create({ title: "helper" })
-      publishMemory(h, id, { "notes.md": `---\ndescription: Notes ${marker.memory}\n---\n` })
+      publishTimelines(h, id, { "notes.md": `---\ndescription: Notes ${marker.memory}\n---\n` })
       const research = join(h.sessionDir(id), "research", "topic.md")
       writeFileSync(research, `# Topic\n\n${marker.research}\n`)
       h.model.next(
@@ -473,8 +473,8 @@ describe("telemetry", () => {
       "ashe_agent.turn_admission",
       "ashe_agent.action",
       "ashe_agent.validation",
-      "ashe_agent.memory_check",
-      "ashe_agent.memory_publish",
+      "ashe_agent.timelines_check",
+      "ashe_agent.timelines_publish",
       "ashe_agent.snapshot",
       "ashe_agent.restore",
     ]) {
