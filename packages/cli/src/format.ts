@@ -60,13 +60,29 @@ export const formatPendingAction = (action: PendingActionObservation): string =>
   return `${action.actionId}  ${action.name}  ${clip(JSON.stringify(action.arguments), 160)}`
 }
 
+const formatUsageLine = (usage: SessionObservation["providerUsage"]): string => {
+  const cachePct =
+    usage.cachedTokens !== null && usage.cacheMeasuredInputTokens !== null && usage.cacheMeasuredInputTokens > 0
+      ? ` (${Math.min(100, Math.max(0, Math.round((usage.cachedTokens / usage.cacheMeasuredInputTokens) * 100)))}%)`
+      : ""
+  const parts = [
+    `in=${usage.inputTokens ?? 0}`,
+    `cached=${usage.cachedTokens ?? 0}${cachePct}`,
+    `out=${usage.outputTokens ?? 0}`,
+    `reasoning=${usage.reasoningTokens ?? 0}`,
+    `calls=${usage.modelCalls}`,
+  ]
+  if (usage.rewindCount > 0) parts.push(`rewinds=${usage.rewindCount}`)
+  return `usage:    ${parts.join("  ")}`
+}
+
 export const formatObservation = (obs: SessionObservation): string => {
   const lines = [
     `session:  ${obs.sessionId}`,
     `activity: ${obs.execution.activity}  workflow=${obs.execution.activeWorkflow}  cursor=${obs.cursor}`,
     `model:    ${obs.selection.model.id ?? "(none)"}  effort=${obs.selection.model.reasoningEffort ?? "default"}  title=${obs.selection.title}`,
     `window:   #${obs.checkpointWindow.position}  size=${obs.checkpointWindow.checkpointWindowSize}/${obs.checkpointWindow.maxCheckpointWindowSize ?? "?"} (reserve ${obs.checkpointWindow.reserve})`,
-    `usage:    in=${obs.providerUsage.inputTokens ?? 0}  cached=${obs.providerUsage.cachedTokens ?? 0}  out=${obs.providerUsage.outputTokens ?? 0}  reasoning=${obs.providerUsage.reasoningTokens ?? 0}`,
+    formatUsageLine(obs.providerUsage),
     `pending:  inputs=${obs.pending.length}  actions=${obs.pendingActions.length}  canRetry=${obs.execution.canRetry}  canFork=${obs.execution.canFork}  canRewind=${obs.execution.canRewind}`,
   ]
   if (obs.pendingActions.length > 0) {

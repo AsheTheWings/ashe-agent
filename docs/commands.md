@@ -79,7 +79,7 @@ Global options accepted before or after the subcommand (until `--`):
 | `titles` | Lists configured titles and the default title. |
 | `sessions` | Lists sessions with activity, sequence number, model, and title. |
 | `create [opts]` | Creates a session with optional `--title`, `--model`, `--effort`, `--temperature`, `--max-window`, and `--name`. |
-| `observe <sessionId>` | Prints session activity, checkpoint window size, provider usage, pending inputs, and pending actions. |
+| `observe <sessionId>` | Prints session activity, checkpoint window size, lifetime provider usage (with cache hit percentage, call count, and rewind count), pending inputs, and pending actions. |
 | `set-title <sessionId> <title\|--clear>` | Sets or clears a session's user title. |
 | `send <sessionId> [opts] [text...]` | Sends text and/or `--attach <path>` files (`--mode steer\|queue`), returning immediately or streaming to idle with `--wait`. |
 | `watch <sessionId> [opts]` | Streams live events and handles live actions via flags or interactive TTY prompts. |
