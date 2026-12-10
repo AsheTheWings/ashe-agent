@@ -418,7 +418,7 @@ and `userMessageIds` holds the user messages its starting input carries.
 The cause is `continuation` for the run that starts a checkpoint window
 after a context management workflow, `retry` for one started by `session.retry`, `user`
 for one whose starting input holds a user message, and `notification` for
-one a developer message started on its own, such as a memory restored
+one a developer message started on its own, such as a timelines restored
 component.
 
 A user message is waiting from its `INPUT_WAITING` until its

@@ -6,7 +6,9 @@ import { builtinTool, type Tool, type ToolResult } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import type { ConversionPort, ImagePolicy, PdfGeometry } from "../../content/conversion.ts"
 import { loadPdfWindow, safePdfName } from "../../content/media.ts"
+import { classifyMemoryPath, type SharedMemorySessionAccess } from "../../memory/index.ts"
 import { permissionPath } from "../../permissions/paths.ts"
+import type { PermissionCheck } from "../../permissions/rules.ts"
 import { convertDocument, documentFormat, MAX_DOCUMENT_BYTES } from "./documents.ts"
 import {
   decodeText,
@@ -179,11 +181,21 @@ const text = (value: string, failed = false, mediaLimitReached = false): FileRea
  * and read, which `again` resolves anew.
  */
 interface Named {
+  readonly kind: "host"
   readonly shown: string
   readonly given: string
   readonly absolute: string
   readonly again: () => string
 }
+
+interface MemoryNamed {
+  readonly kind: "memory"
+  readonly shown: string
+  readonly name: string
+  readonly directory?: boolean
+}
+
+type ReadTarget = Named | MemoryNamed
 
 interface RetainedRead {
   readonly name: string
@@ -328,12 +340,40 @@ const readFileAt = async (
  * shown and its absolute path as the operating system resolves it, the
  * path both authorized and read.
  */
-const expand = async (paths: ReadonlyArray<string>, cwd: string) => {
-  const files: Array<Named> = []
+const expand = async (paths: ReadonlyArray<string>, cwd: string, sharedMemory?: SharedMemorySessionAccess) => {
+  const files: Array<ReadTarget> = []
   const notes: Array<string> = []
+  let refusal: string | null = null
+  let sawMemory = false
   for (const path of paths) {
+    if (sharedMemory !== undefined) {
+      const classified = classifyMemoryPath(path, cwd, sharedMemory.viewsDir)
+      if (classified.kind === "memory_view_direct") {
+        refusal = "Read shared memory through `memory/<name>.md` rather than internal view paths."
+        break
+      }
+      if (classified.kind === "memory_dir") {
+        sawMemory = true
+        files.push({ kind: "memory", shown: path, name: "", directory: true })
+        continue
+      }
+      if (classified.kind === "memory_file") {
+        sawMemory = true
+        if (!isGlob(classified.rel)) {
+          files.push({ kind: "memory", shown: path, name: classified.rel })
+          continue
+        }
+        const glob = new Glob(classified.rel)
+        const matches = sharedMemory.listNames().filter((name) => glob.match(name))
+        if (matches.length === 0) notes.push(`[${path} matches no files.]`)
+        for (const name of matches) {
+          files.push({ kind: "memory", shown: `memory/${name}`, name })
+        }
+        continue
+      }
+    }
     if (!isGlob(path)) {
-      files.push({ shown: path, given: resolve(cwd, path), absolute: permissionPath(path, cwd), again: () => permissionPath(path, cwd) })
+      files.push({ kind: "host", shown: path, given: resolve(cwd, path), absolute: permissionPath(path, cwd), again: () => permissionPath(path, cwd) })
       continue
     }
     // The pattern's literal leading directories resolve as the operating system walks them; the rest is matched below them.
@@ -356,11 +396,29 @@ const expand = async (paths: ReadonlyArray<string>, cwd: string) => {
     if (more) notes.push(`[${path} matches more than ${MAX_GLOB_MATCHES} files; only the first ${MAX_GLOB_MATCHES} found are read.]`)
     for (const match of matches.sort()) {
       const shown = base === "" ? match : base === "/" ? `/${match}` : `${base}/${match}`
-      files.push({ shown, given: resolve(cwd, shown), absolute: permissionPath(match, root), again: () => permissionPath(shown, cwd) })
+      if (sharedMemory !== undefined) {
+        const classified = classifyMemoryPath(shown, cwd, sharedMemory.viewsDir)
+        if (classified.kind === "memory_view_direct") {
+          refusal = "Read shared memory through `memory/<name>.md` rather than internal view paths."
+          break
+        }
+        if (classified.kind === "memory_file") {
+          files.push({ kind: "memory", shown, name: classified.rel })
+          continue
+        }
+      }
+      files.push({ kind: "host", shown, given: resolve(cwd, shown), absolute: permissionPath(match, root), again: () => permissionPath(shown, cwd) })
     }
+    if (refusal !== null) break
   }
   const seen = new Set<string>()
-  return { files: files.filter((file) => (seen.has(file.absolute) ? false : (seen.add(file.absolute), true))), notes }
+  const deduped = files.filter((file) => {
+    const key = file.kind === "memory" ? `memory:${file.directory ? "" : file.name}` : `host:${file.absolute}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return { files: deduped, notes, refusal, sawMemory }
 }
 
 /** Adjacent text parts joined, so a result is one text unless it carries images. */
@@ -472,6 +530,7 @@ export const fileReadTool = (options: FileReadOptions = {}): Tool =>
     namespace: "file",
     name: "read",
     permission: "read",
+    extraPermissions: ["memory"],
     description,
     args: Args,
     prepare: async ({ path, attachmentId }, run) => {
@@ -486,9 +545,26 @@ export const fileReadTool = (options: FileReadOptions = {}): Tool =>
         }
       }
       if (path === undefined) return { outcome: "failed", content: "file_read needs a path or an attachmentId." }
-      const expanded = await expand(typeof path === "string" ? [path] : path, run.cwd)
-      const subjects = [...new Set(expanded.files.map((file) => file.absolute))]
-      return { check: { permission: "read", subjects, patterns: subjects }, plan: expanded }
+      const expanded = await expand(typeof path === "string" ? [path] : path, run.cwd, run.sharedMemory)
+      if (expanded.refusal !== null) return { outcome: "failed", content: expanded.refusal }
+      const hostSubjects = [...new Set(expanded.files.flatMap((file) => (file.kind === "host" ? [file.absolute] : [])))]
+      const memorySubjects = [
+        ...new Set(expanded.files.flatMap((file) => (file.kind === "memory" && !file.directory ? [`read:${file.name}`] : []))),
+      ]
+      const checks: Array<PermissionCheck> = []
+      if (hostSubjects.length > 0) checks.push({ permission: "read", subjects: hostSubjects, patterns: hostSubjects })
+      if (memorySubjects.length > 0) {
+        checks.push({ permission: "memory", subjects: memorySubjects, patterns: memorySubjects })
+      } else if (expanded.sawMemory || expanded.files.some((file) => file.kind === "memory")) {
+        // Check `memory` authorization even alongside host reads, without widening "always" into a wildcard `read:*` grant.
+        checks.push({ permission: "memory", subjects: ["read:*"], patterns: [] })
+      }
+      const check: PermissionCheck = checks[0] ?? { permission: "read", subjects: [], patterns: [] }
+      return {
+        check,
+        ...(checks.length > 1 ? { extraChecks: checks.slice(1) } : {}),
+        plan: expanded,
+      }
     },
     run: async ({ path, attachmentId, offset, column, limit, pageOffset, pageLimit }, run, plan) => {
       if ((pageOffset !== undefined || pageLimit !== undefined) && (offset !== undefined || column !== undefined || limit !== undefined)) {
@@ -519,15 +595,29 @@ export const fileReadTool = (options: FileReadOptions = {}): Tool =>
         const read = await readAttachmentAt(plan.attachmentId, attachment, common)
         return { outcome: read.failed ? "failed" : "success", content: contentOf(read.parts), alreadyBounded: true }
       }
+      const readTarget = async (target: ReadTarget, maxBytes: number, mediaBytesLeft: number): Promise<FileRead> => {
+        if (target.kind === "host") return readFileAt(target, { ...common, maxBytes, mediaBytesLeft })
+        if (target.directory === true) return text(`${target.shown} is a directory.`, true)
+        const refreshed = run.sharedMemory!.readFile(target.name)
+        if (!refreshed.exists || refreshed.content === null) return text(`${target.shown} does not exist.`, true)
+        return text(
+          readWindow(refreshed.content, {
+            maxBytes,
+            ...(offset === undefined ? {} : { offset }),
+            ...(column === undefined ? {} : { column }),
+            ...(limit === undefined ? {} : { limit }),
+          }),
+        )
+      }
       const { files, notes } = plan
       if (typeof path === "string" && !isGlob(path)) {
-        const read = await readFileAt(files[0]!, { ...common, maxBytes: MAX_WINDOW_BYTES, mediaBytesLeft: MAX_TOTAL_MEDIA_BYTES })
+        const read = await readTarget(files[0]!, MAX_WINDOW_BYTES, MAX_TOTAL_MEDIA_BYTES)
         return { outcome: read.failed ? "failed" : "success", content: contentOf(read.parts), alreadyBounded: true }
       }
       const byShown = new Map(files.map((file) => [file.shown, file]))
       const reads = await readMany(
         files.map((file) => file.shown),
-        (shown, maxBytes, mediaBytesLeft) => readFileAt(byShown.get(shown)!, { ...common, maxBytes, mediaBytesLeft }),
+        (shown, maxBytes, mediaBytesLeft) => readTarget(byShown.get(shown)!, maxBytes, mediaBytesLeft),
       )
       return {
         outcome: "success",

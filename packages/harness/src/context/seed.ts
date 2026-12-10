@@ -1,12 +1,14 @@
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff"
 import { estimateStructured, estimateText } from "@ashe-agent/protocol"
 import type { ToolSpec } from "../agent/model.ts"
+import type { SharedMemorySeedSnapshot } from "../memory/store.ts"
 import type { Catalogs, UserInstructions } from "../sessions/hub.ts"
 import {
   codeModeCatalogChanged,
   codeModeCatalogSeed,
   instructionsDiff,
   instructionsSwitched,
+  memorySeed,
   sessionFacts,
   skillCatalogChanged,
   skillCatalogSeed,
@@ -19,6 +21,7 @@ import {
   CHECKPOINT_ALLOWANCE,
   CODE_MODE_CATALOG_ALLOWANCE,
   HARNESS_INSTRUCTIONS_ALLOWANCE,
+  MEMORY_ALLOWANCE,
   SESSION_FACTS_ALLOWANCE,
   SKILL_CATALOG_ALLOWANCE,
   TOOL_DEFINITIONS_ALLOWANCE,
@@ -42,6 +45,7 @@ const allowances: Readonly<Record<string, { readonly what: string; readonly allo
   skill_catalog_changed: { what: "the skill catalog", allowance: SKILL_CATALOG_ALLOWANCE },
   code_mode_catalog: { what: "the code mode catalog component", allowance: CODE_MODE_CATALOG_ALLOWANCE },
   code_mode_catalog_changed: { what: "the code mode catalog", allowance: CODE_MODE_CATALOG_ALLOWANCE },
+  memory: { what: "the memory component", allowance: MEMORY_ALLOWANCE },
   session_facts: { what: "the session facts component", allowance: SESSION_FACTS_ALLOWANCE },
   session_checkpoint: { what: "the session checkpoint component", allowance: CHECKPOINT_ALLOWANCE },
 }
@@ -73,6 +77,7 @@ export interface SeedSources {
   /** The display title of the session's agent, or null for the implicit agent. */
   readonly title: string | null
   readonly catalogs: Catalogs
+  readonly memory?: SharedMemorySeedSnapshot | null
   readonly sessionId: string
   readonly dates: Dates
   readonly scratchGeneration: number
@@ -100,6 +105,7 @@ export const renderSeed = (
     instructions === null ? null : userInstructionsSeed(instructions.text, sources.title, instructionsState(instructions)),
     skillCatalogSeed(sources.catalogs.skills),
     codeModeCatalogSeed(sources.catalogs.codeMode),
+    memorySeed(sources.memory),
     sessionFacts({
       sessionId: sources.sessionId,
       title: sources.title,

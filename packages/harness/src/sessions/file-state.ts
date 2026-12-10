@@ -139,9 +139,9 @@ export class FileState {
   }
 
   /**
-   * Deletes the stored contents that no snapshot, memory generation,
-   * pending restore, research baseline, or developer component of any
-   * session references.
+   * Deletes the stored contents that no snapshot, timelines generation,
+   * shared memory record, pending restore, research baseline, or developer
+   * component of any session references.
    */
   deleteUnreferencedContents() {
     this.db.run(
@@ -175,6 +175,10 @@ export class FileState {
         UNION SELECT content_sha256 FROM content_references
         UNION SELECT content_sha256 FROM session_title_snapshots
         UNION SELECT content_sha256 FROM session_stored_contents
+        UNION SELECT content_sha256 FROM shared_memory_files
+        UNION SELECT prev_sha256 FROM shared_memory_revisions WHERE prev_sha256 IS NOT NULL
+        UNION SELECT next_sha256 FROM shared_memory_revisions WHERE next_sha256 IS NOT NULL
+        UNION SELECT base_sha256 FROM session_memory_views WHERE base_sha256 IS NOT NULL
       )`,
     )
   }

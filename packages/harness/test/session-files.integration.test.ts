@@ -66,7 +66,7 @@ const turn = async (h: AgentHarness, id: string, text: string, act: () => void =
 const research = (h: AgentHarness, id: string) => join(h.sessionDir(id), "research")
 const readResearch = (h: AgentHarness, id: string) =>
   Object.fromEntries(readdirSync(research(h, id)).map((name) => [name, readFileSync(join(research(h, id), name), "utf8")]))
-const roots = (h: AgentHarness) => [h.files.sessionsDir, h.files.timelinesDir, h.files.scratchRoot]
+const roots = (h: AgentHarness) => [h.files.sessionsDir, h.files.timelinesDir, h.files.scratchRoot, h.hub.sharedMemoryViews.rootDir]
 const entries = (h: AgentHarness) => roots(h).map((root) => (existsSync(root) ? readdirSync(root).sort() : []))
 const count = (h: AgentHarness, table: string) => h.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()!.n
 
@@ -527,17 +527,28 @@ describe("timelines generations", () => {
     })
   })
 
-  test("an upgraded session lacking timelines/ and its generation dir self-heals on start without raising timelinesRestore", async () => {
+  test("a session lacking timelines/ and its generation dir republishes on start and repairs its memory symlink", async () => {
     await withHarness(async (h) => {
       const id = h.create()
       publishTimelines(h, id, { "history.md": "---\ndescription: History\n---\n" })
-      unlinkSync(join(h.sessionDir(id), "timelines"))
-      removeTree(join(h.files.timelinesDir, id))
-      await h.restart()
-      expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
-      expect(h.hub.store.conversation.waiting(id)).toEqual([])
-      expect(lstatSync(join(h.sessionDir(id), "timelines")).isSymbolicLink()).toBe(true)
-      expect(readFileSync(join(h.sessionDir(id), "timelines", "history.md"), "utf8")).toBe("---\ndescription: History\n---\n")
+      const staleTarget = mkdtempSync(join(tmpdir(), "ashe-agent-stale-mem-"))
+      try {
+        unlinkSync(join(h.sessionDir(id), "timelines"))
+        removeTree(join(h.files.timelinesDir, id))
+        unlinkSync(join(h.sessionDir(id), "memory"))
+        symlinkSync(staleTarget, join(h.sessionDir(id), "memory"))
+        h.db.query("DELETE FROM session_memory_views WHERE session_id = ?").run(id)
+        await h.restart()
+        expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
+        expect(h.hub.store.conversation.waiting(id)).toEqual([])
+        expect(lstatSync(join(h.sessionDir(id), "timelines")).isSymbolicLink()).toBe(true)
+        expect(readFileSync(join(h.sessionDir(id), "timelines", "history.md"), "utf8")).toBe("---\ndescription: History\n---\n")
+        expect(lstatSync(join(h.sessionDir(id), "memory")).isSymbolicLink()).toBe(true)
+        expect(readlinkSync(join(h.sessionDir(id), "memory"))).toStartWith(join(h.hub.sharedMemoryViews.rootDir, id))
+        expect(readdirSync(join(h.sessionDir(id), "memory")).sort()).toEqual(["memory.md", "user.md"])
+      } finally {
+        rmSync(staleTarget, { recursive: true, force: true })
+      }
     })
   })
 
@@ -606,7 +617,7 @@ describe("scratch", () => {
       const id = h.create()
       await turn(h, id, "t1", () => writeFileSync(join(research(h, id), "a.md"), "A1"))
       const before = entries(h)
-      const rows = ["sessions", "checkpoint_windows", "window_items", "memory_generations", "contents"].map((table) => count(h, table))
+      const rows = ["sessions", "checkpoint_windows", "window_items", "memory_generations", "session_memory_views", "contents"].map((table) => count(h, table))
       const big = join(h.files.scratchRoot, id, "big")
       writeFileSync(big, "")
       truncateSync(big, SCRATCH_FORK_MAX_BYTES + 1)
@@ -619,7 +630,7 @@ describe("scratch", () => {
       expect(() => h.create()).toThrow("injected")
       h.db.run("DROP TRIGGER fail_session")
       expect(entries(h)).toEqual(before)
-      expect(["sessions", "checkpoint_windows", "window_items", "memory_generations", "contents"].map((table) => count(h, table))).toEqual(rows)
+      expect(["sessions", "checkpoint_windows", "window_items", "memory_generations", "session_memory_views", "contents"].map((table) => count(h, table))).toEqual(rows)
       expect(readResearch(h, id)).toEqual({ "a.md": "A1" })
     })
   })
@@ -644,7 +655,7 @@ describe("scratch", () => {
           expect(readdirSync(root).sort()).toEqual(root === h.files.sessionsDir ? [id, "not-a-session"].sort() : [id])
         }
         expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep")
-        expect(readdirSync(h.sessionDir(id)).sort()).toEqual(["research", "scratch", "timelines"])
+        expect(readdirSync(h.sessionDir(id)).sort()).toEqual(["memory", "research", "scratch", "timelines"])
       } finally {
         rmSync(outside, { recursive: true, force: true })
       }

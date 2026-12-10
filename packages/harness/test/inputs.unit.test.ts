@@ -287,6 +287,17 @@ describe("boundaries", () => {
     expect(accepts({ ASHE_AGENT_SHELL_MAX_OUTPUT_TOKENS: "0" })).toBe(false)
     expect(accepts({ ASHE_AGENT_CODE_MODE_LIMITS: JSON.stringify({ toolCalls: 1 }) })).toBe(true)
     expect(accepts({ ASHE_AGENT_CODE_MODE_LIMITS: JSON.stringify({ toolCalls: 0 }) })).toBe(false)
+    expect(accepts({ ASHE_AGENT_MEMORY_COHERENCE_IDLE_MS: "1" })).toBe(true)
+    expect(accepts({ ASHE_AGENT_MEMORY_COHERENCE_IDLE_MS: "0" })).toBe(false)
+  })
+
+  test("memory limits enforce built-in minimums", () => {
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILE_CHARS: "256" })).toBe(true)
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILE_CHARS: "255" })).toBe(false)
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILE_CHARS: "0" })).toBe(false)
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILES: "2" })).toBe(true)
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILES: "1" })).toBe(false)
+    expect(accepts({ ASHE_AGENT_MEMORY_MAX_FILES: "0" })).toBe(false)
   })
 })
 

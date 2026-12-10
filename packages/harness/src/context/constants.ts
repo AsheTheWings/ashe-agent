@@ -14,12 +14,14 @@ export const USER_INSTRUCTIONS_ALLOWANCE = 12_000
 export const SKILL_CATALOG_ALLOWANCE = 4_000
 /** The code mode catalog component's allowance. */
 export const CODE_MODE_CATALOG_ALLOWANCE = 4_000
+/** The shared memory seed component's allowance. */
+export const MEMORY_ALLOWANCE = 5_000
 /** The session facts component's allowance. */
-export const SESSION_FACTS_ALLOWANCE = 2_000
+export const SESSION_FACTS_ALLOWANCE = 1_000
 /** The session checkpoint's timelines allowance, its heading, introduction, and timelines sections' text included. */
 export const TIMELINES_ALLOWANCE = 60_000
 /** The session checkpoint's recent transcript allowance, its section's heading and explanation included. */
-export const RECENT_TRANSCRIPT_ALLOWANCE = 20_000
+export const RECENT_TRANSCRIPT_ALLOWANCE = 16_000
 /** The session checkpoint component's allowance. */
 export const CHECKPOINT_ALLOWANCE = TIMELINES_ALLOWANCE + RECENT_TRANSCRIPT_ALLOWANCE
 /** The harness seed's allowance: harness instructions and every seed component. */
@@ -28,6 +30,7 @@ export const SEED_ALLOWANCE =
   USER_INSTRUCTIONS_ALLOWANCE +
   SKILL_CATALOG_ALLOWANCE +
   CODE_MODE_CATALOG_ALLOWANCE +
+  MEMORY_ALLOWANCE +
   SESSION_FACTS_ALLOWANCE +
   CHECKPOINT_ALLOWANCE
 

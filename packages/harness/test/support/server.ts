@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { Deferred, Effect, Exit, Layer, ManagedRuntime, Redacted } from "effect"
 import { createApiToken } from "../../src/auth/credentials.ts"
 import type { AuxiliaryModels, Permission } from "../../src/inputs/shapes.ts"
+import type { MemoryLimits } from "../../src/memory/index.ts"
 import { ProtocolServer } from "../../src/server/serve.ts"
 import type { ModelPort } from "../../src/agent/model.ts"
 import type { Tool } from "../../src/agent/tools.ts"
@@ -38,6 +39,10 @@ export type TestServerOptions = {
   readonly auxiliaryModels?: AuxiliaryModels
   readonly tools?: () => ReadonlyArray<Tool>
   readonly sqlite3Path?: string
+  readonly memoryOptions?: Partial<MemoryLimits> & {
+    readonly coherenceIdleMs?: number
+    readonly coherenceModel?: string | null
+  }
 }
 
 /**
@@ -170,6 +175,7 @@ export class TestServer {
           databasePath: this.databasePath,
           sqlite3Path: this.options.sqlite3Path ?? "/usr/bin/sqlite3",
           ...(this.options.tools === undefined ? {} : { tools: this.options.tools }),
+          ...(this.options.memoryOptions === undefined ? {} : { memoryOptions: this.options.memoryOptions }),
           permission: this.permission,
           home: this.dir,
           sessionsDir: this.sessionsDir,

@@ -15,7 +15,7 @@ when it creates the session. That directory is the session's starting
 working directory: shell commands without a `workdir` run there, and a
 relative `workdir`, `file_read` path, or `file_patch` path resolves
 against it. `SessionSummary` and the `SESSION_CREATED` event give it as
-`sessionDir`. It holds `research/`, `memory`, and `scratch`, which
+`sessionDir`. It holds `research/`, `timelines`, `memory`, and `scratch`, which
 [storage](storage.md#session-files) explains.
 
 ## Session titles
@@ -161,7 +161,7 @@ explains the components.
 
 During a context management workflow, external user messages and unrelated
 notifications wait for its continuation turn, which takes eligible held
-steering input before held queued input; only memory restored components
+steering input before held queued input; only timelines restored components
 join the workflow itself. When a context management workflow ends abnormally
 without a continuation turn, held input stays paused until `session.retry`, a new
 human `session.input`, or `session.input.sendNow`. A question and permission
@@ -312,13 +312,13 @@ running. [Tools](tools.md) owns the elapsed execution budget.
 
 Only a turn whose starting input holds a user message is a rewind point
 and a fork point; a developer-only turn is neither. A rewind may target
-the active turn. Both restore or initialize research and memory as
+the active turn. Both restore or initialize research and timelines as
 [storage](storage.md#session-files) explains and change no other file,
-process, or effect of earlier turns. Scratch, workspace files, shell
-processes, network effects, and delivered actions are outside their
+process, or effect of earlier turns. Scratch, shared `memory/`, workspace files,
+shell processes, network effects, and delivered actions are outside their
 scope.
-When the kept history does not know about a scratch loss or a memory
-republish, a rewind queues the scratch lost or memory restored component
+When the kept history does not know about a scratch loss or a timelines
+republish, a rewind queues the scratch lost or timelines restored component
 again after its own, and a fork queues it after its fork component, which
 waits for the fork's next admitted input.
 
@@ -356,7 +356,8 @@ The agent-facing `session_fork` tool forks the calling session and
 continues the copied AgentTurn. Its branch keeps the source turn's
 effective title, model, and effort, while the branch's selected settings
 come from the source at fork time. It copies every title-scoped grant,
-research and memory state, and retained references. It does not copy
+research and timelines state, shared memory view baseline, and retained
+references. It does not copy
 subscriptions, pending input, live processes, executing interpreter state,
 or delegated actions. Each branch changes grants independently. A fork
 creates no subscription.
@@ -394,7 +395,7 @@ conflict without accepting new work.
 ## Restart
 
 Sessions, their events, and their session grants survive a server
-restart. On start, the server first settles the memory draft of each
+restart. On start, the server first settles the timelines draft of each
 context management workflow a stop left running, then
 ends each turn a stopped server left running: it withdraws the turn's
 unanswered permission requests with `PERMISSION_WITHDRAWN` events, gives

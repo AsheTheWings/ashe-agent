@@ -77,6 +77,13 @@ signal names.
 - `ashe_agent.title_generation` covers each background automatic session title
   model call, recording the configured model id and `title_generation_failed`
   (or `canceled` on shutdown) when it fails.
+- `ashe_agent.memory.coherence` covers each background shared-memory coherence
+  verification run (with duration histogram
+  `ashe_agent.memory.coherence.duration`), recording the configured model id,
+  trigger (`compaction` or `idle`), bounded outcome (`clean`, `updated`,
+  `max_steps`, `failed`, or `canceled`), and `memory_coherence_failed` (or
+  `canceled` on shutdown) when it fails, without ever exporting memory file
+  contents or diffs.
 - Context work has spans of its own: each workflow span (`ashe_agent.workflow`),
   a child of its turn's span; each tool result clearing, compaction, research, and
   handoff call, validation, and checkpoint window construction; each

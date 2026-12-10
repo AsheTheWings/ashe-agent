@@ -711,6 +711,35 @@
       "maximum": 9007199254740991,
       "description": "SQLite busy timeout in milliseconds applied to every agent database connection."
     },
+    "memoryMaxFileChars": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 9007199254740991,
+      "description": "Maximum Unicode characters allowed in one shared memory file under memory/ (at least 256)."
+    },
+    "memoryMaxFiles": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 9007199254740991,
+      "description": "Maximum number of shared memory files under memory/ (at least 2 for built-in user.md and memory.md)."
+    },
+    "memoryCoherenceIdleMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Idle milliseconds after a turn that patched memory before running the background coherence agent."
+    },
+    "memoryCoherenceModel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional <provider>/<model> id for background shared-memory coherence; null uses the triggering session's model."
+    },
     "sqlite3Path": {
       "type": "string",
       "pattern": "^\\/",

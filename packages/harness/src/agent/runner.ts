@@ -1075,6 +1075,7 @@ const runTool = async (
           pdfInput,
           retainedAttachmentInfo: context.retainedAttachmentInfo,
           readRetainedAttachment: context.readRetainedAttachment,
+          ...(context.sharedMemory === undefined ? {} : { sharedMemory: context.sharedMemory }),
           signal,
           deadline: Number.POSITIVE_INFINITY,
           clock: context.toolPolicy.clock,

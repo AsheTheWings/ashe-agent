@@ -9,6 +9,7 @@ import { Effect, Schema } from "effect"
 import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
 import type { ConversionPort, ImagePolicy } from "../../src/content/conversion.ts"
 import type { AgentDbStoreOptions } from "../../src/agent-dbs/store.ts"
+import type { MemoryLimits } from "../../src/memory/index.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
 import { measureCall } from "../../src/agent/measurement.ts"
@@ -314,6 +315,10 @@ export class AgentHarness {
       readonly toolPolicy?: import("../../src/agent/tools.ts").ToolExecutionPolicy
       readonly conversion?: ConversionPort | null
       readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
+      readonly memoryOptions?: Partial<MemoryLimits> & {
+        readonly coherenceIdleMs?: number
+        readonly coherenceModel?: string | null
+      }
       readonly notifyRateLimits?: {
         readonly minIntervalMs?: number
         readonly windowMs?: number
@@ -370,6 +375,7 @@ export class AgentHarness {
       ...(this.options.sqlite3Path === undefined ? {} : { sqlite3Path: this.options.sqlite3Path }),
       ...(this.options.conversion === undefined ? {} : { conversion: this.options.conversion }),
       ...(this.options.agentDbOptions === undefined ? {} : { agentDbOptions: this.options.agentDbOptions }),
+      ...(this.options.memoryOptions === undefined ? {} : { memoryOptions: this.options.memoryOptions }),
       ...(this.options.notifyRateLimits === undefined ? {} : { notifyRateLimits: this.options.notifyRateLimits }),
       ...(this.options.contentMediaOptions === undefined ? {} : { contentMediaOptions: this.options.contentMediaOptions }),
       ...(this.options.contentReferences === undefined ? {} : { contentReferences: this.options.contentReferences }),

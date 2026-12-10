@@ -9,7 +9,7 @@ import { chessSignalSlice } from "../packages/web/chess/src/server/signals.ts"
 import { cliCatalog } from "../packages/cli/src/inputs/catalog.ts"
 
 /** Repository-wide signal catalog version; bump whenever any composed signal, attribute, unit, or error class changes. */
-export const SIGNAL_CATALOG_VERSION = 18
+export const SIGNAL_CATALOG_VERSION = 19
 
 export const composedInputCatalog = () =>
   composeInputCatalogs([harnessInputs, webCatalog, cliCatalog])

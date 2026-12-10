@@ -1,3 +1,4 @@
+import type { SharedMemorySeedSnapshot } from "../memory/store.ts"
 import type { FileMetadata } from "../titles/titles.ts"
 import type { Agent, MessageCategory, MessageSender } from "@ashe-agent/protocol"
 import { agentBlock, block, escapeTags, lowerHeadings, userBlock } from "../agent/blocks.ts"
@@ -137,6 +138,36 @@ export const codeModeCatalogSeed = (catalog: string | null): Component | null =>
     : component("seed", "code_mode_catalog", "Code Mode Catalog", `Tools a program passed to \`execute\` can call.\n\n${content(catalog)}`, {
         codeModeCatalog: { text: catalog },
       })
+
+/**
+ * The frozen per-window shared memory seed component: full non-empty contents
+ * of `user.md` and `memory.md` plus a one-line catalog of custom domain files
+ * under `memory/`. Omitted (`null`) when memory is denied or wholly empty.
+ */
+export const memorySeed = (snapshot: SharedMemorySeedSnapshot | null | undefined): Component | null => {
+  if (snapshot === null || snapshot === undefined) return null
+  const sections: Array<string> = []
+  if (snapshot.userBody.trim() !== "") {
+    sections.push(`## memory/user.md\n\n${lowerHeadings(content(snapshot.userBody))}`)
+  }
+  if (snapshot.memoryBody.trim() !== "") {
+    sections.push(`## memory/memory.md\n\n${lowerHeadings(content(snapshot.memoryBody))}`)
+  }
+  if (snapshot.customFiles.length > 0) {
+    const lines = snapshot.customFiles.map((file) => `- \`memory/${escapeTags(file.name)}\`: ${escapeTags(file.description)}`)
+    sections.push(`## Domain Memory Files\n\n${lines.join("\n")}`)
+  }
+  if (sections.length === 0) return null
+  return component(
+    "seed",
+    "memory",
+    "Memory",
+    [
+      "Cross-session shared memory snapshot taken when this checkpoint window opened. Read domain files with `file_read` and update any memory file with `file_patch`.",
+      ...sections,
+    ].join("\n\n"),
+  )
+}
 
 const dateLines = (dates: Dates) =>
   `- Server date: ${dates.serverDate}, ${dates.serverWeekday} (${dates.serverZone})\n- User date: ${dates.userDate}, ${dates.userWeekday} (${dates.userZone})`

@@ -13,6 +13,7 @@ import type { UserInstructions } from "../src/sessions/hub.ts"
 import { noTitles } from "../src/sessions/setup.ts"
 import { mcpLogEvents } from "../src/telemetry/mcp-events.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
+import { fileTools } from "../src/tools/file/index.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { McpRegistry } from "../src/tools/mcp/servers.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
@@ -688,4 +689,45 @@ describe("telemetry", () => {
       await server.cleanup()
     }
   }, 15_000)
+
+  test("background memory coherence emits catalogued span and duration without exporting memory content", async () => {
+    const before = new Set(telemetry.spans())
+    const { h, aux } = contextHarness({ tools: fileTools() })
+    try {
+      const id = h.create()
+      h.model.next(
+        callTools([
+          {
+            name: "file_patch",
+            args: {
+              patch: `*** Begin Patch\n*** Update File: memory/user.md\n@@\n description: Durable facts, preferences, and standing context about the user\n ---\n+Secret fact ${marker.file}.\n*** End Patch`,
+            },
+          },
+        ]),
+        say("saved"),
+      )
+      h.input(id, "save")
+      await h.turnsEnded(id, 1)
+
+      aux.next("memory_coherence", say(`Coherent ${marker.output}`))
+      await h.hub.memoryCoherence.trigger("idle", null)
+
+      const spans = telemetry.spans().filter((span) => !before.has(span) && span.name === "ashe_agent.memory.coherence")
+      expect(spans).toHaveLength(1)
+      expect(spans[0]!.attributes).toMatchObject({
+        "ashe_agent.memory.coherence.trigger": "idle",
+        "ashe_agent.memory.coherence.outcome": "clean",
+      })
+      const durationMetrics = (await telemetry.metrics()).scopeMetrics
+        .flatMap((scope) => scope.metrics)
+        .filter((metric) => metric.descriptor.name === "ashe_agent.memory.coherence.duration")
+      expect(durationMetrics.length).toBeGreaterThan(0)
+      const exported = await exportedText(telemetry)
+      expect(exported).not.toContain(marker.file)
+      expect(exported).not.toContain(marker.output)
+      expect(await offCatalog(telemetry)).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  })
 })

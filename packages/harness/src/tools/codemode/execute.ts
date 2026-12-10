@@ -10,8 +10,8 @@ import { Context, Deferred, Effect, Schema } from "effect"
 import {
   builtinTool,
   invokeTool,
+  isToolWithheld,
   toolPolicy,
-  withholdingName,
   type Tool,
   type ToolExecutionPolicy,
   type ToolRun,
@@ -177,7 +177,7 @@ export const sessionCodeModeCatalog =
       ? null
       : renderCatalog(
           catalogTools(
-            codeModeInventory(inventory()).filter((tool) => !whollyDenied(rules, withholdingName(tool))),
+            codeModeInventory(inventory()).filter((tool) => !isToolWithheld(rules, tool)),
           ),
         )
 

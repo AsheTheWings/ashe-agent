@@ -2,10 +2,11 @@ import { Schema } from "effect"
 import type { ModelCall, ModelPort } from "../../src/agent/model.ts"
 import { builtinTool, type Tool } from "../../src/agent/tools.ts"
 import { COMPACTION_PROMPT, HANDOFF_PROMPT, RESEARCH_PROMPT } from "../../src/context/auxiliary.ts"
+import { MEMORY_COHERENCE_PROMPT } from "../../src/memory/index.ts"
 import { sha256 } from "../../src/sessions/files.ts"
 import { AgentHarness, configuredModel, say, testTools, type FakeModel, type Reply } from "./agent.ts"
 
-export type AuxiliaryKind = "compaction" | "research" | "handoff"
+export type AuxiliaryKind = "compaction" | "research" | "handoff" | "memory_coherence"
 
 const kindOf = (call: ModelCall): AuxiliaryKind | null =>
   call.instructions === COMPACTION_PROMPT.text
@@ -14,7 +15,9 @@ const kindOf = (call: ModelCall): AuxiliaryKind | null =>
       ? "research"
       : call.instructions === HANDOFF_PROMPT.text
         ? "handoff"
-        : null
+        : call.instructions === MEMORY_COHERENCE_PROMPT.text
+          ? "memory_coherence"
+          : null
 
 /**
  * A model port that answers turn model calls from `main`, the harness's
@@ -23,11 +26,12 @@ const kindOf = (call: ModelCall): AuxiliaryKind | null =>
  */
 export class RoutedModel implements ModelPort {
   readonly auxiliary: Array<{ readonly kind: AuxiliaryKind; readonly call: ModelCall }> = []
-  private readonly queues: Record<AuxiliaryKind, Array<Reply>> = { compaction: [], research: [], handoff: [] }
+  private readonly queues: Record<AuxiliaryKind, Array<Reply>> = { compaction: [], research: [], handoff: [], memory_coherence: [] }
   private readonly defaults: Record<AuxiliaryKind, Reply> = {
     compaction: say("<user>the user's request</user>"),
     research: say("The file gained a finding."),
     handoff: say("Task:\n- the task"),
+    memory_coherence: say("Memory is coherent."),
   }
 
   constructor(readonly main: FakeModel) {}

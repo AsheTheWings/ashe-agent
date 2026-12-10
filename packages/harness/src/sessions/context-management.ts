@@ -104,7 +104,13 @@ export interface ContextHost {
   ) => {
     readonly sources: Omit<SeedSources, "tools" | "checkpoint">
     readonly errors: ReadonlyArray<{ readonly code: string; readonly message: string }>
+    /** Records the session's shared-memory view baseline inside the window commit transaction. */
+    readonly recordMemoryView?: () => void
+    /** Publishes the session's updated read-only shared-memory view after commit. */
+    readonly publishMemoryView?: () => void
   }
+  /** Called after a ContextManagement workflow constructs the next checkpoint window. */
+  readonly onContextWindowConstructed?: (sessionId: string, previousWindowPosition: number, modelId: string | null) => void
   /** The trace context of the session's running turn, else the active one. */
   readonly trace: (sessionId: string) => TraceContext
 }
@@ -837,7 +843,7 @@ export class ContextManagement {
 
   /**
    * Starts a context workflow from a complete step of `turn`: writes the
-   * memory draft, records the turn's association, queues the ContextManagement
+   * timelines draft, records the turn's association, queues the ContextManagement
    * component for the next turn, and starts research and compaction work.
    * A turn at the context limit is cleared first.
    */
@@ -1114,7 +1120,7 @@ export class ContextManagement {
 
   /**
    * Trims the oldest primary timeline entries until it fits the timelines
-   * allowance beside the secondary timelines `timelines` (the memory
+   * allowance beside the secondary timelines `timelines` (the timelines
    * draft's by default) and the current valid research files catalog.
    * Returns the trimmed entries, or null when none had to go.
    */
@@ -1270,7 +1276,7 @@ export class ContextManagement {
     this.construct(session, turn, state, { handoff: handoff!.number, ...(unsorted === undefined ? {} : { unsorted }) })
   }
 
-  /** Publishes the memory draft as the session's next memory generation and removes it. */
+  /** Publishes the timelines draft as the session's next timelines generation and removes it. */
   private publishDraft(sessionId: string) {
     const files = this.draftFiles(sessionId)
     this.store.files.putFiles(files)
@@ -1279,14 +1285,14 @@ export class ContextManagement {
   }
 
   /**
-   * Settles the memory draft of a ContextManagement workflow that did not pass
+   * Settles the timelines draft of a ContextManagement workflow that did not pass
    * validation: a draft passing the secondary timeline checks is
    * published; otherwise, when the workflow trimmed entries, the
-   * current memory generation is published with them added as
+   * current timelines generation is published with them added as
    * `unsorted-<first>-<last>.md`; otherwise the draft is discarded.
    * With `fit`, for a checkpoint window built next, the workflow
    * first trims further until the primary timeline fits its allowance
-   * beside the secondary timelines that memory will hold. Returns the
+   * beside the secondary timelines that `timelines/` will hold. Returns the
    * unsorted file when there is one.
    */
   private settleDraft(
@@ -1385,7 +1391,7 @@ export class ContextManagement {
       render: this.render(entries),
       transcript: recentTranscript(before),
     })
-    const { sources, errors } = this.host.seedSources(session, old.position)
+    const { sources, errors, recordMemoryView, publishMemoryView } = this.host.seedSources(session, old.position)
     if (errors.length > 0) {
       if (errors.some((error) => error.code === "user_instructions_unreadable")) notes.fail("user_instructions_unreadable")
       this.host.commit(sessionId, (append) => {
@@ -1429,6 +1435,7 @@ export class ContextManagement {
             { kind: "component", component },
           )
         }
+        recordMemoryView?.()
         this.store.files.putFiles(research)
         this.conversation.recordBaseline(sessionId, window.position, turn.runId, nextBaseline)
         this.conversation.addWaiting(
@@ -1443,6 +1450,8 @@ export class ContextManagement {
       state.constructed = false
       throw error
     }
+    publishMemoryView?.()
+    this.host.onContextWindowConstructed?.(sessionId, old.position, turn.model)
     recordDuration("ashe_agent.checkpoint_window.size", seedTokens(sources.harness, seed.components), { "ashe_agent.checkpoint_window.cause": "context_management" })
   }
 
@@ -1478,7 +1487,7 @@ export class ContextManagement {
   /**
    * At server start: settles each interrupted workflow's draft unless it
    * completed construction, removes its queued context inputs, and clears
-   * every other memory draft.
+   * every other timelines draft.
    */
   settleAtStart() {
     for (const workflow of this.store.contextWorkflows()) {

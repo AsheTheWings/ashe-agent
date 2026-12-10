@@ -171,19 +171,29 @@ model takes image input; otherwise each becomes `[image: <path>]`.
 A developer component is typed by how it is injected:
 
 - A seed component is rendered when a checkpoint window is built: the
-  user instructions, the skill catalog, the code mode catalog, and the
-  session facts, in that order, each left out when it has no content.
-  The session facts give the session id, the agent's display title, the
-  server's date in its own time zone and the user's date in the
-  configured user time zone, UTC by default, and no path.
+  user instructions, the skill catalog, the code mode catalog, the shared
+  memory snapshot (`# Memory`), and the session facts, in that order, each left
+  out when it has no content. `# Memory` is omitted when the `memory`
+  permission is wholly denied; otherwise it is filtered per file against the
+  session's `memory` rules (omitting any file whose `read:<name>` evaluates to
+  `deny` and inlining `memory/user.md` and `memory/memory.md` bodies only when
+  their `read:<name>` evaluates to `allow`) and frozen at checkpoint window open
+  (preserving prompt cache stability across turns in the window) with full
+  allowed non-empty `memory/user.md` and `memory/memory.md` bodies plus a
+  one-line catalog of non-denied custom `memory/<domain>.md` files. Shared
+  memory writes validate that the unfiltered `# Memory` seed stays within its
+  5,000-token allowance before committing. The session facts give the
+  session id, the agent's display title, the server's date in its own time zone
+  and the user's date in the configured user time zone, UTC by default, and no
+  path.
 - A state component rides on a delivery of user messages or notification
   components, and never starts a turn.
 - A notification component, such as the one a rewind queues, starts the
   next UserTurn at a complete step, or starts a turn in an idle session.
-  Scratch lost and memory restored components report a lost
-  scratch target and a republished memory generation; a rewind or fork
+  Scratch lost and timelines restored components report a lost
+  scratch target and a republished timelines generation; a rewind or fork
   whose kept history predates such a report queues it again, without the
-  memory paths.
+  timelines paths.
 
 Each delivery reconciles the sources the components describe: for each
 of the user instructions, the skill catalog, the code mode catalog, the
@@ -206,8 +216,8 @@ reach a turn.
   stays.
 - Changed dates arrive as the server's and the user's dates with their
   time zones.
-- The session facts also establish the session's scratch and memory
-  restore generations, and each scratch lost or memory restored component
+- The session facts also establish the session's scratch and timelines
+  restore generations, and each scratch lost or timelines restored component
   the generation it reports.
 - A different session id, as in a fork, arrives as the fork component,
   which names the source and the new session.
@@ -239,15 +249,15 @@ Each turn has a max checkpoint window size (`maxCheckpointWindowSize`),
 which [configuration](configuration.md) explains with the working margin
 it must leave. The harness seed has allowances in
 estimated tokens: 4,000 for the harness instructions, 12,000 for the user
-instructions, 4,000 each for the skill and code mode catalogs, 2,000 for the
-session facts, and 80,000 for the session checkpoint, of which 60,000 are its
-timelines allowance and 20,000 its recent transcript allowance. The tool
-definitions a model call offers, names, descriptions, and parameter schemas,
-have an allowance of 10,000. The reserve, 40,000, is the part of
-`maxCheckpointWindowSize` whose shortfall starts the context management
-workflow. Each image in a call's input is estimated at 1,500 tokens by default;
-a native PDF is estimated at 2,000 with provider page expansion recorded as
-unavailable coverage.
+instructions, 4,000 each for the skill and code mode catalogs, 5,000 for the
+shared memory snapshot, 1,000 for the session facts, and 76,000 for the session
+checkpoint, of which 60,000 are its timelines allowance and 16,000 its recent
+transcript allowance. The tool definitions a model call offers, names,
+descriptions, and parameter schemas, have an allowance of 10,000. The reserve,
+40,000, is the part of `maxCheckpointWindowSize` whose shortfall starts the
+context management workflow. Each image in a call's input is estimated at 1,500
+tokens by default; a native PDF is estimated at 2,000 with provider page
+expansion recorded as unavailable coverage.
 
 Before each model call, the harness computes the current `checkpointWindowSize`
 by anchoring on the latest trusted committed same-model call in the active
@@ -499,8 +509,11 @@ keeps the latest turn's temperature.
 ## Later checkpoint windows
 
 Building the next checkpoint window renders a fresh seed from the
-current harness instructions, user instructions, catalogs, and session
-facts, with the session checkpoint last. An instructions file that
+current harness instructions, user instructions, catalogs, shared memory
+snapshot, and session facts, with the session checkpoint last, and refreshes
+the session's `memory/` view and compare-and-swap baseline. When the outgoing
+checkpoint window patched shared memory, construction also triggers the
+background memory coherence runner. An instructions file that
 cannot be read keeps the instructions the current window knows, with a
 `SESSION_ERROR` event. A component over its allowance fails the
 construction with `CHECKPOINT_WINDOW_FAILED` and a
@@ -528,6 +541,34 @@ interruption. An ordinary turn handoff does not settle them.
 The continuation component names the handoff entry after a handoff and
 the unsorted file after a fallback. A rewind to a continuation turn
 reruns it in its checkpoint window with its continuation component, and
-an edit replaces all its user messages with the edit. A rewind that
-removes a context management workflow removes the window it built, and the next
-delivery reconciles every source against the window before it.
+an edit replaces all its user messages with the edit. A rewind that removes a context management workflow removes the window it
+built, and the next delivery reconciles every source against the window before
+it.
+
+## Background memory coherence
+
+A serialized background coherence runner (`MemoryCoherenceRunner`, prompt
+`packages/harness/src/context/prompts/memory-coherence.md`) semantically
+verifies cross-session shared `memory/` without creating a visible user
+session:
+
+- **Triggers:** Runs after a context management workflow builds the next
+  checkpoint window when the outgoing window patched shared memory, or after
+  the configured idle delay following a turn in a dirty window (cancelled and
+  reset if the session receives new input, starts a turn, or rewinds).
+- **Serialization and no-op skip:** One global mutex serializes runs across the
+  server (coalescing concurrent triggers). When
+  `head_revision <= last_verified_revision`, triggers skip immediately with
+  zero model calls.
+- **Execution:** Uses the configured coherence model when set, else the
+  triggering session's model (falling back to `defaultModel`), at its lowest
+  auxiliary reasoning effort. The run is capped at 8 tool-calling steps,
+  receives the current `memory/` files and ordered diffs from
+  `shared_memory_revisions` since `last_verified_revision`, and is offered only
+  `memory/`-scoped `file_read` and `file_patch` over the canonical
+  compare-and-swap store (`actor_kind = 'coherence'`).
+- **Verification cursor:** On clean completion without hitting the step cap,
+  advances `last_verified_revision` through the revisions verified (including
+  coherence edits, while stopping before any concurrent non-coherence edit so
+  live session edits are never skipped). Server stop cancels pending idle
+  timers and aborts any in-flight run cleanly.

@@ -1,7 +1,8 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Subprocess } from "bun"
+import { removeTree } from "../../src/sessions/files.ts"
 
 import { FakeGithub } from "./github.ts"
 
@@ -125,7 +126,7 @@ export class CliRun {
   async cleanup() {
     await this.stopServers()
     this.github.stop()
-    rmSync(this.dir, { recursive: true, force: true })
+    removeTree(this.dir)
   }
 }
 

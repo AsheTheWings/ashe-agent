@@ -18,7 +18,8 @@ reference, local or inherited ownership, and the full `Agent` authorship
 `model_reasoning_effort`) that established it. `window_entries` records
 which entries each checkpoint window includes. The content store keeps immutable bytes by SHA-256 and content references
 retain them while any entry, model call, manifest, attachment, title snapshot,
-stored content, snapshot, or baseline needs them.
+stored content, shared memory file or revision, session memory view, snapshot,
+or baseline needs them.
 `window_items`, `developer_components`, and `tool_result_clearings` are
 read-only views of that history for the context and timeline paths. They
 translate content to the projected text shape and clearing positions to their
@@ -108,8 +109,8 @@ references go, leaving no staging-expiry or restart gap. Applied settings
 revisions remain while the session or a surviving turn references them.
 A fork copies the rows that no turn owns and those owned by its settled prefix
 (including `session_title_settings`, `session_grants`,
-`session_title_snapshots`, and `session_stored_contents`), excluding
-`session_rewound_usage` and rows
+`session_title_snapshots`, `session_stored_contents`, and
+`session_memory_views`), excluding `session_rewound_usage` and rows
 created by the next UserTurn and later work, and preserves inherited
 authorship while sharing immutable content. A context workflow's durable state follows its
 participating turns without making a later window or auxiliary result part
@@ -158,6 +159,41 @@ never copy, delete, or roll back `<state-dir>/agent-dbs/*.db`. An internal
 `AgentDbStore` service held on `SessionHub` exposes the same boundary to both
 the `db_*` tools and harness-owned consumers.
 
+## Shared memory
+
+Canonical cross-session shared memory lives in `ashe-agent.db`, backed by the
+content-addressed `contents` table so updates are atomic, auditable, and
+automatically included in `ashe-agent db dump`:
+
+- `shared_memory_files`: active flat Markdown files under `memory/` (`name`,
+  `description`, `content_sha256`, `revision`, `updated_at`,
+  `updated_by_session_id`, `updated_by_kind`).
+- `shared_memory_revisions`: append-only revision log (`revision`, `name`,
+  `op`, `prev_sha256`, `next_sha256`, `session_id`, `window_id`, `actor_kind`,
+  `created_at`).
+- `shared_memory_state`: singleton row (`id = 1`) holding `head_revision`,
+  `last_verified_revision`, and `last_verified_at`.
+- `session_memory_views`: per-session compare-and-swap baseline
+  (`session_id`, `name`, `base_sha256`, `base_revision`, `ON DELETE CASCADE`
+  on `sessions`).
+
+Built-in files `user.md` and `memory.md` are seeded automatically at server
+start and cannot be deleted or renamed. Custom domain files use flat lowercase
+hyphenated slugs (`<name>.md` directly inside `memory/`). Every file requires
+valid YAML frontmatter with a one-line `description:` of 1 to 280 characters
+and stays within the configured per-file character limit and maximum file
+count. Mutations run atomically inside `BEGIN IMMEDIATE`, verify each touched
+file's `content_sha256` against the caller's `session_memory_views` baseline
+(returning a conflict error instructing `file_read` before reapplying on
+mismatch), append revision rows, advance `head_revision`, refresh the caller's
+view, and set `checkpoint_windows.memory_dirty = 1` for agent writes.
+
+Shared memory is cross-session owner state: `session.rewind` never rolls it
+back, and `session.fork` copies `session_memory_views` and publishes a
+read-only view for the forked session. `deleteUnreferencedContents()` retains
+every blob referenced by `shared_memory_files`, `shared_memory_revisions`, or
+`session_memory_views`.
+
 ## Session files
 
 A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
@@ -175,6 +211,12 @@ A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
   recorded when it is published, so the timelines check hashes only a file
   whose metadata differs; a file whose bytes still hash to the recorded
   digest counts as unchanged.
+- `memory`: a symlink to the session's current read-only shared-memory view
+  generation under `<state-dir>/shared-memory-views/<session-id>/<gen>/`
+  (directory mode `0555`, files mode `0444`). Shell commands can read files
+  through `memory/` without mutating them, while `file_read` and `file_patch`
+  refresh the view and operate against canonical storage in `ashe-agent.db`.
+  Server start ensures every recorded session has a valid `memory` view link.
 - `scratch`: a symlink to the session's scratch target,
   `<scratch-root>/<session-id>/`, for disposable files. A missing target
   is recreated empty at the next turn start or step boundary, which tells
@@ -190,11 +232,12 @@ A session's directory, `<state-dir>/sessions/<session-id>/`, holds:
   how.
 
 Creating or forking a session records it only after its directory,
-first timelines generation, and scratch target exist; a failure removes
-exactly what that attempt created. At start, before serving, the server
-removes each entry of the sessions directory, the timelines directory, and
-the scratch root that is named like a session id without a session row,
-following no symlink and keeping every other entry.
+first timelines generation, shared-memory view, and scratch target exist; a
+failure removes exactly what that attempt created. At start, before serving,
+the server removes each entry of the sessions directory, the timelines
+directory, the shared-memory views directory, and the scratch root that is
+named like a session id without a session row, following no symlink and keeping
+every other entry.
 
 Before each admitted UserTurn starts, including a steering-created turn,
 the server snapshots the research files and the

@@ -169,6 +169,7 @@ export interface ModelConfig {
   readonly titles: Titles
   readonly defaultTitle: string | null
   readonly auxiliaryModels: AuxiliaryModels
+  readonly memoryCoherenceModel?: string | null
 }
 
 /** A problem with one input, named by its key. */
@@ -218,6 +219,12 @@ export const modelConfigIssues = (config: ModelConfig): ReadonlyArray<ConfigIssu
     if (id !== undefined && !byId.has(id)) {
       issues.push({ key: "auxiliaryModels", problem: `${task} names ${JSON.stringify(id)}, which no provider registers` })
     }
+  }
+  if (config.memoryCoherenceModel !== undefined && config.memoryCoherenceModel !== null && !byId.has(config.memoryCoherenceModel)) {
+    issues.push({
+      key: "memoryCoherenceModel",
+      problem: `names ${JSON.stringify(config.memoryCoherenceModel)}, which no provider registers`,
+    })
   }
   if (config.defaultTitle !== null && !Object.hasOwn(config.titles, config.defaultTitle)) {
     issues.push({ key: "defaultTitle", problem: `names ${JSON.stringify(config.defaultTitle)}, which is no title` })

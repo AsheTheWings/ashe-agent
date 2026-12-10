@@ -74,6 +74,10 @@ describe("providers and model ids", () => {
     expect(problems({ auxiliaryModels: { research: "other/x" } })).toEqual([
       'ASHE_AGENT_AUXILIARY_MODELS: research names "other/x", which no provider registers',
     ])
+    expect(problems({ memoryCoherenceModel: "main/other" })).toEqual([
+      'ASHE_AGENT_MEMORY_COHERENCE_MODEL: names "main/other", which no provider registers',
+    ])
+    expect(problems({ memoryCoherenceModel: "main/thinker" })).toEqual([])
     expect(problems({ titles: { helper: { preferredSettings: { model: { id: "main/other" } } } } })).toEqual([
       'ASHE_AGENT_TITLES: the title helper prefers "main/other", which no provider registers',
     ])

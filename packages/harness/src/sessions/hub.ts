@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { AIMessage } from "@langchain/core/messages"
 import { context as otelContext, ROOT_CONTEXT, type Context as TraceContext, type Span } from "@opentelemetry/api"
@@ -40,10 +41,21 @@ import {
 } from "@ashe-agent/protocol"
 import type { ModelPort } from "../agent/model.ts"
 import { programCallsNote, unfinishedResult } from "../agent/notes.ts"
-import { withholdingName, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
+import { isToolWithheld, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
 import type { ConversionPort, ImagePolicy } from "../content/conversion.ts"
 import { AttachmentMedia, type ModelCapabilities, type ProjectedAttachment, type ProjectedPart } from "../content/media.ts"
 import { ContentReferences, type ContentPolicy, type RetainedResult } from "../content/retention.ts"
+import {
+  buildMemorySeedSnapshot,
+  DEFAULT_MEMORY_COHERENCE_IDLE_MS,
+  MemoryCoherenceRunner,
+  SharedMemoryStore,
+  SharedMemoryViews,
+  type MemoryLimits,
+  type SharedMemoryFile,
+  type SharedMemorySeedSnapshot,
+  type SharedMemorySessionAccess,
+} from "../memory/index.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { dbTools } from "../tools/db/index.ts"
 import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
@@ -88,6 +100,7 @@ import {
 import {
   compileRules,
   decide,
+  evaluate,
   PermissionDenied,
   PermissionRejected,
   whollyDenied,
@@ -249,6 +262,8 @@ export interface TurnContext {
     readonly prefix: Uint8Array
     readonly load: () => Uint8Array
   } | null
+  /** Session-scoped canonical shared-memory access for `file_read` and `file_patch`. */
+  readonly sharedMemory?: SharedMemorySessionAccess
   /**
    * At a complete step boundary, whether another input batch is eligible to
    * start the next turn. It never appends to the admitted turn.
@@ -380,6 +395,11 @@ export interface HubOptions {
   readonly agentDbs?: AgentDbStore
   readonly agentDbsDir?: string
   readonly agentDbOptions?: Omit<AgentDbStoreOptions, "dir">
+  readonly sharedMemoryViewsDir?: string
+  readonly memoryOptions?: Partial<MemoryLimits> & {
+    readonly coherenceIdleMs?: number
+    readonly coherenceModel?: string | null
+  }
   readonly notifyRateLimits?: {
     readonly minIntervalMs?: number
     readonly windowMs?: number
@@ -453,6 +473,9 @@ export class SessionHub {
   readonly contentReferences: ContentReferences
   readonly attachmentMedia: AttachmentMedia
   readonly agentDbs: AgentDbStore
+  readonly sharedMemory: SharedMemoryStore
+  readonly sharedMemoryViews: SharedMemoryViews
+  readonly memoryCoherence: MemoryCoherenceRunner
   readonly clientTools: ClientToolRegistry
   private readonly titleRegistry: TitleRegistry
   private readonly ownTitleRegistry: boolean
@@ -492,6 +515,10 @@ export class SessionHub {
         ...options.agentDbOptions,
       })
     this.dbTools = dbTools(this.agentDbs)
+    this.sharedMemory = new SharedMemoryStore(store.db, options.memoryOptions, () => this.now())
+    this.sharedMemoryViews = new SharedMemoryViews(
+      options.sharedMemoryViewsDir ?? join(dirname(options.files.sessionsDir), "shared-memory-views"),
+    )
     this.titleRegistry = options.setup.titleRegistry ?? new TitleRegistry({}, null, "")
     this.ownTitleRegistry = options.setup.titleRegistry === undefined
     this.clientTools = new ClientToolRegistry(options.mcpNamespaces)
@@ -502,6 +529,18 @@ export class SessionHub {
       now: () => this.now(),
     })
     this.toolPolicy = options.toolPolicy ?? defaultToolPolicy()
+    this.memoryCoherence = new MemoryCoherenceRunner({
+      store: this.sharedMemory,
+      port: options.port,
+      models: options.models,
+      defaultModel: options.defaultModel,
+      coherenceModel: options.memoryOptions?.coherenceModel ?? null,
+      idleMs: options.memoryOptions?.coherenceIdleMs ?? DEFAULT_MEMORY_COHERENCE_IDLE_MS,
+      clock: this.toolPolicy.clock,
+      now: () => this.now(),
+      toolPolicy: this.toolPolicy,
+      isSessionRunning: (sessionId) => this.isRunning(sessionId),
+    })
     this.context = new ContextManagement(
       {
         store,
@@ -511,6 +550,12 @@ export class SessionHub {
         publish: (sessionId, files) => this.publish(sessionId, files),
         seedSources: (session, window) => this.laterSeedSources(session, window),
         trace: (sessionId) => this.traceOf(sessionId),
+        onContextWindowConstructed: (sessionId, previousWindowPosition, modelId) => {
+          this.memoryCoherence.cancelIdle(sessionId)
+          if (this.sharedMemory.isWindowDirty(sessionId, previousWindowPosition)) {
+            void this.memoryCoherence.trigger("compaction", modelId)
+          }
+        },
       },
       {
         port: options.port,
@@ -669,13 +714,15 @@ export class SessionHub {
   /**
    * Settles what a stopped server left, before the hub serves, in order:
    * removes the files of sessions with no row, completes interrupted
-   * memory publishes, attempts pending restores, settles the drafts of
+   * timelines publishes, attempts pending restores, settles the drafts of
    * ContextManagement workflows left running, records interrupted results, checks the
-   * memory of every session without a pending restore, then starts turns
-   * for waiting input in arrival order.
+   * timelines of every session without a pending restore, ensures each session's
+   * shared memory view, then starts turns for waiting input in arrival order.
    */
   start() {
+    this.sharedMemory.seedBuiltins()
     this.files.sweep((id) => this.store.getSession(id) !== null)
+    this.sharedMemoryViews.sweep((id) => this.store.getSession(id) !== null)
     this.recoverForkIntents()
     for (const { id } of this.store.sessions()) this.reportingFailure(id, "timelines_publish_failed", () => this.completePublish(id))
     const failed = new Set(this.fileState.sessionsPendingRestore().filter((id) => !this.restoreIfPending(id)))
@@ -683,10 +730,47 @@ export class SessionHub {
     this.recover()
     for (const { id } of this.store.sessions()) {
       if (!failed.has(id)) this.reportingFailure(id, "timelines_check_failed", () => this.checkTimelines(id))
+      this.reportingFailure(id, "memory_view_failed", () => this.ensureSharedMemoryView(id))
     }
     this.starting = false
     this.restoreSubscriptionTimeouts()
     this.resumeWaiting(failed)
+  }
+
+  /** Ensures a session has a recorded shared-memory view baseline and valid read-only `<session-dir>/memory` symlink. */
+  private ensureSharedMemoryView(sessionId: string) {
+    const sessionDir = this.files.sessionDir(sessionId)
+    if (!existsSync(sessionDir)) return
+    if (!this.sharedMemory.hasSessionView(sessionId)) {
+      const snapshot = this.sharedMemory.snapshotForSession(sessionId)
+      this.sharedMemoryViews.publish(sessionId, sessionDir, snapshot.viewFiles)
+      return
+    }
+    if (!this.sharedMemoryViews.hasValidLink(sessionId, sessionDir)) {
+      this.sharedMemoryViews.publish(sessionId, sessionDir, this.sharedMemory.sessionViewFiles(sessionId))
+    }
+  }
+
+  /** Session-scoped access to canonical shared memory for `file_read` and `file_patch`. */
+  private sharedMemoryAccess(sessionId: string): SharedMemorySessionAccess {
+    const sessionDir = this.files.sessionDir(sessionId)
+    return {
+      viewsDir: this.sharedMemoryViews.rootDir,
+      listNames: () => this.sharedMemory.listNames(),
+      readFile: (name) => {
+        const refreshed = this.sharedMemory.readAndRefreshFile(sessionId, name)
+        this.sharedMemoryViews.publish(sessionId, sessionDir, refreshed.viewFiles)
+        return { exists: refreshed.exists, content: refreshed.content }
+      },
+      applyPatch: (hunks) => {
+        const windowPosition = this.conversation.currentWindow(sessionId)?.position ?? 1
+        const result = this.sharedMemory.applyPatch(hunks, { kind: "agent", sessionId, windowPosition })
+        if (result.ok) {
+          this.sharedMemoryViews.publish(sessionId, sessionDir, result.viewFiles)
+        }
+        return result
+      },
+    }
   }
 
   /** Finalizes durable fork intents whose effects never became visible, or abandons removed source invocations. */
@@ -710,6 +794,7 @@ export class SessionHub {
           )!.n > 0
       if (!eligible) {
         this.files.removeSession(intent.branch_session_id)
+        this.sharedMemoryViews.removeSession(intent.branch_session_id)
         this.communication.abandonFork(intent.intent_id)
         continue
       }
@@ -736,7 +821,13 @@ export class SessionHub {
     try {
       work()
     } catch (error) {
-      const message = `${code === "timelines_publish_failed" ? "completing the timelines publish" : "checking timelines"} failed: ${error instanceof Error ? error.message : String(error)}`
+      const label =
+        code === "timelines_publish_failed"
+          ? "completing the timelines publish"
+          : code === "memory_view_failed"
+            ? "preparing the shared memory view"
+            : "checking timelines"
+      const message = `${label} failed: ${error instanceof Error ? error.message : String(error)}`
       try {
         this.commit(sessionId, (append) => append({ type: "SESSION_ERROR", code, message }))
       } catch {
@@ -907,7 +998,7 @@ export class SessionHub {
 
   /**
    * Completes the session's pending restore, if it has one: writes back its
-   * research files, publishes its memory files as the next generation,
+   * research files, publishes its timelines files as the next generation,
    * which drops the restore, and deletes the stored contents nothing
    * references. Returns whether no restore is pending; a failed one stays
    * pending and emits a session error event.
@@ -1706,7 +1797,7 @@ export class SessionHub {
       ...this.clientTools.toolsForToolsets(activeToolsets),
       ...this.context.tools,
     ].filter((tool) => {
-      if (!UNCHECKED_CONTEXT_TOOLS.includes(tool.spec.name) && whollyDenied(rules, withholdingName(tool))) return false
+      if (!UNCHECKED_CONTEXT_TOOLS.includes(tool.spec.name) && isToolWithheld(rules, tool)) return false
       return tool.actions === undefined || (sessionId !== undefined && tool.actions.every((name) => this.actions.available(sessionId, name)))
     })
   }
@@ -1807,19 +1898,42 @@ export class SessionHub {
       instructions = this.knownInstructions(session.id, window)
     }
     const generations = this.fileState.generations(session.id)
+    const rules = this.rules(session)
+    const memorySnapshot = this.sharedMemory.readSnapshot()
+    const memory = this.memorySeedFor(memorySnapshot, rules)
+    const memoryViewFiles = memorySnapshot.files.map((file) => ({ name: file.name, data: Buffer.from(file.content, "utf8") }))
     return {
       sources: {
         harness: harnessInstructions(this.store.sessionsDir),
         instructions,
         title: session.titleKey === UNTITLED_TITLE ? null : (title.displayTitle ?? displayTitle(session.titleKey)),
-        catalogs: this.options.setup.catalogs(this.rules(session)),
+        catalogs: this.options.setup.catalogs(rules),
+        memory,
         sessionId: session.id,
         dates: this.dates(),
         scratchGeneration: generations.scratch,
         timelinesRestoreGeneration: generations.timelinesRestore,
       },
       errors,
+      recordMemoryView: () => this.sharedMemory.recordSessionView(session.id, memorySnapshot.files, memorySnapshot.headRevision),
+      publishMemoryView: () => this.sharedMemoryViews.publish(session.id, this.files.sessionDir(session.id), memoryViewFiles),
     }
+  }
+
+  /**
+   * Filters a shared-memory snapshot for `# Memory` seed injection under `rules`:
+   * omits any file whose `read:<name>` evaluates to `deny`, and inlines
+   * `user.md`/`memory.md` bodies only when `read:<name>` evaluates to `allow`.
+   */
+  private memorySeedFor(
+    snapshot: { readonly headRevision: number; readonly files: ReadonlyArray<SharedMemoryFile> },
+    rules: ReadonlyArray<Rule>,
+  ): SharedMemorySeedSnapshot | null {
+    if (whollyDenied(rules, "memory")) return null
+    return buildMemorySeedSnapshot(snapshot.files, snapshot.headRevision, {
+      includeBody: (name) => evaluate(rules, "memory", `read:${name}`) === "allow",
+      includeCatalog: (name) => evaluate(rules, "memory", `read:${name}`) !== "deny",
+    })
   }
 
   private dates() {
@@ -2036,6 +2150,7 @@ export class SessionHub {
     const cause = { "ashe_agent.checkpoint_window.cause": "creation" } as const
     let unreadable: unknown = null
     const failure = (error: unknown) => (error === unreadable ? "user_instructions_unreadable" : "checkpoint_window_failed")
+    const memorySnapshot = this.sharedMemory.readSnapshot()
     const { instructions, seed } = traced("ashe_agent.checkpoint_window_construction", cause, otelContext.active(), failure, () => {
       let instructions: UserInstructions | null
       try {
@@ -2050,6 +2165,7 @@ export class SessionHub {
         instructions,
         title: resolvedTitle.key === null ? null : (resolvedTitle.displayTitle ?? displayTitle(resolvedTitle.key)),
         catalogs: this.options.setup.catalogs(rules),
+        memory: this.memorySeedFor(memorySnapshot, rules),
         sessionId: id,
         dates: this.dates(),
         scratchGeneration: 0,
@@ -2060,9 +2176,11 @@ export class SessionHub {
       return { instructions, seed }
     })
     const createdAt = this.now()
+    const memoryViewFiles = memorySnapshot.files.map((file) => ({ name: file.name, data: Buffer.from(file.content, "utf8") }))
     this.withSessionFiles(id, () => {
       const timelines = this.options.files.writeGeneration(id, 1, [])
       this.options.files.pointTimelines(id, 1)
+      this.sharedMemoryViews.publish(id, this.options.files.sessionDir(id), memoryViewFiles)
       this.store.db.transaction(() => {
         this.store.createSession(
           {
@@ -2078,6 +2196,7 @@ export class SessionHub {
           null,
         )
         this.fileState.recordGeneration(id, 1, timelines, createdAt)
+        this.sharedMemory.recordSessionView(id, memorySnapshot.files, memorySnapshot.headRevision)
         this.persistTitleSnapshot(id, resolvedTitle, createdAt)
         if (instructions !== null) this.conversation.putContent(instructions.sha256, instructions.text)
         const window = this.conversation.insertWindow(id, null, harness, createdAt)
@@ -2095,10 +2214,10 @@ export class SessionHub {
 
   /**
    * Creates the files of a new session, its directory with `research/`,
-   * its memory directory, and its scratch target, readable by the server's
-   * user only, then runs `make`, which writes its first memory generation
-   * and records the session; when `make` fails, exactly the files this
-   * attempt created are removed.
+   * its timelines directory, its shared memory view, and its scratch target,
+   * readable by the server's user only, then runs `make`, which writes its
+   * first timelines generation and records the session; when `make` fails,
+   * exactly the files this attempt created are removed.
    */
   private withSessionFiles<A>(id: string, make: () => A): A {
     const remove = this.options.files.createLayout(id)
@@ -2106,6 +2225,7 @@ export class SessionHub {
       return make()
     } catch (error) {
       remove()
+      this.sharedMemoryViews.removeSession(id)
       throw error
     }
   }
@@ -2359,6 +2479,7 @@ export class SessionHub {
         this.clearSubscriptionTimer(options.actorSessionId, sessionId)
       }
     }
+    this.memoryCoherence.cancelIdle(sessionId)
     if (options.deferStart !== true) {
       if (
         sender.kind !== "session" &&
@@ -2870,6 +2991,7 @@ export class SessionHub {
           this.states.delete(fresh)
           try {
             this.options.files.removeSession(fresh)
+            this.sharedMemoryViews.removeSession(fresh)
           } catch {
             // Startup removes an unrecorded session directory left by a failed cleanup.
           }
@@ -3122,14 +3244,17 @@ export class SessionHub {
     const research = files.research
     const timelines = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
     const generations = this.fileState.generations(sourceSessionId)
+    const memoryBaseline = this.sharedMemory.readSessionViewBaseline(sourceSessionId)
     this.files.removeSession(branchId)
+    this.sharedMemoryViews.removeSession(branchId)
     return this.withSessionFiles(branchId, () => {
       this.files.writeResearch(branchId, research)
       const recorded = this.files.writeGeneration(branchId, 1, timelines)
       this.files.pointTimelines(branchId, 1)
+      this.sharedMemoryViews.publish(branchId, this.files.sessionDir(branchId), memoryBaseline.viewFiles)
       const { skipped } = this.files.copyScratch(sourceSessionId, branchId)
       this.contentReferences.copyFiles(sourceSessionId, branchId)
-      return { recorded, generations, skipped }
+      return { recorded, generations, skipped, memoryRows: memoryBaseline.rows }
     })
   }
 
@@ -3167,6 +3292,7 @@ export class SessionHub {
       const createdAt = this.now()
       branch = this.store.fork(input.source, { id: input.branchId, createdAt }, input.sourceRunId)
       this.contentReferences.cleanup(input.branchId)
+      this.sharedMemory.recordSessionViewRows(input.branchId, input.prepared.memoryRows)
       this.fileState.recordGeneration(input.branchId, 1, input.prepared.recorded, createdAt)
       this.fileState.setGenerations(input.branchId, {
         scratch: input.prepared.generations.scratch,
@@ -3766,6 +3892,7 @@ export class SessionHub {
 
   /** Starts the live runner for an admitted or copied AgentTurn. */
   private launchTurn(sessionId: string, session: SessionRecord, turn: TurnRecord) {
+    this.memoryCoherence.cancelIdle(sessionId)
     const state = this.state(sessionId)
     const model = this.options.models.find((candidate) => candidate.id === turn.model)
     const span = startLinkedRootSpan("ashe_agent.turn", {
@@ -3931,6 +4058,7 @@ export class SessionHub {
           load: () => this.attachmentMedia.original(attachmentId).bytes,
         }
       },
+      sharedMemory: this.sharedMemoryAccess(sessionId),
       publishAssistant: (entryId, text, category) => {
         let published: ReadonlyArray<string> = []
         this.commit(sessionId, () => {
@@ -3981,7 +4109,7 @@ export class SessionHub {
       authorize: (toolCallId, check, signal) =>
         this.authorize(sessionId, turn.runId, turn.title, rules(), toolCallId, check, signal),
       trace: turnTrace,
-      offered: (tool) => !whollyDenied(rules(), withholdingName(tool)),
+      offered: (tool) => !isToolWithheld(rules(), tool),
       toolPolicy: this.toolPolicy,
       maxCheckpointWindowSize:
         model === undefined ? Number.POSITIVE_INFINITY : maxCheckpointWindowSize(model, turn.maxCheckpointWindowSize),
@@ -4159,6 +4287,22 @@ export class SessionHub {
         }
       }
       if (finalizationFailure === null && !state.controlled) this.startNext(sessionId)
+      if (
+        finalizationFailure === null &&
+        !this.stopping &&
+        !state.controlled &&
+        state.live === null &&
+        live.turn.contextWorkflowId === null &&
+        !this.hasEligiblePending(sessionId)
+      ) {
+        const currentWindow = this.conversation.currentWindow(sessionId)
+        if (currentWindow !== null && this.sharedMemory.isWindowDirty(sessionId, currentWindow.position)) {
+          const memState = this.sharedMemory.state()
+          if (memState.headRevision > memState.lastVerifiedRevision) {
+            this.memoryCoherence.scheduleIdle(sessionId, live.turn.model)
+          }
+        }
+      }
     } finally {
       const settled = state.settled
       state.settled = null
@@ -4200,11 +4344,11 @@ export class SessionHub {
   /**
    * Copies the session through the turn `runId`, a fork point, or entirely,
    * into a new session with its own new directory. The new session gets
-   * the research files and, as its first memory generation, the memory
+   * the research files and, as its first timelines generation, the timelines
    * files the source's next turn after the fork point started with, or the
    * source's current files without one, and a copy of the source's
    * scratch. Its first delivery reconciles the new session identity with a
-   * fork component, and scratch lost and memory restored components the
+   * fork component, and scratch lost and timelines restored components the
    * copied history does not know start a turn.
    */
   fork(
@@ -4249,6 +4393,7 @@ export class SessionHub {
     const research = next === undefined ? files.research : this.fileState.files(files.refs.filter((ref) => ref.area === "research"))
     const timelines = this.fileState.files(files.refs.filter((ref) => ref.area === "memory"))
     const generations = this.fileState.generations(sessionId)
+    const memoryBaseline = this.sharedMemory.readSessionViewBaseline(sessionId)
     const id = this.newSessionId()
     if (options !== undefined && fingerprint !== null) {
       this.store.beginHistoryOperation(sessionId, options.operationId, "fork", fingerprint, this.now())
@@ -4257,12 +4402,14 @@ export class SessionHub {
       this.files.writeResearch(id, research)
       const recorded = this.files.writeGeneration(id, 1, timelines)
       this.files.pointTimelines(id, 1)
+      this.sharedMemoryViews.publish(id, this.files.sessionDir(id), memoryBaseline.viewFiles)
       const { skipped } = this.files.copyScratch(sessionId, id)
       this.contentReferences.copyFiles(sessionId, id)
       this.store.db.transaction(() => {
         const createdAt = this.now()
         this.store.fork(source, { id, createdAt }, point.runId)
         this.contentReferences.cleanup(id)
+        this.sharedMemory.recordSessionViewRows(id, memoryBaseline.rows)
         this.fileState.recordGeneration(id, 1, recorded, createdAt)
         this.fileState.setGenerations(id, { scratch: generations.scratch, timelinesRestore: generations.timelinesRestore, forkSkipped: skipped })
         this.queueReconciledNotifications(id, "fork")
@@ -4276,7 +4423,7 @@ export class SessionHub {
 
   /**
    * Removes the turn `runId`, a rewind point, and every later turn with
-   * every row they own, records the restore of the research and memory
+   * every row they own, records the restore of the research and timelines
    * files the turn started with, and stores the rewind component, the
    * reconciled notifications the kept history does not know, and the user
    * messages of the turn's starting input, or `text` instead, as waiting
@@ -4384,6 +4531,7 @@ export class SessionHub {
         this.queueReconciledNotifications(sessionId)
         this.communication.reconcile(sessionId)
         this.clearReceiverSubscriptionTimers(sessionId)
+        this.memoryCoherence.cancelIdle(sessionId)
         for (const message of reconstructed) {
           const selection = message.selection
           this.conversation.addWaiting(
@@ -4682,6 +4830,7 @@ export class SessionHub {
     this.context.stop()
     const fibers = [...this.states.values()].flatMap((state) => (state.live === null ? [] : [state.live.fiber]))
     await Effect.runPromise(Fiber.interruptAll(fibers))
+    await this.memoryCoherence.stop()
     await this.titleUpdater.stop()
   }
 }
