@@ -93,6 +93,10 @@ and the nested `packages/web/shared`, `packages/web/chess` (shared, server,
 and client), `packages/web/backend`, and `packages/web/client` (browser and
 test/script) configs in parallel.
 
+`bun run test:eval-harbor` runs the Python Harbor `0.28.0` adapter and
+Unix-socket bridge tests under `uv run --frozen --project packages/eval/harbor`
+with the same explicit environment allowlist; see [evaluation](evaluation.md).
+
 Each test command prints the seed of its randomized tests, which also
 appears in their names. Supplying the reported seed through the explicit
 test-input allowlist reruns them with the same values; the command gives

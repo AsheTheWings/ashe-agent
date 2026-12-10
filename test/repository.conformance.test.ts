@@ -330,4 +330,13 @@ describe("dependencies", () => {
     }
     expect(loose).toEqual([])
   })
+
+  test("packages/eval/harbor pins Harbor 0.28.0 and keeps the 0.0.0 placeholder", async () => {
+    const pyproject = await read("packages/eval/harbor/pyproject.toml")
+    expect(pyproject).toContain('name = "ashe-agent-harbor"')
+    expect(pyproject).toContain('version = "0.0.0"')
+    expect(pyproject).toContain('"harbor==0.28.0"')
+    const lock = await read("packages/eval/harbor/uv.lock")
+    expect(lock).toContain('name = "harbor"\nversion = "0.28.0"')
+  })
 })
