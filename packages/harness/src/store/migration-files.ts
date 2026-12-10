@@ -48,6 +48,7 @@ import m0047 from "../../migrations/0047_artifacts.sql" with { type: "text" }
 import m0048 from "../../migrations/0048_client_primitives.sql" with { type: "text" }
 import m0049 from "../../migrations/0049_remove_artifacts.sql" with { type: "text" }
 import m0050 from "../../migrations/0050_remove_chat_boundaries.sql" with { type: "text" }
+import m0051 from "../../migrations/0051_session_lifetime_usage.sql" with { type: "text" }
 
 /**
  * The migration directory `packages/harness/migrations`, embedded so a
@@ -105,4 +106,5 @@ export const migrationFiles: ReadonlyArray<{ readonly file: string; readonly sql
   { file: "0048_client_primitives.sql", sql: m0048 },
   { file: "0049_remove_artifacts.sql", sql: m0049 },
   { file: "0050_remove_chat_boundaries.sql", sql: m0050 },
+  { file: "0051_session_lifetime_usage.sql", sql: m0051 },
 ]
