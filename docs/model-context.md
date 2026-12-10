@@ -17,7 +17,7 @@ A session's model context is its current checkpoint window: the harness
 instructions and a list of items. An item is a developer component, a
 user message, an assistant message, or a tool result. A session's first
 checkpoint window is built when the session is created: its harness
-instructions, from `packages/harness/src/context/harness.md`, and its
+instructions, from `packages/harness/src/context/prompts/harness.md`, and its
 seed, the developer components that open it. Each checkpoint window also
 retains its harness instructions as a canonical `system-message` semantic
 entry, referenced by each snapshot's leading `system-message`
@@ -515,7 +515,7 @@ the items after the old window's last user message and before its
 context management workflow, whole items newest first within its allowance, in
 their order; it is left out when the last of those items other than a
 developer component is a user message. The section explanations are
-the files in `packages/harness/src/context/checkpoint/`.
+the files in `packages/harness/src/context/prompts/checkpoint/`.
 
 The continuation turn starts the new window with the continuation
 component, which forms one developer message with the seed, followed by

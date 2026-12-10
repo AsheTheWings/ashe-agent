@@ -2,9 +2,9 @@ import { escapeTags } from "../agent/blocks.ts"
 import { renderTranscript } from "../agent/window.ts"
 import { estimateText } from "@ashe-agent/protocol"
 import type { Item } from "../sessions/conversation.ts"
-import primaryExplanation from "./checkpoint/primary-timeline.md" with { type: "text" }
-import recentExplanation from "./checkpoint/recent-transcript.md" with { type: "text" }
-import secondaryExplanation from "./checkpoint/secondary-timelines.md" with { type: "text" }
+import primaryExplanation from "./prompts/checkpoint/primary-timeline.md" with { type: "text" }
+import recentExplanation from "./prompts/checkpoint/recent-transcript.md" with { type: "text" }
+import secondaryExplanation from "./prompts/checkpoint/secondary-timelines.md" with { type: "text" }
 import { escapeEntryForContext } from "./auxiliary.ts"
 import type { Component } from "./components.ts"
 import { RECENT_TRANSCRIPT_ALLOWANCE, TIMELINES_ALLOWANCE } from "./constants.ts"
