@@ -130,9 +130,61 @@ describe("the Responses model port", () => {
       }
       expect(failure).toBeInstanceOf(ModelCallError)
       expect((failure as ModelCallError).overflow).toBe(true)
+      expect((failure as ModelCallError).errorClass).toBe("context_overflow")
       expect(api.captured).toHaveLength(1)
     } finally {
       api.stop()
     }
   })
+
+  test("provider HTTP failures classify onto ModelCallError and preserve aborts", async () => {
+    const cases = [
+      { status: 400, body: { error: { message: "Invalid schema for function 'db_list'", type: "invalid_request_error" } }, expected: "model_invalid_request" },
+      { status: 422, body: { error: { message: "Unprocessable entity" } }, expected: "model_invalid_request" },
+      { status: 401, body: { error: { message: "Invalid API key" } }, expected: "model_auth_failed" },
+      { status: 403, body: { error: { message: "Forbidden" } }, expected: "model_auth_failed" },
+      { status: 429, body: { error: { message: "Too many requests" } }, expected: "model_rate_limited" },
+      { status: 502, body: { error: { message: "Upstream bad gateway" } }, expected: "model_upstream_failed" },
+    ] as const
+    let current: (typeof cases)[number] = cases[0]!
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return Response.json(current.body, {
+          status: current.status,
+          headers: { "x-should-retry": "false", "retry-after": "0" },
+        })
+      },
+    })
+    try {
+      const port = responsesModelPort(() => ({ baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "synthetic-key", upstream: "m" }))
+      const call = { model: "p/m", instructions: REQUEST_INSTRUCTIONS, messages: [new HumanMessage("hi")], tools: [] }
+      for (const entry of cases) {
+        current = entry
+        let failure: unknown
+        try {
+          for await (const _ of port.stream(call, new AbortController().signal)) {
+          }
+        } catch (error) {
+          failure = error
+        }
+        expect(failure).toBeInstanceOf(ModelCallError)
+        expect((failure as ModelCallError).overflow).toBe(false)
+        expect((failure as ModelCallError).errorClass).toBe(entry.expected)
+      }
+      const controller = new AbortController()
+      controller.abort(new Error("user canceled"))
+      let aborted: unknown
+      try {
+        for await (const _ of port.stream(call, controller.signal)) {
+        }
+      } catch (error) {
+        aborted = error
+      }
+      expect(aborted).not.toBeInstanceOf(ModelCallError)
+    } finally {
+      server.stop(true)
+    }
+  }, 20_000)
 })

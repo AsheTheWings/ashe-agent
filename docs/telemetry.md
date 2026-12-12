@@ -20,7 +20,12 @@ signal names.
   admission, each turn, each model call, and each tool call. Each turn starts
   its own root trace linked to any triggering request span, and carries its
   attachment projection, conversion, model, tool, and context spans as
-  descendants. A tool call
+  descendants. A model call (`ashe_agent.model_call`, timed by
+  `ashe_agent.model_call.duration`) records the configured `ashe_agent.model`
+  and, on failure, a stable error class (`context_overflow`,
+  `model_invalid_request`, `model_auth_failed`, `model_rate_limited`,
+  `model_upstream_failed`, `model_call_failed`, or `canceled` when aborted)
+  without exporting response bodies, messages, prompts, or credentials. A tool call
   records whether its execution budget expired.
   A code mode program's tool calls are child spans of their `execute` call.
 - `ashe_agent.github_sign_in` covers the GitHub callback and

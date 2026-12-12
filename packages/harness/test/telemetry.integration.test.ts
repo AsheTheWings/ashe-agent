@@ -730,4 +730,73 @@ describe("telemetry", () => {
       await h.cleanup()
     }
   })
+
+  test("model call failures record classified error.type on spans and duration histograms without leaking bodies or secrets", async () => {
+    const before = new Set(telemetry.spans())
+    const beforeDurationCounts = new Map<string, number>()
+    const collectDurationCounts = async () => {
+      const counts = new Map<string, number>()
+      const metrics = (await telemetry.metrics()).scopeMetrics
+        .flatMap((scope) => scope.metrics)
+        .filter((metric) => metric.descriptor.name === "ashe_agent.model_call.duration")
+      for (const metric of metrics) {
+        for (const point of metric.dataPoints as Array<{ attributes: Record<string, unknown>; value: { count: number } }>) {
+          const errorType = String(point.attributes["error.type"] ?? "none")
+          counts.set(errorType, (counts.get(errorType) ?? 0) + point.value.count)
+        }
+      }
+      return counts
+    }
+    for (const [key, count] of await collectDurationCounts()) beforeDurationCounts.set(key, count)
+
+    const h = new AgentHarness()
+    try {
+      const classes = [
+        "model_invalid_request",
+        "model_auth_failed",
+        "model_rate_limited",
+        "model_upstream_failed",
+        "model_call_failed",
+      ] as const
+      for (const errorClass of classes) {
+        const id = h.create()
+        h.model.next(failWith(new ModelCallError(`SECRET-BODY-${errorClass}-${marker.prompt}`, false, errorClass)))
+        h.input(id, marker.prompt)
+        await h.turnsEnded(id, 1)
+      }
+
+      const canceledId = h.create()
+      h.model.next(hold(new Promise(() => {})))
+      h.input(canceledId, marker.prompt)
+      await waitFor("in-flight model call", () =>
+        h.events(canceledId).some(({ event }) => event.type === "MODEL_CALL_STARTED") ? true : undefined,
+      )
+      h.hub.cancel(canceledId)
+      await h.turnsEnded(canceledId, 1)
+
+      const spans = telemetry
+        .spans()
+        .filter((span) => !before.has(span) && span.name === "ashe_agent.model_call")
+      expect(spans.map((span) => span.attributes["error.type"])).toEqual([
+        ...classes,
+        "canceled",
+      ])
+      for (const span of spans) {
+        expect(span.attributes["ashe_agent.model"]).toBe("test/alpha")
+        expect(span.status.code).toBe(2)
+      }
+
+      const afterDurationCounts = await collectDurationCounts()
+      for (const expected of [...classes, "canceled"]) {
+        expect((afterDurationCounts.get(expected) ?? 0) - (beforeDurationCounts.get(expected) ?? 0)).toBeGreaterThanOrEqual(1)
+      }
+
+      expect(await offCatalog(telemetry)).toEqual([])
+      const exported = await exportedText(telemetry)
+      expect(exported).not.toContain("SECRET-BODY-")
+      expect(exported).not.toContain(marker.prompt)
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
