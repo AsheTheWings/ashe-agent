@@ -180,6 +180,9 @@ export const isToolWithheld = (rules: ReadonlyArray<Rule>, tool: Tool): boolean 
   return names.every((name) => whollyDenied(rules, name))
 }
 
+/** Strictly accepts only `{}` as tool arguments, emitting a closed draft-07 object schema. */
+export const EmptyArgs = Schema.Record(Schema.String, Schema.Never)
+
 /** The draft-07 JSON Schema of an Effect Schema, standing alone, its objects closed to other properties. */
 export const draft07 = (schema: Schema.Top): Record<string, unknown> => {
   const document = JsonSchema.toDocumentDraft07(Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" }))
@@ -322,6 +325,15 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
 }): Tool => {
   const decode = Schema.decodeUnknownExit(definition.args, { onExcessProperty: "error" })
   const namespace = definition.namespace ?? null
+  const specName = namespace === null ? definition.name : `${namespace}_${definition.name}`
+  const rawParameters = draft07(definition.args)
+  if (rawParameters.type !== "object") {
+    throw new Error(`tool ${specName} parameters schema must have root type "object", got ${JSON.stringify(rawParameters.type)}`)
+  }
+  const parameters: Record<string, unknown> =
+    rawParameters.properties === undefined && rawParameters.additionalProperties === false
+      ? { type: "object", properties: {}, ...rawParameters }
+      : rawParameters
   const outputSchema = definition.output === undefined ? undefined : draft07(definition.output)
   return {
     namespace,
@@ -332,9 +344,9 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
     ...(definition.actions === undefined ? {} : { actions: definition.actions }),
     ...(outputSchema === undefined ? {} : { outputSchema }),
     spec: {
-      name: namespace === null ? definition.name : `${namespace}_${definition.name}`,
+      name: specName,
       description: appendReturnHint(definition.description, outputSchema),
-      parameters: draft07(definition.args),
+      parameters,
     },
     run: async (args, run) => {
       const decoded = decode(args)

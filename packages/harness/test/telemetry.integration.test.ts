@@ -6,7 +6,7 @@ import { Redacted } from "effect"
 import { Schema } from "effect"
 import { ModelCallError } from "../src/agent/model.ts"
 import { IntegrityFailure } from "../src/agent/failure.ts"
-import { builtinTool, toolPolicy, type Tool } from "../src/agent/tools.ts"
+import { builtinTool, EmptyArgs, toolPolicy, type Tool } from "../src/agent/tools.ts"
 import { TitleRegistry } from "../src/titles/registry.ts"
 import { fileSetup, InstructionsUnreadable } from "../src/titles/setup.ts"
 import type { UserInstructions } from "../src/sessions/hub.ts"
@@ -190,7 +190,7 @@ describe("telemetry", () => {
       name: "brittle",
       permission: null,
       description: "Fails session integrity.",
-      args: Schema.Struct({}),
+      args: EmptyArgs,
       run: async () => {
         throw new IntegrityFailure("injected state failure")
       },

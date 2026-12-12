@@ -13,7 +13,7 @@ import type { MemoryLimits } from "../../src/memory/index.ts"
 import type { ContentReferences, ContentPolicy } from "../../src/content/retention.ts"
 import { agentRunner } from "../../src/agent/runner.ts"
 import { measureCall } from "../../src/agent/measurement.ts"
-import { builtinTool, type Tool, type ToolClock } from "../../src/agent/tools.ts"
+import { builtinTool, EmptyArgs, type Tool, type ToolClock } from "../../src/agent/tools.ts"
 import type { AuxiliaryModels, ModelDefaults, Permission } from "../../src/inputs/shapes.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
 import { permissionPath } from "../../src/permissions/paths.ts"
@@ -237,7 +237,7 @@ export const testTools = (): ReadonlyArray<Tool> => [
     name: "wait",
     permission: null,
     description: "Runs until the turn ends.",
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: (_, run) =>
       new Promise((_resolve, reject) => run.signal.addEventListener("abort", () => reject(run.signal.reason), { once: true })),
   }),
@@ -245,7 +245,7 @@ export const testTools = (): ReadonlyArray<Tool> => [
     name: "refuse",
     permission: null,
     description: "Declines as a plain reject.",
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: async () => ({ outcome: "declined", content: "The user declined this tool call.", endTurn: true }),
   }),
   builtinTool({

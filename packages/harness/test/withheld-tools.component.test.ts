@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
 import { Redacted, Schema } from "effect"
-import { builtinTool, type Tool } from "../src/agent/tools.ts"
+import { builtinTool, EmptyArgs, type Tool } from "../src/agent/tools.ts"
 import { TitleRegistry } from "../src/titles/registry.ts"
 import { fileSetup } from "../src/titles/setup.ts"
 import type { Permission } from "../src/inputs/shapes.ts"
@@ -19,7 +19,7 @@ const mcpTool = (server: string, name: string): Tool => ({
     name,
     permission: `${server}_${name}`,
     description: `The ${name} tool of ${server}.`,
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: async () => ({ outcome: "success", content: name }),
   }),
 })

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { IntegrityFailure } from "../src/agent/failure.ts"
-import { builtinTool, toolPolicy, toolTimeout } from "../src/agent/tools.ts"
+import { builtinTool, EmptyArgs, toolPolicy, toolTimeout } from "../src/agent/tools.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { AgentHarness, callTools, gate, ManualClock, responsesInput, say } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
@@ -17,7 +17,7 @@ const hanging = (name = "slow") =>
     name,
     permission: null,
     description: "Starts and waits for the test gate.",
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: async (_args, run) => {
       run.started()
       run.onCancel("Process handle: synthetic-17.")
@@ -63,7 +63,7 @@ describe("shared tool execution budgets", () => {
       name: "touch",
       permission: "edit",
       description: "Asks before touching.",
-      args: Schema.Struct({}),
+      args: EmptyArgs,
       prepare: () => ({ check: { permission: "edit", subjects: ["/tmp/x"], patterns: ["/tmp/x"] }, plan: undefined }),
       run: async () => {
         ran += 1
@@ -132,7 +132,7 @@ describe("shared tool execution budgets", () => {
       name: "corrupt",
       permission: null,
       description: "Fails owned state.",
-      args: Schema.Struct({}),
+      args: EmptyArgs,
       run: async () => {
         throw new IntegrityFailure("the session state transaction failed")
       },
@@ -158,7 +158,7 @@ describe("shared tool execution budgets", () => {
       name: "stubborn",
       permission: null,
       description: "Ignores cancellation until the test releases it.",
-      args: Schema.Struct({}),
+      args: EmptyArgs,
       run: async (_args, run) => {
         run.started()
         await stops[attempt++]!.promise

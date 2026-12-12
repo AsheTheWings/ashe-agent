@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { Schema } from "effect"
 import { OWNER_IDENTITY_PATH, RETAINED_CONTENT_PATH, SemanticHistory } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
-import { builtinTool } from "../src/agent/tools.ts"
+import { EmptyArgs, builtinTool } from "../src/agent/tools.ts"
 import { createLogin } from "../src/auth/credentials.ts"
 import { tokenHash } from "../src/auth/tokens.ts"
 import { ModelCallError } from "../src/agent/model.ts"
@@ -181,7 +181,7 @@ describe("sessions", () => {
       name: "image_result",
       permission: null,
       description: "Returns a retained image.",
-      args: Schema.Struct({}),
+      args: EmptyArgs,
       run: async () => ({
         outcome: "success",
         content: [{
