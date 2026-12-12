@@ -1,10 +1,9 @@
 import { accessSync, constants, statSync } from "node:fs"
 import { Schema } from "effect"
 import { PositiveInt, RetainedAttachmentRef, SelectionPatch, Temperature } from "@ashe-agent/protocol"
-import { builtinTool, type Tool, type ToolResult, type ToolRun, type ToolExecutionPolicy } from "../../agent/tools.ts"
+import { builtinTool, EmptyArgs, type Tool, type ToolResult, type ToolRun, type ToolExecutionPolicy } from "../../agent/tools.ts"
 import { endSpan, startSpan, type ErrorClass } from "../../telemetry/signals.ts"
 
-const Empty = Schema.Record(Schema.String, Schema.Never)
 const SessionId = Schema.NonEmptyString
 
 const MessageArgs = Schema.Struct({
@@ -172,7 +171,7 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     permission: "session",
     defer: "fork",
     description: "Fork this session at the current turn; first call wins.",
-    args: Empty,
+    args: EmptyArgs,
     output: ForkOutput,
     prepare: (_args, run) => {
       const subjects = [run.sessionId]
@@ -203,7 +202,7 @@ export const sessionTools = (host: SessionToolHost): ReadonlyArray<Tool> => [
     name: "list",
     permission: "session",
     description: "List sessions and read-only SQLite query guidance.",
-    args: Empty,
+    args: EmptyArgs,
     output: ListOutput,
     prepare: (_args, run) => {
       const subjects = [run.sessionId]

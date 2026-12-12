@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import type { Tool } from "../src/agent/tools.ts"
 import type { Permission } from "../src/inputs/shapes.ts"
-import { builtinTool } from "../src/agent/tools.ts"
+import { builtinTool, EmptyArgs } from "../src/agent/tools.ts"
 import { catalogTools, executeTool, type CodeModeLimits } from "../src/tools/codemode/execute.ts"
 import { waitFor } from "./support/cli.ts"
 import { AgentHarness, callTools, say, testTools } from "./support/agent.ts"
@@ -31,7 +31,7 @@ const imageTool = (name: string, data: string, wait?: () => Promise<void>): Tool
     name,
     permission: null,
     description: `Returns the image ${name}.`,
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: async () => {
       await wait?.()
       return { outcome: "success", content: [{ type: "text", text: name }, { type: "image", path: `${name}.png`, mimeType: "image/png", data }] }

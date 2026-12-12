@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { builtinTool, type Tool, type ToolResult } from "../../agent/tools.ts"
+import { builtinTool, EmptyArgs, type Tool, type ToolResult } from "../../agent/tools.ts"
 import {
   AgentDbError,
   agentDbPermissionSubject,
@@ -22,8 +22,6 @@ const StatementItem = Schema.Struct({
   sql: Schema.NonEmptyString.annotate({ description: "One SQL statement string." }),
   params: Schema.optionalKey(SqlParams),
 })
-
-const ListArgs = Schema.Struct({})
 
 const SchemaArgs = Schema.Struct({
   name: Schema.NonEmptyString.annotate({
@@ -95,7 +93,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     permission: "db",
     description:
       "List managed owner-scoped SQLite databases under <state-dir>/agent-dbs with byte size, table count, and modified timestamp. Does not access arbitrary filesystem database files.",
-    args: ListArgs,
+    args: EmptyArgs,
     prepare: () => {
       const subject = agentDbPermissionSubject("list")
       return {

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { QUESTIONS_ACTION } from "@ashe-agent/protocol"
-import { builtinTool, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
+import { builtinTool, EmptyArgs, type Tool, type ToolResult, type ToolRun } from "../agent/tools.ts"
 import {
   APPEND_MAX_ENTRIES,
   ENTRY_FIELD_MAX_LENGTH,
@@ -159,7 +159,7 @@ export const contextTools = (port: ContextToolPort): ReadonlyArray<Tool> => [
     name: "get_open_items",
     permission: null,
     description: OPEN_ITEMS_DESCRIPTION,
-    args: Schema.Struct({}),
+    args: EmptyArgs,
     run: async (_, run) => port.openItems(run),
   }),
   builtinTool({

@@ -3,7 +3,7 @@ import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages"
 import { Schema } from "effect"
 import { escapeTags, lowerHeadings } from "../src/agent/blocks.ts"
 import { classifyModelCallError, isContextOverflow, ModelCallError } from "../src/agent/model.ts"
-import { builtinTool, closestOfferedTool, systemToolClock } from "../src/agent/tools.ts"
+import { builtinTool, closestOfferedTool, EmptyArgs, systemToolClock } from "../src/agent/tools.ts"
 import { renderTranscript, renderWindow, unansweredCalls } from "../src/agent/window.ts"
 import { developerBlock, type Component, type InstructionsState } from "../src/context/components.ts"
 import { instructionsChange, instructionsState } from "../src/context/seed.ts"
@@ -234,6 +234,48 @@ describe("tools and providers", () => {
     expect((await tool.run({ path: 1 }, run)).outcome).toBe("failed")
     expect(ran).toBe(0)
     expect(await tool.run({ path: "p" }, run)).toEqual({ outcome: "success", content: "ok" })
+  })
+
+  test("EmptyArgs rejects excess properties and primitives, accepts {}, and emits a closed empty object schema", async () => {
+    let ran = 0
+    const zeroArg = builtinTool({
+      name: "empty",
+      permission: null,
+      description: "Takes no arguments.",
+      args: EmptyArgs,
+      run: async () => {
+        ran += 1
+        return { outcome: "success", content: "ok" }
+      },
+    })
+    expect(zeroArg.spec.parameters).toEqual({
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    })
+    expect(JSON.stringify(zeroArg.spec.parameters)).toBe('{"type":"object","properties":{},"additionalProperties":false}')
+
+    const run = { sessionId: "s", runId: "r", toolCallId: "c", cwd: "/", signal: new AbortController().signal, deadline: Number.POSITIVE_INFINITY, clock: systemToolClock, note: () => undefined, authorize: async () => {}, started: () => {}, imageInput: false, onCancel: () => {}, programCall: () => {}, offered: () => true }
+    for (const invalid of [{ extra: 1 }, null, 42, "text", true, []]) {
+      expect((await zeroArg.run(invalid, run)).outcome).toBe("failed")
+    }
+    expect(ran).toBe(0)
+    expect(await zeroArg.run({}, run)).toEqual({ outcome: "success", content: "ok" })
+    expect(ran).toBe(1)
+  })
+
+  test("builtinTool fails fast on non-object root schemas", () => {
+    for (const badArgs of [Schema.Struct({}), Schema.String, Schema.Array(Schema.String)]) {
+      expect(() =>
+        builtinTool({
+          name: "bad",
+          permission: null,
+          description: "Invalid root schema.",
+          args: badArgs as Schema.Codec<unknown, unknown, never, never>,
+          run: async () => ({ outcome: "success", content: "ok" }),
+        }),
+      ).toThrow(/root type "object"/)
+    }
   })
 
   test("context overflow is recognized by code or message", () => {
