@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 20,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -21,6 +21,10 @@
         "unsupported_version",
         "internal",
         "model_call_failed",
+        "model_invalid_request",
+        "model_auth_failed",
+        "model_rate_limited",
+        "model_upstream_failed",
         "missing_usage",
         "context_overflow",
         "turn_failed",
@@ -531,6 +535,10 @@
     "unsupported_version",
     "internal",
     "model_call_failed",
+    "model_invalid_request",
+    "model_auth_failed",
+    "model_rate_limited",
+    "model_upstream_failed",
     "missing_usage",
     "context_overflow",
     "turn_failed",

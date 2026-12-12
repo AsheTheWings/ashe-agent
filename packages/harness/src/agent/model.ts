@@ -22,13 +22,24 @@ export interface ModelCall {
   readonly reasoning?: { readonly effort?: string; readonly summary: "auto" }
 }
 
+export type ModelCallErrorClass =
+  | "context_overflow"
+  | "model_invalid_request"
+  | "model_auth_failed"
+  | "model_rate_limited"
+  | "model_upstream_failed"
+  | "model_call_failed"
+
 /** A failed model call; `overflow` marks a request larger than the model's context window. */
 export class ModelCallError extends Error {
+  readonly errorClass: ModelCallErrorClass
   constructor(
     message: string,
     readonly overflow: boolean,
+    errorClass?: ModelCallErrorClass,
   ) {
     super(message)
+    this.errorClass = errorClass ?? (overflow ? "context_overflow" : "model_call_failed")
   }
 }
 
@@ -43,14 +54,61 @@ export interface ModelPort {
 const overflowPattern =
   /context[ _-]?(length|window)|maximum context|too many (input )?tokens|prompt is too long|input is too long|exceeds? the (model'?s )?(context|maximum)/i
 
-/** Whether a provider's error says the request exceeded the model's context window. */
-export const isContextOverflow = (error: unknown): boolean => {
-  if (typeof error !== "object" || error === null) return false
-  const record = error as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown } }
+const isOverflowRecord = (error: unknown, seen: Set<unknown>): boolean => {
+  if (typeof error !== "object" || error === null || seen.has(error)) return false
+  seen.add(error)
+  const record = error as {
+    name?: unknown
+    code?: unknown
+    message?: unknown
+    cause?: unknown
+    error?: { code?: unknown; message?: unknown }
+  }
+  if (record.name === "ContextOverflowError") return true
   const code = record.code ?? record.error?.code
   if (code === "context_length_exceeded") return true
   const message = [record.message, record.error?.message].filter((part) => typeof part === "string").join(" ")
-  return overflowPattern.test(message)
+  if (overflowPattern.test(message)) return true
+  return record.cause !== undefined && isOverflowRecord(record.cause, seen)
+}
+
+/** Whether a provider's error says the request exceeded the model's context window. */
+export const isContextOverflow = (error: unknown): boolean => isOverflowRecord(error, new Set())
+
+const httpStatusFrom = (error: unknown, seen: Set<unknown>): number | undefined => {
+  if (typeof error !== "object" || error === null || seen.has(error)) return undefined
+  seen.add(error)
+  const record = error as {
+    status?: unknown
+    statusCode?: unknown
+    cause?: unknown
+    response?: { status?: unknown; statusCode?: unknown }
+    error?: { status?: unknown; statusCode?: unknown }
+  }
+  for (const candidate of [
+    record.status,
+    record.statusCode,
+    record.response?.status,
+    record.response?.statusCode,
+    record.error?.status,
+    record.error?.statusCode,
+  ]) {
+    if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 100 && candidate <= 599) {
+      return candidate
+    }
+  }
+  return record.cause === undefined ? undefined : httpStatusFrom(record.cause, seen)
+}
+
+/** Classifies a provider or transport error into a stable low-cardinality model-call error class. */
+export const classifyModelCallError = (error: unknown): ModelCallErrorClass => {
+  if (isContextOverflow(error)) return "context_overflow"
+  const status = httpStatusFrom(error, new Set())
+  if (status === 400 || status === 422) return "model_invalid_request"
+  if (status === 401 || status === 403) return "model_auth_failed"
+  if (status === 429) return "model_rate_limited"
+  if (status !== undefined && status >= 500 && status <= 599) return "model_upstream_failed"
+  return "model_call_failed"
 }
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -73,7 +131,7 @@ export interface Endpoint {
 export const responsesModelPort = (endpoint: (model: string) => Endpoint | undefined): ModelPort => ({
   async *stream(call, signal) {
     const target = endpoint(call.model)
-    if (target === undefined) throw new ModelCallError(`no provider serves ${call.model}`, false)
+    if (target === undefined) throw new ModelCallError(`no provider serves ${call.model}`, false, "model_call_failed")
     const chat = new ChatOpenAI({
       model: target.upstream,
       apiKey: target.apiKey,
@@ -100,7 +158,8 @@ export const responsesModelPort = (endpoint: (model: string) => Endpoint | undef
       for await (const chunk of stream) yield chunk
     } catch (error) {
       if (signal.aborted) throw error
-      throw new ModelCallError(errorMessage(error), isContextOverflow(error))
+      const errorClass = classifyModelCallError(error)
+      throw new ModelCallError(errorMessage(error), errorClass === "context_overflow", errorClass)
     }
   },
 })

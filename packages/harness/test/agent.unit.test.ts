@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages"
 import { Schema } from "effect"
 import { escapeTags, lowerHeadings } from "../src/agent/blocks.ts"
-import { isContextOverflow } from "../src/agent/model.ts"
+import { classifyModelCallError, isContextOverflow, ModelCallError } from "../src/agent/model.ts"
 import { builtinTool, closestOfferedTool, systemToolClock } from "../src/agent/tools.ts"
 import { renderTranscript, renderWindow, unansweredCalls } from "../src/agent/window.ts"
 import { developerBlock, type Component, type InstructionsState } from "../src/context/components.ts"
@@ -241,6 +241,29 @@ describe("tools and providers", () => {
     expect(isContextOverflow({ error: { message: "Your input exceeds the context window of this model" } })).toBe(true)
     expect(isContextOverflow(new Error("prompt is too long: 300000 tokens"))).toBe(true)
     expect(isContextOverflow(new Error("rate limited"))).toBe(false)
+  })
+
+  test("classifyModelCallError maps provider HTTP statuses and prioritizes context_overflow", () => {
+    expect(classifyModelCallError({ status: 400, code: "context_length_exceeded", message: "x" })).toBe("context_overflow")
+    expect(classifyModelCallError({ status: 422, message: "prompt is too long" })).toBe("context_overflow")
+    expect(classifyModelCallError(Object.assign(new Error("400"), { name: "ContextOverflowError", cause: { status: 400 } }))).toBe(
+      "context_overflow",
+    )
+    expect(classifyModelCallError({ status: 400, message: "Invalid schema for function 'db_list'" })).toBe("model_invalid_request")
+    expect(classifyModelCallError({ status: 422, message: "Unprocessable entity" })).toBe("model_invalid_request")
+    expect(classifyModelCallError({ status: 401, message: "Unauthorized" })).toBe("model_auth_failed")
+    expect(classifyModelCallError({ status: 403, message: "Forbidden" })).toBe("model_auth_failed")
+    expect(classifyModelCallError({ status: 429, message: "Rate limit" })).toBe("model_rate_limited")
+    expect(classifyModelCallError({ status: 500, message: "Internal error" })).toBe("model_upstream_failed")
+    expect(classifyModelCallError({ status: 502, message: "Bad gateway" })).toBe("model_upstream_failed")
+    expect(classifyModelCallError({ cause: { status: 503 } })).toBe("model_upstream_failed")
+    expect(classifyModelCallError({ status: 404, message: "Not found" })).toBe("model_call_failed")
+    expect(classifyModelCallError(new Error("ECONNRESET"))).toBe("model_call_failed")
+    expect(classifyModelCallError("boom")).toBe("model_call_failed")
+
+    expect(new ModelCallError("overflow", true).errorClass).toBe("context_overflow")
+    expect(new ModelCallError("failed", false).errorClass).toBe("model_call_failed")
+    expect(new ModelCallError("bad request", false, "model_invalid_request").errorClass).toBe("model_invalid_request")
   })
 
   test("variables the model libraries read are removed, others kept", () => {

@@ -10,7 +10,7 @@ import type { TurnContext, TurnOutcome, TurnRunner } from "../sessions/hub.ts"
 import { endSpan, recordDuration, startSpan, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { REQUEST_INSTRUCTIONS } from "./blocks.ts"
 import { IntegrityFailure, TurnFailure } from "./failure.ts"
-import { ModelCallError, type ModelPort } from "./model.ts"
+import { classifyModelCallError, ModelCallError, type ModelPort } from "./model.ts"
 import { unfinishedResult } from "./notes.ts"
 import { closestOfferedTool, failedResult, invokeTool, type Tool, type ToolResult } from "./tools.ts"
 import { defaultImagePolicy, type ImagePolicy } from "../content/conversion.ts"
@@ -514,7 +514,11 @@ const tracedPort = (port: ModelPort, context: TurnContext): ModelPort => ({
     try {
       yield* port.stream(call, callSignal)
     } catch (error) {
-      failure = callSignal.aborted ? "canceled" : error instanceof ModelCallError && error.overflow ? "context_overflow" : "model_call_failed"
+      failure = callSignal.aborted
+        ? "canceled"
+        : error instanceof ModelCallError
+          ? error.errorClass
+          : classifyModelCallError(error)
       throw error
     } finally {
       // Also reached when the consumer stops reading early.
