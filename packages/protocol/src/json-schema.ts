@@ -2,16 +2,20 @@ import { Schema } from "effect"
 import { SessionEventBody } from "./events.ts"
 import { ClientRequest, ServerMessage } from "./jsonrpc.ts"
 import { methodNames, methods } from "./methods.ts"
+import { RelayFrame, RelayPairRequest, RelayPairResponse } from "./relay.ts"
 
 /**
  * The schemas the generated JSON Schema describes, by definition name: one
- * per message direction, then each method's params and result.
+ * per message direction, relay frames and pairing, then each method's params and result.
  */
 export const jsonSchemaRoots = (): Record<string, Schema.Top> => {
   const roots: Record<string, Schema.Top> = {
     ClientRequest,
     ServerMessage,
     SessionEventBody,
+    RelayFrame,
+    RelayPairRequest,
+    RelayPairResponse,
   }
   for (const name of methodNames) {
     roots[`${name}.params`] = methods[name].params
