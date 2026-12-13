@@ -82,10 +82,16 @@ describe("package boundaries", () => {
     const acpDeps = manifestDependencies(await readJson("packages/acp/package.json"))
     const cliDeps = manifestDependencies(await readJson("packages/cli/package.json"))
 
-    // packages/platform has zero dependency on any other workspace package
+    // packages/platform has zero dependency on any other workspace package and exposes only inputs
     for (const dep of platformDeps) {
       expect(dep.startsWith("@ashe-agent/")).toBe(false)
     }
+    const platformManifest = await readJson("packages/platform/package.json")
+    expect(Object.keys((platformManifest.exports ?? {}) as Record<string, unknown>)).toEqual(["./inputs"])
+    const platformFiles: Array<string> = []
+    for await (const path of new Glob("packages/platform/src/**/*").scan(root)) platformFiles.push(path)
+    expect(platformFiles.length).toBeGreaterThan(0)
+    expect(platformFiles.every((path) => path.startsWith("packages/platform/src/inputs/"))).toBe(true)
 
     // packages/acp and packages/cli never depend on @ashe-agent/harness
     for (const deps of [acpDeps, cliDeps]) {

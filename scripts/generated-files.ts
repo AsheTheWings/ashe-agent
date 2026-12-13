@@ -1,5 +1,5 @@
 import { composeInputCatalogs, renderConfigJsonSchema, renderDotEnv } from "../packages/platform/src/inputs/index.ts"
-import { renderSignalCatalog } from "../packages/platform/src/telemetry/signals.ts"
+import { renderSignalCatalog } from "../packages/harness/src/telemetry/catalog.ts"
 import { renderProtocolJsonSchema } from "../packages/protocol/src/json-schema.ts"
 import { catalog as harnessInputs } from "../packages/harness/src/inputs/catalog.ts"
 import { harnessSignalSlice } from "../packages/harness/src/telemetry/signals.ts"

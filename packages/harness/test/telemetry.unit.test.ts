@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Result } from "effect"
-import { parseOtlpHeaders } from "@ashe-agent/platform/telemetry/headers"
+import { parseOtlpHeaders } from "../src/telemetry/headers.ts"
+import { composeSignalCatalogs, type SignalSlice } from "../src/telemetry/catalog.ts"
 
 describe("OTLP headers file", () => {
   test("parses name=value lines, percent-decoding values while skipping blanks and comments", () => {
@@ -37,5 +38,48 @@ describe("OTLP headers file", () => {
       expect(invalid, label).toEqual(Result.fail("line 1 has an invalid header value"))
       expect(JSON.stringify(invalid)).not.toContain("secret")
     }
+  })
+})
+
+describe("signal catalog composition", () => {
+  test("composeSignalCatalogs merges distinct slices and fails closed on conflicts or duplicates", () => {
+    const sliceA: SignalSlice = {
+      errorClasses: ["internal", "err_a"],
+      attributes: {
+        "error.type": { type: "string", values: ["internal", "err_a"], description: "Error class." },
+        "a.op": { type: "string", values: ["x"], description: "Op A." },
+      },
+      spans: { "a.span": { description: "Span A.", attributes: ["a.op", "error.type"] } },
+      metrics: {},
+      logs: {},
+    }
+    const sliceB: SignalSlice = {
+      errorClasses: ["internal", "err_b"],
+      attributes: {
+        "error.type": { type: "string", values: ["internal", "err_b"], description: "Error class." },
+        "b.op": { type: "string", values: ["y"], description: "Op B." },
+      },
+      spans: { "b.span": { description: "Span B.", attributes: ["b.op", "error.type"] } },
+      metrics: {},
+      logs: {},
+    }
+    const composed = composeSignalCatalogs(1, [sliceA, sliceB])
+    expect(composed.errorClasses).toEqual(["internal", "err_a", "err_b"])
+    expect(composed.attributes["error.type"]?.values).toEqual(["internal", "err_a", "err_b"])
+    expect(Object.keys(composed.spans)).toEqual(["a.span", "b.span"])
+
+    expect(() => composeSignalCatalogs(1, [sliceA, sliceA])).toThrow(/duplicate telemetry span/)
+    expect(() =>
+      composeSignalCatalogs(1, [
+        sliceA,
+        {
+          errorClasses: [],
+          attributes: { "a.op": { type: "int", description: "Conflicting type." } },
+          spans: {},
+          metrics: {},
+          logs: {},
+        },
+      ]),
+    ).toThrow(/conflicting telemetry attribute/)
   })
 })
