@@ -7,7 +7,7 @@ is generated from it for clients in other languages, and accepts and
 rejects exactly what the Effect decoders do. Each message's fields are
 defined there; this page explains how they fit together.
 
-The protocol is at version 1 and may change incompatibly at any revision
+The protocol is at version 2 and may change incompatibly at any revision
 before AsheAgent 1.0.
 
 ## Messages
@@ -29,35 +29,74 @@ params define no fields accepts any object, including one with fields.
 
 ## Versions and authentication
 
-A connection's first request authenticates it and states the client's
-protocol version, a positive integer; this package describes version 1.
-The request is `auth.exchange` with a one-time sign-in code and verifier, `auth.refresh` with a
-refresh token, or `auth.authenticate` with an access token or an API
-token. A server that does not support the stated version answers with the
-`unsupportedVersion` error, whose `data.supportedVersions` lists the
-versions it does support. [Authentication](authentication.md) covers the
-rules for a connection's first message.
+A loopback WebSocket connection's first request authenticates it with
+`auth.authenticate` carrying an active API token and `protocolVersion: 2`. A
+server that does not support the stated version answers with the
+`unsupportedVersion` error, whose `data.supportedVersions` lists the versions
+it supports (`[2]`). On success, `auth.authenticate` returns:
 
-`GET /v1/auth/identity` returns the authenticated principal, the
-credential's actual `credentialExpiresAt` (explicitly null for a
-non-expiring API token), and the harness database's durable opaque
-`harnessId`. The web backend validates current credentials through this
-endpoint before shared reads and mutations; it never trusts a URL, a
-session id, or a previously authenticated socket as installation identity.
+- `principal`: `{ kind: "token", tokenId, name }`;
+- `protocolVersion` and `supportedVersions`;
+- `harnessId`: the durable opaque identity of the harness database;
+- `serverRevision`: the commit stamped into the running server;
+- `capabilities`: a closed object declaring boolean feature flags
+  (`clientPrimitives`, `agentDbs`, `sharedMemory`, `stagePath`, `fsComplete`).
 
-## HTTP sign-in endpoints
+[Authentication](authentication.md) covers the rules for a connection's first
+message and `Origin` header rejection.
 
-The same listener answers `GET /v1/auth/methods` with `{"github": boolean, "password": boolean}`
-for configured origins, `GET /v1/auth/github/start` with the client's
-`origin` and S256 `challenge`, `GET /v1/auth/github/callback` with
-GitHub's `state` and `code` or `error`, and, in development when a password
-file is configured, `POST /v1/auth/password/exchange` with `origin`,
-`challenge`, and `password`. GitHub sign-in returns a one-time code in the
-client's URL fragment and password sign-in returns it as JSON. The client
-removes any fragment before opening `/v1/ws`, then sends `auth.exchange` with
-`code`, `verifier`, and `protocolVersion`. Its result is the same token
-pair as `auth.refresh`. [Authentication](authentication.md) owns the flow's
-validation, time limits, and failures. Every other path receives 404.
+`GET /v1/auth/identity` returns `{ principal, credentialExpiresAt, harnessId }`
+(`credentialExpiresAt` is `null` for API tokens and relay principals). Every
+loopback HTTP and WebSocket request carrying an `Origin` header receives `403`,
+and every path outside `/v1/ws`, `/v1/auth/identity`,
+`/v1/content/<sessionId>/<contentId>/<referenceId>`, and
+`/v1/uploads/<uploadId>/content` receives `404`.
+
+## Outbound relay protocol
+
+When configured with a relay endpoint and connector token, `ashe-agent serve`
+opens an outbound WebSocket tunnel (`wss://`, or loopback `ws://` in
+development) sending `Authorization: Bearer <connectorToken>`. Every frame on
+the tunnel is a closed Effect schema in `packages/protocol/src/relay.ts`
+(exported in [`schemas/protocol.schema.json`](../schemas/protocol.schema.json))
+with excess properties rejected:
+
+- **Handshake:** The harness sends `relay.hello` (`relayVersion: 1`,
+  `protocolVersion`, `supportedVersions`, `harnessId`, `serverRevision`,
+  `capabilities`). The hub answers `relay.welcome` (`harnessRecordId`,
+  `heartbeatIntervalMs`, `maxFrameBytes >= 65536`, `maxConcurrentStreams`) or
+  `relay.rejected` (`code: "unauthorized" | "revoked" | "harness_mismatch" |
+  "unsupported_version"`, `message`). Effective bounds are the minimum of local
+  and hub limits.
+- **Liveness:** Peers exchange `relay.ping` and `relay.pong` (`id`, `sentAt`);
+  missed pong deadlines tear down half-open tunnels and trigger bounded
+  exponential-backoff reconnects.
+- **Multiplexed virtual JSON-RPC streams:** The hub opens an isolated in-process
+  `SessionHub` connection with `relay.stream.open` (`streamId`,
+  `principalLabel`) under principal `{ kind: "relay", relayId:
+  welcome.harnessRecordId, label: principalLabel }` and may immediately
+  pipeline `relay.stream.data` (`streamId`, `payload`) frames carrying standard
+  protocol v2 JSON-RPC messages. `relay.stream.close` (`streamId`, `code`,
+  `reason`) tears down only that stream's subscriptions, client actions, and
+  `client.registerTitles`/`client.registerTools` registrations.
+- **Bounded virtual HTTP `GET`:** The hub sends `relay.http.request`
+  (`requestId`, `method: "GET"`, `path` rejecting `?` and `#`), dispatched
+  under `{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay" }`
+  strictly to `/v1/auth/identity`,
+  `/v1/content/<sessionId>/<contentId>/<referenceId>`, and
+  `/v1/uploads/<uploadId>/content` (returning `404` for every other path and
+  `503` beyond `16` concurrent transfers). Each `relay.http.response`
+  (`requestId`, `status`, `headers`) streams `relay.http.chunk` (`requestId`,
+  `seq`, `dataBase64`, `eof`) frames bounded to
+  `min(512 KiB, floor((effectiveMaxFrameBytes - 4096) * 3 / 4))` raw bytes,
+  terminating with `eof: true` (including empty and error bodies) unless
+  aborted earlier by `relay.http.cancel` (`requestId`, `reason`).
+- **Backpressure and pairing:** Per-stream outbound queues are capped at `256`
+  frames (closing only that stream with `code: "backpressure"`); total tunnel
+  queued outbound bytes are capped at `16 MiB` (closing the tunnel with `1008`
+  and reconnecting). `POST <base-url>/v1/relay/pair` (`RelayPairRequest` ->
+  `RelayPairResponse`) exchanges a one-time pairing token for a connector token,
+  `harnessRecordId`, and `relayUrl`; see [commands](commands.md).
 
 ## Methods
 
@@ -238,70 +277,29 @@ the next section explains, and then sends any of these:
   `sessionId`; workspace-relative queries walk the session directory under
   bounded entry/time limits with basename-priority fuzzy ranking).
 
-`GET /v1/auth/identity` accepts an access or API credential in an
-`Authorization: Bearer` header. It returns
-`{ principal, credentialExpiresAt, harnessId }`; an access token reports its
-actual expiry, an API token reports null, and `harnessId` is the durable
-opaque identity of the retained harness database. Responses use `Cache-Control:
-no-store`, accept no token in the URL, and enforce the configured browser
-origins.
+`GET /v1/auth/identity` accepts an active API token in an
+`Authorization: Bearer` header on loopback (or runs under the tunnel's relay
+principal over virtual HTTP). It returns
+`{ principal, credentialExpiresAt: null, harnessId }`, where `harnessId` is the
+durable opaque identity of the retained harness database. Responses use
+`Cache-Control: no-store`, accept no token in the URL, and loopback requests
+carrying an `Origin` header receive `403`.
 
 `GET /v1/content/<sessionId>/<contentId>/<referenceId>` returns one
-retained original after the same bearer validation. A missing identity
-returns 404 and an unavailable representation returns 409. Successful
-originals always use `Content-Disposition: attachment`,
+retained original after the same bearer validation (or virtual HTTP dispatch).
+A missing identity returns `404` and an unavailable representation returns
+`409`. Successful originals always use `Content-Disposition: attachment`,
 `X-Content-Type-Options: nosniff`, and
 `Content-Security-Policy: default-src 'none'; sandbox`, including unknown
-and active-looking MIME types. Browser access follows the configured
-origin policy and is never cached.
+and active-looking MIME types, and are never cached.
 
 `GET /v1/uploads/<uploadId>/content` returns one staged upload's original
-bytes for the authenticated owner that staged it, using the same bearer
-validation, origin policy, `Cache-Control: no-store`, `Content-Disposition:
-attachment`, `X-Content-Type-Options: nosniff`, and sandbox CSP headers;
-unknown or foreign uploads return 404.
+bytes for the authenticated owner (`token:<tokenId>` or `relay:<relayId>`) that
+staged it, using the same `Cache-Control: no-store`,
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and
+sandbox CSP headers; unknown or foreign uploads return `404`.
 
 [Sessions](sessions.md) explains turns, input, fork, and rewind in full.
-
-## Built-in web-state protocol
-
-The built-in web backend has a second WebSocket path, `/v1/web-state`,
-beside the proxied `/v1/ws` harness socket. Its version 2 messages are a
-closed shared format in `packages/web/shared/src/web-state.ts`:
-
-- the first message is `web.authenticate` with an access credential and
-  protocol version (`2`); credential-bearing URLs are not accepted;
-- `web.command` carries an `organization.set`, `read.set`, `file.manual`,
-  or `undo` command with a caller-owned `operationId`;
-- `web.snapshot` returns a consistent revision and every organization row;
-  `web.update` carries a revision and changed rows; `web.receipt` reports
-  `confirmed`, `rejected`, or `uncertain` for one operation;
-- `web.operation` reconciles a lost acknowledgement without reapplying it;
-- `web.artifact.linked`, `web.artifact.unlinked`, `web.artifact.updated`,
-  `web.artifact.state`, and `web.window.updated` push live Artifact and
-  Secondary Window changes to connected browser tabs;
-- `web.artifact.mount` and `web.artifact.unmount` register per-socket
-  `(sessionId, artifactId)` mount presence so `web/backend` can dispatch live
-  `web.artifact.command` (and `web.artifact.command.cancel`) requests and
-  receive `web.artifact.command.result` settlements.
-
-Artifact and Secondary Window reads, mutations, and compiled bundle downloads
-use authenticated HTTP endpoints under `/v1/web/*`; see
-[artifacts](artifacts.md#web-backend-http-api-and-v1web-state).
-
-`organization.set` patches independent fields; same-field changes follow
-server acceptance order, and conditional undo refuses when a later change
-replaced the value. `read.set` marks unread with a generation increment and
-accepts mark-read only under the current generation. `file.manual` requires
-fresh reconciled quiescence. The backend validates the presented access
-credential online for every command and sends a replacement access token
-through another `web.authenticate` on the same socket only for the same
-principal and bound harness.
-
-A revision gap makes the client request a snapshot. Unknown operations
-stay explicit; mutations remain disabled until their receipt is
-reconciled. A different `harnessId` at the same or reconfigured endpoint
-refuses access without rewriting the store's binding.
 
 ## Uploads
 

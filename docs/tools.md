@@ -53,26 +53,17 @@ them.
 
 The `session` tools message, fork, subscribe to, wait on, list, and title
 sessions; [sessions](sessions.md#session-tools) explains their inputs,
-receipts, and lifecycle. The `artifact` tools are registered by `packages/web/backend` over `/v1/ws`
-via `client.registerTools` and create, update definitions of (never mutating
-runtime state directly), inspect, list, link/unlink, open or close in the
-synced Secondary Window, interact with (headlessly via `mode: "state"` or on a
-mounted client via `mode: "client"`), and delete owner-scoped interactive
-artifacts; [artifacts](artifacts.md) explains their lifecycle, compiler limits,
-and sandbox boundaries. The `chess` tools are registered by
-`packages/web/backend` (from `packages/web/chess`) under `toolset: "chess"`
-alongside the client-registered `chess-mentor` title (`toolsets: ["chess"]`), so
-they are offered only to sessions selecting a title that enables the `chess`
-toolset; they create and manage games in `chess.sqlite`, play moves for seated
-agent sessions, run bounded native Stockfish UCI analysis, persist move
-annotations, render deterministic PNG board snapshots via `content.store` with
-click-to-open-at-ply metadata, and query SQL-aggregated game history. The `db` tools list, inspect schema of, run bounded
-parameterized read queries against, execute atomic single or batched
-parameterized statements on, and delete named owner-scoped SQLite databases
-under `<state-dir>/agent-dbs/`; [storage](storage.md#agent-databases) explains
-their isolation, SQL containment, and dump contract. Session, db, context, and
-Harness-Client registered tools are offered only directly to the model. They
-are omitted from code mode discovery, search, and program execution even though
+receipts, and lifecycle. External Harness Clients may register direct-only
+namespaced tools via `client.registerTools` (scoped globally or to named
+toolsets activated by client-registered titles); see
+[Harness-Client registered tools](#harness-client-registered-tools). The `db`
+tools list, inspect schema of, run bounded parameterized read queries against,
+execute atomic single or batched parameterized statements on, and delete named
+owner-scoped SQLite databases under `<state-dir>/agent-dbs/`;
+[storage](storage.md#agent-databases) explains their isolation, SQL containment,
+and dump contract. Session, db, context, and Harness-Client registered tools are
+offered only directly to the model. They are omitted from code mode discovery,
+search, and program execution even though
 a program can call MCP tools.
 
 The namespaces `web`, `file`, `shell`, `session`, `context`, and `db` are

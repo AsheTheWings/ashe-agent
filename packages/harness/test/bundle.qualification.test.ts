@@ -1,8 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Result } from "effect"
+import {
+  decodeRelayFrame,
+  decodeRelayPairRequest,
+  RELAY_CONNECT_PATH,
+  RELAY_PAIR_PATH,
+  type RelayFrame,
+} from "@ashe-agent/protocol"
 import { removeTree } from "../src/sessions/files.ts"
 import { CliRun, Client, waitFor } from "./support/cli.ts"
 import { databaseGuide } from "../src/tools/session/index.ts"
@@ -60,7 +68,7 @@ const textReply = (id: string, text: string) => [
 ]
 
 describe("the bundle", () => {
-  test("holds the binary and the web build of one revision", async () => {
+  test("holds the headless binaries and bundled notices of one revision without web assets", async () => {
     const version = Bun.spawnSync([binary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(version.exitCode).toBe(0)
     const [product, revision = ""] = version.stdout.toString().trim().split(" ")
@@ -69,11 +77,7 @@ describe("the bundle", () => {
     const cliVersion = Bun.spawnSync([cliBinary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(cliVersion.exitCode).toBe(0)
     expect(cliVersion.stdout.toString().trim()).toBe(`aa ${revision}`)
-    expect(existsSync(join(extracted, "web/index.html"))).toBe(true)
-    expect(readFileSync(join(extracted, "web/revision.txt"), "utf8").trim()).toBe(revision)
-    for (const runtimeFile of ["react.mjs", "react-jsx-runtime.mjs", "react-dom-client.mjs", "lucide-react.mjs"]) {
-      expect(existsSync(join(extracted, "web/artifact-runtime", runtimeFile))).toBe(true)
-    }
+    expect(existsSync(join(extracted, "web"))).toBe(false)
     const notice = readFileSync(join(extracted, "NOTICE-content"), "utf8")
     expect(notice).toContain("@hyzyla/pdfium 3.0.0")
     expect(notice).toContain("SHA-256 beeaf5bbff216d555fecec7cd486072838c4632a2272d31b52ef1fd05008fe7c")
@@ -546,11 +550,12 @@ describe("the bundle", () => {
     try {
       const check = Bun.spawnSync([cliBinary, "--home", homeDir, "--json", "check"], { env, cwd: cliDir })
       expect(check.exitCode).toBe(0)
-      expect(JSON.parse(check.stdout.toString())).toMatchObject({
+      const checked = JSON.parse(check.stdout.toString()) as Record<string, unknown>
+      expect(checked).toMatchObject({
         home: homeDir,
         configFile: join(homeDir, "cli.json"),
-        cliStateDir: join(homeDir, "cli"),
       })
+      expect(checked.cliStateDir).toBeUndefined()
 
       const execChild = Bun.spawn(
         [cliBinary, "--home", homeDir, "exec", "--local", "--out", outDir, "--auto-approve", "once", "qualify cli"],
@@ -647,6 +652,129 @@ describe("the bundle", () => {
       }
     } finally {
       removeTree(temp)
+    }
+  }, 60_000)
+
+  test("the exact standalone binary runs relay pair and serves multiplexed virtual streams over outbound relay", async () => {
+    const pairSecret = "qual-pair-token-secret"
+    const connectorSecret = "qual-connector-token-secret"
+    const frames: Array<RelayFrame> = []
+    let relaySocket: { send(data: string): void } | null = null
+    let closeCode: number | null = null
+
+    const hub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request, server) {
+        const url = new URL(request.url)
+        if (url.pathname === RELAY_PAIR_PATH && request.method === "POST") {
+          const decoded = decodeRelayPairRequest(await request.json())
+          if (Result.isFailure(decoded) || decoded.success.pairToken !== pairSecret) {
+            return new Response("unauthorized", { status: 401 })
+          }
+          return Response.json({
+            connectorToken: connectorSecret,
+            harnessRecordId: "hrec-qual-1",
+            relayUrl: `ws://127.0.0.1:${server.port}${RELAY_CONNECT_PATH}`,
+          })
+        }
+        if (url.pathname === RELAY_CONNECT_PATH) {
+          if (request.headers.get("authorization") !== `Bearer ${connectorSecret}`) {
+            return new Response("unauthorized", { status: 401 })
+          }
+          if (server.upgrade(request)) return undefined
+          return new Response("upgrade required", { status: 426 })
+        }
+        return new Response("not found", { status: 404 })
+      },
+      websocket: {
+        open(ws) {
+          relaySocket = ws
+        },
+        message(ws, raw) {
+          const decoded = decodeRelayFrame(JSON.parse(typeof raw === "string" ? raw : raw.toString()))
+          if (Result.isFailure(decoded)) return
+          frames.push(decoded.success)
+          if (decoded.success.type === "relay.hello") {
+            ws.send(
+              JSON.stringify({
+                type: "relay.welcome",
+                harnessRecordId: "hrec-qual-1",
+                heartbeatIntervalMs: 30_000,
+                maxFrameBytes: 2 * 1024 * 1024,
+                maxConcurrentStreams: 16,
+              }),
+            )
+          }
+        },
+        close(_ws, code) {
+          closeCode = code
+        },
+      },
+    })
+
+    const temp = mkdtempSync(join(tmpdir(), "ashe-agent-qual-relay-"))
+    const pairFile = join(temp, "pair-token")
+    writeFileSync(pairFile, pairSecret, { mode: 0o600 })
+    chmodSync(pairFile, 0o600)
+    const tokenOut = join(temp, "relay-token")
+    const run = new CliRun(
+      {
+        ASHE_AGENT_RELAY_URL: `ws://127.0.0.1:${hub.port}${RELAY_CONNECT_PATH}`,
+        ASHE_AGENT_RELAY_TOKEN_FILE: tokenOut,
+      },
+      [binary],
+    )
+    try {
+      await run.prepare()
+      const paired = await run.run([
+        "relay",
+        "pair",
+        "--url",
+        `http://127.0.0.1:${hub.port}`,
+        "--pair-token-file",
+        pairFile,
+        "--token-file",
+        tokenOut,
+      ])
+      expect(paired.code).toBe(0)
+      expect(paired.stdout).not.toContain(pairSecret)
+      expect(paired.stdout).not.toContain(connectorSecret)
+      const parsed = JSON.parse(paired.stdout) as { harnessId: string; harnessRecordId: string; relayUrl: string; tokenFile: string }
+      expect(parsed.harnessRecordId).toBe("hrec-qual-1")
+      expect(parsed.relayUrl).toBe(`ws://127.0.0.1:${hub.port}${RELAY_CONNECT_PATH}`)
+      expect(parsed.tokenFile).toBe(tokenOut)
+      expect(readFileSync(tokenOut, "utf8")).toBe(connectorSecret)
+      expect(statSync(tokenOut).mode & 0o777).toBe(0o600)
+
+      await run.serve()
+      await waitFor("qualified binary connects over relay", () =>
+        frames.find((frame) => frame.type === "relay.hello"),
+      15_000)
+
+      relaySocket!.send(JSON.stringify({ type: "relay.stream.open", streamId: "q-1", principalLabel: "qual" }))
+      relaySocket!.send(
+        JSON.stringify({
+          type: "relay.stream.data",
+          streamId: "q-1",
+          payload: { jsonrpc: "2.0", id: "qm1", method: "models.list", params: {} },
+        }),
+      )
+      const reply = await waitFor("qualified relay models.list reply", () =>
+        frames.find(
+          (frame): frame is Extract<RelayFrame, { type: "relay.stream.data" }> =>
+            frame.type === "relay.stream.data" && frame.streamId === "q-1",
+        ),
+      15_000)
+      expect((reply.payload as { id: string; result: { models: unknown[] } }).id).toBe("qm1")
+      expect((reply.payload as { result: { models: unknown[] } }).result.models.length).toBeGreaterThan(0)
+
+      await run.cleanup()
+      await waitFor("qualified binary closes relay tunnel with 1001", () => (closeCode === 1001 ? true : undefined), 10_000)
+    } finally {
+      await run.cleanup()
+      removeTree(temp)
+      hub.stop(true)
     }
   }, 60_000)
 })

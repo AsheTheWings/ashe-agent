@@ -53,13 +53,13 @@ no input is reported missing.
 ## The config file
 
 The config file is a JSON object whose keys are input names for that binary
-(`config.json` for `ashe-agent`, `web.json` for `ashe-agent-web`, and
-`cli.json` for `aa`). Each binary's config-file input names its path, which
-lies under the XDG configuration directory by default. A missing file is
-skipped. A key that is not an input of that binary or names a protected
-input makes the file invalid, and so does a value the input's shape refuses.
-The profile, `ASHE_AGENT_HOME`, and the config file's own path come only
-from process input or their defaults, so the file cannot set them either.
+(`config.json` for `ashe-agent` and `cli.json` for `aa`). Each binary's
+config-file input names its path, which lies under the XDG configuration
+directory by default. A missing file is skipped. A key that is not an input
+of that binary or names a protected input makes the file invalid, and so does
+a value the input's shape refuses. The profile, `ASHE_AGENT_HOME`, and the
+config file's own path come only from process input or their defaults, so the
+file cannot set them either.
 
 Values that are structured, such as the providers or the permission
 rules, are JSON in process input too.
@@ -83,10 +83,10 @@ and cache under `$XDG_CACHE_HOME`, falling back to `~/.config`,
 `~/.local/state`, and `~/.cache`.
 
 When `ASHE_AGENT_HOME` is set to an absolute directory, every default
-path resolves under that root instead: `config.json`, `web.json`, `cli.json`,
-`AGENTS.md`, `titles/`, `skills/` as the sole default skill root, `state/`,
-`cache/scratch/`, `web/`, and `cli/`. Setting any individual path input
-still overrides that scoped default.
+path resolves under that root instead: `config.json`, `cli.json`, `AGENTS.md`,
+`titles/`, `skills/` as the sole default skill root, `state/`, and
+`cache/scratch/`. Setting any individual path input still overrides that scoped
+default.
 
 The scratch root holds each session's scratch target, which the
 session's `scratch` symlink points to. Its files are disposable and its
@@ -199,20 +199,33 @@ effort rather than the main turn's or model entry's effort.
 The model and graph libraries' own process variables configure nothing:
 `serve` removes them, as [model context](model-context.md) explains.
 
-### Content conversion and artifact compilation
+### Content conversion
 
 PDF page slicing, fallback PDF page rendering, and bounded image optimization
-run in short-lived child processes of `ashe-agent`, while custom React/TSX
-artifact compilation runs in short-lived child processes of `ashe-agent-web`,
-each launched through util-linux `prlimit`. Each worker receives only the
-selected input bytes, verifies its own data, stack, and CPU limits before
-processing, and runs under parent-enforced wall deadlines and byte ceilings.
-Active and queued work are bounded separately, and cancellation, failure, or
-overflow reaps the worker without an unrestricted fallback.
-[Content](content.md#media-conversion) owns media representation routes,
-[artifacts](artifacts.md#bounded-custom-tsx-compilation) owns custom app
-compilation and state ceilings (configured on the `webServe` process), and
-[trust model](trust-model.md) states the limits of this isolation.
+run in short-lived child processes of `ashe-agent`, launched through util-linux
+`prlimit`. Each worker receives only the selected input bytes, verifies its own
+data, stack, and CPU limits before processing, and runs under parent-enforced
+wall deadlines and byte ceilings. Active and queued work are bounded
+separately, and cancellation, failure, or overflow reaps the worker without an
+unrestricted fallback. [Content](content.md#media-conversion) owns media
+representation routes, and [trust model](trust-model.md) states the limits of
+this isolation.
+
+## Outbound relay
+
+`serve` accepts optional relay configuration inputs (declared in
+[`schemas/config.schema.json`](../schemas/config.schema.json)): the full relay
+WebSocket URL, the owner-only protected file holding the connector token (also
+accepted by the `relay` process to select the pairing output path), the maximum
+concurrent virtual streams, the maximum relay frame byte size (floor `65536`),
+and the maximum reconnect backoff delay.
+
+Validation fails closed when only one of the relay URL and relay token file is
+configured, when the protected token file is group/other-accessible, empty, or
+multi-line, or when a non-TLS `ws://` URL is used in `production` or against a
+non-loopback host in `development`. [Protocol](protocol.md#outbound-relay-protocol)
+and [authentication](authentication.md#outbound-relay-authentication) own the
+wire contract and pairing lifecycle.
 
 ## Changing configuration
 
@@ -251,9 +264,6 @@ The schema names every input; these docs explain what each group does:
   time, output budget, and environment file, and the processes a session
   may hold; the Exa API key file, whose presence offers the web tools; and
   the MCP servers, each reached over stdio or Streamable HTTP.
-- [Artifacts](artifacts.md): `webServe` bounded custom app compilation
-  wall-time, source, bundle, and durable state ceilings (sharing the
-  bounded-worker `prlimit` and rlimit configuration with `serve`).
 - [Storage](storage.md#agent-databases): bounded agent SQLite database count,
   per-database byte cap (at least one 4096-byte page), query row and result
   byte limits, and SQLite busy timeout.
@@ -267,20 +277,5 @@ The schema names every input; these docs explain what each group does:
   endpoint and its protocol, the protected file of export headers, and
   the deployment environment every signal reports.
 - [Commands](commands.md#aa): the `aa` CLI client's server endpoint,
-  sign-in origin, protected API token file, CLI state directory, local
-  harness binary path, and default session selection settings.
-- [Web client](web-client.md): the web backend's listen address and port,
-  harness endpoint, allowed browser origins, assets and migration
-  directories, durable state directory, observer credential file,
-  inactivity filing period, bounded native Stockfish UCI engine ceilings
-  and optional Chess assets catalog directory (declared in
-  `packages/web/chess` and composed into `webServe`), and the Vite
-  development server's backend proxy URL and allowed hosts. `devWeb`,
-  `webServe`, `webMigrate`, and `webDb` are separate entry points; each
-  validates only the inputs it reads.
-
-The web backend uses the same layered input resolution as the harness.
-Its protected observer credential is read only from the file its path
-input names, and the backend receives the OTLP export headers the same
-way. [Authentication](authentication.md) owns the credential lifecycle;
-[storage](storage.md) owns the database binding and dumps.
+  protected API token file, local harness binary path, and default session
+  selection settings.
