@@ -4,7 +4,7 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } f
 import { MeterProvider, MetricReader, type ResourceMetrics } from "@opentelemetry/sdk-metrics"
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base"
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node"
-import { resetInstruments, type SignalSlice } from "./signals.ts"
+import { resetInstruments, type SignalSlice } from "./catalog.ts"
 
 class ManualReader extends MetricReader {
   protected async onForceFlush() {}

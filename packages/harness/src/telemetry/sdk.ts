@@ -14,8 +14,8 @@ import { ConsoleMetricExporter, MeterProvider, PeriodicExportingMetricReader, ty
 import { BatchSpanProcessor, ConsoleSpanExporter, type SpanExporter } from "@opentelemetry/sdk-trace-base"
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node"
 import { Layer, Redacted } from "effect"
-import type { ExporterSelection, OtlpProtocol } from "../inputs/shapes.ts"
-import { resetInstruments } from "./signals.ts"
+import type { ExporterSelection, OtlpProtocol } from "@ashe-agent/platform/inputs"
+import { resetInstruments } from "./catalog.ts"
 
 type Selection = typeof ExporterSelection.Type
 

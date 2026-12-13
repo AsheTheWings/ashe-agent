@@ -3,7 +3,7 @@ import {
   memoryTelemetry,
   offCatalogFor,
   type MemoryTelemetry,
-} from "@ashe-agent/platform/telemetry/testing"
+} from "../../src/telemetry/testing.ts"
 import { harnessSignalSlice } from "../../src/telemetry/signals.ts"
 
 export { exportedText, memoryTelemetry, type MemoryTelemetry }

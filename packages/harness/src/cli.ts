@@ -18,8 +18,8 @@ import { TitleRegistry } from "./titles/registry.ts"
 import { fileSetup } from "./titles/setup.ts"
 import { configuredModels } from "./models/registry.ts"
 import { databasePath, openDatabase, openDatabaseReadonly, Store } from "./store/database.ts"
-import { dumpDatabase } from "@ashe-agent/platform/store/dump"
-import { parseOtlpHeaders } from "@ashe-agent/platform/telemetry/headers"
+import { dumpDatabase } from "./store/dump.ts"
+import { parseOtlpHeaders } from "./telemetry/headers.ts"
 import { dumpAgentDbs } from "./agent-dbs/store.ts"
 import { migrationFiles } from "./store/migration-files.ts"
 import { applyMigrations, discoverMigrations, MigrationError, readMigrationStatus } from "./store/migrations.ts"
@@ -108,7 +108,7 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
       import("./tools/builtin.ts"),
       import("./tools/mcp/servers.ts"),
       import("./tools/codemode/execute.ts"),
-      import("@ashe-agent/platform/telemetry/sdk"),
+      import("./telemetry/sdk.ts"),
     ])
     // The SDK starts before any work, so every signal reaches the selected exporters.
     const telemetry = startTelemetry({

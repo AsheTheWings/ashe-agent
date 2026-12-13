@@ -1,4 +1,4 @@
-import { createSignalEmitter, SCOPE, type SignalSlice, type SpanNotes as GenericSpanNotes } from "@ashe-agent/platform/telemetry/signals"
+import { createSignalEmitter, SCOPE, type SignalSlice, type SpanNotes as GenericSpanNotes } from "./catalog.ts"
 
 export { SCOPE }
 
