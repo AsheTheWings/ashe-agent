@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Glob } from "bun"
+import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { generatedFiles } from "../scripts/generated-files.ts"
 import { migrationFiles } from "../packages/harness/src/store/migration-files.ts"
-import { chessMigrationFiles } from "../packages/web/chess/src/server/migration-files.ts"
 
 const root = join(import.meta.dir, "..")
 const read = (path: string) => Bun.file(join(root, path)).text()
@@ -20,9 +20,7 @@ const workflowFiles = async () => {
 
 const manifests = async () => {
   const paths = ["package.json"]
-  for (const pattern of ["packages/*/package.json", "packages/web/*/package.json"]) {
-    for await (const path of new Glob(pattern).scan(root)) paths.push(path)
-  }
+  for await (const path of new Glob("packages/*/package.json").scan(root)) paths.push(path)
   return paths.sort()
 }
 
@@ -54,35 +52,17 @@ describe("migrations", () => {
       expect(file.sql).toBe(await read(`packages/harness/migrations/${file.file}`))
     }
   })
-
-  test("the web migration directory holds strictly ordered NNNN_name.sql files from 0001", async () => {
-    const files: Array<string> = []
-    for await (const path of new Glob("*").scan(join(root, "packages/web/backend/migrations"))) files.push(path)
-    files.sort()
-    expect(files.length).toBeGreaterThan(0)
-    files.forEach((name, index) => {
-      expect(name).toMatch(/^(\d{4})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$/)
-      expect(Number(name.slice(0, 4))).toBe(index + 1)
-    })
-  })
-
-  test("the embedded chess migration list is the chess migration directory", async () => {
-    const directory: Array<string> = []
-    for await (const path of new Glob("*").scan(join(root, "packages/web/chess/migrations"))) directory.push(path)
-    directory.sort()
-    expect(directory.length).toBeGreaterThan(0)
-    expect(chessMigrationFiles.map((file) => file.file)).toEqual(directory)
-    for (const file of chessMigrationFiles) {
-      expect(file.sql).toBe(await read(`packages/web/chess/migrations/${file.file}`))
-    }
-  })
 })
 
 describe("package boundaries", () => {
+  test("repository contains no web workspace packages", () => {
+    expect(existsSync(join(root, "packages/web"))).toBe(false)
+  })
+
   test("package source and scripts do not import across packages by relative path", async () => {
     const violations: Array<string> = []
     for (const pkg of await workspacePackages()) {
-      for (const pattern of [`${pkg}/src/**/*.{ts,tsx}`, `${pkg}/scripts/**/*.ts`, `${pkg}/vite*.config.ts`]) {
+      for (const pattern of [`${pkg}/src/**/*.ts`, `${pkg}/scripts/**/*.ts`]) {
         for await (const path of new Glob(pattern).scan(root)) {
           const text = await read(path)
           for (const match of text.matchAll(/(?:from|import)\s+["'](\.[^"']+)["']/g)) {
@@ -96,68 +76,32 @@ describe("package boundaries", () => {
     expect(violations).toEqual([])
   })
 
-  test("nested web, cli, platform, and harness packages keep strict dependency and runtime isolation", async () => {
+  test("cli, acp, platform, and harness packages keep strict dependency and runtime isolation", async () => {
     const platformDeps = manifestDependencies(await readJson("packages/platform/package.json"))
     const harnessDeps = manifestDependencies(await readJson("packages/harness/package.json"))
     const acpDeps = manifestDependencies(await readJson("packages/acp/package.json"))
     const cliDeps = manifestDependencies(await readJson("packages/cli/package.json"))
-    const sharedDeps = manifestDependencies(await readJson("packages/web/shared/package.json"))
-    const backendDeps = manifestDependencies(await readJson("packages/web/backend/package.json"))
-    const clientDeps = manifestDependencies(await readJson("packages/web/client/package.json"))
 
     // packages/platform has zero dependency on any other workspace package
     for (const dep of platformDeps) {
       expect(dep.startsWith("@ashe-agent/")).toBe(false)
     }
 
-    // packages/acp, packages/cli, and packages/web/* never depend on @ashe-agent/harness
-    for (const deps of [acpDeps, cliDeps, sharedDeps, backendDeps, clientDeps]) {
+    // packages/acp and packages/cli never depend on @ashe-agent/harness
+    for (const deps of [acpDeps, cliDeps]) {
       expect(deps).not.toContain("@ashe-agent/harness")
     }
 
-    // packages/acp stays decoupled from CLI and web packages
-    for (const forbidden of ["@ashe-agent/cli", "@ashe-agent/web-shared", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
-      expect(acpDeps).not.toContain(forbidden)
-    }
+    // packages/acp stays decoupled from CLI
+    expect(acpDeps).not.toContain("@ashe-agent/cli")
 
-    // packages/harness never depends on acp, cli, or web packages
-    for (const forbidden of ["@ashe-agent/acp", "@ashe-agent/cli", "@ashe-agent/web-shared", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
+    // packages/harness never depends on acp or cli
+    for (const forbidden of ["@ashe-agent/acp", "@ashe-agent/cli"]) {
       expect(harnessDeps).not.toContain(forbidden)
     }
 
-    const forbiddenUi = ["react", "react-dom", "vite", "@vitejs/plugin-react", "@tailwindcss/vite", "tailwindcss", "happy-dom", "@types/react", "@types/react-dom"]
-    for (const name of [...forbiddenUi, "@ashe-agent/harness", "@ashe-agent/web-backend", "@ashe-agent/web-client"]) {
-      expect(sharedDeps).not.toContain(name)
-    }
-    for (const name of [...forbiddenUi, "@ashe-agent/web-client"]) {
-      expect(backendDeps).not.toContain(name)
-    }
-    for (const name of ["@ashe-agent/harness", "@ashe-agent/web-backend"]) {
-      expect(clientDeps).not.toContain(name)
-    }
-
-    const clientForbiddenImports: Array<string> = []
-    for (const pattern of [
-      "packages/web/client/src/**/*.{ts,tsx}",
-      "packages/web/client/scripts/**/*.ts",
-      "packages/web/client/test/**/*.{ts,tsx}",
-    ]) {
-      for await (const path of new Glob(pattern).scan(root)) {
-        const text = await read(path)
-        if (/["'](?:bun:sqlite|@ashe-agent\/harness(?:\/[^"']*)?|@ashe-agent\/web-backend(?:\/[^"']*)?)["']/.test(text)) {
-          clientForbiddenImports.push(path)
-        }
-      }
-    }
-    expect(clientForbiddenImports).toEqual([])
-
     const nonHarnessImportsOfHarness: Array<string> = []
-    for (const pattern of [
-      "packages/acp/src/**/*.ts",
-      "packages/cli/src/**/*.ts",
-      "packages/web/backend/src/**/*.ts",
-      "packages/web/shared/src/**/*.ts",
-    ]) {
+    for (const pattern of ["packages/acp/src/**/*.ts", "packages/cli/src/**/*.ts"]) {
       for await (const path of new Glob(pattern).scan(root)) {
         const text = await read(path)
         if (/["']@ashe-agent\/harness(?:\/[^"']*)?["']/.test(text)) nonHarnessImportsOfHarness.push(path)
@@ -165,72 +109,10 @@ describe("package boundaries", () => {
     }
     expect(nonHarnessImportsOfHarness).toEqual([])
 
-    const sharedForbiddenImports: Array<string> = []
-    for await (const path of new Glob("packages/web/shared/src/**/*.ts").scan(root)) {
-      const text = await read(path)
-      if (/["']bun:[^"']+["']/.test(text)) sharedForbiddenImports.push(path)
-    }
-    expect(sharedForbiddenImports).toEqual([])
-
     const harnessCatalogText = await read("packages/harness/src/inputs/catalog.ts")
     const harnessSignalsText = await read("packages/harness/src/telemetry/signals.ts")
     expect(harnessCatalogText).not.toMatch(/\b(?:devWeb|webServe|webMigrate|webDb|webStateDir|cliServerUrl|artifactBundleWallMs)\b/)
     expect(harnessSignalsText).not.toMatch(/["'](?:web\.|ashe_agent\.artifact\.)/)
-  })
-
-  test("packages/harness contains zero chess runtime code, dependencies, or imports", async () => {
-    const harnessDeps = manifestDependencies(await readJson("packages/harness/package.json"))
-    expect(harnessDeps).not.toContain("chess.js")
-    expect(harnessDeps).not.toContain("@ashe-agent/web-chess")
-
-    const violations: Array<string> = []
-    for await (const path of new Glob("packages/harness/src/**/*.{ts,tsx}").scan(root)) {
-      const text = await read(path)
-      if (/["'](?:chess\.js|@ashe-agent\/web-chess(?:\/[^"']*)?)["']/.test(text) || /\bstockfish\b/i.test(text) || /\bchess[-_]mentor\b/i.test(text) || /\bchess\b/i.test(text)) {
-        violations.push(path)
-      }
-    }
-    expect(violations).toEqual([])
-  })
-
-  test("packages/web/chess keeps strict shared, server, and client subpath isolation and notices", async () => {
-    const chessManifest = await readJson("packages/web/chess/package.json")
-    const directDeps = Object.keys((chessManifest.dependencies ?? {}) as Record<string, string>)
-    const peerDeps = Object.keys((chessManifest.peerDependencies ?? {}) as Record<string, string>)
-    for (const uiDep of ["react", "react-dom", "lucide-react"]) {
-      expect(directDeps).not.toContain(uiDep)
-      expect(peerDeps).toContain(uiDep)
-    }
-
-    const sharedViolations: Array<string> = []
-    for await (const path of new Glob("packages/web/chess/src/shared/**/*.ts").scan(root)) {
-      const text = await read(path)
-      if (/["'](?:bun:[^"']+|node:[^"']+|react|react-dom|lucide-react)["']/.test(text)) {
-        sharedViolations.push(path)
-      }
-    }
-    expect(sharedViolations).toEqual([])
-
-    const serverViolations: Array<string> = []
-    for await (const path of new Glob("packages/web/chess/src/server/**/*.ts").scan(root)) {
-      const text = await read(path)
-      if (/["'](?:react|react-dom|lucide-react)["']/.test(text)) {
-        serverViolations.push(path)
-      }
-    }
-    expect(serverViolations).toEqual([])
-
-    const clientViolations: Array<string> = []
-    for await (const path of new Glob("packages/web/chess/src/client/**/*.{ts,tsx}").scan(root)) {
-      const text = await read(path)
-      if (/["'](?:bun:[^"']+|node:[^"']+|@ashe-agent\/harness(?:\/[^"']*)?|@ashe-agent\/web-backend(?:\/[^"']*)?)["']/.test(text)) {
-        clientViolations.push(path)
-      }
-    }
-    expect(clientViolations).toEqual([])
-
-    expect(await read("packages/web/chess/LICENSE-chess-js")).toContain("BSD")
-    expect(await read("packages/web/chess/LICENSE-chess-pieces-burnett")).toContain("Colin M.L. Burnett")
   })
 })
 
@@ -291,15 +173,6 @@ describe("dotenv", () => {
     const firstTable = lines.findIndex((line) => line.trimStart().startsWith("["))
     const topLevel = firstTable === -1 ? lines : lines.slice(0, firstTable)
     expect(topLevel).toContain("env = false")
-  })
-
-  test("every Vite configuration turns off .env loading", async () => {
-    const configs: Array<string> = []
-    for (const pattern of ["vite*.config.ts", "packages/*/vite*.config.ts", "packages/web/*/vite*.config.ts"]) {
-      for await (const path of new Glob(pattern).scan(root)) configs.push(path)
-    }
-    expect(configs.sort()).toEqual(["packages/web/client/vite.config.ts"])
-    for (const path of configs) expect(await read(path)).toMatch(/^\s*envDir: false,$/m)
   })
 })
 

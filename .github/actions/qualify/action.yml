@@ -36,7 +36,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install --yes sqlite3 caddy
+        sudo apt-get install --yes sqlite3
 
     - name: Qualify the bundle
       shell: bash
