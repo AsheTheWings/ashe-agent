@@ -5,8 +5,7 @@
   "type": "module",
   "packageManager": "bun@1.4.4",
   "workspaces": [
-    "packages/*",
-    "packages/web/*"
+    "packages/*"
   ],
   "scripts": {
     "gate": "bun scripts/task.ts gate",
@@ -16,15 +15,10 @@
     "test:integration": "bun scripts/task.ts test:integration",
     "test:conformance": "bun scripts/task.ts test:conformance",
     "test:eval-harbor": "bun scripts/task.ts test:eval-harbor",
-    "dev:web": "bun scripts/task.ts dev:web",
-    "build:web-client": "bun scripts/task.ts build:web-client",
-    "build:web": "bun scripts/task.ts build:web",
     "build:binary": "bun scripts/task.ts build:binary",
     "build:cli": "bun scripts/task.ts build:cli",
     "bundle": "bun scripts/task.ts bundle",
     "test:qualification": "bun scripts/task.ts test:qualification",
-    "test:web-image": "bun scripts/task.ts test:web-image",
-    "web-image": "bun scripts/task.ts web-image",
     "release-gate": "bun scripts/task.ts release-gate",
     "generate": "bun scripts/task.ts generate"
   },
