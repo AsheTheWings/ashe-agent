@@ -7,6 +7,7 @@ import {
   Port,
   PositiveInt,
   TimeZone,
+  WebSocketUrl,
   both,
   configFileInput,
   configuration,
@@ -20,7 +21,7 @@ import {
   type Input,
   type ProtectedInput,
 } from "@ashe-agent/platform/inputs"
-import { UNTITLED_TITLE } from "@ashe-agent/protocol"
+import { RELAY_MIN_MAX_FRAME_BYTES, UNTITLED_TITLE } from "@ashe-agent/protocol"
 import {
   AgentDbMaxBytes,
   AuxiliaryModels,
@@ -37,10 +38,11 @@ import {
 export type { Dirs }
 
 /** The processes the harness binary can start; each validates only its own inputs. */
-export type Process = "serve" | "migrate" | "db" | "token"
+export type Process = "serve" | "migrate" | "db" | "token" | "relay"
 
-const allHarness: ReadonlyArray<Process> = ["serve", "migrate", "db", "token"]
+const allHarness: ReadonlyArray<Process> = ["serve", "migrate", "db", "token", "relay"]
 const serve: ReadonlyArray<Process> = ["serve"]
+const serveAndRelay: ReadonlyArray<Process> = ["serve", "relay"]
 const MiB = 1024 ** 2
 
 /** Every input owned by the domain-agnostic harness binary. */
@@ -520,6 +522,53 @@ export const catalog = {
     schema: Schema.String,
     processes: serve,
   } satisfies ProtectedInput<typeof Schema.String, Process>,
+  relayUrl: configuration({
+    description: "Optional full WebSocket endpoint URL for the outbound reverse-tunnel relay.",
+    env: "ASHE_AGENT_RELAY_URL",
+    codec: "string",
+    schema: Schema.NullOr(WebSocketUrl),
+    processes: serve,
+    defaults: both(() => null),
+  }),
+  relayTokenFile: configuration<typeof NullablePath, Process>({
+    description: "Optional path of the protected file holding the relay connector token.",
+    env: "ASHE_AGENT_RELAY_TOKEN_FILE",
+    codec: "string",
+    schema: NullablePath,
+    processes: serveAndRelay,
+    defaults: both(() => null),
+  }),
+  relayToken: {
+    class: "protected",
+    description: "Bearer connector token sent to the relay hub when opening the outbound tunnel.",
+    file: "relayTokenFile",
+    schema: Schema.String,
+    processes: serve,
+  } satisfies ProtectedInput<typeof Schema.String, Process>,
+  relayMaxConcurrentStreams: configuration<typeof PositiveInt, Process>({
+    description: "Maximum concurrent multiplexed virtual JSON-RPC streams over the outbound relay tunnel.",
+    env: "ASHE_AGENT_RELAY_MAX_CONCURRENT_STREAMS",
+    codec: "json",
+    schema: PositiveInt,
+    processes: serve,
+    defaults: both(() => 64),
+  }),
+  relayMaxFrameBytes: configuration({
+    description: "Maximum UTF-8 byte length of one outbound or inbound relay frame (at least 65536).",
+    env: "ASHE_AGENT_RELAY_MAX_FRAME_BYTES",
+    codec: "json",
+    schema: Schema.Int.check(Schema.isGreaterThanOrEqualTo(RELAY_MIN_MAX_FRAME_BYTES)),
+    processes: serve,
+    defaults: both(() => 2 * MiB),
+  }),
+  relayReconnectMaxMs: configuration<typeof PositiveInt, Process>({
+    description: "Maximum backoff delay in milliseconds between transient relay reconnect attempts.",
+    env: "ASHE_AGENT_RELAY_RECONNECT_MAX_MS",
+    codec: "json",
+    schema: PositiveInt,
+    processes: serve,
+    defaults: both(() => 30_000),
+  }),
   ...telemetryInputs(serve),
 } as const satisfies Record<string, Input<Process>>
 

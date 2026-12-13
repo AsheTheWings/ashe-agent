@@ -58,7 +58,13 @@
         "client_tool_unavailable",
         "client_tool_timeout",
         "client_provider_conflict",
-        "memory_coherence_failed"
+        "memory_coherence_failed",
+        "relay_unauthorized",
+        "relay_revoked",
+        "relay_harness_mismatch",
+        "relay_unsupported_version",
+        "relay_protocol_error",
+        "relay_disconnected"
       ],
       "description": "The error class of a failed operation."
     },
@@ -311,6 +317,46 @@
         "canceled"
       ],
       "description": "How a background shared-memory coherence run ended."
+    },
+    "ashe_agent.relay.connect.outcome": {
+      "type": "string",
+      "values": [
+        "connected",
+        "rejected",
+        "failed"
+      ],
+      "description": "How an outbound relay connection and handshake attempt ended."
+    },
+    "ashe_agent.relay.stream.action": {
+      "type": "string",
+      "values": [
+        "open",
+        "close",
+        "rejected"
+      ],
+      "description": "Lifecycle event for a multiplexed virtual relay stream."
+    },
+    "ashe_agent.relay.http.route": {
+      "type": "string",
+      "values": [
+        "identity",
+        "content",
+        "upload",
+        "other"
+      ],
+      "description": "Route template dispatched over a virtual relay HTTP request."
+    },
+    "ashe_agent.relay.http.outcome": {
+      "type": "string",
+      "values": [
+        "ok",
+        "not_found",
+        "conflict",
+        "overloaded",
+        "canceled",
+        "failed"
+      ],
+      "description": "How a virtual relay HTTP dispatch ended."
     }
   },
   "errorClasses": [
@@ -363,7 +409,13 @@
     "client_tool_unavailable",
     "client_tool_timeout",
     "client_provider_conflict",
-    "memory_coherence_failed"
+    "memory_coherence_failed",
+    "relay_unauthorized",
+    "relay_revoked",
+    "relay_harness_mismatch",
+    "relay_unsupported_version",
+    "relay_protocol_error",
+    "relay_disconnected"
   ],
   "spans": {
     "ashe_agent.request": {
@@ -578,6 +630,21 @@
         "ashe_agent.memory.coherence.outcome",
         "error.type"
       ]
+    },
+    "ashe_agent.relay.connect": {
+      "description": "One outbound relay connection and handshake attempt.",
+      "attributes": [
+        "ashe_agent.relay.connect.outcome",
+        "error.type"
+      ]
+    },
+    "ashe_agent.relay.http": {
+      "description": "One virtual HTTP GET dispatched through the outbound relay tunnel.",
+      "attributes": [
+        "ashe_agent.relay.http.route",
+        "ashe_agent.relay.http.outcome",
+        "error.type"
+      ]
     }
   },
   "metrics": {
@@ -677,6 +744,32 @@
         "ashe_agent.memory.coherence.trigger",
         "ashe_agent.memory.coherence.outcome"
       ]
+    },
+    "ashe_agent.relay.connections": {
+      "kind": "counter",
+      "unit": "{attempt}",
+      "description": "Outbound relay connection and handshake attempts by outcome.",
+      "attributes": [
+        "ashe_agent.relay.connect.outcome",
+        "error.type"
+      ]
+    },
+    "ashe_agent.relay.streams": {
+      "kind": "counter",
+      "unit": "{stream}",
+      "description": "Multiplexed virtual relay stream lifecycle events.",
+      "attributes": [
+        "ashe_agent.relay.stream.action"
+      ]
+    },
+    "ashe_agent.relay.http.requests": {
+      "kind": "counter",
+      "unit": "{request}",
+      "description": "Virtual relay HTTP dispatches by route template and outcome.",
+      "attributes": [
+        "ashe_agent.relay.http.route",
+        "ashe_agent.relay.http.outcome"
+      ]
     }
   },
   "logs": {
@@ -717,6 +810,20 @@
       "description": "Full captured output could not be retained; the tool outcome is preserved with explicit loss.",
       "attributes": [
         "ashe_agent.content.operation",
+        "error.type"
+      ]
+    },
+    "ashe_agent.relay.rejected": {
+      "severity": "ERROR",
+      "description": "The relay hub permanently rejected the outbound tunnel; reconnects stopped.",
+      "attributes": [
+        "error.type"
+      ]
+    },
+    "ashe_agent.relay.disconnected": {
+      "severity": "WARN",
+      "description": "The outbound relay tunnel closed or failed and will reconnect.",
+      "attributes": [
         "error.type"
       ]
     }
