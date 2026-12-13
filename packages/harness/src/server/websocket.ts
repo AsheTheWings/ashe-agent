@@ -144,6 +144,87 @@ const error = (code: number, message: string): ErrorObject => ({ code, message }
 
 const decodeRequest = Schema.decodeUnknownResult(AnyRequest, { onExcessProperty: "error" })
 
+/** Decodes one inbound JSON-RPC 2.0 request frame rejecting excess properties. */
+export const decodeProtocolRequest = decodeRequest
+
+/** Runs one decoded protocol request inside an `ashe_agent.request` span. */
+export const traceProtocolRequest = async (
+  request: AnyRequest,
+  handle: () => Promise<ErrorObject | null>,
+): Promise<ErrorObject | null> => {
+  const method = Object.hasOwn(methods, request.method) ? request.method : "unknown"
+  const span = startSpan("ashe_agent.request", { "rpc.method": method })
+  let failed: ErrorObject | null = null
+  try {
+    failed = await otelContext.with(withSpan(span), handle)
+    return failed
+  } finally {
+    endSpan(span, {}, failed === null ? undefined : protocolErrorClassOf(failed.code))
+  }
+}
+
+/** Dispatches one decoded JSON-RPC 2.0 request for an already-authenticated connection. */
+export const dispatchAuthenticatedRequest = async (
+  request: AnyRequest,
+  context: {
+    readonly db: Database
+    readonly connection: Connection
+    readonly principal: Sender
+    readonly handlers: Handlers
+    readonly send: (message: unknown) => void
+    readonly refuse?: (id: RequestId | null, failure: ErrorObject) => void
+    readonly isOpen?: () => boolean
+    readonly onInternalError?: (method: string, failure: unknown) => void
+  },
+): Promise<ErrorObject | null> => {
+  const isOpen = context.isOpen ?? (() => true)
+  const send = (message: unknown) => {
+    if (isOpen()) context.send(message)
+  }
+  const respond = (id: RequestId | null, result: unknown) => send({ jsonrpc: "2.0", id, result })
+  const failWith = (failure: ErrorObject) => {
+    send({ jsonrpc: "2.0", id: request.id, error: failure })
+    return failure
+  }
+  if (!principalActive(context.db, context.principal)) {
+    const failure = error(ErrorCode.unauthenticated, "the API token was revoked")
+    if (context.refuse !== undefined) context.refuse(request.id, failure)
+    else failWith(failure)
+    return failure
+  }
+  if ((authMethods as ReadonlyArray<string>).includes(request.method)) {
+    return failWith(error(ErrorCode.invalidRequest, "the connection is already authenticated"))
+  }
+  const name = request.method as Exclude<MethodName, (typeof authMethods)[number]>
+  const handler = Object.hasOwn(methods, name) ? (context.handlers[name] as Handler<typeof name> | undefined) : undefined
+  if (handler === undefined) return failWith(error(ErrorCode.methodNotFound, `unknown method ${request.method}`))
+  const params = Schema.decodeUnknownResult(methods[name].params as Schema.Codec<any, unknown>)(request.params ?? {}, {
+    onExcessProperty: "error",
+  })
+  if (Result.isFailure(params)) return failWith(error(ErrorCode.invalidParams, params.failure.message))
+  try {
+    const after: Array<() => void> = []
+    const result = await handler(params.success, {
+      principal: context.principal,
+      connection: context.connection,
+      notify: send,
+      afterResponse: (action) => after.push(action),
+    })
+    if (!isOpen()) return null
+    respond(request.id, result)
+    for (const action of after) {
+      if (!isOpen()) break
+      action()
+    }
+    return null
+  } catch (failure) {
+    if (failure instanceof ProtocolError) return failWith(failure.error)
+    emitLog("ashe_agent.request.internal_error", { "rpc.method": request.method, "error.type": "internal" })
+    context.onInternalError?.(request.method, failure)
+    return failWith(error(ErrorCode.internalError, "internal error"))
+  }
+}
+
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
   Pragma: "no-cache",
@@ -191,6 +272,10 @@ export const dispatchAuthorizedGet = (
       },
       body: original.bytes,
     }
+  }
+
+  if (pathname.includes("?") || pathname.includes("#")) {
+    return jsonResult({ code: "not_found", message: "not found" }, 404)
   }
 
   if (pathname === OWNER_IDENTITY_PATH) {
@@ -327,55 +412,21 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
 
   /** Handles one decoded request, traced as one `ashe_agent.request` span. */
   const traced = async (request: AnyRequest, handle: () => Promise<ErrorObject | null>) => {
-    const method = Object.hasOwn(methods, request.method) ? request.method : "unknown"
-    const span = startSpan("ashe_agent.request", { "rpc.method": method })
-    let failed: ErrorObject | null = null
-    try {
-      failed = await otelContext.with(withSpan(span), handle)
-    } finally {
-      endSpan(span, {}, failed === null ? undefined : protocolErrorClassOf(failed.code))
-    }
+    await traceProtocolRequest(request, handle)
   }
 
   /** Handles one request after authentication, returning the error it answered with, if any. */
-  const handle = async (socket: ServerWebSocket<Connection>, request: AnyRequest, principal: Sender): Promise<ErrorObject | null> => {
-    const failWith = (failure: ErrorObject) => {
-      fail(socket, request.id, failure)
-      return failure
-    }
-    if (!principalActive(options.db, principal)) {
-      const failure = error(ErrorCode.unauthenticated, "the API token was revoked")
-      refuse(socket, request.id, failure)
-      return failure
-    }
-    if ((authMethods as ReadonlyArray<string>).includes(request.method)) {
-      return failWith(error(ErrorCode.invalidRequest, "the connection is already authenticated"))
-    }
-    const name = request.method as Exclude<MethodName, (typeof authMethods)[number]>
-    const handler = Object.hasOwn(methods, name) ? (options.handlers[name] as Handler<typeof name> | undefined) : undefined
-    if (handler === undefined) return failWith(error(ErrorCode.methodNotFound, `unknown method ${request.method}`))
-    const params = Schema.decodeUnknownResult(methods[name].params as Schema.Codec<any, unknown>)(request.params ?? {}, {
-      onExcessProperty: "error",
+  const handle = (socket: ServerWebSocket<Connection>, request: AnyRequest, principal: Sender) =>
+    dispatchAuthenticatedRequest(request, {
+      db: options.db,
+      connection: socket.data,
+      principal,
+      handlers: options.handlers,
+      send: (message) => send(socket, message),
+      refuse: (id, failure) => refuse(socket, id, failure),
+      isOpen: () => socket.readyState === WebSocket.OPEN,
+      ...(options.onInternalError === undefined ? {} : { onInternalError: options.onInternalError }),
     })
-    if (Result.isFailure(params)) return failWith(error(ErrorCode.invalidParams, params.failure.message))
-    try {
-      const after: Array<() => void> = []
-      const result = await handler(params.success, {
-        principal,
-        connection: socket.data,
-        notify: (message) => send(socket, message),
-        afterResponse: (action) => after.push(action),
-      })
-      respond(socket, request.id, result)
-      for (const action of after) action()
-      return null
-    } catch (failure) {
-      if (failure instanceof ProtocolError) return failWith(failure.error)
-      emitLog("ashe_agent.request.internal_error", { "rpc.method": request.method, "error.type": "internal" })
-      options.onInternalError?.(request.method, failure)
-      return failWith(error(ErrorCode.internalError, "internal error"))
-    }
-  }
 
   const server: Server<Connection> = Bun.serve<Connection>({
     hostname: options.hostname,
