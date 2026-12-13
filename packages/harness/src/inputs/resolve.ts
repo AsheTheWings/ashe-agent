@@ -9,6 +9,7 @@ import {
   type Sources,
 } from "@ashe-agent/platform/inputs"
 import { modelConfigIssues, type ModelConfig } from "../models/registry.ts"
+import { validateRelayWebSocketUrl } from "../relay/url.ts"
 import { catalog, type Catalog, type Process } from "./catalog.ts"
 
 export { readProtectedFile, type FileRead, type InputIssue, type Sources }
@@ -18,7 +19,7 @@ export type Resolution<P extends Process> = ResolutionOf<Catalog, P>
 
 const resolver = createInputResolver<Process, Catalog>(catalog, {
   configFileKey: "configFile",
-  validate: ({ values, issues }) => {
+  validate: ({ process, profile, values, issues }) => {
     const related: ReadonlyArray<keyof ModelConfig> = [
       "providers",
       "defaultModel",
@@ -29,6 +30,40 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
     if (related.every((key) => Object.hasOwn(values, key))) {
       for (const issue of modelConfigIssues(values as unknown as ModelConfig)) {
         issues.push({ input: catalog[issue.key].env, problem: issue.problem })
+      }
+    }
+    if (process === "serve") {
+      const hasUrl = Object.hasOwn(values, "relayUrl")
+      const hasTokenFile = Object.hasOwn(values, "relayTokenFile")
+      const relayUrl = hasUrl ? (values.relayUrl as string | null) : null
+      const relayTokenFile = hasTokenFile ? (values.relayTokenFile as string | null) : null
+      if (hasUrl && hasTokenFile) {
+        if (relayUrl !== null && relayTokenFile === null) {
+          issues.push({
+            input: catalog.relayTokenFile.env,
+            problem: `must be set when ${catalog.relayUrl.env} is configured`,
+          })
+        } else if (relayUrl === null && relayTokenFile !== null) {
+          issues.push({
+            input: catalog.relayUrl.env,
+            problem: `must be set when ${catalog.relayTokenFile.env} is configured`,
+          })
+        }
+      }
+      if (relayUrl !== null) {
+        const checked = validateRelayWebSocketUrl(relayUrl, profile)
+        if (Result.isFailure(checked)) {
+          issues.push({ input: catalog.relayUrl.env, problem: checked.failure })
+        }
+      }
+      if (Object.hasOwn(values, "relayToken") && values.relayToken !== null) {
+        const token = Redacted.value(values.relayToken as Redacted.Redacted<string>)
+        if (token.length === 0 || /[\r\n]/.test(token)) {
+          issues.push({
+            input: catalog.relayTokenFile.env,
+            problem: "must hold a non-empty single-line relay token",
+          })
+        }
       }
     }
   },

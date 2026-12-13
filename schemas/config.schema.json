@@ -704,6 +704,47 @@
       ],
       "description": "Optional path of the protected file holding the Exa API key; without it the web tools are off."
     },
+    "relayUrl": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional full WebSocket endpoint URL for the outbound reverse-tunnel relay."
+    },
+    "relayTokenFile": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\/"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional path of the protected file holding the relay connector token."
+    },
+    "relayMaxConcurrentStreams": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum concurrent multiplexed virtual JSON-RPC streams over the outbound relay tunnel."
+    },
+    "relayMaxFrameBytes": {
+      "type": "integer",
+      "minimum": 65536,
+      "maximum": 9007199254740991,
+      "description": "Maximum UTF-8 byte length of one outbound or inbound relay frame (at least 65536)."
+    },
+    "relayReconnectMaxMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Maximum backoff delay in milliseconds between transient relay reconnect attempts."
+    },
     "tracesExporter": {
       "type": "string",
       "enum": [

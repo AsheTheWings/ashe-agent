@@ -389,3 +389,125 @@ describe("ASHE_AGENT_HOME", () => {
     expect(issuesOf(fromConfig)).toEqual(['config file key "home"'])
   })
 })
+
+describe("relay inputs", () => {
+  const relayTokenPath = "/run/ashe-agent/relay-token"
+  const relayFiles = { ...serveFiles, [relayTokenPath]: protectedFile("connector-token-secret") }
+
+  test("serve defaults leave relay disabled with bounded ceilings", () => {
+    const resolution = resolveInputs("serve", sources(serveEnv, serveFiles))
+    if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
+    expect(resolution.inputs.relayUrl).toBeNull()
+    expect(resolution.inputs.relayTokenFile).toBeNull()
+    expect(resolution.inputs.relayToken).toBeNull()
+    expect(resolution.inputs.relayMaxConcurrentStreams).toBe(64)
+    expect(resolution.inputs.relayMaxFrameBytes).toBe(2 * 1024 * 1024)
+    expect(resolution.inputs.relayReconnectMaxMs).toBe(30_000)
+  })
+
+  test("requires both relayUrl and relayTokenFile when either is provided", () => {
+    const urlOnly = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect" }, serveFiles),
+    )
+    expect(issuesOf(urlOnly)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
+
+    const tokenOnly = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath }, relayFiles),
+    )
+    expect(issuesOf(tokenOnly)).toEqual(["ASHE_AGENT_RELAY_URL"])
+  })
+
+  test("enforces TLS on relayUrl and bounds on relayMaxFrameBytes and relayToken", () => {
+    const devLoopback = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_RELAY_URL: "ws://127.0.0.1:8080/v1/relay/connect",
+          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+        },
+        relayFiles,
+      ),
+    )
+    expect(devLoopback.ok).toBe(true)
+
+    const devRemoteWs = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_RELAY_URL: "ws://relay.example.com/v1/relay/connect",
+          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+        },
+        relayFiles,
+      ),
+    )
+    expect(issuesOf(devRemoteWs)).toEqual(["ASHE_AGENT_RELAY_URL"])
+
+    const prodLoopbackWs = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_PROFILE: "production",
+          ASHE_AGENT_LISTEN_PORT: "7420",
+          ASHE_AGENT_USER_TIME_ZONE: "UTC",
+          ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
+          OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
+          ASHE_AGENT_RELAY_URL: "ws://127.0.0.1:8080/v1/relay/connect",
+          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+        },
+        relayFiles,
+      ),
+    )
+    expect(issuesOf(prodLoopbackWs)).toEqual(["ASHE_AGENT_RELAY_URL"])
+
+    const tooSmallFrame = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_RELAY_MAX_FRAME_BYTES: "65535" }, serveFiles),
+    )
+    expect(issuesOf(tooSmallFrame)).toEqual(["ASHE_AGENT_RELAY_MAX_FRAME_BYTES"])
+
+    const minFrame = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_RELAY_MAX_FRAME_BYTES: "65536" }, serveFiles),
+    )
+    expect(minFrame.ok && minFrame.inputs.relayMaxFrameBytes).toBe(65_536)
+
+    const laxPerms = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect",
+          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+        },
+        { ...serveFiles, [relayTokenPath]: protectedFile("secret", 0o644) },
+      ),
+    )
+    expect(issuesOf(laxPerms)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
+
+    const emptyToken = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect",
+          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+        },
+        { ...serveFiles, [relayTokenPath]: protectedFile("", 0o600) },
+      ),
+    )
+    expect(issuesOf(emptyToken)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
+  })
+
+  test("relay process accepts relayTokenFile path without reading it before pairing", () => {
+    const resolution = resolveInputs(
+      "relay",
+      sources({ ASHE_AGENT_RELAY_TOKEN_FILE: "/srv/nonexistent/relay-token" }),
+    )
+    expect(resolution.ok && resolution.inputs.relayTokenFile).toBe("/srv/nonexistent/relay-token")
+  })
+})

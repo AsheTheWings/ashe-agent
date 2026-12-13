@@ -54,6 +54,12 @@ export const ERROR_CLASSES = [
   "client_tool_timeout",
   "client_provider_conflict",
   "memory_coherence_failed",
+  "relay_unauthorized",
+  "relay_revoked",
+  "relay_harness_mismatch",
+  "relay_unsupported_version",
+  "relay_protocol_error",
+  "relay_disconnected",
 ] as const
 
 export type ErrorClass = (typeof ERROR_CLASSES)[number]
@@ -88,6 +94,10 @@ export const CLIENT_PRIMITIVE_OUTCOMES = [
 ] as const
 export const MEMORY_COHERENCE_TRIGGERS = ["compaction", "idle"] as const
 export const MEMORY_COHERENCE_OUTCOMES = ["clean", "updated", "max_steps", "failed", "canceled"] as const
+export const RELAY_CONNECT_OUTCOMES = ["connected", "rejected", "failed"] as const
+export const RELAY_STREAM_ACTIONS = ["open", "close", "rejected"] as const
+export const RELAY_HTTP_ROUTES = ["identity", "content", "upload", "other"] as const
+export const RELAY_HTTP_OUTCOMES = ["ok", "not_found", "conflict", "overloaded", "canceled", "failed"] as const
 
 export const ATTRIBUTES = {
   "rpc.method": { type: "string", description: "The protocol method, or `unknown` for a method the protocol does not define." },
@@ -194,6 +204,26 @@ export const ATTRIBUTES = {
     values: MEMORY_COHERENCE_OUTCOMES,
     description: "How a background shared-memory coherence run ended.",
   },
+  "ashe_agent.relay.connect.outcome": {
+    type: "string",
+    values: RELAY_CONNECT_OUTCOMES,
+    description: "How an outbound relay connection and handshake attempt ended.",
+  },
+  "ashe_agent.relay.stream.action": {
+    type: "string",
+    values: RELAY_STREAM_ACTIONS,
+    description: "Lifecycle event for a multiplexed virtual relay stream.",
+  },
+  "ashe_agent.relay.http.route": {
+    type: "string",
+    values: RELAY_HTTP_ROUTES,
+    description: "Route template dispatched over a virtual relay HTTP request.",
+  },
+  "ashe_agent.relay.http.outcome": {
+    type: "string",
+    values: RELAY_HTTP_OUTCOMES,
+    description: "How a virtual relay HTTP dispatch ended.",
+  },
 } as const
 
 export type AttributeName = keyof typeof ATTRIBUTES
@@ -297,6 +327,14 @@ export const SPANS = {
       "error.type",
     ],
   },
+  "ashe_agent.relay.connect": {
+    description: "One outbound relay connection and handshake attempt.",
+    attributes: ["ashe_agent.relay.connect.outcome", "error.type"],
+  },
+  "ashe_agent.relay.http": {
+    description: "One virtual HTTP GET dispatched through the outbound relay tunnel.",
+    attributes: ["ashe_agent.relay.http.route", "ashe_agent.relay.http.outcome", "error.type"],
+  },
 } as const satisfies Record<string, { description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const METRICS = {
@@ -356,6 +394,24 @@ export const METRICS = {
     description: "Duration of one background shared-memory coherence run.",
     attributes: ["ashe_agent.memory.coherence.trigger", "ashe_agent.memory.coherence.outcome"],
   },
+  "ashe_agent.relay.connections": {
+    kind: "counter",
+    unit: "{attempt}",
+    description: "Outbound relay connection and handshake attempts by outcome.",
+    attributes: ["ashe_agent.relay.connect.outcome", "error.type"],
+  },
+  "ashe_agent.relay.streams": {
+    kind: "counter",
+    unit: "{stream}",
+    description: "Multiplexed virtual relay stream lifecycle events.",
+    attributes: ["ashe_agent.relay.stream.action"],
+  },
+  "ashe_agent.relay.http.requests": {
+    kind: "counter",
+    unit: "{request}",
+    description: "Virtual relay HTTP dispatches by route template and outcome.",
+    attributes: ["ashe_agent.relay.http.route", "ashe_agent.relay.http.outcome"],
+  },
 } as const satisfies Record<string, { kind: "histogram" | "counter"; unit: string; description: string; attributes: ReadonlyArray<AttributeName> }>
 
 export const LOGS = {
@@ -375,6 +431,16 @@ export const LOGS = {
     severity: "WARN",
     description: "Full captured output could not be retained; the tool outcome is preserved with explicit loss.",
     attributes: ["ashe_agent.content.operation", "error.type"],
+  },
+  "ashe_agent.relay.rejected": {
+    severity: "ERROR",
+    description: "The relay hub permanently rejected the outbound tunnel; reconnects stopped.",
+    attributes: ["error.type"],
+  },
+  "ashe_agent.relay.disconnected": {
+    severity: "WARN",
+    description: "The outbound relay tunnel closed or failed and will reconnect.",
+    attributes: ["error.type"],
   },
 } as const satisfies Record<string, { severity: "ERROR" | "WARN" | "INFO"; description: string; attributes: ReadonlyArray<AttributeName> }>
 
