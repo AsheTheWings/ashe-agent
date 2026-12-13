@@ -652,7 +652,7 @@ describe("input during turns", () => {
         afterLoop: (hub, id) => {
           if (!late) return
           late = false
-          hub.input(id, "late", undefined, { kind: "login", loginId: "component" })
+          hub.input(id, "late", undefined, { kind: "token", tokenId: "component", name: "component" })
         },
       },
     )

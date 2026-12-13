@@ -1,7 +1,8 @@
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Deferred, Effect, Exit, Layer, ManagedRuntime, Redacted } from "effect"
+import { Deferred, Effect, Exit, Layer, ManagedRuntime } from "effect"
+import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { createApiToken } from "../../src/auth/credentials.ts"
 import type { AuxiliaryModels, Permission } from "../../src/inputs/shapes.ts"
 import type { MemoryLimits } from "../../src/memory/index.ts"
@@ -128,7 +129,6 @@ export class ScriptedRunner {
 /** A server running in this process on a run-owned database file, restartable on the same file. */
 export class TestServer {
   readonly dir: string
-  readonly origins = ["http://allowed.test"]
   readonly databasePath: string
   readonly sessionsDir: string
   readonly timelinesDir: string
@@ -163,7 +163,7 @@ export class TestServer {
   }
 
   async start() {
-    const layer = ProtocolServer.layer({ hostname: "127.0.0.1", port: 0, origins: this.origins, github: { clientId: "test", clientSecret: Redacted.make("synthetic"), callbackUrl: "http://127.0.0.1/callback", ownerId: 42, githubUrl: "http://127.0.0.1:9", githubApiUrl: "http://127.0.0.1:9" }, password: null, ownerId: 42 }).pipe(
+    const layer = ProtocolServer.layer({ hostname: "127.0.0.1", port: 0, serverRevision: "test-rev" }).pipe(
       Layer.provideMerge(
         Sessions.layer({
           models: this.options.models ?? models,
@@ -225,7 +225,7 @@ export class SessionView {
 
   static async open(url: string, token: string, sessionId: string, afterSeq = 0) {
     const client = await Client.connect(url)
-    const auth = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+    const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
     if (auth.error !== undefined) throw new Error(auth.error.message)
     const view = new SessionView(client, sessionId)
     view.lastSeq = afterSeq

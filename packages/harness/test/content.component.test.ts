@@ -19,11 +19,11 @@ const policy: ContentPolicy = { collectionBytes: 1_024, previewLines: 2, preview
 
 const upload = (h: AgentHarness, prefix: string, name: string, mimeType: string, bytes: Uint8Array) => {
   const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  const made = h.hub.attachments.create("login:component", prefix, name, mimeType, bytes.byteLength, Date.now())
-  h.hub.attachments.append("login:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
-  h.hub.attachments.finalize("login:component", made.uploadId, bytes.byteLength, digest, Date.now())
+  const made = h.hub.attachments.create("token:component", prefix, name, mimeType, bytes.byteLength, Date.now())
+  h.hub.attachments.append("token:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
+  h.hub.attachments.finalize("token:component", made.uploadId, bytes.byteLength, digest, Date.now())
   const attachmentId = h.hub.store.db.query<{ attachment_id: string }, [string]>(
-    "SELECT attachment_id FROM uploads WHERE owner_id = 'login:component' AND upload_id = ?",
+    "SELECT attachment_id FROM uploads WHERE owner_id = 'token:component' AND upload_id = ?",
   ).get(made.uploadId)!.attachment_id
   return { attachmentId, contentId: digest, representationId: digest, name, mediaType: mimeType, digest }
 }
@@ -197,14 +197,14 @@ describe("content measurement and retention", () => {
       kind: "user" as const,
       inputId: "input-one",
       text: "one",
-      sender: { kind: "login" as const, loginId: "owner" },
+      sender: { kind: "token" as const, tokenId: "owner", name: "owner" },
     }
     const second = {
       ...base("user-two", 2, "user-two-ref"),
       kind: "user" as const,
       inputId: "input-two",
       text: "two",
-      sender: { kind: "login" as const, loginId: "owner" },
+      sender: { kind: "token" as const, tokenId: "owner", name: "owner" },
     }
     const resultItem = {
       ...base("result-page", 3, "result-ref"),
@@ -1159,7 +1159,7 @@ describe("content measurement and retention", () => {
         representationId: "rep-same",
         inputId: "in-same",
         text: "same",
-        sender: { kind: "login" as const, loginId: "owner" },
+        sender: { kind: "token" as const, tokenId: "owner", name: "owner" },
         attachments: [sameDigestImg],
       }
       const firstProj = await media.project(fakeUserItem, { text: true, image: true, pdf: false }, true, new AbortController().signal)

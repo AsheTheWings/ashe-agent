@@ -174,7 +174,7 @@ describe("migrations on a real SQLite file", () => {
           maxCheckpointWindowSize: null,
         },
         selectionRevision: "settings:2",
-        sender: { kind: "login", loginId: "owner" },
+        sender: { kind: "relay", relayId: "owner", label: "browser" },
       })
       expect(JSON.parse(migratedEvents[4]!.body)).toEqual({
         type: "MODEL_CALL_COMMITTED",
@@ -295,6 +295,7 @@ describe("migrations on a real SQLite file", () => {
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
 
       const tables = new Set(
@@ -480,7 +481,7 @@ describe("migrations on a real SQLite file", () => {
         "s1",
         1,
         { runId: "r1", title: "untitled", model: "test/alpha", temperature: null, reasoningEffort: null },
-        { kind: "user", inputId: "i1", text: "hi", sender: { kind: "login", loginId: "u" } },
+        { kind: "user", inputId: "i1", text: "hi", sender: { kind: "token", tokenId: "u", name: "u" } },
       )
       db.run(`INSERT INTO chat_boundaries (session_id, position, run_id) VALUES ('s1', ?, 'r1')`, [item.position])
       db.run(`INSERT INTO chat_boundary_closings (session_id, boundary, run_id, through_item) VALUES ('s1', ?, 'r1', ?)`, [item.position, item.position])
@@ -503,6 +504,7 @@ describe("migrations on a real SQLite file", () => {
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
       expect(
         db
@@ -554,6 +556,7 @@ describe("migrations on a real SQLite file", () => {
       expect(applied.map((m) => m.name)).toEqual([
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
 
       const columns = db
@@ -609,7 +612,10 @@ describe("migrations on a real SQLite file", () => {
       store.conversation.insertWindow("s-51", null, "H", 1)
 
       const applied = applyMigrations(db, migrations)
-      expect(applied.map((m) => m.name)).toEqual(["0052_shared_memory.sql"])
+      expect(applied.map((m) => m.name)).toEqual([
+        "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
+      ])
 
       const tables = new Set(
         db
@@ -824,7 +830,116 @@ describe("database dump", () => {
     mkdirSync(destination)
     writeFileSync(join(destination, "kept"), "kept")
     expect(() => dumpDatabase(source, destination)).toThrow()
-    expect(readdirSync(parent)).toEqual(["occupied"])
+      expect(readdirSync(parent)).toEqual(["occupied"])
     expect(readFileSync(join(destination, "kept"), "utf8")).toBe("kept")
+  })
+})
+
+describe("0053_remove_browser_logins migration", () => {
+  test("normalizes persisted login senders across events, contents, and waiting_input, drops browser login tables, and reruns as a no-op", () => {
+    const db = openDatabase(freshPath("0053-logins.db"))
+    try {
+      const before53 = migrations.filter((m) => m.position < 53)
+      applyMigrations(db, before53)
+
+      // Seed active API token, session, browser login rows, and persisted login senders across all three tables.
+      const token = createApiToken(db, "keep-me", 100)
+      expect(token.ok).toBe(true)
+      db.run("INSERT INTO logins (id, github_user_id, created_at) VALUES ('login-1', 42, 100)")
+      db.run("INSERT INTO access_tokens (token_hash, login_id, expires_at) VALUES ('ahash', 'login-1', 200)")
+      db.run("INSERT INTO refresh_tokens (token_hash, login_id, issued_at, expires_at) VALUES ('rhash', 'login-1', 100, 300)")
+
+      const store = new SessionStore(db, freshPath("0053-sessions"))
+      store.createSession(
+        {
+          id: "s1",
+          titleKey: "untitled",
+          model: "test/alpha",
+          temperature: null,
+          reasoningEffort: null,
+          maxCheckpointWindowSize: null,
+          permission: null,
+          createdAt: 100,
+        },
+        null,
+      )
+
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)`,
+        [
+          "s1",
+          10,
+          101,
+          JSON.stringify({
+            type: "INPUT_WAITING",
+            inputId: "in-1",
+            text: "hello",
+            mode: "steer",
+            sender: { kind: "login", loginId: "login-1" },
+          }),
+        ],
+      )
+      const contentJson = JSON.stringify({
+        kind: "user",
+        inputId: "in-1",
+        text: "hello",
+        sender: { kind: "login", loginId: "login-1" },
+      })
+      db.run(
+        `INSERT INTO contents (sha256, data, format) VALUES (?, ?, ?)`,
+        ["c-1", Buffer.from(contentJson, "utf8"), "application/json"],
+      )
+      db.run(
+        `INSERT INTO waiting_input (session_id, position, input_id, kind, body, delivery_metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "s1",
+          1,
+          "in-2",
+          "user",
+          JSON.stringify({
+            kind: "user",
+            inputId: "in-2",
+            text: "queued",
+            mode: "queue",
+            sender: { kind: "login", loginId: "login-1" },
+          }),
+          "{}",
+          103,
+        ],
+      )
+
+      const applied = applyMigrations(db, migrations)
+      expect(applied.map((m) => m.name)).toEqual(["0053_remove_browser_logins.sql"])
+      // Clean no-op rerun.
+      expect(applyMigrations(db, migrations)).toEqual([])
+
+      // Legacy login tables dropped; api_tokens and harness_identity preserved.
+      const tables = db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .map((row) => row.name)
+      expect(tables).not.toContain("access_tokens")
+      expect(tables).not.toContain("refresh_tokens")
+      expect(tables).not.toContain("logins")
+      expect(tables).toContain("api_tokens")
+      expect(tables).toContain("harness_identity")
+      expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM api_tokens WHERE name = 'keep-me'").get()?.n).toBe(1)
+
+      // Normalized senders decode cleanly under protocol v2.
+      const evRow = db.query<{ body: string }, []>("SELECT body FROM events WHERE session_id = 's1' AND seq = 10").get()!
+      const evBody = JSON.parse(evRow.body)
+      expect(evBody.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+      expect(Schema.decodeUnknownExit(SessionEventBody)(evBody)._tag).toBe("Success")
+
+      const contentRow = db.query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'c-1'").get()!
+      const parsedContent = JSON.parse(Buffer.from(contentRow.data).toString("utf8"))
+      expect(parsedContent.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+
+      const waitRow = db.query<{ body: string }, []>("SELECT body FROM waiting_input WHERE session_id = 's1' AND position = 1").get()!
+      const parsedWait = JSON.parse(waitRow.body)
+      expect(parsedWait.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+    } finally {
+      db.close()
+    }
   })
 })

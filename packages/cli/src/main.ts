@@ -2,7 +2,7 @@
 /**
  * The `aa` stateless CLI client for AsheAgent.
  *
- * Connects directly to a running `ashe-agent serve` over WebSocket JSON-RPC v1,
+ * Connects directly to a running `ashe-agent serve` over WebSocket JSON-RPC 2.0 (protocol v2),
  * or spawns an ephemeral loopback `ashe-agent serve` for `aa exec --local`.
  * Inputs resolve through the shared repository input schema with optional
  * `ASHE_AGENT_HOME` scoping and owner-only protected token files.
@@ -43,19 +43,11 @@ import {
   UsageError,
   type ParsedFlags,
 } from "./args.ts"
-import {
-  clearStoredAuth,
-  deriveOrigin,
-  InputValidationError,
-  readOwnerOnlySecret,
-  resolveCliInputs,
-  type CliInputs,
-} from "./config.ts"
+import { InputValidationError, resolveCliInputs, type CliInputs } from "./config.ts"
 import {
   AsheClient,
   fetchSnapshotsAndUsage,
   isSessionActive,
-  performDevLogin,
   resolveAuthToken,
   uploadAttachmentBytes,
   uploadLocalFile,
@@ -603,49 +595,16 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       const info = {
         home: inputs.home,
         configFile: inputs.cliConfigFile,
-        cliStateDir: inputs.cliStateDir,
         serverUrl: inputs.cliServerUrl,
-        origin: inputs.cliServerUrl !== null ? deriveOrigin(inputs.cliServerUrl, inputs.cliOrigin) : inputs.cliOrigin,
         hasTokenFile: inputs.cliTokenFile !== null,
         harnessBin: inputs.cliHarnessBin,
       }
       if (json) outJson(info)
       else {
         out(`config: ${info.configFile}`)
-        out(`state:  ${info.cliStateDir}`)
         out(`server: ${info.serverUrl ?? "(unset)"}`)
         out(`token:  ${info.hasTokenFile ? "configured" : "(unset)"}`)
       }
-      return 0
-    }
-
-    case "login": {
-      const f = parseCommandFlags(args, { valueFlags: ["--password-file"] })
-      requirePositionals(f, 0, 0, "login takes no positional arguments")
-      const pwFile = oneValue(f, "--password-file")
-      if (pwFile === undefined) throw new UsageError("login requires --password-file <path>")
-      const serverUrl = requireServerUrl(inputs)
-      const password = readOwnerOnlySecret(pwFile, "--password-file")
-      if (password.length === 0) throw new InputValidationError(["  --password-file: file is empty"])
-      const auth = await performDevLogin(inputs, serverUrl, password)
-      const summary = {
-        ok: true,
-        serverUrl: auth.serverUrl,
-        principal: auth.principal,
-        accessTokenExpiresAt: new Date(auth.accessTokenExpiresAt).toISOString(),
-        refreshTokenExpiresAt: new Date(auth.refreshTokenExpiresAt).toISOString(),
-      }
-      if (json) outJson(summary)
-      else out(`signed in to ${auth.serverUrl} (expires ${summary.accessTokenExpiresAt})`)
-      return 0
-    }
-
-    case "logout": {
-      const f = parseCommandFlags(args, {})
-      requirePositionals(f, 0, 0, "logout takes no arguments")
-      const removed = clearStoredAuth(inputs.cliStateDir)
-      if (json) outJson({ removed })
-      else out(removed ? "removed stored login credentials" : "no stored login credentials")
       return 0
     }
 

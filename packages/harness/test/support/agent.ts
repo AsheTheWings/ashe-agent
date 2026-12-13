@@ -282,7 +282,7 @@ export class AgentHarness {
   readonly db: Database
   readonly model = new FakeModel()
   hub: SessionHub
-  readonly sender = { kind: "login" as const, loginId: "component" }
+  readonly sender = { kind: "token" as const, tokenId: "component", name: "component" }
   readonly files = new SessionFiles(join(this.dir, "sessions"), join(this.dir, "timelines"), join(this.dir, "scratch"))
   private readonly attached = new Set<string>()
   private readonly clients = new Map<string, Connection>()

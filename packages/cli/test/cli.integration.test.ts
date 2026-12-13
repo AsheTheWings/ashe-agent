@@ -130,7 +130,6 @@ describe("aa CLI integration", () => {
   const serverHome = join(dir, "server-home")
   const clientHome = join(dir, "client-home")
   const keyFile = join(dir, "provider-key")
-  const devPasswordFile = join(dir, "dev-password")
   const tokenFile = join(dir, "api-token")
   const newlineTokenFile = join(dir, "newline-token")
   const emptyTokenFile = join(dir, "empty-token")
@@ -144,7 +143,6 @@ describe("aa CLI integration", () => {
   let apiServer!: ReturnType<typeof Bun.serve>
   let harnessProc: ReturnType<typeof Bun.spawn> | null = null
   let wsUrl = ""
-  let httpOrigin = ""
 
   const baseEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
     PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -166,8 +164,6 @@ describe("aa CLI integration", () => {
     mkdirSync(clientHome, { recursive: true })
     writeFileSync(keyFile, "sk-synthetic-cli-test-key", { mode: 0o600 })
     chmodSync(keyFile, 0o600)
-    writeFileSync(devPasswordFile, "synthetic-dev-password-12345", { mode: 0o600 })
-    chmodSync(devPasswordFile, 0o600)
     writeFileSync(badTokenFile, "invalid-token-value\n", { mode: 0o600 })
     chmodSync(badTokenFile, 0o600)
     writeFileSync(sampleAttachment, "attached payload from cli\n")
@@ -308,9 +304,6 @@ describe("aa CLI integration", () => {
         },
       },
       defaultModel: "test/model",
-      githubOwnerId: 1,
-      devPasswordFile,
-      origins: ["http://127.0.0.1:5173"],
       permission: { shell: "ask" },
     }
     writeFileSync(join(serverHome, "config.json"), JSON.stringify(serverConfig, null, 2))
@@ -341,7 +334,6 @@ describe("aa CLI integration", () => {
       stderr: "pipe",
     })
     wsUrl = await readFirstLine(harnessProc.stdout as ReadableStream<Uint8Array>)
-    httpOrigin = "http://127.0.0.1:5173"
   }, 30_000)
 
   afterAll(async () => {
@@ -355,13 +347,12 @@ describe("aa CLI integration", () => {
     removeTree(dir)
   })
 
-  test("enforces auth: accepts 0600 token, rejects 0644/invalid token, and supports dev login/logout", async () => {
+  test("enforces auth: accepts 0600 token and rejects missing, 0644, empty, or invalid token", async () => {
     const check = await aa(["--home", clientHome, "--server", wsUrl, "--token-file", tokenFile, "--json", "check"])
     expect(check.code).toBe(0)
     const checkJson = JSON.parse(check.stdout)
     expect(checkJson).toMatchObject({
       home: clientHome,
-      cliStateDir: join(clientHome, "cli"),
       serverUrl: wsUrl,
       hasTokenFile: true,
     })
@@ -379,44 +370,15 @@ describe("aa CLI integration", () => {
     const bad = await aa(["--home", clientHome, "--server", wsUrl, "--token-file", badTokenFile, "models"])
     expect(bad.code).toBe(1)
 
+    const missingToken = await aa(["--home", clientHome, "--server", wsUrl, "models"])
+    expect(missingToken.code).toBe(1)
+
     const bogusFlag = await aa(["--home", clientHome, "--server", wsUrl, "--token-file", tokenFile, "models", "--bogus"])
     expect(bogusFlag.code).toBe(64)
 
     const models = await aa(["--home", clientHome, "--server", wsUrl, "--token-file", tokenFile, "--json", "models"])
     expect(models.code).toBe(0)
     expect(JSON.parse(models.stdout).defaultModel).toBe("test/model")
-
-    const login = await aa([
-      "--home",
-      clientHome,
-      "--server",
-      wsUrl,
-      "--origin",
-      httpOrigin,
-      "--json",
-      "login",
-      "--password-file",
-      devPasswordFile,
-    ])
-    expect(login.code).toBe(0)
-    const authFile = join(clientHome, "cli", "auth.json")
-    expect(existsSync(authFile)).toBe(true)
-    expect(statSync(authFile).mode & 0o077).toBe(0)
-
-    // Empty token file still fails closed with exit 2 instead of falling back to stored auth.json.
-    const emptyOverStored = await aa(["--home", clientHome, "--server", wsUrl, "--token-file", emptyTokenFile, "models"])
-    expect(emptyOverStored.code).toBe(2)
-
-    const withStoredAuth = await aa(["--home", clientHome, "--server", wsUrl, "--json", "titles"])
-    expect(withStoredAuth.code).toBe(0)
-
-    const logout = await aa(["--home", clientHome, "--json", "logout"])
-    expect(logout.code).toBe(0)
-    expect(JSON.parse(logout.stdout).removed).toBe(true)
-    expect(existsSync(authFile)).toBe(false)
-
-    const afterLogout = await aa(["--home", clientHome, "--server", wsUrl, "models"])
-    expect(afterLogout.code).toBe(1)
   }, 30_000)
 
   test("covers session CRUD, attachment upload, stateless permission & question actions, grants, history, fork, rewind, retry, and cancel", async () => {

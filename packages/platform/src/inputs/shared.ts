@@ -124,7 +124,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
 /** Shared prlimit bounded-worker resource ceiling inputs. */
 export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>) => ({
   conversionPrlimitPath: configuration<typeof AbsolutePath, P>({
-    description: "util-linux prlimit executable that launches bounded conversion and artifact compiler workers.",
+    description: "util-linux prlimit executable that launches bounded conversion workers.",
     env: "ASHE_AGENT_CONVERSION_PRLIMIT_PATH",
     codec: "string",
     schema: AbsolutePath,

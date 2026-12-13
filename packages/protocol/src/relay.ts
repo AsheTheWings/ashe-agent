@@ -33,10 +33,10 @@ export const RelayRejectionCode = Schema.Literals([
 export type RelayRejectionCode = typeof RelayRejectionCode.Type
 
 /** An absolute HTTP path starting with `/` without query (`?`) or fragment (`#`). */
-export const RelayHttpPath = Schema.String.check(Schema.isPattern(/^\/[^?#]*$/))
+export const RelayHttpPath = Schema.String.check(Schema.isPattern(/^\/[^?#]*$/u))
 
 /** A full WebSocket endpoint URL (`ws://` or `wss://`). */
-export const RelayUrl = Schema.String.check(Schema.isPattern(/^wss?:\/\/\S+$/))
+export const RelayUrl = Schema.String.check(Schema.isPattern(/^wss?:\/\/\S+$/u))
 
 export const RelayHelloFrame = Schema.Struct({
   type: Schema.Literal("relay.hello"),

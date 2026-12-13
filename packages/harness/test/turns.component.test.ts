@@ -561,12 +561,12 @@ describe("turn admission ownership", () => {
     const upload = (prefix: string, name: string, text: string) => {
       const bytes = new TextEncoder().encode(text)
       const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-      const made = h.hub.attachments.create("login:component", prefix, name, "text/plain", bytes.byteLength, Date.now())
-      h.hub.attachments.append("login:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
-      h.hub.attachments.finalize("login:component", made.uploadId, bytes.byteLength, digest, Date.now())
+      const made = h.hub.attachments.create("token:component", prefix, name, "text/plain", bytes.byteLength, Date.now())
+      h.hub.attachments.append("token:component", made.uploadId, 0, Buffer.from(bytes).toString("base64"), Date.now())
+      h.hub.attachments.finalize("token:component", made.uploadId, bytes.byteLength, digest, Date.now())
       const attachmentId = h.hub.store.db
         .query<{ attachment_id: string }, [string]>(
-          "SELECT attachment_id FROM uploads WHERE owner_id = 'login:component' AND upload_id = ?",
+          "SELECT attachment_id FROM uploads WHERE owner_id = 'token:component' AND upload_id = ?",
         )
         .get(made.uploadId)!.attachment_id
       return { attachmentId, contentId: digest, representationId: digest, name, mediaType: "text/plain", digest }

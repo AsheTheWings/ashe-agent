@@ -100,7 +100,7 @@ const temporaryDir = () => mkdtempSync(join(tmpdir(), "ashe-agent-admission-"))
 
 const login = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const response = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+  const response = await client.request("auth.authenticate", { token, protocolVersion: 2 })
   if (response.error !== undefined) throw new Error(response.error.message)
   return client
 }

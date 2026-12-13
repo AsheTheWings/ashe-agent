@@ -37,118 +37,6 @@
             "method": {
               "type": "string",
               "enum": [
-                "auth.exchange"
-              ]
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "verifier": {
-                  "type": "string"
-                },
-                "protocolVersion": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
-                }
-              },
-              "required": [
-                "code",
-                "verifier",
-                "protocolVersion"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "required": [
-            "jsonrpc",
-            "id",
-            "method",
-            "params"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "jsonrpc": {
-              "type": "string",
-              "enum": [
-                "2.0"
-              ]
-            },
-            "id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                }
-              ]
-            },
-            "method": {
-              "type": "string",
-              "enum": [
-                "auth.refresh"
-              ]
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "refreshToken": {
-                  "type": "string"
-                },
-                "protocolVersion": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
-                }
-              },
-              "required": [
-                "refreshToken",
-                "protocolVersion"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "required": [
-            "jsonrpc",
-            "id",
-            "method",
-            "params"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "jsonrpc": {
-              "type": "string",
-              "enum": [
-                "2.0"
-              ]
-            },
-            "id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                }
-              ]
-            },
-            "method": {
-              "type": "string",
-              "enum": [
                 "auth.authenticate"
               ]
             },
@@ -4587,17 +4475,21 @@
                                 "kind": {
                                   "type": "string",
                                   "enum": [
-                                    "login"
+                                    "relay"
                                   ]
                                 },
-                                "loginId": {
+                                "relayId": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "label": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
                                 "kind",
-                                "loginId"
+                                "relayId",
+                                "label"
                               ],
                               "additionalProperties": false
                             },
@@ -4903,17 +4795,21 @@
                                 "kind": {
                                   "type": "string",
                                   "enum": [
-                                    "login"
+                                    "relay"
                                   ]
                                 },
-                                "loginId": {
+                                "relayId": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "label": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
                                 "kind",
-                                "loginId"
+                                "relayId",
+                                "label"
                               ],
                               "additionalProperties": false
                             },
@@ -5115,17 +5011,21 @@
                                 "kind": {
                                   "type": "string",
                                   "enum": [
-                                    "login"
+                                    "relay"
                                   ]
                                 },
-                                "loginId": {
+                                "relayId": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "label": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
                                 "kind",
-                                "loginId"
+                                "relayId",
+                                "label"
                               ],
                               "additionalProperties": false
                             }
@@ -5648,17 +5548,21 @@
                                 "kind": {
                                   "type": "string",
                                   "enum": [
-                                    "login"
+                                    "relay"
                                   ]
                                 },
-                                "loginId": {
+                                "relayId": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "label": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
                                 "kind",
-                                "loginId"
+                                "relayId",
+                                "label"
                               ],
                               "additionalProperties": false
                             }
@@ -5777,17 +5681,21 @@
                                 "kind": {
                                   "type": "string",
                                   "enum": [
-                                    "login"
+                                    "relay"
                                   ]
                                 },
-                                "loginId": {
+                                "relayId": {
                                   "type": "string",
                                   "minLength": 1
+                                },
+                                "label": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
                                 "kind",
-                                "loginId"
+                                "relayId",
+                                "label"
                               ],
                               "additionalProperties": false
                             }
@@ -7230,17 +7138,21 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "login"
+                        "relay"
                       ]
                     },
-                    "loginId": {
+                    "relayId": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "label": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "kind",
-                    "loginId"
+                    "relayId",
+                    "label"
                   ],
                   "additionalProperties": false
                 },
@@ -7546,17 +7458,21 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "login"
+                        "relay"
                       ]
                     },
-                    "loginId": {
+                    "relayId": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "label": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "kind",
-                    "loginId"
+                    "relayId",
+                    "label"
                   ],
                   "additionalProperties": false
                 },
@@ -7758,17 +7674,21 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "login"
+                        "relay"
                       ]
                     },
-                    "loginId": {
+                    "relayId": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "label": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "kind",
-                    "loginId"
+                    "relayId",
+                    "label"
                   ],
                   "additionalProperties": false
                 }
@@ -8291,17 +8211,21 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "login"
+                        "relay"
                       ]
                     },
-                    "loginId": {
+                    "relayId": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "label": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "kind",
-                    "loginId"
+                    "relayId",
+                    "label"
                   ],
                   "additionalProperties": false
                 }
@@ -8420,17 +8344,21 @@
                     "kind": {
                       "type": "string",
                       "enum": [
-                        "login"
+                        "relay"
                       ]
                     },
-                    "loginId": {
+                    "relayId": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "label": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "kind",
-                    "loginId"
+                    "relayId",
+                    "label"
                   ],
                   "additionalProperties": false
                 }
@@ -8925,7 +8853,8 @@
               ]
             },
             "path": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^\\/[^?#]*$"
             }
           },
           "required": [
@@ -9064,207 +8993,14 @@
           "minLength": 1
         },
         "relayUrl": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^wss?:\\/\\/\\S+$"
         }
       },
       "required": [
         "connectorToken",
         "harnessRecordId",
         "relayUrl"
-      ],
-      "additionalProperties": false
-    },
-    "auth.exchange.params": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "type": "string"
-        },
-        "verifier": {
-          "type": "string"
-        },
-        "protocolVersion": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "code",
-        "verifier",
-        "protocolVersion"
-      ],
-      "additionalProperties": false
-    },
-    "auth.exchange.result": {
-      "type": "object",
-      "properties": {
-        "accessToken": {
-          "type": "string"
-        },
-        "accessTokenExpiresAt": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "refreshToken": {
-          "type": "string"
-        },
-        "refreshTokenExpiresAt": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "principal": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "token"
-                  ]
-                },
-                "tokenId": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "tokenId",
-                "name"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "login"
-                  ]
-                },
-                "loginId": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "required": [
-                "kind",
-                "loginId"
-              ],
-              "additionalProperties": false
-            }
-          ]
-        }
-      },
-      "required": [
-        "accessToken",
-        "accessTokenExpiresAt",
-        "refreshToken",
-        "refreshTokenExpiresAt",
-        "principal"
-      ],
-      "additionalProperties": false
-    },
-    "auth.refresh.params": {
-      "type": "object",
-      "properties": {
-        "refreshToken": {
-          "type": "string"
-        },
-        "protocolVersion": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "refreshToken",
-        "protocolVersion"
-      ],
-      "additionalProperties": false
-    },
-    "auth.refresh.result": {
-      "type": "object",
-      "properties": {
-        "accessToken": {
-          "type": "string"
-        },
-        "accessTokenExpiresAt": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "refreshToken": {
-          "type": "string"
-        },
-        "refreshTokenExpiresAt": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "principal": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "token"
-                  ]
-                },
-                "tokenId": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "tokenId",
-                "name"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "login"
-                  ]
-                },
-                "loginId": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "required": [
-                "kind",
-                "loginId"
-              ],
-              "additionalProperties": false
-            }
-          ]
-        }
-      },
-      "required": [
-        "accessToken",
-        "accessTokenExpiresAt",
-        "refreshToken",
-        "refreshTokenExpiresAt",
-        "principal"
       ],
       "additionalProperties": false
     },
@@ -9321,25 +9057,84 @@
                 "kind": {
                   "type": "string",
                   "enum": [
-                    "login"
+                    "relay"
                   ]
                 },
-                "loginId": {
+                "relayId": {
                   "type": "string",
                   "minLength": 1
+                },
+                "label": {
+                  "type": "string"
                 }
               },
               "required": [
                 "kind",
-                "loginId"
+                "relayId",
+                "label"
               ],
               "additionalProperties": false
             }
           ]
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "supportedVersions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "minItems": 1
+        },
+        "harnessId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "serverRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "clientPrimitives": {
+              "type": "boolean"
+            },
+            "agentDbs": {
+              "type": "boolean"
+            },
+            "sharedMemory": {
+              "type": "boolean"
+            },
+            "stagePath": {
+              "type": "boolean"
+            },
+            "fsComplete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "clientPrimitives",
+            "agentDbs",
+            "sharedMemory",
+            "stagePath",
+            "fsComplete"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
-        "principal"
+        "principal",
+        "protocolVersion",
+        "supportedVersions",
+        "harnessId",
+        "serverRevision",
+        "capabilities"
       ],
       "additionalProperties": false
     },
@@ -12680,17 +12475,21 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
-                                  "login"
+                                  "relay"
                                 ]
                               },
-                              "loginId": {
+                              "relayId": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "kind",
-                              "loginId"
+                              "relayId",
+                              "label"
                             ],
                             "additionalProperties": false
                           },
@@ -12996,17 +12795,21 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
-                                  "login"
+                                  "relay"
                                 ]
                               },
-                              "loginId": {
+                              "relayId": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "kind",
-                              "loginId"
+                              "relayId",
+                              "label"
                             ],
                             "additionalProperties": false
                           },
@@ -13208,17 +13011,21 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
-                                  "login"
+                                  "relay"
                                 ]
                               },
-                              "loginId": {
+                              "relayId": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "kind",
-                              "loginId"
+                              "relayId",
+                              "label"
                             ],
                             "additionalProperties": false
                           }
@@ -13741,17 +13548,21 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
-                                  "login"
+                                  "relay"
                                 ]
                               },
-                              "loginId": {
+                              "relayId": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "kind",
-                              "loginId"
+                              "relayId",
+                              "label"
                             ],
                             "additionalProperties": false
                           }
@@ -13870,17 +13681,21 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
-                                  "login"
+                                  "relay"
                                 ]
                               },
-                              "loginId": {
+                              "relayId": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
                               }
                             },
                             "required": [
                               "kind",
-                              "loginId"
+                              "relayId",
+                              "label"
                             ],
                             "additionalProperties": false
                           }
@@ -14949,17 +14764,21 @@
                           "kind": {
                             "type": "string",
                             "enum": [
-                              "login"
+                              "relay"
                             ]
                           },
-                          "loginId": {
+                          "relayId": {
                             "type": "string",
                             "minLength": 1
+                          },
+                          "label": {
+                            "type": "string"
                           }
                         },
                         "required": [
                           "kind",
-                          "loginId"
+                          "relayId",
+                          "label"
                         ],
                         "additionalProperties": false
                       },
@@ -16422,17 +16241,21 @@
                           "kind": {
                             "type": "string",
                             "enum": [
-                              "login"
+                              "relay"
                             ]
                           },
-                          "loginId": {
+                          "relayId": {
                             "type": "string",
                             "minLength": 1
+                          },
+                          "label": {
+                            "type": "string"
                           }
                         },
                         "required": [
                           "kind",
-                          "loginId"
+                          "relayId",
+                          "label"
                         ],
                         "additionalProperties": false
                       },
@@ -19074,17 +18897,21 @@
                                   "kind": {
                                     "type": "string",
                                     "enum": [
-                                      "login"
+                                      "relay"
                                     ]
                                   },
-                                  "loginId": {
+                                  "relayId": {
                                     "type": "string",
                                     "minLength": 1
+                                  },
+                                  "label": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
                                   "kind",
-                                  "loginId"
+                                  "relayId",
+                                  "label"
                                 ],
                                 "additionalProperties": false
                               },
@@ -20829,17 +20656,21 @@
                         "kind": {
                           "type": "string",
                           "enum": [
-                            "login"
+                            "relay"
                           ]
                         },
-                        "loginId": {
+                        "relayId": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
                         }
                       },
                       "required": [
                         "kind",
-                        "loginId"
+                        "relayId",
+                        "label"
                       ],
                       "additionalProperties": false
                     },

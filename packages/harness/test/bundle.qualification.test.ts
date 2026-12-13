@@ -199,7 +199,7 @@ describe("the bundle", () => {
       expect(token.code).toBe(0)
       const url = await run.serve()
       const client = await Client.connect(url)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 1 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
       expect(login.error).toBeUndefined()
       return { run, client }
     }
@@ -348,7 +348,7 @@ describe("the bundle", () => {
       expect(token.code).toBe(0)
       const url = await run.serve()
       client = await Client.connect(url)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 1 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
       expect(login.error).toBeUndefined()
       const events: Array<any> = []
       client.onNotification = (message) => events.push(message.params.event)
@@ -447,7 +447,7 @@ describe("the bundle", () => {
       const actions: Array<any> = []
       client.onNotification = (message) => events.push(message.params.event)
       client.onActionExecute = (action) => actions.push(action)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 1 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
       expect(login.result.principal.kind).toBe("token")
       const { result } = await client.request("session.create", {})
       const sessionId = result.session.id

@@ -6,8 +6,7 @@ import { Schema } from "effect"
 import { OWNER_IDENTITY_PATH, RETAINED_CONTENT_PATH, SemanticHistory } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
 import { EmptyArgs, builtinTool } from "../src/agent/tools.ts"
-import { createLogin } from "../src/auth/credentials.ts"
-import { tokenHash } from "../src/auth/tokens.ts"
+import { revokeApiToken } from "../src/auth/credentials.ts"
 import { ModelCallError } from "../src/agent/model.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { cancelSession, Client, forkSession, rewindSession, waitFor } from "./support/cli.ts"
@@ -28,7 +27,7 @@ const withServer = async (body: (server: TestServer, token: string) => Promise<v
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -357,11 +356,10 @@ describe("sessions", () => {
     }
   }, 30_000)
 
-  test("identity uses bearer validation, reports actual expiry, revocations, origins, and no-store caching", async () => {
+  test("identity uses bearer validation, refuses Origin headers, checks revocations, and sets no-store caching", async () => {
     await withServer(async (server, token) => {
-      const allowed = { Origin: "http://allowed.test" }
       const api = await fetch(httpUrl(server, OWNER_IDENTITY_PATH), {
-        headers: { Authorization: `Bearer ${token}`, ...allowed },
+        headers: { Authorization: `Bearer ${token}` },
       })
       expect(api.status).toBe(200)
       expect(await api.json()).toEqual({
@@ -370,8 +368,7 @@ describe("sessions", () => {
         harnessId: expect.any(String),
       })
       expect(api.headers.get("cache-control")).toBe("no-store")
-      expect(api.headers.get("access-control-allow-origin")).toBe("http://allowed.test")
-      expect(api.headers.get("vary")).toContain("Origin")
+      expect(api.headers.get("access-control-allow-origin")).toBeNull()
 
       expect(
         (await fetch(httpUrl(server, OWNER_IDENTITY_PATH), {
@@ -382,30 +379,10 @@ describe("sessions", () => {
 
       const db = new Database(server.databasePath)
       try {
-        const issued = createLogin(db, 42, Date.now())
-        const login = await fetch(httpUrl(server, OWNER_IDENTITY_PATH), {
-          headers: { Authorization: `Bearer ${issued.accessToken}` },
-        })
-        expect(login.status).toBe(200)
-        expect(await login.json()).toEqual({
-          principal: { kind: "login", loginId: issued.principal.kind === "login" ? issued.principal.loginId : "" },
-          credentialExpiresAt: issued.accessTokenExpiresAt,
-          harnessId: expect.any(String),
-        })
-        db.query("UPDATE access_tokens SET expires_at = 0 WHERE token_hash = ?").run(tokenHash(issued.accessToken))
+        expect(revokeApiToken(db, "primary", Date.now())).toBe(true)
         expect(
           (await fetch(httpUrl(server, OWNER_IDENTITY_PATH), {
-            headers: { Authorization: `Bearer ${issued.accessToken}` },
-          })).status,
-        ).toBe(401)
-
-        const changed = createLogin(db, 42, Date.now())
-        db.query("UPDATE logins SET github_user_id = 99 WHERE id = ?").run(
-          changed.principal.kind === "login" ? changed.principal.loginId : "",
-        )
-        expect(
-          (await fetch(httpUrl(server, OWNER_IDENTITY_PATH), {
-            headers: { Authorization: `Bearer ${changed.accessToken}` },
+            headers: { Authorization: `Bearer ${token}` },
           })).status,
         ).toBe(401)
       } finally {
@@ -481,7 +458,7 @@ describe("sessions", () => {
       })
       const download = await fetch(
         httpUrl(server, `${RETAINED_CONTENT_PATH}/${id}/${digest}/${sent.result.inputId}`),
-        { headers: { Authorization: `Bearer ${token}`, Origin: "http://allowed.test" } },
+        { headers: { Authorization: `Bearer ${token}` } },
       )
       expect(download.status).toBe(200)
       expect(Buffer.from(await download.arrayBuffer()).toString()).toBe("hello")

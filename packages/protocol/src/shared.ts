@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 
 /** The protocol versions this package describes, newest last. */
-export const PROTOCOL_VERSIONS = [1] as const
+export const PROTOCOL_VERSIONS = [2] as const
 
 export const PROTOCOL_VERSION = PROTOCOL_VERSIONS[PROTOCOL_VERSIONS.length - 1]!
 
@@ -33,10 +33,10 @@ export type HarnessCapabilities = typeof HarnessCapabilities.Type
 /** A sampling temperature from 0 to 2. */
 export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 
-/** Who sent an input or an answer: an API token, or a login of the owner. */
+/** Who sent an input or an answer: an API token or a relay-scoped principal. */
 export const Sender = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("token"), tokenId: Id, name: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal("login"), loginId: Id }),
+  Schema.Struct({ kind: Schema.Literal("relay"), relayId: Id, label: Schema.String }),
 ])
 
 export type Sender = typeof Sender.Type

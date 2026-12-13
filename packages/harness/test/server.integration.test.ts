@@ -5,8 +5,6 @@ import { dirname, join } from "node:path"
 import { tokenHash } from "../src/auth/tokens.ts"
 import { CliRun, Client } from "./support/cli.ts"
 
-import { signInCode } from "./support/github.ts"
-
 /** Runs `body` against a run-owned state directory, migrated unless `fresh`, and cleans up. */
 const withRun = async (
   body: (run: CliRun, url: string) => Promise<void>,
@@ -22,20 +20,14 @@ const withRun = async (
   }
 }
 
-const login = async (url: string) => {
-  const exchange = await signInCode(url)
-  const client = await Client.connect(url)
-  return { client, response: await client.request("auth.exchange", { ...exchange, protocolVersion: 1 }) }
-}
-
-const authenticateWith = async (url: string, token: string, protocolVersion = 1) => {
+const authenticateWith = async (url: string, token: string, protocolVersion = 2) => {
   const client = await Client.connect(url)
   return { client, response: await client.request("auth.authenticate", { token, protocolVersion }) }
 }
 
-const refreshWith = async (url: string, refreshToken: string) => {
-  const client = await Client.connect(url)
-  return { client, response: await client.request("auth.refresh", { refreshToken, protocolVersion: 1 }) }
+const createAndAuth = async (run: CliRun, url: string, name = "primary") => {
+  const token = (await run.run(["token", "create", name])).stdout.trim()
+  return { token, ...(await authenticateWith(url, token)) }
 }
 
 /** An authenticated connection answers a later request instead of closing as unauthenticated. */
@@ -180,74 +172,39 @@ describe("authentication over a real WebSocket", () => {
     await withRun(async (_run, url) => expect(url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/v1\/ws$/))
   })
 
-  test("login and refresh authenticate their own connections", async () => {
-    await withRun(async (_run, url) => {
-      const first = await login(url)
-      await expectAuthenticated(first.client)
-      const refreshed = await refreshWith(url, first.response.result.refreshToken)
-      expect(refreshed.response.result.principal).toEqual(first.response.result.principal)
-      await expectAuthenticated(refreshed.client)
-    })
-  })
-
-  test("an access token from login and an API token authenticate a new connection", async () => {
+  test("an API token authenticates and returns protocol v2 handshake capabilities and harnessId", async () => {
     await withRun(async (run, url) => {
-      const first = await login(url)
-      const access = await authenticateWith(url, first.response.result.accessToken)
-      expect(access.response.result.principal).toEqual(first.response.result.principal)
-      await expectAuthenticated(access.client)
       const token = (await run.run(["token", "create", "auth-test"])).stdout.trim()
       const api = await authenticateWith(url, token)
-      expect(api.response.result.principal).toMatchObject({ kind: "token", name: "auth-test" })
+      expect(api.response.error).toBeUndefined()
+      expect(api.response.result).toEqual({
+        principal: { kind: "token", tokenId: expect.any(String), name: "auth-test" },
+        protocolVersion: 2,
+        supportedVersions: [2],
+        harnessId: expect.any(String),
+        serverRevision: expect.any(String),
+        capabilities: {
+          clientPrimitives: true,
+          agentDbs: true,
+          sharedMemory: true,
+          stagePath: true,
+          fsComplete: true,
+        },
+      })
       await expectAuthenticated(api.client)
+      api.client.close()
     })
   })
 
-  test("tokens are valid for 15 minutes and 30 days, and every credential is stored hashed", async () => {
-    await withRun(async (_run, url) => {
-      const before = Date.now()
-      const { response } = await login(url)
-      const tokens = response.result
-      expect(tokens.accessTokenExpiresAt - before).toBeGreaterThanOrEqual(15 * 60_000 - 5_000)
-      expect(tokens.accessTokenExpiresAt - before).toBeLessThanOrEqual(15 * 60_000 + 5_000)
-      expect(tokens.refreshTokenExpiresAt - before).toBeGreaterThanOrEqual(30 * 86_400_000 - 5_000)
-      expect(tokens.refreshTokenExpiresAt - before).toBeLessThanOrEqual(30 * 86_400_000 + 5_000)
-    }, {})
-    await withRun(async (run, url) => {
-      const { response } = await login(url)
-      const db = new Database(run.databasePath, { readonly: true })
-      const dump = JSON.stringify([
-        db.query("SELECT * FROM access_tokens").all(),
-        db.query("SELECT * FROM refresh_tokens").all(),
-      ])
-      const access = db.query<{ token_hash: string }, []>("SELECT token_hash FROM access_tokens").all()
-      const refresh = db.query<{ token_hash: string }, []>("SELECT token_hash FROM refresh_tokens").all()
-      db.close()
-      expect(access.map((row) => row.token_hash)).toEqual([tokenHash(response.result.accessToken)])
-      expect(refresh.map((row) => row.token_hash)).toEqual([tokenHash(response.result.refreshToken)])
-      for (const secret of [response.result.accessToken, response.result.refreshToken]) {
-        expect(dump).not.toContain(secret)
-      }
-    })
-  }, 15_000)
-
-  test("missing, malformed, expired, and revoked tokens are refused and close the connection", async () => {
+  test("missing, malformed, and revoked tokens are refused and close the connection", async () => {
     await withRun(async (run, url) => {
       const missing = await Client.connect(url)
-      expect((await missing.request("auth.authenticate", { protocolVersion: 1 })).error.code).toBe(-32602)
+      expect((await missing.request("auth.authenticate", { protocolVersion: 2 })).error.code).toBe(-32602)
       await missing.waitClosed()
 
       const malformed = await authenticateWith(url, "not-a-token")
       expect(malformed.response.error.code).toBe(-32002)
       expect((await malformed.client.waitClosed()).code).toBe(1008)
-
-      const fresh = await login(url)
-      const db = new Database(run.databasePath)
-      db.run("UPDATE access_tokens SET expires_at = 0 WHERE token_hash = ?", [tokenHash(fresh.response.result.accessToken)])
-      db.close()
-      const expired = await authenticateWith(url, fresh.response.result.accessToken)
-      expect(expired.response.error.code).toBe(-32002)
-      await expired.client.waitClosed()
 
       const token = (await run.run(["token", "create", "to-revoke"])).stdout.trim()
       expect((await run.run(["token", "revoke", "to-revoke"])).code).toBe(0)
@@ -274,49 +231,36 @@ describe("authentication over a real WebSocket", () => {
     })
   }, 25_000)
 
-  test("a disallowed origin is refused at the upgrade, and an allowed one connects", async () => {
-    await withRun(async (_run, url) => {
+  test("any Origin header is refused on WebSocket upgrade and HTTP endpoints", async () => {
+    await withRun(async (run, url) => {
       await expect(Client.connect(url, "https://elsewhere.example")).rejects.toThrow()
-      ;(await Client.connect(url, "http://127.0.0.1:5173")).close()
+      await expect(Client.connect(url, "http://127.0.0.1:5173")).rejects.toThrow()
+      const token = (await run.run(["token", "create", "origin-check"])).stdout.trim()
+      const httpBase = url.replace(/^ws:/, "http:").replace(/\/v1\/ws$/, "")
+      const withOrigin = await fetch(`${httpBase}/v1/auth/identity`, {
+        headers: { Authorization: `Bearer ${token}`, Origin: "http://127.0.0.1:5173" },
+      })
+      expect(withOrigin.status).toBe(403)
+      const withoutOrigin = await fetch(`${httpBase}/v1/auth/identity`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(withoutOrigin.status).toBe(200)
     })
   })
 
-  test("a supported version authenticates and an unsupported one is refused naming the supported", async () => {
+  test("protocol v2 authenticates and v1 or unknown versions are refused naming [2]", async () => {
     await withRun(async (run, url) => {
       const token = (await run.run(["token", "create", "versions"])).stdout.trim()
-      expect((await authenticateWith(url, token, 1)).response.result.principal.kind).toBe("token")
-      const unsupported = await authenticateWith(url, token, 99)
-      expect(unsupported.response.error.code).toBe(-32000)
-      expect(unsupported.response.error.data.supportedVersions).toEqual([1])
-      expect(unsupported.response.result).toBeUndefined()
-      expect((await unsupported.client.waitClosed()).code).toBe(1008)
-    })
-  })
-})
-
-describe("refresh token rotation", () => {
-  test("refresh rotates, and reusing a rotated token revokes its family", async () => {
-    await withRun(async (_run, url) => {
-      const { response } = await login(url)
-      const first = response.result.refreshToken
-      const rotated = (await refreshWith(url, first)).response
-      expect(rotated.result.refreshToken).not.toBe(first)
-      expect((await refreshWith(url, first)).response.error.code).toBe(-32002)
-      expect((await refreshWith(url, rotated.result.refreshToken)).response.error.code).toBe(-32002)
-      expect((await authenticateWith(url, rotated.result.accessToken)).response.error.code).toBe(-32002)
-    })
-  })
-
-  test("reusing a rotated token that has expired still revokes its family", async () => {
-    await withRun(async (run, url) => {
-      const first = (await login(url)).response.result.refreshToken
-      const rotated = (await refreshWith(url, first)).response.result
-      const db = new Database(run.databasePath)
-      db.run("UPDATE refresh_tokens SET expires_at = 0 WHERE token_hash = ?", [tokenHash(first)])
-      db.close()
-      expect((await refreshWith(url, first)).response.error.code).toBe(-32002)
-      expect((await refreshWith(url, rotated.refreshToken)).response.error.code).toBe(-32002)
-      expect((await authenticateWith(url, rotated.accessToken)).response.error.code).toBe(-32002)
+      const ok = await authenticateWith(url, token, 2)
+      expect(ok.response.result.principal.kind).toBe("token")
+      ok.client.close()
+      for (const version of [1, 99]) {
+        const unsupported = await authenticateWith(url, token, version)
+        expect(unsupported.response.error.code).toBe(-32000)
+        expect(unsupported.response.error.data.supportedVersions).toEqual([2])
+        expect(unsupported.response.result).toBeUndefined()
+        expect((await unsupported.client.waitClosed()).code).toBe(1008)
+      }
     })
   })
 })
@@ -365,7 +309,7 @@ describe("titles over a real WebSocket", () => {
         mkdirSync(dir, { recursive: true })
         writeFileSync(join(dir, "helper.md"), "---\ndescription: Helps\n---\nBody")
         writeFileSync(join(dir, "broken.md"), "---\nmode: sometimes\n---\n")
-        const { client } = await login(url)
+        const { client } = await createAndAuth(run, url, "titles-test")
         expect((await client.request("titles.list")).result).toEqual({
           titles: [
             {

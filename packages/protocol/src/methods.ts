@@ -3,6 +3,7 @@ import {
   ActiveWorkflow,
   Activity,
   Count,
+  HarnessCapabilities,
   Id,
   InputMode,
   MessageSender,
@@ -48,14 +49,6 @@ import {
 
 /** An object with no fields this protocol defines; unknown fields are ignored. */
 const Empty = Schema.Record(Schema.String, Schema.Unknown)
-
-const Tokens = Schema.Struct({
-  accessToken: Schema.String,
-  accessTokenExpiresAt: Timestamp,
-  refreshToken: Schema.String,
-  refreshTokenExpiresAt: Timestamp,
-  principal: Sender,
-})
 
 const method = <P extends Schema.Top, R extends Schema.Top>(params: P, result: R) => ({ params, result })
 
@@ -316,25 +309,20 @@ export type RetainedCapture = typeof RetainedCapture.Type
 
 /**
  * Every request a client sends, by method name, with its params and result.
- * A connection's first request is one of the `auth.*` methods.
+ * A connection's first request is `auth.authenticate`.
  */
 export const methods = {
-  /**
-   * Exchanges a sign-in code from a GitHub sign-in for tokens; `verifier`
-   * is the client's verifier whose challenge started the sign-in.
-   */
-  "auth.exchange": method(
-    Schema.Struct({ code: Schema.String, verifier: Schema.String, protocolVersion: ProtocolVersion }),
-    Tokens,
-  ),
-  "auth.refresh": method(
-    Schema.Struct({ refreshToken: Schema.String, protocolVersion: ProtocolVersion }),
-    Tokens,
-  ),
-  /** Authenticates the connection with an access token or an API token. */
+  /** Authenticates the connection with an API token and negotiates protocol version and capabilities. */
   "auth.authenticate": method(
     Schema.Struct({ token: Schema.String, protocolVersion: ProtocolVersion }),
-    Schema.Struct({ principal: Sender }),
+    Schema.Struct({
+      principal: Sender,
+      protocolVersion: ProtocolVersion,
+      supportedVersions: Schema.Array(ProtocolVersion).check(Schema.isMinLength(1)),
+      harnessId: Id,
+      serverRevision: Schema.NonEmptyString,
+      capabilities: HarnessCapabilities,
+    }),
   ),
   /** The actions this server declares; clients advertise support by these names. */
   "actions.list": method(Empty, Schema.Struct({ actions: Schema.Array(ActionDeclaration) })),
@@ -692,4 +680,4 @@ export type ResultOf<M extends MethodName> = Methods[M]["result"]["Type"]
 export const methodNames = Object.keys(methods) as ReadonlyArray<MethodName>
 
 /** The methods a connection may send before it is authenticated. */
-export const authMethods = ["auth.exchange", "auth.refresh", "auth.authenticate"] as const satisfies ReadonlyArray<MethodName>
+export const authMethods = ["auth.authenticate"] as const satisfies ReadonlyArray<MethodName>

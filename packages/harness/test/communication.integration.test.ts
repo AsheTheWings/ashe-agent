@@ -74,7 +74,7 @@ const realOptions = (baseUrl: string): TestServerOptions => {
 
 const login = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -95,7 +95,7 @@ const finished = (view: SessionView, count: number) =>
 const inputs = (body: Record<string, any>) => body.input as ReadonlyArray<Record<string, any>>
 const afterTool = (body: Record<string, any>) => inputs(body).at(-1)?.type === "function_call_output"
 const hasText = (body: Record<string, any>, text: string) => JSON.stringify(body.input).includes(text)
-const serverSender = { kind: "login" as const, loginId: "owner" }
+const serverSender = { kind: "token" as const, tokenId: "owner", name: "owner" }
 
 describe("session communication through a real WebSocket and provider", () => {
   test("session.message without a target creates a session with the caller's effective selection", async () => {

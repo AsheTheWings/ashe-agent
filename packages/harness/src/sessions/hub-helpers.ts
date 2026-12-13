@@ -16,7 +16,14 @@ export const notFound = (what: string) => new ProtocolError({ code: ErrorCode.no
 export const conflict = (message: string) => new ProtocolError({ code: ErrorCode.conflict, message })
 export const invalid = (message: string) => new ProtocolError({ code: ErrorCode.invalidInput, message })
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-export const senderOwner = (sender: Sender) => (sender.kind === "token" ? `token:${sender.tokenId}` : `login:${sender.loginId}`)
+export const senderOwner = (sender: Sender): string => {
+  switch (sender.kind) {
+    case "token":
+      return `token:${sender.tokenId}`
+    case "relay":
+      return `relay:${sender.relayId}`
+  }
+}
 
 const present = <A>(value: A | undefined) => (value === undefined ? { present: false } : { present: true, value })
 

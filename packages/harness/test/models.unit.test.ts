@@ -19,7 +19,6 @@ const sampling = entry({ capabilities: { input: ["text", "image"], temperature: 
 const config = (overrides: Record<string, unknown> = {}) => ({
   providers: { main: { baseURL: "https://api.example.com/v1", apiKeyFile: "/run/key", models: { thinker: reasoning, sampler: sampling } } },
   defaultModel: "main/thinker",
-  githubClientId: "test", githubClientSecretFile: "/run/key", githubCallbackUrl: "http://127.0.0.1/callback", githubOwnerId: 42,
   ...overrides,
 })
 

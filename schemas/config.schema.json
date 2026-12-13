@@ -152,85 +152,6 @@
       "additionalProperties": false,
       "description": "Optional <provider>/<model> ids for the handoff, compaction, research, and title tasks."
     },
-    "origins": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "Browser origins allowed to open a WebSocket connection."
-    },
-    "githubClientId": {
-      "anyOf": [
-        {
-          "type": "string",
-          "minLength": 1
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Client ID of the GitHub OAuth app the owner signs in through."
-    },
-    "githubClientSecretFile": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Path of the protected file holding the GitHub OAuth app's client secret."
-    },
-    "githubCallbackUrl": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The server's sign-in callback URL, <server origin>/v1/auth/github/callback, as the OAuth app registers it."
-    },
-    "githubOwnerId": {
-      "anyOf": [
-        {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Numeric GitHub user ID of the owner, the only account that signs in."
-    },
-    "apiTokenOnly": {
-      "type": "boolean",
-      "description": "Development-only loopback mode authenticating clients by API tokens only, with browser sign-in routes disabled."
-    },
-    "devPasswordFile": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Optional path of the protected file holding the development password the owner signs in with."
-    },
-    "githubUrl": {
-      "type": "string",
-      "description": "Base URL of GitHub's authorize and token endpoints."
-    },
-    "githubApiUrl": {
-      "type": "string",
-      "description": "Base URL of GitHub's REST API."
-    },
     "permission": {
       "anyOf": [
         {
@@ -637,7 +558,7 @@
     "conversionPrlimitPath": {
       "type": "string",
       "pattern": "^\\/",
-      "description": "util-linux prlimit executable that launches bounded conversion and artifact compiler workers."
+      "description": "util-linux prlimit executable that launches bounded conversion workers."
     },
     "conversionDataLimitBytes": {
       "type": "integer",
@@ -850,17 +771,6 @@
       ],
       "description": "WebSocket URL of the harness server the aa CLI connects to."
     },
-    "cliOrigin": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Optional HTTP origin header sent by the aa CLI during development-password sign-in."
-    },
     "cliTokenFile": {
       "anyOf": [
         {
@@ -872,11 +782,6 @@
         }
       ],
       "description": "Optional path of the protected file holding the API token the aa CLI authenticates with."
-    },
-    "cliStateDir": {
-      "type": "string",
-      "pattern": "^\\/",
-      "description": "Directory holding the aa CLI's local client state such as development login credentials."
     },
     "cliHarnessBin": {
       "anyOf": [

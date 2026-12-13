@@ -1,8 +1,7 @@
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { basename, extname } from "node:path"
 import {
-  PASSWORD_SIGN_IN_PATH,
   PROTOCOL_VERSION,
   type CheckpointWindowSnapshotSummary,
   type MethodName,
@@ -13,15 +12,7 @@ import {
   type SessionEvent,
   type SessionObservation,
 } from "@ashe-agent/protocol"
-import {
-  configuredApiToken,
-  deriveHttpBase,
-  deriveOrigin,
-  loadStoredAuth,
-  saveStoredAuth,
-  type CliInputs,
-  type StoredAuth,
-} from "./config.ts"
+import { configuredApiToken, type CliInputs } from "./config.ts"
 
 export interface ActionExecuteParams {
   readonly actionId: string
@@ -59,9 +50,6 @@ interface PendingRpc {
   readonly method: string
 }
 
-const base64url = (buf: Buffer): string =>
-  buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
-
 const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -81,111 +69,16 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
 
 export const guessMediaType = (path: string): string => MEDIA_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream"
 
-/** Sends a single JSON-RPC call over a fresh WebSocket (used for auth.exchange and auth.refresh). */
-export const wsSingleRpc = async <M extends MethodName>(
-  wsUrl: string,
-  method: M,
-  params: ParamsOf<M>,
-  timeoutMs = 15_000,
-): Promise<ResultOf<M>> =>
-  new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl)
-    let settled = false
-    const done = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      fn()
-    }
-    const timer = setTimeout(() => {
-      try {
-        ws.close()
-      } catch {}
-      done(() => reject(new Error(`WebSocket timeout for ${method}`)))
-    }, timeoutMs)
-
-    ws.addEventListener("open", () => {
-      ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }))
-    })
-    ws.addEventListener("message", (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as { result?: ResultOf<M>; error?: { code: number; message: string } }
-        ws.close()
-        if (msg.error !== undefined) done(() => reject(new RpcError(msg.error!.code, msg.error!.message)))
-        else done(() => resolve(msg.result as ResultOf<M>))
-      } catch (err) {
-        ws.close()
-        done(() => reject(err instanceof Error ? err : new Error(String(err))))
-      }
-    })
-    ws.addEventListener("error", () => {
-      done(() => reject(new Error(`WebSocket error for ${method}`)))
-    })
-    ws.addEventListener("close", (ev) => {
-      done(() => reject(new Error(`WebSocket closed (${ev.code}): ${ev.reason}`)))
-    })
-  })
-
-/** Exchanges a development password over PKCE for access and refresh tokens. */
-export const exchangeDevPassword = async (wsUrl: string, origin: string, password: string): Promise<StoredAuth> => {
-  const verifier = base64url(randomBytes(32))
-  const challenge = base64url(createHash("sha256").update(verifier).digest())
-  const httpBase = deriveHttpBase(wsUrl)
-  const res = await fetch(`${httpBase}${PASSWORD_SIGN_IN_PATH}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ origin, challenge, password }),
-  })
-  if (!res.ok) {
-    throw new Error(`password exchange failed: HTTP ${res.status} ${await res.text()}`)
-  }
-  const body = (await res.json()) as { signIn?: string }
-  if (!body.signIn) throw new Error("password exchange returned empty signIn code")
-  const tokens = await wsSingleRpc(wsUrl, "auth.exchange", {
-    code: body.signIn,
-    verifier,
-    protocolVersion: PROTOCOL_VERSION,
-  })
-  return {
-    serverUrl: wsUrl,
-    accessToken: tokens.accessToken,
-    accessTokenExpiresAt: tokens.accessTokenExpiresAt,
-    refreshToken: tokens.refreshToken,
-    refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
-    principal: tokens.principal,
-  }
-}
-
-/** Resolves a bearer token for `serverUrl`: API token file first, else stored dev-login credentials (auto-refreshed). */
+/** Resolves the configured API token for `serverUrl`. */
 export const resolveAuthToken = async (inputs: CliInputs, serverUrl: string): Promise<string> => {
   const apiToken = configuredApiToken(inputs)
   if (apiToken !== null) return apiToken
-  const stored = loadStoredAuth(inputs.cliStateDir, serverUrl)
-  if (stored === null) {
-    throw new Error(
-      `no credentials configured for ${serverUrl}; pass --token-file <path> (from \`ashe-agent token create\`) or run \`aa login --password-file <path>\``,
-    )
-  }
-  if (stored.accessTokenExpiresAt - Date.now() < 180_000) {
-    const refreshed = await wsSingleRpc(serverUrl, "auth.refresh", {
-      refreshToken: stored.refreshToken,
-      protocolVersion: PROTOCOL_VERSION,
-    })
-    const updated: StoredAuth = {
-      serverUrl,
-      accessToken: refreshed.accessToken,
-      accessTokenExpiresAt: refreshed.accessTokenExpiresAt,
-      refreshToken: refreshed.refreshToken,
-      refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt,
-      principal: refreshed.principal,
-    }
-    saveStoredAuth(inputs.cliStateDir, updated)
-    return updated.accessToken
-  }
-  return stored.accessToken
+  throw new Error(
+    `no API token configured for ${serverUrl}; pass --token-file <path> (created with \`ashe-agent token create\`)`,
+  )
 }
 
-/** Typed WebSocket JSON-RPC v1 client for one `aa` invocation. */
+/** Typed WebSocket JSON-RPC v2 client for one `aa` invocation. */
 export class AsheClient {
   private ws: WebSocket | null = null
   private nextId = 1
@@ -445,12 +338,4 @@ export const fetchSnapshotsAndUsage = async (
   }
 
   return { snapshots, usageByCallId, sampledSnapshots }
-}
-
-/** Authenticates a development-password login and persists tokens in `cliStateDir`. */
-export const performDevLogin = async (inputs: CliInputs, serverUrl: string, password: string): Promise<StoredAuth> => {
-  const origin = deriveOrigin(serverUrl, inputs.cliOrigin)
-  const auth = await exchangeDevPassword(serverUrl, origin, password)
-  saveStoredAuth(inputs.cliStateDir, auth)
-  return auth
 }

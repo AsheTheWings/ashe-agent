@@ -1,16 +1,13 @@
 import { Schema } from "effect"
 import {
-  AbsolutePath,
   ModelId,
   NullablePath,
-  Origin,
   PositiveInt,
   WebSocketUrl,
   both,
   configFileInput,
   configuration,
   homeInput,
-  scoped,
   type Input,
   type ProtectedInput,
 } from "@ashe-agent/platform/inputs"
@@ -35,14 +32,6 @@ export const cliCatalog = {
     processes: cli,
     defaults: both(() => null),
   }),
-  cliOrigin: configuration({
-    description: "Optional HTTP origin header sent by the aa CLI during development-password sign-in.",
-    env: "ASHE_AGENT_CLI_ORIGIN",
-    codec: "string",
-    schema: Schema.NullOr(Origin),
-    processes: cli,
-    defaults: both(() => null),
-  }),
   cliTokenFile: configuration({
     description: "Optional path of the protected file holding the API token the aa CLI authenticates with.",
     env: "ASHE_AGENT_CLI_TOKEN_FILE",
@@ -58,14 +47,6 @@ export const cliCatalog = {
     schema: Schema.String,
     processes: cli,
   } satisfies ProtectedInput<typeof Schema.String, CliProcess>,
-  cliStateDir: configuration({
-    description: "Directory holding the aa CLI's local client state such as development login credentials.",
-    env: "ASHE_AGENT_CLI_STATE_DIR",
-    codec: "string",
-    schema: AbsolutePath,
-    processes: cli,
-    defaults: both((dirs) => scoped(dirs, "cli", `${dirs.stateHome}/ashe-agent/cli`)),
-  }),
   cliHarnessBin: configuration({
     description: "Optional path of the ashe-agent executable spawned by `aa exec --local`.",
     env: "ASHE_AGENT_CLI_HARNESS_BIN",
