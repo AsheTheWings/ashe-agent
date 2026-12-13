@@ -19,6 +19,8 @@ import { fileSetup } from "./titles/setup.ts"
 import { configuredModels } from "./models/registry.ts"
 import { databasePath, openDatabase, openDatabaseReadonly, Store } from "./store/database.ts"
 import { dumpDatabase } from "./store/dump.ts"
+import { harnessIdentity } from "./store/identity.ts"
+import { executeRelayPair, parseRelayPairArgs } from "./relay/pair.ts"
 import { parseOtlpHeaders } from "./telemetry/headers.ts"
 import { dumpAgentDbs } from "./agent-dbs/store.ts"
 import { migrationFiles } from "./store/migration-files.ts"
@@ -41,6 +43,8 @@ commands:
   token create <name>      create an API token and print it once
   token list               list active API tokens
   token revoke <name>      revoke an API token
+  relay pair --url <url> --pair-token-file <path> [--token-file <path>]
+                           exchange a one-time pairing token for a relay connector token
   --version                print AsheAgent and the revision this binary was built from
 `
 
@@ -195,10 +199,21 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
     const toolTimePolicy = toolPolicy(inputs.toolTimeoutMs, inputs.toolTimeoutOverrides)
     const execute = executeTool(() => mcp.tools(false), inputs.codeModeLimits, toolTimePolicy)
     const tools = () => [...builtin, ...mcp.tools(true), ...(mcp.tools(false).length === 0 ? [] : [execute])]
+    const relay =
+      inputs.relayUrl !== null && inputs.relayToken !== null
+        ? {
+            url: inputs.relayUrl,
+            token: inputs.relayToken,
+            maxConcurrentStreams: inputs.relayMaxConcurrentStreams,
+            maxFrameBytes: inputs.relayMaxFrameBytes,
+            reconnectMaxMs: inputs.relayReconnectMaxMs,
+          }
+        : undefined
     const layer = ProtocolServer.layer({
       hostname: inputs.listenHost,
       port: inputs.listenPort,
       serverRevision: revision,
+      ...(relay === undefined ? {} : { relay }),
     }).pipe(
       Layer.provideMerge(
         Sessions.layer({
@@ -373,6 +388,38 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
     } finally {
       db.close()
     }
+  },
+
+  async relay(args) {
+    const [action, ...rest] = args
+    if (action !== "pair") {
+      return usageError("relay takes pair --url <base-url> --pair-token-file <path> [--token-file <output-path>]")
+    }
+    const parsed = parseRelayPairArgs(rest)
+    if (Result.isFailure(parsed)) return usageError(parsed.failure)
+    const { profile, inputs } = loadInputsOrExit("relay")
+    const db = openCurrentDatabase(inputs.stateDir)
+    let harnessId: string
+    try {
+      harnessId = harnessIdentity(db)
+    } finally {
+      db.close()
+    }
+    const outputTokenFile =
+      parsed.success.tokenFile !== undefined
+        ? resolve(parsed.success.tokenFile)
+        : (inputs.relayTokenFile ?? join(inputs.stateDir, "relay-token"))
+    const outcome = await executeRelayPair({
+      baseUrl: parsed.success.url,
+      pairTokenFile: resolve(parsed.success.pairTokenFile),
+      outputTokenFile,
+      profile,
+      harnessId,
+      serverRevision: revision,
+      readFile: readDiskFile,
+    })
+    if (Result.isFailure(outcome)) return fail(outcome.failure.message, outcome.failure.exitCode)
+    process.stdout.write(`${JSON.stringify(outcome.success)}\n`)
   },
 })
 

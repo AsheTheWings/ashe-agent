@@ -6,7 +6,7 @@ import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { createApiToken } from "../../src/auth/credentials.ts"
 import type { AuxiliaryModels, Permission } from "../../src/inputs/shapes.ts"
 import type { MemoryLimits } from "../../src/memory/index.ts"
-import { ProtocolServer } from "../../src/server/serve.ts"
+import { ProtocolServer, type ServeRelayOptions } from "../../src/server/serve.ts"
 import type { ModelPort } from "../../src/agent/model.ts"
 import type { Tool } from "../../src/agent/tools.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
@@ -44,6 +44,7 @@ export type TestServerOptions = {
     readonly coherenceIdleMs?: number
     readonly coherenceModel?: string | null
   }
+  readonly relay?: ServeRelayOptions
 }
 
 /**
@@ -163,7 +164,12 @@ export class TestServer {
   }
 
   async start() {
-    const layer = ProtocolServer.layer({ hostname: "127.0.0.1", port: 0, serverRevision: "test-rev" }).pipe(
+    const layer = ProtocolServer.layer({
+      hostname: "127.0.0.1",
+      port: 0,
+      serverRevision: "test-rev",
+      ...(this.options.relay === undefined ? {} : { relay: this.options.relay }),
+    }).pipe(
       Layer.provideMerge(
         Sessions.layer({
           models: this.options.models ?? models,
