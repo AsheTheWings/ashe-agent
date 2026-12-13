@@ -37,12 +37,6 @@ export const ERROR_CLASSES = [
   "snapshot_failed",
   "restore_failed",
   "user_instructions_unreadable",
-  "sign_in_denied",
-  "not_owner",
-  "github_failed",
-  "sign_in_unknown_state",
-  "wrong_password",
-  "sign_in_throttled",
   "attachment_unsupported",
   "conversion_failed",
   "conversion_timeout",
@@ -72,7 +66,6 @@ export const VALIDATION_RESULTS = ["passed", "failed"] as const
 export const QUESTION_OUTCOMES = ["answered", "message", "canceled"] as const
 export const ACTION_OUTCOMES = ["completed", "canceled", "timedOut", "disconnected", "failed"] as const
 export const CHECKPOINT_WINDOW_CAUSES = ["creation", "context_management"] as const
-export const SIGN_IN_OUTCOMES = ["signed_in", "denied", "not_owner", "github_failed", "unknown_state", "wrong_password", "sign_in_throttled"] as const
 export const SUBSCRIPTION_SUPPRESSION_REASONS = ["reentry"] as const
 export const AGENT_DB_OPERATIONS = ["list", "schema", "query", "execute", "delete"] as const
 export const CLIENT_PRIMITIVE_OPERATIONS = [
@@ -141,12 +134,6 @@ export const ATTRIBUTES = {
     type: "string",
     values: CHECKPOINT_WINDOW_CAUSES,
     description: "Why a checkpoint window was built: session creation or ContextManagement.",
-  },
-  "ashe_agent.sign_in.outcome": {
-    type: "string",
-    values: SIGN_IN_OUTCOMES,
-    description:
-      "How a sign-in ended: the owner signed in, the user denied access, another GitHub user, a GitHub failure, an unknown state, a wrong development password, or a throttled password attempt.",
   },
   "ashe_agent.subscription.suppression_reason": {
     type: "string",
@@ -265,14 +252,6 @@ export const SPANS = {
   "ashe_agent.timelines_publish": { description: "Publishing a session's next secondary timelines generation.", attributes: ["error.type"] },
   "ashe_agent.snapshot": { description: "Reading a session's research and secondary timeline files for a turn's snapshot.", attributes: ["error.type"] },
   "ashe_agent.restore": { description: "Completing a rewind's pending restore of research and secondary timeline files.", attributes: ["error.type"] },
-  "ashe_agent.github_sign_in": {
-    description: "One GitHub sign-in callback, from GitHub's redirect to the redirect back to the client.",
-    attributes: ["ashe_agent.sign_in.outcome", "error.type"],
-  },
-  "ashe_agent.password_sign_in": {
-    description: "One development password sign-in, from the password exchange to the sign-in code it answers.",
-    attributes: ["ashe_agent.sign_in.outcome", "error.type"],
-  },
   "ashe_agent.content_retention": {
     description: "Retaining one tool result as a history-owned reference.",
     attributes: ["ashe_agent.content.operation", "ashe_agent.content.outcome", "ashe_agent.content.capture_loss", "error.type"],
@@ -386,11 +365,6 @@ export const LOGS = {
     severity: "WARN",
     description: "MCP tools whose registered names collide, none registered.",
     attributes: ["ashe_agent.tool", "ashe_agent.mcp.collision.servers", "ashe_agent.mcp.collision.tools"],
-  },
-  "ashe_agent.github_token_revoke_failed": {
-    severity: "WARN",
-    description: "Revoking the GitHub token of a sign-in failed; the sign-in's outcome is unchanged.",
-    attributes: ["error.type"],
   },
   "ashe_agent.subscription.suppressed": {
     severity: "WARN",

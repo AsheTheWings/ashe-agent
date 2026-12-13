@@ -20,18 +20,17 @@ import {
 import { completeHostPaths, clearPathCompletionCache } from "../src/sessions/path-completion.ts"
 import { AgentHarness, configuredModel, say } from "./support/agent.ts"
 import { CliRun, Client } from "./support/cli.ts"
-import { signInCode } from "./support/github.ts"
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures/documents", name))
 
 const httpBase = (wsUrl: string) => wsUrl.replace(/^ws:/, "http:").replace(/\/v1\/ws$/, "")
 
-const login = async (url: string) => {
-  const exchange = await signInCode(url)
+const authenticateToken = async (run: CliRun, url: string, name: string) => {
+  const token = (await run.run(["token", "create", name])).stdout.trim()
   const client = await Client.connect(url)
-  const response = await client.request("auth.exchange", { ...exchange, protocolVersion: 1 })
+  const response = await client.request("auth.authenticate", { token, protocolVersion: 2 })
   expect(response.error).toBeUndefined()
-  return { client, token: (response.result as { accessToken: string }).accessToken }
+  return { client, token }
 }
 
 describe("host-path staging, staged upload download, and fs.complete over server", () => {
@@ -43,8 +42,8 @@ describe("host-path staging, staged upload download, and fs.complete over server
       const url = await run.serve()
       const base = httpBase(url)
 
-      const ownerA = await login(url)
-      const ownerB = await login(url)
+      const ownerA = await authenticateToken(run, url, "owner-a")
+      const ownerB = await authenticateToken(run, url, "owner-b")
 
       // Prepare host files: PNG, DOCX, plain text, and oversized PNG (>20 MiB).
       const hostPng = join(externalDir, "diagram.png")
@@ -280,7 +279,7 @@ describe("Agent inline Markdown local image snapshotting and lifecycle", () => {
       writeFileSync(textPath, "hello text")
 
       // Also test staging a host-path attachment via hub.stagePath + claiming it in session.input.
-      const staged = await h.hub.stagePath("login:component", "draft-1", sessionId, "scratch/chart.png")
+      const staged = await h.hub.stagePath("token:component", "draft-1", sessionId, "scratch/chart.png")
       expect(staged.kind).toBe("staged")
       if (staged.kind !== "staged") throw new Error("expected staged attachment")
 

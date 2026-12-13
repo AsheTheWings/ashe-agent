@@ -4,7 +4,7 @@ import { ActionBroker } from "../src/sessions/actions.ts"
 import type { Connection } from "../src/server/websocket.ts"
 import { ManualClock } from "./support/agent.ts"
 
-const principal = { kind: "login" as const, loginId: "owner" }
+const principal = { kind: "token" as const, tokenId: "owner", name: "owner" }
 
 const connection = (id: string): Connection => ({ id, principal, authenticating: false, deadline: null })
 

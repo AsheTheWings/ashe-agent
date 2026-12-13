@@ -1,13 +1,10 @@
 /** Token kinds, told apart by their prefixes. */
-export const TOKEN_PREFIX = { access: "aaa_", refresh: "aar_", api: "aat_" } as const
+export const TOKEN_PREFIX = { api: "aat_" } as const
 
 export type TokenKind = keyof typeof TOKEN_PREFIX
 
-export const ACCESS_TOKEN_TTL_MS = 15 * 60 * 1000
-export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
-
 /** A new token: its prefix and 32 random bytes in base64url. */
-export const newToken = (kind: TokenKind): string =>
+export const newToken = (kind: TokenKind = "api"): string =>
   `${TOKEN_PREFIX[kind]}${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`
 
 /** The kind a token's prefix names, or null for a token of no known shape. */

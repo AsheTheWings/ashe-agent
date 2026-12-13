@@ -25,7 +25,7 @@ const withServer = async (body: (server: TestServer, token: string) => Promise<v
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }

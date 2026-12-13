@@ -121,7 +121,6 @@ export const startLocalHarnessServer = async (opts: {
   const baseEnv: Record<string, string | undefined> = {
     ...sourceEnv,
     ASHE_AGENT_PROFILE: "development",
-    ASHE_AGENT_API_TOKEN_ONLY: "true",
     ASHE_AGENT_LISTEN_HOST: "127.0.0.1",
     ASHE_AGENT_LISTEN_PORT: "0",
   }

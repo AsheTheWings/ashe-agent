@@ -36,7 +36,7 @@ const item = (
   }) as Item
 const component = (heading: string): Component => ({ type: "state", name: heading, heading, text: `# ${heading}\n\nabout ${heading}`, sources: {} })
 const call = (id: string) => new AIMessage({ content: "", tool_calls: [{ id, name: "echo", args: { text: id }, type: "tool_call" }] })
-const user = (text: string) => ({ kind: "user" as const, inputId: text, text, sender: { kind: "login" as const, loginId: "u" } })
+const user = (text: string) => ({ kind: "user" as const, inputId: text, text, sender: { kind: "token" as const, tokenId: "u", name: "u" } })
 const result = (callId: string, text = "out") => ({ kind: "result" as const, callId, name: "echo", content: text, outcome: "success" as const })
 
 describe("blocks", () => {

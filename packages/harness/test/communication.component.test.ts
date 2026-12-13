@@ -31,11 +31,11 @@ const toolRun = (h: AgentHarness, sessionId: string) => ({
 const retainedInput = (h: AgentHarness, draftId: string, text: string) => {
   const bytes = Buffer.from(text)
   const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  const made = h.hub.attachments.create("login:component", draftId, `${draftId}.txt`, "text/plain", bytes.byteLength, Date.now())
-  h.hub.attachments.append("login:component", made.uploadId, 0, bytes.toString("base64"), Date.now())
-  h.hub.attachments.finalize("login:component", made.uploadId, bytes.byteLength, digest, Date.now())
+  const made = h.hub.attachments.create("token:component", draftId, `${draftId}.txt`, "text/plain", bytes.byteLength, Date.now())
+  h.hub.attachments.append("token:component", made.uploadId, 0, bytes.toString("base64"), Date.now())
+  h.hub.attachments.finalize("token:component", made.uploadId, bytes.byteLength, digest, Date.now())
   const attachmentId = h.hub.store.db.query<{ attachment_id: string }, [string]>(
-    "SELECT attachment_id FROM uploads WHERE owner_id = 'login:component' AND upload_id = ?",
+    "SELECT attachment_id FROM uploads WHERE owner_id = 'token:component' AND upload_id = ?",
   ).get(made.uploadId)!.attachment_id
   return {
     attachmentId,
@@ -791,7 +791,7 @@ describe("session communication tools", () => {
 
       const firstRunId = h.hub.store.turns(source)[0]!.runId
       h.model.next(say("edited reply"), say("observer saw edited"))
-      await h.hub.rewind(source, firstRunId, "edited prompt", { kind: "login", loginId: "test" })
+      await h.hub.rewind(source, firstRunId, "edited prompt", { kind: "token", tokenId: "test", name: "test" })
       await h.turnsEnded(source, 1)
       await h.turnsEnded(observer, 3)
 

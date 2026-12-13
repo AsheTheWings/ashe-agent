@@ -4,8 +4,6 @@ import { join } from "node:path"
 import type { Subprocess } from "bun"
 import { removeTree } from "../../src/sessions/files.ts"
 
-import { FakeGithub } from "./github.ts"
-
 const main = join(import.meta.dir, "../../src/main.ts")
 
 /** Bounded wait for a condition, polling every 10 ms. */
@@ -26,7 +24,6 @@ export const waitFor = async <A>(what: string, check: () => A | undefined | Prom
  * serves the model `test/model` at `modelBaseUrl`, with a synthetic key.
  */
 export class CliRun {
-  readonly github = new FakeGithub()
   readonly dir = mkdtempSync(join(tmpdir(), "ashe-agent-cli-"))
   readonly stateDir = join(this.dir, "state")
   readonly env: Record<string, string>
@@ -41,8 +38,6 @@ export class CliRun {
     const keyFile = join(this.dir, "provider-api-key")
     writeFileSync(keyFile, "sk-synthetic-test-key")
     chmodSync(keyFile, 0o600)
-    const githubKey = join(this.dir, "github-key")
-    writeFileSync(githubKey, "synthetic-github-secret", { mode: 0o600 })
     this.env = {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: this.dir,
@@ -54,13 +49,6 @@ export class CliRun {
       }),
       ASHE_AGENT_DEFAULT_MODEL: "test/model",
       ASHE_AGENT_LISTEN_PORT: "0",
-      ASHE_AGENT_GITHUB_CLIENT_ID: "test-client",
-      ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE: githubKey,
-      ASHE_AGENT_GITHUB_CALLBACK_URL: "http://127.0.0.1/callback",
-      ASHE_AGENT_GITHUB_OWNER_ID: "42",
-      ASHE_AGENT_GITHUB_URL: this.github.base,
-      ASHE_AGENT_GITHUB_API_URL: this.github.base,
-      ASHE_AGENT_ORIGINS: JSON.stringify(["http://127.0.0.1:5173"]),
       OTEL_TRACES_EXPORTER: "none",
       OTEL_METRICS_EXPORTER: "none",
       OTEL_LOGS_EXPORTER: "none",
@@ -125,7 +113,6 @@ export class CliRun {
 
   async cleanup() {
     await this.stopServers()
-    this.github.stop()
     removeTree(this.dir)
   }
 }

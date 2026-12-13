@@ -99,11 +99,11 @@ const runProtocolRequests = async () => {
   await server.start()
   try {
     const wrong = await Client.connect(server.url)
-    expect((await wrong.request("auth.exchange", { code: marker.password, verifier: "wrong", protocolVersion: 1 })).error).toBeDefined()
+    expect((await wrong.request("auth.authenticate", { token: marker.password, protocolVersion: 2 })).error).toBeDefined()
     const owner = await Client.connect(server.url)
-    expect((await owner.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+    expect((await owner.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
     const tokenClient = await Client.connect(server.url)
-    expect((await tokenClient.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+    expect((await tokenClient.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
     const created = await tokenClient.request("session.create", {})
     const sessionId = created.result.session.id as string
     expect((await tokenClient.request("session.input", { sessionId, text: marker.input })).error).toBeUndefined()
@@ -327,8 +327,8 @@ describe("telemetry", () => {
 
     const spans = telemetry.spans().filter((span) => !before.has(span))
     const methods = spans.filter((span) => span.name === "ashe_agent.request").map((span) => span.attributes["rpc.method"])
-    expect(methods).toEqual(expect.arrayContaining(["auth.exchange", "auth.authenticate", "session.create", "session.input", "unknown"]))
-    expect(spans.some((span) => span.attributes["rpc.method"] === "auth.exchange" && span.attributes["error.type"] === "authentication_failed")).toBe(true)
+    expect(methods).toEqual(expect.arrayContaining(["auth.authenticate", "session.create", "session.input", "unknown"]))
+    expect(spans.some((span) => span.attributes["rpc.method"] === "auth.authenticate" && span.attributes["error.type"] === "authentication_failed")).toBe(true)
     const missing = spans.find((span) => span.name === "ashe_agent.request" && span.attributes["error.type"] === "not_found")
     expect(missing).toBeDefined()
 
@@ -638,7 +638,7 @@ describe("telemetry", () => {
     try {
       const client = await Client.connect(server.url)
       try {
-        expect((await client.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+        expect((await client.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
         const created = await client.request("session.create", {})
         const sessionId = created.result.session.id as string
         expect((await client.request("session.input", { sessionId, text: "first", mode: "steer" })).error).toBeUndefined()

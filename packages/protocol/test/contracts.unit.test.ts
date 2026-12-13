@@ -6,7 +6,10 @@ import {
   Measurement,
   ModelCallDiscarded,
   OwnerIdentity,
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSIONS,
   SelectionPatch,
+  Sender,
   SessionProviderUsage,
   SessionSummary,
   UploadStatus,
@@ -222,6 +225,49 @@ describe("owner contracts", () => {
     const principal = { kind: "token", tokenId: "t1", name: "client" } as const
     expect(decodes(OwnerIdentity, { principal, credentialExpiresAt: null, harnessId: "h1" })).toBe(true)
     expect(decodes(OwnerIdentity, { principal, credentialExpiresAt: 10, harnessId: "h1" })).toBe(true)
+  })
+
+  test("protocol v2 narrows Sender to token and relay and returns handshake capabilities", () => {
+    expect(PROTOCOL_VERSION).toBe(2)
+    expect(PROTOCOL_VERSIONS).toEqual([2])
+    expect("auth.exchange" in methods).toBe(false)
+    expect("auth.refresh" in methods).toBe(false)
+    expect(decodes(Sender, { kind: "token", tokenId: "t1", name: "cli" })).toBe(true)
+    expect(decodes(Sender, { kind: "relay", relayId: "r1", label: "web" })).toBe(true)
+    expect(decodes(Sender, { kind: "login", loginId: "l1" })).toBe(false)
+    expect(
+      decodes(methods["auth.authenticate"].result, {
+        principal: { kind: "token", tokenId: "t1", name: "cli" },
+        protocolVersion: 2,
+        supportedVersions: [2],
+        harnessId: "h-1",
+        serverRevision: "rev-1",
+        capabilities: {
+          clientPrimitives: true,
+          agentDbs: true,
+          sharedMemory: true,
+          stagePath: true,
+          fsComplete: true,
+        },
+      }),
+    ).toBe(true)
+    expect(
+      decodes(methods["auth.authenticate"].result, {
+        principal: { kind: "token", tokenId: "t1", name: "cli" },
+        protocolVersion: 2,
+        supportedVersions: [2],
+        harnessId: "h-1",
+        serverRevision: "rev-1",
+        capabilities: {
+          clientPrimitives: true,
+          agentDbs: true,
+          sharedMemory: true,
+          stagePath: true,
+          fsComplete: true,
+          extra: true,
+        },
+      }),
+    ).toBe(false)
   })
 
   test("resumable upload identity is stable across offset and finalization states", () => {

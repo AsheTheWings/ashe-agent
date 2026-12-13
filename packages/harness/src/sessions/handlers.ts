@@ -1,8 +1,9 @@
-import { ErrorCode, type SessionEvent } from "@ashe-agent/protocol"
+import { ErrorCode, type Sender, type SessionEvent } from "@ashe-agent/protocol"
 import type { Connection, Handlers } from "../server/websocket.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { AttachmentError } from "../content/attachments.ts"
 import type { SessionHub } from "./hub.ts"
+import { senderOwner } from "./hub-helpers.ts"
 
 /**
  * The session methods of the protocol over a hub, and the cleanup to run
@@ -10,8 +11,7 @@ import type { SessionHub } from "./hub.ts"
  * per session; subscribing again replaces it.
  */
 export const sessionHandlers = (hub: SessionHub) => {
-  const ownerId = (principal: { readonly kind: "token" | "login"; readonly tokenId?: string; readonly loginId?: string }) =>
-    principal.kind === "token" ? `token:${principal.tokenId}` : `login:${principal.loginId}`
+  const ownerId = (principal: Sender) => senderOwner(principal)
   const upload = <A>(action: () => A): A => {
     try {
       return action()

@@ -12,7 +12,6 @@ export interface GlobalOptions {
   readonly home?: string
   readonly config?: string
   readonly server?: string
-  readonly origin?: string
   readonly tokenFile?: string
   readonly json: boolean
 }
@@ -29,7 +28,6 @@ const GLOBAL_VALUE_FLAGS = new Map<string, keyof Omit<GlobalOptions, "json">>([
   ["--home", "home"],
   ["--config", "config"],
   ["--server", "server"],
-  ["--origin", "origin"],
   ["--token-file", "tokenFile"],
 ])
 
@@ -63,7 +61,6 @@ export const parseGlobalArgv = (argv: ReadonlyArray<string>): ParsedInvocation =
     home?: string
     config?: string
     server?: string
-    origin?: string
     tokenFile?: string
     json: boolean
   } = { json: false }
@@ -367,7 +364,6 @@ global options:
   --home <dir>              Scope config, state, and local server under <dir> (ASHE_AGENT_HOME)
   --config <path>           CLI config file path (ASHE_AGENT_CLI_CONFIG_FILE)
   --server <url>            Harness WebSocket or HTTP URL (ASHE_AGENT_CLI_SERVER_URL)
-  --origin <url>            Origin header for development-password sign-in (ASHE_AGENT_CLI_ORIGIN)
   --token-file <path>       Protected 0600 file holding an API token (ASHE_AGENT_CLI_TOKEN_FILE)
   --json                    Emit machine-readable JSON output
   --version                 Print aa and its build revision
@@ -381,8 +377,6 @@ commands:
   acp [opts]                Run a stable ACP v1 stdio JSON-RPC server (remote, or --local ephemeral server;
                             --auto-approve ask|once|always|reject [default: ask],
                             --on-question surface|skip|fail [default: surface], --out <dir>)
-  login --password-file <p> Sign in to a development server via password exchange
-  logout                    Remove saved development sign-in credentials
   check                     Validate CLI configuration and print resolved paths and server URL
   models                    List configured models and default model
   titles                    List configured titles and default title

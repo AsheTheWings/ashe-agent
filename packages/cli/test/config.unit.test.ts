@@ -2,8 +2,6 @@ import { describe, expect, test } from "bun:test"
 import type { FileRead, Sources } from "@ashe-agent/platform/inputs"
 import {
   configuredApiToken,
-  deriveHttpBase,
-  deriveOrigin,
   InputValidationError,
   resolveCliInputs,
 } from "../src/config.ts"
@@ -33,16 +31,14 @@ describe("resolveCliInputs", () => {
     const inputs = resolveCliInputs({ json: false }, makeSources({}))
     expect(inputs.home).toBeNull()
     expect(inputs.cliConfigFile).toBe("/home/alice/.config/ashe-agent/cli.json")
-    expect(inputs.cliStateDir).toBe("/home/alice/.local/state/ashe-agent/cli")
     expect(inputs.cliServerUrl).toBeNull()
     expect(configuredApiToken(inputs)).toBeNull()
   })
 
-  test("scopes cliConfigFile and cliStateDir under ASHE_AGENT_HOME from env or --home flag", () => {
+  test("scopes cliConfigFile under ASHE_AGENT_HOME from env or --home flag", () => {
     const fromEnv = resolveCliInputs({ json: false }, makeSources({ ASHE_AGENT_HOME: "/srv/aa" }))
     expect(fromEnv.home).toBe("/srv/aa")
     expect(fromEnv.cliConfigFile).toBe("/srv/aa/cli.json")
-    expect(fromEnv.cliStateDir).toBe("/srv/aa/cli")
 
     const fromFlag = resolveCliInputs(
       { json: false, home: "/srv/override" },
@@ -50,7 +46,6 @@ describe("resolveCliInputs", () => {
     )
     expect(fromFlag.home).toBe("/srv/override")
     expect(fromFlag.cliConfigFile).toBe("/srv/override/cli.json")
-    expect(fromFlag.cliStateDir).toBe("/srv/override/cli")
   })
 
   test("layers cli.json, environment, CLI flags, and 0600 protected token file", () => {
@@ -102,14 +97,5 @@ describe("resolveCliInputs", () => {
 
     const inlineSecret = makeSources({}, { "/home/alice/.config/ashe-agent/cli.json": { text: JSON.stringify({ cliToken: "tok-inline" }), mode: 0o644 } })
     expect(() => resolveCliInputs({ json: false }, inlineSecret)).toThrow(InputValidationError)
-  })
-})
-
-describe("deriveHttpBase and deriveOrigin", () => {
-  test("maps ws/wss URLs to http/https bases and derives origins", () => {
-    expect(deriveHttpBase("ws://127.0.0.1:4193/v1/ws")).toBe("http://127.0.0.1:4193")
-    expect(deriveHttpBase("wss://agent.example.com/sub/v1/ws")).toBe("https://agent.example.com/sub")
-    expect(deriveOrigin("wss://agent.example.com/sub/v1/ws", null)).toBe("https://agent.example.com")
-    expect(deriveOrigin("ws://127.0.0.1:4193/v1/ws", "http://127.0.0.1:5173")).toBe("http://127.0.0.1:5173")
   })
 })

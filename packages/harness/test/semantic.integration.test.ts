@@ -146,6 +146,7 @@ describe("semantic history migrations", () => {
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -238,6 +239,7 @@ describe("semantic history migrations", () => {
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -349,6 +351,7 @@ describe("semantic history migrations", () => {
         "0050_remove_chat_boundaries.sql",
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
+        "0053_remove_browser_logins.sql",
       ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
@@ -466,13 +469,13 @@ describe("retained attachments and uploads", () => {
       await h.calls(1)
       const uploads = new AttachmentStore(h.db, limits)
       const createdAt = Date.now()
-      const created = uploads.create("login:component", "draft", "keep.txt", "text/plain", 5, createdAt)
-      uploads.append("login:component", created.uploadId, 0, Buffer.from("hel").toString("base64"), createdAt + 1)
-      uploads.append("login:component", created.uploadId, 3, Buffer.from("lo").toString("base64"), createdAt + 2)
-      uploads.finalize("login:component", created.uploadId, 5, digest, createdAt + 3)
+      const created = uploads.create("token:component", "draft", "keep.txt", "text/plain", 5, createdAt)
+      uploads.append("token:component", created.uploadId, 0, Buffer.from("hel").toString("base64"), createdAt + 1)
+      uploads.append("token:component", created.uploadId, 3, Buffer.from("lo").toString("base64"), createdAt + 2)
+      uploads.finalize("token:component", created.uploadId, 5, digest, createdAt + 3)
       const attachment = h.db
         .query<{ attachment_id: string }, [string, string]>("SELECT attachment_id FROM uploads WHERE owner_id = ? AND upload_id = ?")
-        .get("login:component", created.uploadId)!.attachment_id
+        .get("token:component", created.uploadId)!.attachment_id
       const inputId = h.hub.input(id, "with file", "steer", h.sender, {
         attachments: [
           {
@@ -559,10 +562,10 @@ describe("retained attachments and uploads", () => {
       const id = h.create()
       const uploads = new AttachmentStore(h.db, limits)
       const now = Date.now()
-      const created = uploads.create("login:component", "draft", "fork.txt", "text/plain", 5, now)
-      uploads.append("login:component", created.uploadId, 0, Buffer.from("hel").toString("base64"), now + 1)
-      uploads.append("login:component", created.uploadId, 3, Buffer.from("lo").toString("base64"), now + 2)
-      uploads.finalize("login:component", created.uploadId, 5, digest, now + 3)
+      const created = uploads.create("token:component", "draft", "fork.txt", "text/plain", 5, now)
+      uploads.append("token:component", created.uploadId, 0, Buffer.from("hel").toString("base64"), now + 1)
+      uploads.append("token:component", created.uploadId, 3, Buffer.from("lo").toString("base64"), now + 2)
+      uploads.finalize("token:component", created.uploadId, 5, digest, now + 3)
       const attachment = h.db
         .query<{ attachment_id: string }, [string]>("SELECT attachment_id FROM uploads WHERE upload_id = ?")
         .get(created.uploadId)!.attachment_id
@@ -622,9 +625,9 @@ describe("retained attachments and uploads", () => {
       const refs = ["alpha.txt", "beta.txt"].map((name, index) => {
         const bytes = Buffer.from(index === 0 ? "a" : "b")
         const sha = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-        const created = uploads.create("login:component", "rewind", name, "text/plain", bytes.byteLength, now + index * 10)
-        uploads.append("login:component", created.uploadId, 0, bytes.toString("base64"), now + index * 10 + 1)
-        uploads.finalize("login:component", created.uploadId, bytes.byteLength, sha, now + index * 10 + 2)
+        const created = uploads.create("token:component", "rewind", name, "text/plain", bytes.byteLength, now + index * 10)
+        uploads.append("token:component", created.uploadId, 0, bytes.toString("base64"), now + index * 10 + 1)
+        uploads.finalize("token:component", created.uploadId, bytes.byteLength, sha, now + index * 10 + 2)
         const attachmentId = h.db
           .query<{ attachment_id: string }, [string]>("SELECT attachment_id FROM uploads WHERE upload_id = ?")
           .get(created.uploadId)!.attachment_id
@@ -1087,7 +1090,7 @@ describe("native history after restart and rewind", () => {
         kind: "user",
         inputId: "history-input",
         text: "question",
-        sender: { kind: "login", loginId: "owner" },
+        sender: { kind: "token", tokenId: "owner", name: "owner" },
       },
     )
     store.conversation.beginModelCall(

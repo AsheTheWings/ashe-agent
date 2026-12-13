@@ -1,6 +1,4 @@
 import { Context, Effect, Layer } from "effect"
-import type { GithubSignInConfig } from "../auth/github.ts"
-import type { PasswordSignInConfig } from "../auth/password.ts"
 import { sessionHandlers } from "../sessions/handlers.ts"
 import { senderOwner } from "../sessions/hub-helpers.ts"
 import { Sessions } from "../sessions/hub.ts"
@@ -10,13 +8,7 @@ import { startWebSocketServer, type WebSocketServer } from "./websocket.ts"
 export interface ServeOptions {
   readonly hostname: string
   readonly port: number
-  readonly origins: ReadonlyArray<string>
-  /** The GitHub OAuth app the owner signs in through; null removes the GitHub routes. */
-  readonly github: GithubSignInConfig | null
-  /** The development password the owner signs in with; null removes the password route. */
-  readonly password: PasswordSignInConfig | null
-  /** The owner's user ID, carried by every login either sign-in creates; null in API-token-only mode. */
-  readonly ownerId: number | null
+  readonly serverRevision?: string
 }
 
 /** The listening protocol server over the session hub, stopped when its layer is released. */

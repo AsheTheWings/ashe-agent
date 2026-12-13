@@ -89,7 +89,7 @@ const serveInputs = () => {
 const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<string>) => Promise<void>> => ({
   async serve(args) {
     if (args.length > 0) usageError("serve takes no arguments")
-    const { sources, profile, inputs, apiKeys, otlpHeaders } = serveInputs()
+    const { sources, inputs, apiKeys, otlpHeaders } = serveInputs()
     const models = configuredModels(inputs.providers)
     openCurrentDatabase(inputs.stateDir).close()
     // The agent loop's libraries load only for serve, so operator commands start quickly.
@@ -195,33 +195,10 @@ const makeCommands = (revision: string): Record<string, (args: ReadonlyArray<str
     const toolTimePolicy = toolPolicy(inputs.toolTimeoutMs, inputs.toolTimeoutOverrides)
     const execute = executeTool(() => mcp.tools(false), inputs.codeModeLimits, toolTimePolicy)
     const tools = () => [...builtin, ...mcp.tools(true), ...(mcp.tools(false).length === 0 ? [] : [execute])]
-    const tokenOnly = profile === "development" && inputs.apiTokenOnly
-    const ownerId = tokenOnly ? null : inputs.githubOwnerId
     const layer = ProtocolServer.layer({
       hostname: inputs.listenHost,
       port: inputs.listenPort,
-      origins: inputs.origins,
-      github:
-        !tokenOnly &&
-        ownerId !== null &&
-        inputs.githubClientId !== null &&
-        inputs.githubClientSecret !== null &&
-        inputs.githubCallbackUrl !== null
-          ? {
-              clientId: inputs.githubClientId,
-              clientSecret: inputs.githubClientSecret,
-              callbackUrl: inputs.githubCallbackUrl,
-              ownerId,
-              githubUrl: inputs.githubUrl,
-              githubApiUrl: inputs.githubApiUrl,
-            }
-          : null,
-      // Resolve refuses a password file in any other profile, so development holds the only one.
-      password:
-        !tokenOnly && profile === "development" && ownerId !== null && inputs.devPassword !== null
-          ? { ownerId, secret: inputs.devPassword }
-          : null,
-      ownerId,
+      serverRevision: revision,
     }).pipe(
       Layer.provideMerge(
         Sessions.layer({

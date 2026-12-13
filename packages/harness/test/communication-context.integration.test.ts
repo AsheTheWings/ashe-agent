@@ -23,7 +23,7 @@ describe("cross-session input through a context workflow restart", () => {
       await server.start()
       const token = server.token("owner")
       const client = await Client.connect(server.url)
-      const auth = await client.request("auth.authenticate", { token, protocolVersion: 1 })
+      const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
       expect(auth.error).toBeUndefined()
       const create = async () => {
         const made = await client.request("session.create", {})
@@ -80,7 +80,7 @@ describe("cross-session input through a context workflow restart", () => {
       await server.restart()
       const afterRestart = await Client.connect(server.url)
       try {
-        expect((await afterRestart.request("auth.authenticate", { token, protocolVersion: 1 })).error).toBeUndefined()
+        expect((await afterRestart.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
         const restored = await SessionView.open(server.url, token, source)
         const observed = await afterRestart.request("session.observe", { sessionId: source })
         expect(observed.error).toBeUndefined()

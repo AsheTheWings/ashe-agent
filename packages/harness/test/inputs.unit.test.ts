@@ -4,7 +4,6 @@ import { readProtectedFile, readProviderKeys, resolveInputs, type FileRead, type
 
 const dirs = { home: "/home/owner", configHome: "/home/owner/.config", stateHome: "/home/owner/.local/state", cacheHome: "/home/owner/.cache" }
 const configPath = "/home/owner/.config/ashe-agent/config.json"
-const githubKeyPath = "/run/ashe-agent/github-key"
 const keyPath = "/run/ashe-agent/exa-api-key"
 
 const modelEntry = { limit: { context: 400_000 }, capabilities: { input: ["text", "image"] } }
@@ -17,7 +16,7 @@ const sources = (
 ): Sources => ({
   env: { ASHE_AGENT_PROFILE: "development", ...env },
   dirs,
-  readFile: (path) => files[path] ?? (path === githubKeyPath ? { kind: "ok", text: "synthetic-github-secret", mode: 0o600 } : { kind: "absent" }),
+  readFile: (path) => files[path] ?? { kind: "absent" },
 })
 
 const protectedFile = (text: string, mode = 0o600): FileRead => ({ kind: "ok", text, mode })
@@ -25,10 +24,6 @@ const configFile = (config: unknown): FileRead => ({ kind: "ok", text: JSON.stri
 
 /** Process input that satisfies every input serve requires in development, with the Exa key file as a protected input. */
 const serveEnv = {
-  ASHE_AGENT_GITHUB_CLIENT_ID: "test",
-  ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE: githubKeyPath,
-  ASHE_AGENT_GITHUB_CALLBACK_URL: "http://127.0.0.1/callback",
-  ASHE_AGENT_GITHUB_OWNER_ID: "42",
   ASHE_AGENT_EXA_API_KEY_FILE: keyPath,
   ASHE_AGENT_PROVIDERS: JSON.stringify(providers),
   ASHE_AGENT_DEFAULT_MODEL: "main/model-a",
@@ -107,10 +102,27 @@ describe("defaults", () => {
     expect(issuesOf(resolution).sort()).toEqual([
       "ASHE_AGENT_DEPLOYMENT_ENVIRONMENT",
       "ASHE_AGENT_LISTEN_PORT",
-      "ASHE_AGENT_ORIGINS",
       "ASHE_AGENT_USER_TIME_ZONE",
       "OTEL_EXPORTER_OTLP_ENDPOINT",
     ])
+  })
+
+  test("production serve resolves cleanly without OAuth, password, or origins inputs", () => {
+    const resolution = resolveInputs(
+      "serve",
+      sources(
+        {
+          ...serveEnv,
+          ASHE_AGENT_PROFILE: "production",
+          ASHE_AGENT_LISTEN_PORT: "7420",
+          ASHE_AGENT_USER_TIME_ZONE: "UTC",
+          ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
+          OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
+        },
+        serveFiles,
+      ),
+    )
+    expect(resolution.ok).toBe(true)
   })
 
   test("a process validates only the inputs it uses", () => {
@@ -195,11 +207,6 @@ describe("malformed values", () => {
   test("a relative path is refused", () => {
     const resolution = resolveInputs("token", sources({ ASHE_AGENT_STATE_DIR: "state" }))
     expect(issuesOf(resolution)).toEqual(["ASHE_AGENT_STATE_DIR"])
-  })
-
-  test("an origin with a path is refused", () => {
-    const env = { ...serveEnv, ASHE_AGENT_ORIGINS: JSON.stringify(["https://example.com/app"]) }
-    expect(issuesOf(resolveInputs("serve", sources(env, serveFiles)))).toEqual(["ASHE_AGENT_ORIGINS"])
   })
 
   test("an unknown config file key is refused", () => {
@@ -330,99 +337,6 @@ describe("layer precedence", () => {
   })
 })
 
-describe("GitHub inputs", () => {
-  test("the OAuth app is required in production and optional in development, the owner in both", () => {
-    const production = { ...serveEnv, ASHE_AGENT_PROFILE: "production" } as Record<string, string>
-    for (const name of ["ASHE_AGENT_GITHUB_CLIENT_ID", "ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE", "ASHE_AGENT_GITHUB_CALLBACK_URL", "ASHE_AGENT_GITHUB_OWNER_ID"]) delete production[name]
-    const productionResolution = resolveInputs("serve", sources(production, serveFiles))
-    expect(productionResolution.ok).toBe(false)
-    if (!productionResolution.ok) {
-      for (const name of ["ASHE_AGENT_GITHUB_CLIENT_ID", "ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE", "ASHE_AGENT_GITHUB_CALLBACK_URL", "ASHE_AGENT_GITHUB_OWNER_ID"]) {
-        expect(productionResolution.issues).toContainEqual({ input: name, problem: `is required in the production profile` })
-      }
-    }
-    const development = { ...serveEnv } as Record<string, string>
-    for (const name of ["ASHE_AGENT_GITHUB_CLIENT_ID", "ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE", "ASHE_AGENT_GITHUB_CALLBACK_URL"]) delete development[name]
-    const developmentResolution = resolveInputs("serve", sources(development, serveFiles))
-    expect(developmentResolution.ok).toBe(false)
-    if (!developmentResolution.ok) {
-      expect(developmentResolution.issues).toEqual([
-        { input: "ASHE_AGENT_DEV_PASSWORD_FILE", problem: "development needs a password file or a GitHub OAuth app" },
-      ])
-    }
-  })
-
-  test("callback URLs and owner IDs are validated, and a missing GitHub secret fails closed", () => {
-    for (const owner of ["0", "-1", "1.5", '"42"']) {
-      expect(issuesOf(resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_GITHUB_OWNER_ID: owner }, serveFiles)))).toContain("ASHE_AGENT_GITHUB_OWNER_ID")
-    }
-    expect(issuesOf(resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_GITHUB_CALLBACK_URL: "/relative" }, serveFiles)))).toContain("ASHE_AGENT_GITHUB_CALLBACK_URL")
-    expect(issuesOf(resolveInputs("serve", sources(serveEnv, { ...serveFiles, [githubKeyPath]: { kind: "absent" } })))).toEqual(["ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE"])
-  })
-})
-
-describe("development password inputs", () => {
-  const passwordFile = "/run/ashe-agent/dev-password"
-  const withoutGithub = (env: Record<string, string>): Record<string, string> => {
-    const rest = { ...env }
-    delete rest.ASHE_AGENT_GITHUB_CLIENT_ID
-    delete rest.ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE
-    delete rest.ASHE_AGENT_GITHUB_CALLBACK_URL
-    return rest
-  }
-
-  test("a development password replaces the GitHub app", () => {
-    const files = { ...serveFiles, [passwordFile]: protectedFile("correct horse battery staple") }
-    const resolution = resolveInputs("serve", sources({ ...withoutGithub(serveEnv), ASHE_AGENT_DEV_PASSWORD_FILE: passwordFile }, files))
-    expect(resolution.ok).toBe(true)
-  })
-
-  test("a partial GitHub app configuration in development is refused", () => {
-    const partial = withoutGithub(serveEnv)
-    partial.ASHE_AGENT_GITHUB_CLIENT_ID = "client-id"
-    const resolution = resolveInputs("serve", sources(partial, serveFiles))
-    expect(resolution.ok).toBe(false)
-    if (!resolution.ok) {
-      expect(resolution.issues).toEqual([
-        { input: "ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE", problem: "is required when configuring a GitHub OAuth app" },
-        { input: "ASHE_AGENT_GITHUB_CALLBACK_URL", problem: "is required when configuring a GitHub OAuth app" },
-      ])
-    }
-  })
-
-  test("short, long, and multiline passwords are refused", () => {
-    for (const password of ["short", "x".repeat(257), "line one\nline two"]) {
-      const files = { ...serveFiles, [passwordFile]: protectedFile(password) }
-      const resolution = resolveInputs("serve", sources({ ...withoutGithub(serveEnv), ASHE_AGENT_DEV_PASSWORD_FILE: passwordFile }, files))
-      expect(resolution.ok).toBe(false)
-      if (!resolution.ok) {
-        expect(resolution.issues).toEqual([
-          { input: "ASHE_AGENT_DEV_PASSWORD_FILE", problem: "want a single-line password of 15 to 256 characters" },
-        ])
-      }
-    }
-  })
-
-  test("a production password file or null GitHub inputs are refused", () => {
-    const files = {
-      ...serveFiles,
-      [passwordFile]: protectedFile("correct horse battery staple"),
-      [configPath]: configFile({ githubClientId: null, githubClientSecretFile: null, githubCallbackUrl: null }),
-    }
-    const resolution = resolveInputs(
-      "serve",
-      sources({ ...withoutGithub(serveEnv), ASHE_AGENT_PROFILE: "production", ASHE_AGENT_DEV_PASSWORD_FILE: passwordFile }, files),
-    )
-    expect(resolution.ok).toBe(false)
-    if (!resolution.ok) {
-      expect(resolution.issues).toContainEqual({ input: "ASHE_AGENT_DEV_PASSWORD_FILE", problem: "only applies to development" })
-      for (const name of ["ASHE_AGENT_GITHUB_CLIENT_ID", "ASHE_AGENT_GITHUB_CLIENT_SECRET_FILE", "ASHE_AGENT_GITHUB_CALLBACK_URL"]) {
-        expect(resolution.issues).toContainEqual({ input: name, problem: "is required in the production profile" })
-      }
-    }
-  })
-})
-
 describe("ASHE_AGENT_HOME", () => {
   test("ASHE_AGENT_HOME scopes server defaults without leaking host skill roots", () => {
     const customHome = "/srv/ashe-isolated/"
@@ -473,26 +387,5 @@ describe("ASHE_AGENT_HOME", () => {
 
     const fromConfig = resolveInputs("token", sources({}, { [configPath]: configFile({ home: "/tmp/other" }) }))
     expect(issuesOf(fromConfig)).toEqual(['config file key "home"'])
-  })
-
-  test("apiTokenOnly allows development loopback serving without browser sign-in and refuses non-loopback or production", () => {
-    const base = {
-      ASHE_AGENT_PROVIDERS: JSON.stringify(providers),
-      ASHE_AGENT_DEFAULT_MODEL: "main/model-a",
-      ASHE_AGENT_API_TOKEN_ONLY: "true",
-    }
-    const ok = resolveInputs("serve", sources(base))
-    if (!ok.ok) throw new Error(JSON.stringify(ok.issues))
-    expect(ok.inputs.apiTokenOnly).toBe(true)
-    expect(ok.inputs.githubOwnerId).toBeNull()
-
-    const nonLoopback = resolveInputs("serve", sources({ ...base, ASHE_AGENT_LISTEN_HOST: "0.0.0.0" }))
-    expect(issuesOf(nonLoopback)).toContain("ASHE_AGENT_LISTEN_HOST")
-
-    const inProd = resolveInputs(
-      "serve",
-      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", ASHE_AGENT_API_TOKEN_ONLY: "true" }, serveFiles),
-    )
-    expect(issuesOf(inProd)).toContain("ASHE_AGENT_API_TOKEN_ONLY")
   })
 })
