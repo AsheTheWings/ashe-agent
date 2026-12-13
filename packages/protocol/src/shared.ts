@@ -19,6 +19,17 @@ export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
+/** Feature flags advertised by a harness during authentication and relay handshakes. */
+export const HarnessCapabilities = Schema.Struct({
+  clientPrimitives: Schema.Boolean,
+  agentDbs: Schema.Boolean,
+  sharedMemory: Schema.Boolean,
+  stagePath: Schema.Boolean,
+  fsComplete: Schema.Boolean,
+})
+
+export type HarnessCapabilities = typeof HarnessCapabilities.Type
+
 /** A sampling temperature from 0 to 2. */
 export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 
