@@ -7,11 +7,15 @@ The terms these docs use, with the meaning they have in AsheAgent.
 - **Server**: the `ashe-agent serve` process. It hosts the harness, keeps
   sessions alive between turns and across client connections, and speaks
   the [protocol](protocol.md).
-- **Client**: any process that speaks the protocol, such as the
-  [web client](web-client.md). A client can disconnect at any time without
-  affecting a session.
-- **Owner**: the one person a server serves, who signs in with GitHub
-  or acts through API tokens.
+- **Client**: any process that speaks the protocol over `/v1/ws` or a
+  multiplexed relay stream, such as the `aa` CLI or a remote relay hub. A
+  client can disconnect at any time without affecting a session.
+- **Owner**: the one person a server serves, acting through API tokens or a
+  paired outbound relay tunnel.
+- **Relay tunnel**: an optional outbound WSS reverse tunnel opened by
+  `ashe-agent serve` to a configured relay hub, multiplexing isolated virtual
+  JSON-RPC streams and bounded virtual HTTP `GET` requests without inbound
+  ports; see [protocol](protocol.md#outbound-relay-protocol).
 - **Session**: a durable conversation: its canonical history, applied
   selection, remembered per-title settings, session directory, shell
   processes, and permission grants.

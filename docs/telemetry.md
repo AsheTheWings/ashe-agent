@@ -8,11 +8,10 @@ SDK through `@effect/opentelemetry`. Command output, such as the URL
 
 ## Signals
 
-Each package defines its own signal slice (`packages/harness/src/telemetry/signals.ts`,
-`packages/web/backend/src/telemetry/signals.ts`,
-`packages/web/chess/src/server/signals.ts`, and shared emitter/composition
-helpers in `packages/platform/src/telemetry/`), and `scripts/generated-files.ts`
-composes them into one versioned catalog (`schemas/signals.json`) with
+`packages/harness/src/telemetry/signals.ts` defines the harness signal catalog
+slice (with emitter and rendering helpers in
+`packages/harness/src/telemetry/catalog.ts`), and `scripts/generated-files.ts`
+renders it into one versioned catalog (`schemas/signals.json`) with
 `bun run generate`, failing closed on conflicting attributes or duplicate
 signal names.
 
@@ -28,12 +27,20 @@ signal names.
   without exporting response bodies, messages, prompts, or credentials. A tool call
   records whether its execution budget expired.
   A code mode program's tool calls are child spans of their `execute` call.
-- `ashe_agent.github_sign_in` covers the GitHub callback and
-  `ashe_agent.password_sign_in` covers a development password exchange; each
-  records one bounded sign-in outcome without secrets. WebSocket
-  authentication is covered by its protocol request span and error class.
-  The sign-in methods, owner identity, and retained content HTTP responses
-  have no separate signal; their only output is the product response.
+- WebSocket authentication and virtual relay JSON-RPC requests are covered by
+  `ashe_agent.request` spans and protocol error classes. Loopback owner
+  identity and retained content HTTP responses have no separate signal; their
+  only output is the product response.
+- Outbound relay lifecycle emits bounded low-cardinality signals:
+  `ashe_agent.relay.connect` spans and `ashe_agent.relay.connections` counters
+  for tunnel connection and handshake attempts, `ashe_agent.relay.streams`
+  counters for virtual stream opens/closes/rejections, `ashe_agent.relay.http`
+  spans and `ashe_agent.relay.http.requests` counters keyed strictly by route
+  template (`identity`, `content`, `upload`, `other`) and outcome, and
+  `ashe_agent.relay.rejected` (ERROR) / `ashe_agent.relay.disconnected` (WARN)
+  logs using stable error classes (`relay_unauthorized`, `relay_revoked`,
+  `relay_harness_mismatch`, `relay_unsupported_version`, `relay_protocol_error`,
+  `relay_disconnected`), never recording tokens or message payloads.
 - Each client action has a span from opening to settlement,
   with its name and bounded outcome; its duration is a histogram. Action
   arguments and results, question text, answer text, and permission notes
@@ -53,23 +60,6 @@ signal names.
   stable error classes (`client_tool_unavailable`, `client_tool_timeout`,
   `client_provider_conflict`) and never exporting title instructions, tool
   arguments, notification text, or image bytes.
-- Artifact work in `packages/web/backend` emits spans for bounded custom TSX
-  compilation (`ashe_agent.artifact.bundle`, with duration histogram
-  `ashe_agent.artifact.bundle.duration`) and artifact operations
-  (`ashe_agent.artifact.operation`), recording bounded operation, kind,
-  source, outcome, and stable error classes (`artifact_bundle_failed`,
-  `artifact_bundle_timeout`, `artifact_bundle_limit`,
-  `artifact_state_conflict`, `artifact_network_denied`,
-  `artifact_rate_limited`) without ever exporting source code, durable state
-  payloads, network origins, or response bodies.
-- Chess work in `packages/web/chess` and `packages/web/backend` emits spans for
-  bounded native Stockfish UCI searches (`ashe_agent.chess.engine`, with
-  duration histogram `ashe_agent.chess.engine.duration`) and web-owned Chess
-  operations (`ashe_agent.chess.operation`, covering game, move, analysis,
-  annotation, snapshot, history, control, coach, and asset reads), using stable
-  error classes (`engine_unavailable`, `engine_busy`, `engine_timeout`,
-  `engine_failed`, `chess_invalid_move`, `chess_wrong_seat`, `chess_not_found`,
-  `chess_invalid_state`) without ever exporting FENs, PGNs, or game IDs.
 - Named agent SQLite database operations emit spans
   (`ashe_agent.agent_db.operation`) and duration histograms
   (`ashe_agent.agent_db.duration`) covering `list`, `schema`, `query`,
@@ -123,18 +113,6 @@ Every signal carries `service.namespace` `ashe-agent`, `service.name`
 `ashe-agent-server`, `service.version` set to the build revision, a
 `service.instance.id` new for each process, and
 `deployment.environment.name` from the server's input.
-
-The built-in web backend starts the same SDK with `service.name`
-`ashe-agent-web`. Its browser diagnostic intake accepts only a bounded
-allowlist from the versioned catalog: `web.sync`, `web.interaction`,
-`web.render_failure`, `web.draft`, and `web.auth`, with only the attributes
-the catalog assigns each name. It rejects message bodies, unknown fields,
-oversized records, excess batches and disallowed origins. Accepted records
-are emitted with their catalog name as both event name and fixed log body,
-and their catalog INFO or WARN severity, through the backend's OTLP exporters; the
-backend holds the only OTLP credentials, and no console or file sink is a
-fallback. Browser drafts, messages, attachments, tokens and tool payloads
-never enter this path.
 
 ## Export
 

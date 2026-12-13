@@ -256,51 +256,13 @@ pair, or the source's stable current files when no later turn exists, and copies
 source's scratch, keeping symlinks, skipping sockets, FIFOs, and devices,
 and refusing a scratch over 2 GiB.
 
-## Web database
+## Identity and credentials
 
-The built-in web backend owns a separate SQLite database, `web.sqlite`,
-under its configured web state directory. It never reads or joins the
-harness's private tables. It stores the bound harness identity, shared
-session organization rows, durable operation receipts, observer cursors,
-one global revision, and five `STRICT` tables for interactive artifacts and
-synced Secondary Window state:
-
-- `artifact_contents`: content-addressed TSX source and compiled browser ESM
-  bundle bytes stored by SHA-256 and garbage-collected when unreferenced on
-  artifact deletion.
-- `artifacts`: owner-scoped custom TSX app definitions (`id`, `kind = 'app'`,
-  `title`, `description`, `current_revision`, `state_json`, `state_version`,
-  `commands_json`, `network_allowlist_json`, timestamps).
-- `artifact_revisions`: immutable per-revision rows referencing `artifacts`
-  (`ON DELETE CASCADE`) and `artifact_contents`.
-- `session_artifacts`: many-to-many session links (`ON DELETE CASCADE` on
-  `artifacts`; no foreign key to `web_sessions`).
-- `session_window_state`: per-session Secondary Window visibility (`is_open`),
-  JSON active target (`app`, `document`, or `builtin`), and strictly monotonic
-  `revision`.
-
-Each accepted semantic organization command, its receipt and its resulting
-revision commit in one transaction; an observer event commits its consumed
-source cursor with every derived organization change. Replayed source events
-are deduplicated by cursor. See [artifacts](artifacts.md).
-
-The binding row records the first online-validated `harnessId` and is not
-rewritten. A different identity refuses reads and mutations while leaving
-the state untouched. Browser drafts are not in this database: they stay
-partitioned in browser storage and are never synchronized as shared
-authority.
-
-Alongside `web.sqlite` under the same configured web state directory, the web
-backend owns a separate `STRICT` SQLite database, `chess.sqlite` (schema owned
-by embedded migrations in `packages/web/chess/migrations` and tracked in its
-`chess_schema_migrations` ledger), storing persistent multi-seat Chess games
-(`chess_games`), move histories and engine evaluations (`chess_moves`), and
-coaching annotations (`chess_annotations`).
-
-The public consistent-dump contract below applies separately to
-the web databases; the companion operating docs own their schedule, repair,
-and copy boundaries. [Authentication](authentication.md) owns identity
-validation.
+`harness_identity` stores the singleton durable opaque `harnessId` of the
+database, and `api_tokens` stores active and revoked API tokens as SHA-256
+hashes with their names, creation times, and last-use timestamps. Persisted
+user senders in `events`, `contents`, and `waiting_input` carry either
+`{ kind: "token", tokenId, name }` or `{ kind: "relay", relayId, label }`.
 
 ## Migrations
 
@@ -321,17 +283,8 @@ process changed meanwhile is refused.
 Reading the status opens the database read-only and writes nothing.
 
 An applied migration is never edited, renamed, or deleted; a change to the
-schema is a new migration.
-
-The web backend has its own ordered migration directory and
-`web_schema_migrations` ledger, plus an embedded ordered migration suite for
-`chess.sqlite` (`packages/web/chess/migrations`, ledger
-`chess_schema_migrations`, checked by a conformance test). Both runners refuse
-drift, gaps, duplicates, and unknown recorded migrations, apply each pending
-file in one transaction, and read status without writing (`ashe-agent-web
-migrate` migrates both databases; `ashe-agent-web migrate status` reports
-both). Startup only validates that every migration is current; it never
-synchronizes the schema.
+schema is a new migration. Startup only validates that every migration is
+current; it never synchronizes the schema.
 
 ## Dumps
 
@@ -356,11 +309,3 @@ validation or dump failure removes every staged temporary without replacing
 existing valid dumps or pruning. Only after all staged dumps rename cleanly are
 stale regular `*.db` files in `<dest-dir>` without a matching live source
 database removed.
-
-`ashe-agent-web db dump <path>` applies the same temporary-name and rename
-contract atomically to `web.sqlite` and, when `chess.sqlite` exists in the web
-state directory, stages and fsyncs a sibling `chess.sqlite` dump in the
-destination directory before renaming both into place at mode `0600` (refusing
-when `<path>` itself has basename `chess.sqlite`). Temporary files live in the
-destination's directory and are removed on failure without replacing existing
-dumps.

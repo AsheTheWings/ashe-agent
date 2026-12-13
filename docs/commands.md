@@ -8,8 +8,8 @@ with status 1.
 
 | Command | What it does |
 | --- | --- |
-| `serve` | Runs the server and prints its WebSocket URL on standard output once it listens. |
-| `check` | Validates `serve`'s inputs, reads its provider API key files, and parses its OTLP headers file, then prints the WebSocket URL `serve` would listen on, without opening the database or listening. With listen port 0 the URL carries port 0, since `serve` picks the port only when it listens. |
+| `serve` | Runs the loopback server (and outbound relay client when configured) and prints its loopback WebSocket URL on standard output once it listens. |
+| `check` | Validates `serve`'s inputs, reads its provider API key files, reads its relay token file when configured, and parses its OTLP headers file, then prints the WebSocket URL `serve` would listen on, without opening the database or listening. With listen port 0 the URL carries port 0, since `serve` picks the port only when it listens. |
 | `migrate` | Creates the state directory and database when absent and applies pending migrations. |
 | `migrate status` | Lists applied and pending migrations without writing; drift fails it. |
 | `db dump <path>` | Writes a consistent copy of the live database to `<path>`. |
@@ -17,37 +17,25 @@ with status 1.
 | `token create <name>` | Creates an API token and prints it once. |
 | `token list` | Lists active API tokens with their creation and last use. |
 | `token revoke <name>` | Revokes an API token and closes its connections. |
+| `relay pair --url <base-url> --pair-token-file <path> [--token-file <output-path>]` | Validates TLS on `<base-url>`, reads an owner-only pairing token file, exchanges `POST <base-url>/v1/relay/pair` with `harnessId` and build revision, validates the returned `relayUrl`, writes the connector token atomically at mode `0600` (defaulting to configured `relayTokenFile` or `<stateDir>/relay-token`), and prints `{ harnessId, harnessRecordId, relayUrl, tokenFile }` without printing any secret. |
 | `--version` | Prints `AsheAgent` and the revision the command was built from. |
 
-`ashe-agent-web` is the built-in backend's separate command. It has
-`serve`, `migrate`, `migrate status`, `db dump <path>`, and `--version`
-with the same exit and validation rules. `serve` starts its observer and
-HTTP/WebSocket listener only after every web migration is current; it
-never synchronizes the schema. `migrate status` opens the web database
-read-only and writes nothing. See [web client](web-client.md) and
-[storage](storage.md#web-database).
-
-`serve`, `db dump`, and the `token` commands refuse
-to run until `migrate` has applied every migration, and `serve` also
-refuses a ledger that drifted from the migrations it carries.
-`db dump-agent-dbs` reads `<state-dir>/agent-dbs/` directly and succeeds as a
-clean no-op when that directory is absent or empty. See
-[storage](storage.md).
-
-The owner signs in with GitHub through the [web client](web-client.md);
-[authentication](authentication.md) describes logins and API tokens.
+`serve`, `db dump`, `token`, and `relay pair` refuse to run until `migrate`
+has applied every migration, and `serve` also refuses a ledger that drifted
+from the migrations it carries. `db dump-agent-dbs` reads
+`<state-dir>/agent-dbs/` directly and succeeds as a clean no-op when that
+directory is absent or empty. See [storage](storage.md).
 
 The agent's read-only session discovery workflow requires the official
-`sqlite3` executable. Bounded PDF/image conversion and custom React/TSX
-artifact compilation both require util-linux `prlimit`. Startup reports
-unavailable paths through the affected operation and never installs either
-prerequisite. Bundle qualification exercises both when they are available,
-as [testing](testing.md#bundle-and-release-gate) describes.
+`sqlite3` executable. Bounded PDF and image conversion requires util-linux
+`prlimit`. Startup reports unavailable paths through the affected operation
+and never installs either prerequisite. Bundle qualification exercises both
+when they are available, as [testing](testing.md#bundle-and-release-gate)
+describes.
 
-Media conversion (`conversion-worker`) and custom app compilation
-(`artifact-bundle-worker`) are internal child-process entry points launched
-by the server under its configured limits. Neither is an operator subcommand
-or a general-purpose execution interface; see [artifacts](artifacts.md) and
+Media conversion (`conversion-worker`) is an internal child-process entry
+point launched by `ashe-agent` under its configured limits. It is not an
+operator subcommand or a general-purpose execution interface; see
 [content](content.md).
 
 ## `aa`
@@ -64,18 +52,15 @@ Global options accepted before or after the subcommand (until `--`):
 - `--home <dir>`: scope config and state under `<dir>` (`ASHE_AGENT_HOME`).
 - `--config <path>`: explicit CLI config file path (`ASHE_AGENT_CLI_CONFIG_FILE`).
 - `--server <url>`: server WebSocket or HTTP URL (HTTP/HTTPS URLs normalize to `/v1/ws`).
-- `--origin <url>`: `Origin` header for development-password sign-in.
 - `--token-file <path>`: owner-only (`0600`) file holding an API token.
 - `--json`: emit machine-readable JSON (or NDJSON for streaming commands).
 - `--version`, `-h`/`--help`: print `aa <revision>` or usage help.
 
 | Command | What it does |
 | --- | --- |
-| `exec [opts] [prompt...]` | Creates a session (or continues an existing one with `--session <sessionId>` and optional `--mode steer\|queue`), submits a prompt (positional, `--file`, `--stdin`, and repeatable `--attach`), handles live actions (`--auto-approve once\|always\|reject`, defaulting to `reject`; `--on-question skip\|fail`, defaulting to `skip`), retries abnormally ended turns with bounded exponential backoff (`--max-retries`, defaulting to `4` consecutive failures and resetting after committed model calls), streams output until idle, and optionally writes session artifacts to `--out <dir>`. Passing `--local` (with optional `--harness-bin <abs-path>`) migrates, mints an ephemeral API token, starts a loopback API-token-only `ashe-agent serve` on port `0` scoped to the active home and config, runs the turn, stops the server, and revokes the token. |
+| `exec [opts] [prompt...]` | Creates a session (or continues an existing one with `--session <sessionId>` and optional `--mode steer\|queue`), submits a prompt (positional, `--file`, `--stdin`, and repeatable `--attach`), handles live actions (`--auto-approve once\|always\|reject`, defaulting to `reject`; `--on-question skip\|fail`, defaulting to `skip`), retries abnormally ended turns with bounded exponential backoff (`--max-retries`, defaulting to `4` consecutive failures and resetting after committed model calls), streams output until idle, and optionally writes session artifacts to `--out <dir>`. Passing `--local` (with optional `--harness-bin <abs-path>`) migrates, mints an ephemeral API token, starts a loopback `ashe-agent serve` on port `0` scoped to the active home and config, runs the turn, stops the server, and revokes the token. |
 | `acp [opts]` | Runs a stable Agent Client Protocol (ACP v1, `protocolVersion: 1`) server over stdio newline-delimited JSON-RPC 2.0, supporting `initialize`, `session/new`, `session/load`, `session/resume`, `session/list`, `session/close`, `session/prompt`, and `session/cancel`. Connects to a configured server or spawns a loopback `--local` server for the ACP connection lifetime, forwards or auto-handles permissions (`--auto-approve ask\|once\|always\|reject`, defaulting to `ask`), surfaces or settles clarifying questions (`--on-question surface\|skip\|fail`, defaulting to `surface`), retries transient abnormal turn failures (`--max-retries`, defaulting to `4`), and optionally writes session artifacts to `--out <dir>`. |
-| `login --password-file <path>` | Exchanges a development password from an owner-only file over PKCE and saves `0600` credentials under the CLI state directory. |
-| `logout` | Deletes stored development sign-in credentials from the CLI state directory. |
-| `check` | Validates CLI inputs and prints the resolved config path, state directory, and server URL. |
+| `check` | Validates CLI inputs and prints the resolved config path, token file path, and server URL. |
 | `models` | Lists configured models and the default model. |
 | `titles` | Lists configured titles and the default title. |
 | `sessions` | Lists sessions with activity, sequence number, model, and title. |
@@ -99,4 +84,4 @@ Global options accepted before or after the subcommand (until `--`):
 | `usage <sessionId>` | Prints per-model-call token usage across snapshots. |
 | `log <sessionId> [--replay compact\|tail\|events] [--follow]` | Replays and optionally follows session events. |
 | `grants <sessionId> [list\|revoke <title> <pos>\|clear <title>]` | Inspects, revokes, or clears persisted session permission grants. |
-| `rpc <method> [jsonParams]` | Invokes any declared JSON-RPC v1 protocol method directly and prints the JSON result. |
+| `rpc <method> [jsonParams]` | Invokes any declared protocol v2 JSON-RPC method directly and prints the JSON result. |
