@@ -1,32 +1,110 @@
 # AsheAgent
 
-AsheAgent is a standalone headless single-owner agent harness: one server
-process (`ashe-agent`) that runs an agent for its owner, with bounded child
-processes for PDF and image conversion, and keeps its sessions alive for any
-number of clients over local loopback WebSockets or an optional outbound WSS
-reverse-tunnel relay. Sessions are durable and shared by every client, with
-steering, queueing, fork, and rewind. The agent calls models through the OpenAI
-Responses API, switches models within a session, and keeps each session's model
-context in checkpoint windows. It works through built-in tools for files,
-documents, images, shell commands, databases, and the web, through
-Harness-Client registered tools, and through MCP servers, called directly or
-from code mode programs, under the owner's permission rules.
+AsheAgent is a standalone cross-OS (Linux, macOS, Windows) single-owner agent
+harness: one background daemon (`ashe-agent`) that runs an agent for its owner,
+with bounded child processes for PDF and image conversion, and keeps its
+sessions alive for any number of clients over local loopback WebSockets and
+concurrent named outbound WSS remote connections. Sessions are durable and
+shared by every client, with steering, queueing, fork, and rewind. The agent
+calls models through the OpenAI Responses API, switches models within a
+session, and keeps each session's model context in checkpoint windows. It works
+through built-in tools for files, documents, images, shell commands, databases,
+and the web, through Harness-Client registered tools, and through MCP servers,
+called directly or from code mode programs, under the owner's permission rules.
 
 AsheAgent is in development. Nothing about it is stable yet, and its
 configuration, protocol, and storage may change incompatibly at any revision.
 
+## Install
+
+Prebuilt multi-OS binaries (`linux-x64`, `linux-arm64`, `darwin-arm64`,
+`darwin-x64`, `windows-x64`) are published to
+[GitHub Releases](https://github.com/AsheTheWings/ashe-agent/releases) with a
+`SHA256SUMS.txt` manifest. Both installers verify the archive's SHA-256 digest
+against `SHA256SUMS.txt` before extracting any files.
+
+Linux and macOS (`~/.local/bin`):
+
+```sh
+curl -fsSL https://github.com/AsheTheWings/ashe-agent/releases/latest/download/install.sh | sh
+```
+
+Windows PowerShell (`%LOCALAPPDATA%\ashe-agent\bin`):
+
+```powershell
+irm https://github.com/AsheTheWings/ashe-agent/releases/latest/download/install.ps1 | iex
+```
+
+Pass `--version <tag>` (`-Version <tag>` on Windows) to install a specific
+SemVer release tag.
+
+## Use
+
+Start the daemon (first-run interactive setup runs automatically on a TTY when
+no provider is configured):
+
+```sh
+ashe-agent up
+```
+
+Connect the running daemon to any compatible remote hub over an outbound WSS
+reverse tunnel (paste the one-time pairing token at the prompt, or pass
+`--pair-token-file <path>`):
+
+```sh
+ashe-agent connect https://hub.example.com
+```
+
+Inspect or manage the daemon, providers, remote connections, autostart, and
+telemetry with `ashe-agent status`, `ashe-agent logs`, `ashe-agent down`,
+`ashe-agent disconnect <name>`, `ashe-agent provider ...`,
+`ashe-agent autostart install`, and `ashe-agent telemetry status`; see
+[commands](docs/commands.md).
+
+Run from a source checkout with `bun packages/harness/src/main.ts <command>`.
+`serve` runs the harness in the foreground; `up` manages a detached background
+daemon with an owner-only local control endpoint. Loopback clients authenticate
+solely via active API tokens; see [authentication](docs/authentication.md).
+
+To drive sessions from a terminal or script, run `aa` (`bun packages/cli/src/main.ts`
+from source) with an owner-only `--token-file` against a running harness, or
+run `aa exec --local` / `aa acp --local` against an ephemeral loopback harness
+scoped to an optional `ASHE_AGENT_HOME` directory; see
+[commands](docs/commands.md#aa).
+
+## Releases and Upgrades
+
+- **Release entry point:** Pushing an annotated or lightweight SemVer 2.0.0 tag
+  `v<version>` on a `main` commit triggers `.github/workflows/ci.yml`, which
+  validates the tag and `main` ancestry, builds and qualifies all five OS
+  archives (`<version>+<revision>` stamped into `ashe-agent --version` and
+  `aa --version`) plus `SHA256SUMS.txt`, publishes the qualified release bundle
+  to the artifact registry's `releases` area, and runs the downstream `release`
+  job to ingest that exact digest and publish the GitHub Release.
+- **Public registry:**
+  [GitHub Releases](https://github.com/AsheTheWings/ashe-agent/releases) hosts
+  the five platform archives (`ashe-agent-{linux-x64,linux-arm64,darwin-arm64,darwin-x64}.tar.gz`,
+  `ashe-agent-windows-x64.zip`), `SHA256SUMS.txt`, `install.sh`, and
+  `install.ps1`.
+- **Consumer upgrade path:** Re-run `install.sh` (Linux/macOS) or `install.ps1`
+  (Windows) with no `--version` for the latest release—or with
+  `--version <tag>` / `-Version <tag>` for a pinned release—and run
+  `ashe-agent restart` so the daemon applies any new migrations and starts the
+  upgraded binary.
+
 ## Repository
 
 The repository is a Bun workspace of seven packages. `packages/platform` holds
-the shared input-layering primitives; `packages/harness` holds the harness
+the shared cross-OS input-layering primitives, isolated Win32 FFI bindings, and
+app-managed protected secret storage; `packages/harness` holds the harness
 input slice, OpenTelemetry SDK and signal catalog, SQLite store, WebSocket
-server, outbound relay client, turn loop, and the `ashe-agent` command;
-`packages/protocol` holds the protocol v2 and relay wire schemas;
-`packages/codemode` holds the interpreter that runs code mode programs;
-`packages/acp` holds the stable ACP v1 adapter over the harness protocol;
-`packages/cli` holds the stateless `aa` CLI client and ACP entry point; and
-`packages/eval` holds the development-only evaluation core and Harbor adapter
-(excluded from shipped artifacts).
+server, daemon lifecycle and local control IPC, multi-connection outbound relay
+manager, turn loop, and the `ashe-agent` command; `packages/protocol` holds the
+protocol v2 and relay wire schemas; `packages/codemode` holds the interpreter
+that runs code mode programs; `packages/acp` holds the stable ACP v1 adapter
+over the harness protocol; `packages/cli` holds the stateless `aa` CLI client
+and ACP entry point; and `packages/eval` holds the development-only evaluation
+core and Harbor adapter (excluded from shipped artifacts).
 
 ## Set up
 
@@ -46,53 +124,23 @@ resolved path and availability. Bundle qualification requires the executable on
 ## Build
 
 `bun run bundle` builds, from a commit with no uncommitted changes,
-`dist/ashe-agent-linux-x64.tar`: the harness executable `bin/ashe-agent`, the
-CLI client `bin/aa`, and the bundled harness and codemode license/notice files.
-`bun run release-gate` tests and qualifies the exact bundle; see
-[testing](docs/testing.md). CI builds the same bundle on every push and
-publishes it to the artifact registry.
-
-## Use
-
-Run the command from the repository with `bun packages/harness/src/main.ts`, or
-as `bin/ashe-agent` from a bundle. A first start in development:
-
-```sh
-bun packages/harness/src/main.ts migrate
-bun packages/harness/src/main.ts token create local
-bun packages/harness/src/main.ts serve
-```
-
-Select the development or production profile through the process-input layer
-described by [configuration](docs/configuration.md) before starting the server.
-`serve` requires configured `providers` (each with its protected `apiKeyFile`)
-and `defaultModel`. Loopback clients authenticate solely via active API tokens;
-see [authentication](docs/authentication.md).
-
-To connect a self-hosted harness to a remote relay hub over an outbound WSS
-reverse tunnel without opening inbound ports, exchange a one-time pairing token
-and configure the relay endpoint and connector token file:
-
-```sh
-bun packages/harness/src/main.ts relay pair \
-  --url https://relay.example.com \
-  --pair-token-file /path/to/pair-token
-```
-
-To drive sessions from a terminal or script, run `bun packages/cli/src/main.ts`
-or `bin/aa` from a bundle with an owner-only `--token-file` against a running
-server, or run `aa exec --local` / `aa acp --local` against an ephemeral
-loopback harness scoped to an optional `ASHE_AGENT_HOME` directory; see
-[commands](docs/commands.md#aa).
+`dist/ashe-agent-linux-x64.tar` (or another `--target <os-arch>`, with optional
+`--version <semver>` and `--vendor-telemetry-endpoint <url>`): the harness
+executable `bin/ashe-agent`, the CLI client `bin/aa`, and the bundled harness
+and codemode license/notice files. `bun run release-bundle` packages all five
+platform archives plus `SHA256SUMS.txt` into `dist/release/` and
+`dist/ashe-agent-release.tar`. `bun run release-gate` tests and qualifies the
+exact bundle; see [testing](docs/testing.md).
 
 ## Documentation
 
 - [Glossary](docs/glossary.md): the terms these docs use.
 - [Commands](docs/commands.md): what each `ashe-agent` and `aa` command does.
 - [Configuration](docs/configuration.md): how inputs reach the server, the
-  config file, profiles, relay inputs, and protected files.
+  config file, profiles, OS directories, remote connections, and protected
+  files.
 - [Authentication](docs/authentication.md): API tokens, owner identity, origin
-  rejection, and outbound relay connector authentication.
+  rejection, and outbound remote connection authentication.
 - [Protocol](docs/protocol.md): protocol v2 capability negotiation, JSON-RPC
   methods, session events, and the multiplexed outbound WSS relay contract.
 - [Sessions](docs/sessions.md): history, input during turns, fork, rewind, and
@@ -110,7 +158,7 @@ loopback harness scoped to an optional `ASHE_AGENT_HOME` directory; see
 - [Model context](docs/model-context.md): what each model call carries,
   developer components, and model switching.
 - [Telemetry](docs/telemetry.md): the traces, metrics, and logs the server
-  emits, and where it exports them.
+  emits, operator OTLP export, and the opt-in vendor lifecycle channel.
 - [Trust model](docs/trust-model.md): what the agent can reach and what limits
   it.
 - [Storage](docs/storage.md): the database, its migrations, and dumps.

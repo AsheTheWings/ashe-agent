@@ -82,16 +82,36 @@ describe("package boundaries", () => {
     const acpDeps = manifestDependencies(await readJson("packages/acp/package.json"))
     const cliDeps = manifestDependencies(await readJson("packages/cli/package.json"))
 
-    // packages/platform has zero dependency on any other workspace package and exposes only inputs
+    // packages/platform has zero dependency on any other workspace package and exposes only inputs, win32, and secrets
     for (const dep of platformDeps) {
       expect(dep.startsWith("@ashe-agent/")).toBe(false)
     }
     const platformManifest = await readJson("packages/platform/package.json")
-    expect(Object.keys((platformManifest.exports ?? {}) as Record<string, unknown>)).toEqual(["./inputs"])
+    expect(Object.keys((platformManifest.exports ?? {}) as Record<string, unknown>)).toEqual([
+      "./inputs",
+      "./win32",
+      "./secrets",
+    ])
     const platformFiles: Array<string> = []
     for await (const path of new Glob("packages/platform/src/**/*").scan(root)) platformFiles.push(path)
     expect(platformFiles.length).toBeGreaterThan(0)
-    expect(platformFiles.every((path) => path.startsWith("packages/platform/src/inputs/"))).toBe(true)
+    expect(
+      platformFiles.every(
+        (path) =>
+          path.startsWith("packages/platform/src/inputs/") ||
+          path.startsWith("packages/platform/src/win32/") ||
+          path.startsWith("packages/platform/src/secrets/"),
+      ),
+    ).toBe(true)
+
+    // bun:ffi imports are isolated to packages/platform/src/win32/
+    const ffiViolations: Array<string> = []
+    for await (const path of new Glob("packages/*/src/**/*.ts").scan(root)) {
+      if (path.startsWith("packages/platform/src/win32/")) continue
+      const text = await read(path)
+      if (/["']bun:ffi["']/.test(text)) ffiViolations.push(path)
+    }
+    expect(ffiViolations).toEqual([])
 
     // packages/acp and packages/cli never depend on @ashe-agent/harness
     for (const deps of [acpDeps, cliDeps]) {
