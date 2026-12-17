@@ -29,8 +29,58 @@ const stat = (pid: number): Stat | null => {
   return Number.isInteger(pgrp) && start !== undefined ? { pgrp, start } : null
 }
 
+/** Parses `ps -ax -o pid=,pgid=` output on macOS/BSD systems without `/proc`. */
+export const parsePsMembers = (output: string, pgid: number): ReadonlyArray<Member> => {
+  const found: Array<Member> = []
+  for (const rawLine of output.split("\n")) {
+    const trimmed = rawLine.trim()
+    if (trimmed.length === 0) continue
+    const parts = trimmed.split(/\s+/)
+    const pid = Number(parts[0])
+    const group = Number(parts[1])
+    if (Number.isInteger(pid) && pid > 0 && group === pgid) {
+      found.push({ pid, start: "" })
+    }
+  }
+  return found
+}
+
+export type PsCommandRunner = (argv: ReadonlyArray<string>) => {
+  readonly exitCode: number
+  readonly stdout: string
+}
+
+const defaultPsRunner: PsCommandRunner = (argv) => {
+  const lookup = Bun.spawnSync([...argv], {
+    stdin: "ignore",
+    stderr: "ignore",
+  })
+  return { exitCode: lookup.exitCode, stdout: lookup.stdout.toString() }
+}
+
+/** Lists live members of process group `pgid` on macOS/BSD using `ps -ax -o pid=,pgid=`. */
+export const psMembers = (pgid: number, runCommand: PsCommandRunner = defaultPsRunner): ReadonlyArray<Member> => {
+  try {
+    const lookup = runCommand(["ps", "-ax", "-o", "pid=,pgid="])
+    if (lookup.exitCode !== 0) return []
+    return parsePsMembers(lookup.stdout, pgid)
+  } catch {
+    return []
+  }
+}
+
+const pgidAlive = (pgid: number): boolean => {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
 /** The processes in group `pgid` now. */
 const members = (pgid: number): ReadonlyArray<Member> => {
+  if (process.platform === "darwin") return psMembers(pgid)
   let entries: Array<string>
   try {
     entries = readdirSync("/proc")
@@ -83,6 +133,15 @@ export class LeftGroup {
    */
   static of(pgid: number, token: string): LeftGroup | null {
     const found = members(pgid)
+    if (process.platform === "darwin") {
+      if (found.length === 0) return null
+      const group = new LeftGroup(pgid, found[0]!)
+      if (found.length === 1) {
+        group.kill()
+        return null
+      }
+      return group
+    }
     const marker = `${HOLDER_VARIABLE}=${token}`
     const holder = found.find((member) => holds(member.pid, marker))
     if (holder === undefined) return null
@@ -96,6 +155,7 @@ export class LeftGroup {
 
   /** Whether the holder still runs in the group, so the group id still names the command's group. */
   live(): boolean {
+    if (process.platform === "darwin") return pgidAlive(this.pgid)
     const info = stat(this.holder.pid)
     return info !== null && info.pgrp === this.pgid && info.start === this.holder.start
   }

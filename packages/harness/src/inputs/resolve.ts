@@ -2,6 +2,7 @@ import { Redacted, Result } from "effect"
 import {
   createInputResolver,
   readProtectedFile,
+  validateTelemetryInputs,
   type FileRead,
   type InputIssue,
   type InputsOf,
@@ -19,7 +20,10 @@ export type Resolution<P extends Process> = ResolutionOf<Catalog, P>
 
 const resolver = createInputResolver<Process, Catalog>(catalog, {
   configFileKey: "configFile",
-  validate: ({ process, profile, values, issues }) => {
+  validate: ({ process, profile, values, explicitKeys, issues }) => {
+    if (process === "serve" || process === "telemetry") {
+      validateTelemetryInputs({ explicitKeys, values, issues })
+    }
     const related: ReadonlyArray<keyof ModelConfig> = [
       "providers",
       "defaultModel",
@@ -32,36 +36,16 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
         issues.push({ input: catalog[issue.key].env, problem: issue.problem })
       }
     }
-    if (process === "serve") {
-      const hasUrl = Object.hasOwn(values, "relayUrl")
-      const hasTokenFile = Object.hasOwn(values, "relayTokenFile")
-      const relayUrl = hasUrl ? (values.relayUrl as string | null) : null
-      const relayTokenFile = hasTokenFile ? (values.relayTokenFile as string | null) : null
-      if (hasUrl && hasTokenFile) {
-        if (relayUrl !== null && relayTokenFile === null) {
-          issues.push({
-            input: catalog.relayTokenFile.env,
-            problem: `must be set when ${catalog.relayUrl.env} is configured`,
-          })
-        } else if (relayUrl === null && relayTokenFile !== null) {
-          issues.push({
-            input: catalog.relayUrl.env,
-            problem: `must be set when ${catalog.relayTokenFile.env} is configured`,
-          })
-        }
-      }
-      if (relayUrl !== null) {
-        const checked = validateRelayWebSocketUrl(relayUrl, profile)
+    if (process === "serve" && Object.hasOwn(values, "connections")) {
+      const connections = values.connections as Readonly<
+        Record<string, { readonly url: string; readonly tokenFile: string; readonly enabled?: boolean }>
+      >
+      for (const [name, entry] of Object.entries(connections)) {
+        const checked = validateRelayWebSocketUrl(entry.url, profile)
         if (Result.isFailure(checked)) {
-          issues.push({ input: catalog.relayUrl.env, problem: checked.failure })
-        }
-      }
-      if (Object.hasOwn(values, "relayToken") && values.relayToken !== null) {
-        const token = Redacted.value(values.relayToken as Redacted.Redacted<string>)
-        if (token.length === 0 || /[\r\n]/.test(token)) {
           issues.push({
-            input: catalog.relayTokenFile.env,
-            problem: "must hold a non-empty single-line relay token",
+            input: catalog.connections.env,
+            problem: `connection ${name}'s url ${checked.failure}`,
           })
         }
       }
@@ -94,4 +78,39 @@ export const readProviderKeys = (
     }
   }
   return issues.length === 0 ? Result.succeed(keys) : Result.fail(issues)
+}
+
+/**
+ * Reads every enabled remote connection's protected connector token file,
+ * validating non-empty single-line content without printing secret values.
+ */
+export const readConnectionTokens = (
+  connections: Readonly<
+    Record<string, { readonly url: string; readonly tokenFile: string; readonly enabled?: boolean }>
+  >,
+  readFile: Sources["readFile"],
+): Result.Result<ReadonlyMap<string, Redacted.Redacted<string>>, ReadonlyArray<InputIssue>> => {
+  const tokens = new Map<string, Redacted.Redacted<string>>()
+  const issues: Array<InputIssue> = []
+  for (const [name, entry] of Object.entries(connections)) {
+    if (entry.enabled === false) continue
+    const read = readProtectedFile(entry.tokenFile, readFile)
+    if (Result.isFailure(read)) {
+      issues.push({
+        input: catalog.connections.env,
+        problem: `connection ${name}'s tokenFile ${entry.tokenFile} ${read.failure}`,
+      })
+      continue
+    }
+    const raw = Redacted.value(read.success)
+    if (raw.length === 0 || /[\r\n]/.test(raw)) {
+      issues.push({
+        input: catalog.connections.env,
+        problem: `connection ${name}'s tokenFile ${entry.tokenFile} must hold a non-empty single-line connector token`,
+      })
+      continue
+    }
+    tokens.set(name, read.success)
+  }
+  return issues.length === 0 ? Result.succeed(tokens) : Result.fail(issues)
 }

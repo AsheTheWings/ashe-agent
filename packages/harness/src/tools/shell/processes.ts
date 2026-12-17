@@ -6,7 +6,9 @@
  */
 
 import { accessSync, constants, statSync } from "node:fs"
+import { win32 as win32Path } from "node:path"
 import { Effect, Semaphore } from "effect"
+import { Win32JobObject } from "@ashe-agent/platform/win32"
 import { holderScript, LeftGroup } from "./groups.ts"
 import { HeadTailBuffer } from "./output.ts"
 
@@ -69,6 +71,8 @@ interface Running {
   exitCode: number | null
   /** What the command left running in its process group when it exited, or null. */
   left: LeftGroup | null
+  /** Win32 Job Object owning the child process tree on Windows, or null on POSIX. */
+  job: Win32JobObject | null
   closed: boolean
   lastUsed: number
   /** Serializes writes and polls, and keeps pruning away while one runs. */
@@ -96,6 +100,29 @@ export class StdinClosed extends Error {
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+/** Returns whether `shell` names PowerShell (`pwsh` or `powershell`) on Windows. */
+export const isWindowsPowerShell = (shell: string): boolean => {
+  const base = win32Path.basename(shell).toLowerCase()
+  return base === "pwsh.exe" || base === "pwsh" || base === "powershell.exe" || base === "powershell"
+}
+
+/** Builds the Windows shell script text, wrapping `envFile` using PowerShell or `cmd.exe` syntax. */
+export const buildWindowsShellScript = (shell: string, command: string, envFile: string | null): string => {
+  if (envFile === null) return command
+  if (isWindowsPowerShell(shell)) {
+    return `. '${envFile.replaceAll("'", "''")}'; if (-not $?) { exit 126 }\n${command}`
+  }
+  return `(call "${envFile.replaceAll('"', '""')}" || exit /b 126) && ${command}`
+}
+
+/** Builds the shell invocation argv for Windows (`pwsh`/`powershell` vs `cmd.exe`). */
+export const buildWindowsShellArgv = (shell: string, command: string): Array<string> => {
+  if (isWindowsPowerShell(shell)) {
+    return [shell, "-NoProfile", "-Command", command]
+  }
+  return [shell, "/d", "/s", "/c", command]
+}
 
 /**
  * The shell processes of every session. A command runs in its own process
@@ -173,7 +200,11 @@ export class ShellProcesses {
    * leader runs, else only while the group it left is still that group.
    */
   private end(process: Running) {
-    if (process.exitCode === null) {
+    if (process.job !== null) {
+      process.job.terminate()
+      process.job.close()
+      process.job = null
+    } else if (process.exitCode === null) {
       try {
         globalThis.process.kill(-process.proc.pid, "SIGKILL")
       } catch {
@@ -206,15 +237,22 @@ export class ShellProcesses {
     const processes = this.of(sessionId)
     this.prune(processes)
     this.sweepGroups()
-    // The env file is sourced in the command's own shell, so login startup applies to it; any failure stops the command.
+    const isWindows = globalThis.process.platform === "win32"
     const envFile = this.config.envFile
-    const script =
-      envFile === null
-        ? command
-        : `. ${quote(envFile)} || { __ashe_status=$?; printf '%s\\n' ${quote(`The command did not run: sourcing the shell env file ${envFile} returned status`)}" $__ashe_status." >&2; exit 126; }\n${command}`
-    // A POSIX shell starts the group's holder, then becomes the command's shell, keeping its process id.
     const token = crypto.randomUUID()
-    const argv = ["/bin/sh", "-c", `${holderScript(token)}\nexec ${quote(this.config.shell)} ${login ? "-lc" : "-c"} ${quote(script)}`]
+    let argv: Array<string>
+    if (isWindows) {
+      const script = buildWindowsShellScript(this.config.shell, command, envFile)
+      argv = buildWindowsShellArgv(this.config.shell, script)
+    } else {
+      // The env file is sourced in the command's own shell, so login startup applies to it; any failure stops the command.
+      const script =
+        envFile === null
+          ? command
+          : `. ${quote(envFile)} || { __ashe_status=$?; printf '%s\\n' ${quote(`The command did not run: sourcing the shell env file ${envFile} returned status`)}" $__ashe_status." >&2; exit 126; }\n${command}`
+      // A POSIX shell starts the group's holder, then becomes the command's shell, keeping its process id.
+      argv = ["/bin/sh", "-c", `${holderScript(token)}\nexec ${quote(this.config.shell)} ${login ? "-lc" : "-c"} ${quote(script)}`]
+    }
     const pending = new HeadTailBuffer()
     const listeners = new Set<() => void>()
     const entry = {
@@ -225,6 +263,7 @@ export class ShellProcesses {
       listeners,
       exitCode: null as number | null,
       left: null as LeftGroup | null,
+      job: null as Win32JobObject | null,
       closed: false,
       lastUsed: performance.now(),
       lock: Semaphore.makeUnsafe(1),
@@ -240,7 +279,7 @@ export class ShellProcesses {
       proc = Bun.spawn(argv, {
         cwd,
         env: { TERM: "xterm-256color", ...env },
-        detached: true,
+        detached: !isWindows,
         terminal: {
           cols: 120,
           rows: 40,
@@ -252,7 +291,7 @@ export class ShellProcesses {
         },
       })
     } else {
-      proc = Bun.spawn(argv, { cwd, env, detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+      proc = Bun.spawn(argv, { cwd, env, detached: !isWindows, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
       const drain = async (stream: ReadableStream<Uint8Array>) => {
         for await (const chunk of stream) push(chunk)
       }
@@ -264,8 +303,21 @@ export class ShellProcesses {
         })
     }
     const running: Running = { ...entry, proc }
+    if (isWindows) {
+      let job: Win32JobObject | null = null
+      try {
+        job = Win32JobObject.create()
+        job.assignProcess(proc.pid)
+        running.job = job
+      } catch {
+        // Process may have already exited before assignment; release the handle.
+        job?.close()
+      }
+    }
     proc.exited.then((code) => {
-      running.left = LeftGroup.of(proc.pid, token)
+      if (!isWindows) {
+        running.left = LeftGroup.of(proc.pid, token)
+      }
       running.exitCode = code
       this.notify(running)
     })
@@ -318,6 +370,10 @@ export class ShellProcesses {
       const exited = process.exitCode !== null
       if (exited) {
         process.proc.terminal?.close()
+        if (process.job !== null) {
+          process.job.close()
+          process.job = null
+        }
         self.sessions.get(process.sessionId)?.delete(process.id)
         if (process.left !== null) self.groups.add(process.left)
       }

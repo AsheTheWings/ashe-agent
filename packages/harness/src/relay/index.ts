@@ -11,11 +11,14 @@ export {
   type RelaySocketFactory,
 } from "./client.ts"
 export {
+  ConnectionManager,
+  type ConnectionManagerOptions,
+  type ManagedConnectionConfig,
+} from "./manager.ts"
+export {
+  deriveConnectionName,
   executeRelayPair,
-  parseRelayPairArgs,
-  writeProtectedFileAtomic,
   type ExecuteRelayPairOptions,
-  type RelayPairArgs,
   type RelayPairFailure,
   type RelayPairOutput,
 } from "./pair.ts"

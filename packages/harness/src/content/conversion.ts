@@ -1,4 +1,5 @@
 import { inspect } from "node:util"
+import { Win32JobObject } from "@ashe-agent/platform/win32"
 import { endSpan, recordDuration, startSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { softLimit, verifyWorkerLimits as verifyRawWorkerLimits, type WorkerCommand } from "../worker/limits.ts"
 
@@ -83,7 +84,7 @@ export class ConversionError extends Error {
 }
 
 export interface WorkerLimits {
-  readonly prlimitPath: string
+  readonly prlimitPath: string | null
   readonly dataBytes: number
   readonly stackBytes: number
   readonly cpuSeconds: number
@@ -353,28 +354,70 @@ export class BoundedMediaConverter implements ConversionPort {
     if (Buffer.byteLength(request) > this.limits.inputBytes + 16 * 1024 * 1024) {
       throw new ConversionError("invalid", `${label} request is over the bounded input allowance`)
     }
-    const command = [
-      this.limits.prlimitPath,
-      `--data=${this.limits.dataBytes}`,
-      `--stack=${this.limits.stackBytes}`,
-      `--cpu=${this.limits.cpuSeconds}`,
-      "--core=0",
-      "--",
+    const limitSpec = JSON.stringify({
+      dataBytes: this.limits.dataBytes,
+      stackBytes: this.limits.stackBytes,
+      cpuSeconds: this.limits.cpuSeconds,
+    })
+    const workerArgv = [
       this.command.executable,
       ...this.command.args,
-      JSON.stringify({
-        dataBytes: this.limits.dataBytes,
-        stackBytes: this.limits.stackBytes,
-        cpuSeconds: this.limits.cpuSeconds,
-      }),
+      limitSpec,
     ]
+    let command: Array<string>
+    if (process.platform === "linux") {
+      if (this.limits.prlimitPath === null) {
+        throw new ConversionError("unsupported", "conversionPrlimitPath is required on Linux")
+      }
+      command = [
+        this.limits.prlimitPath,
+        `--data=${this.limits.dataBytes}`,
+        `--stack=${this.limits.stackBytes}`,
+        `--cpu=${this.limits.cpuSeconds}`,
+        "--core=0",
+        "--",
+        ...workerArgv,
+      ]
+    } else if (process.platform === "darwin") {
+      const dataKb = Math.max(1, Math.ceil(this.limits.dataBytes / 1024))
+      const stackKb = Math.max(1, Math.ceil(this.limits.stackBytes / 1024))
+      command = [
+        "/bin/sh",
+        "-c",
+        `ulimit -d ${dataKb} 2>/dev/null || true; ulimit -s ${stackKb} 2>/dev/null || true; ulimit -t ${this.limits.cpuSeconds} 2>/dev/null || true; ulimit -c 0 2>/dev/null || true; exec "$@"`,
+        "--",
+        ...workerArgv,
+      ]
+    } else {
+      command = workerArgv
+    }
     let child: WorkerChild
+    let winJob: Win32JobObject | null = null
     try {
-      child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {} }) as unknown as WorkerChild
+      const spawned = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {} })
+      if (process.platform === "win32") {
+        try {
+          winJob = Win32JobObject.create({ memoryLimitBytes: this.limits.dataBytes })
+          winJob.assignProcess(spawned.pid)
+        } catch {
+          winJob?.close()
+          winJob = null
+        }
+      }
+      child = spawned as unknown as WorkerChild
     } catch (error) {
       throw new ConversionError("unsupported", `the conversion worker could not start: ${inspect(error)}`)
     }
-    const kill = () => { try { child.kill("SIGKILL") } catch {} }
+    const kill = () => {
+      if (winJob !== null) {
+        try {
+          winJob.terminate()
+        } catch {}
+      }
+      try {
+        child.kill("SIGKILL")
+      } catch {}
+    }
     this.children.add(child)
     const aborted = () => kill()
     signal.addEventListener("abort", aborted, { once: true })
@@ -400,6 +443,7 @@ export class BoundedMediaConverter implements ConversionPort {
       this.children.delete(child)
       signal.removeEventListener("abort", aborted)
       kill()
+      winJob?.close()
       await child.exited.catch(() => undefined)
     }
   }

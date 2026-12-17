@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Result } from "effect"
 import { computeRelayHttpChunkBytes, RELAY_HTTP_MAX_CHUNK_BYTES, RELAY_MIN_MAX_FRAME_BYTES } from "@ashe-agent/protocol"
-import { parseRelayPairArgs } from "../src/relay/pair.ts"
+import { parseConnectArgs } from "../src/cli-commands.ts"
+import { deriveConnectionName } from "../src/relay/pair.ts"
 import {
   computeReconnectDelayMs,
   isLoopbackHostname,
@@ -101,47 +102,35 @@ describe("maxFrameBytes floor and chunk derivation", () => {
   })
 })
 
-describe("parseRelayPairArgs", () => {
-  test("parses required and optional flags in any order", () => {
-    const minimal = parseRelayPairArgs(["--url", "https://relay.example.com", "--pair-token-file", "/run/pair"])
+describe("parseConnectArgs and deriveConnectionName", () => {
+  test("parses positional URL and optional flags in any order", () => {
+    const minimal = parseConnectArgs(["https://relay.example.com"])
     expect(Result.isSuccess(minimal) && minimal.success).toEqual({
       url: "https://relay.example.com",
-      pairTokenFile: "/run/pair",
     })
-    const full = parseRelayPairArgs([
-      "--token-file",
-      "/run/connector",
+    const full = parseConnectArgs([
+      "--name",
+      "studio",
       "--pair-token-file",
       "/run/pair",
-      "--url",
       "https://relay.example.com",
     ])
     expect(Result.isSuccess(full) && full.success).toEqual({
       url: "https://relay.example.com",
+      name: "studio",
       pairTokenFile: "/run/pair",
-      tokenFile: "/run/connector",
     })
+    expect(deriveConnectionName("https://RunAnAgent.com:443/app")).toBe("runanagent.com")
+    expect(deriveConnectionName("http://127.0.0.1:8080")).toBe("127.0.0.1")
   })
 
-  test("rejects missing, duplicate, or unknown arguments", () => {
-    expect(Result.isFailure(parseRelayPairArgs([]))).toBe(true)
-    expect(Result.isFailure(parseRelayPairArgs(["--url", "https://relay.example.com"]))).toBe(true)
-    expect(Result.isFailure(parseRelayPairArgs(["--pair-token-file", "/run/pair"]))).toBe(true)
-    expect(Result.isFailure(parseRelayPairArgs(["--url", "--pair-token-file", "/run/pair"]))).toBe(true)
+  test("rejects missing, duplicate, invalid, or unknown arguments", () => {
+    expect(Result.isFailure(parseConnectArgs([]))).toBe(true)
+    expect(Result.isFailure(parseConnectArgs(["https://a.example", "--name"])).valueOf()).toBe(true)
+    expect(Result.isFailure(parseConnectArgs(["https://a.example", "--name", "bad/name"]))).toBe(true)
     expect(
-      Result.isFailure(
-        parseRelayPairArgs([
-          "--url",
-          "https://a.example",
-          "--url",
-          "https://b.example",
-          "--pair-token-file",
-          "/run/pair",
-        ]),
-      ),
+      Result.isFailure(parseConnectArgs(["https://a.example", "--name", "one", "--name", "two"])),
     ).toBe(true)
-    expect(
-      Result.isFailure(parseRelayPairArgs(["--url", "https://a.example", "--pair-token-file", "/run/pair", "--extra"])),
-    ).toBe(true)
+    expect(Result.isFailure(parseConnectArgs(["https://a.example", "--extra"]))).toBe(true)
   })
 })

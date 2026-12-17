@@ -24,11 +24,14 @@ A test's class is the suffix of its file name.
 | qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the compiled `bin/ashe-agent` and `bin/aa` binaries of a built bundle, extracted into a run-owned directory and exercised against run-owned state and fake loopback services |
 
 CI runs the integration tests after the fast gate. Relay integration tests
-connect real `ProtocolServer` and `RelayClient` instances to a run-owned
-loopback WebSocket relay hub and exercise `ashe-agent relay pair`, multi-stream
-JSON-RPC turns, relayed uploads and chunked retained content downloads,
-mid-stream `relay.http.cancel`, reconnect after hub restart, permanent
-revocation, and HTTP `401` upgrade refusal.
+connect real `ProtocolServer` and `ConnectionManager` instances to run-owned
+loopback WebSocket relay hubs and exercise `ashe-agent connect` and
+`disconnect`, multi-connection isolation, multi-stream JSON-RPC turns, relayed
+uploads and chunked retained content downloads, mid-stream `relay.http.cancel`,
+reconnect after hub restart, permanent revocation, and HTTP `401` upgrade
+refusal. Daemon and installer integration tests verify single-instance
+`up`/`status`/`logs`/`down` lifecycle over the control socket and `install.sh`
+SHA-256 verification before extraction (both valid and tampered archives).
 
 Process-spawning conversion and worker tests use the integration class. The
 content component tests cover multi-part observation bounds, compatible
@@ -68,15 +71,16 @@ the slot, and an unbounded invocation rejects before stdin is read.
   [Authentication](authentication.md) and [protocol](protocol.md#methods) own
   the contracts.
 - Relay scenarios cover unit URL/TLS/backoff/chunk-size bounds, component
-  virtual stream multiplexing, pipelined stream data, `relay:<harnessRecordId>`
-  upload ownership, hub registration cleanup on close and tunnel drop, virtual
-  HTTP allowlisting, concurrent HTTP cap `16`, per-stream (`256` frames) and
-  tunnel (`16 MiB`) outbound backpressure, heartbeats, and permanent rejection
+  virtual stream multiplexing, pipelined stream data,
+  `remote:<connectionName>:<harnessRecordId>` upload ownership isolation across
+  connections, hub registration cleanup on close and tunnel drop, virtual HTTP
+  allowlisting, concurrent HTTP cap `16`, per-stream (`256` frames) and tunnel
+  (`16 MiB`) outbound backpressure, heartbeats, and permanent rejection
   telemetry, plus real loopback hub integration tests.
 - Exact-artifact qualification runs the built bundle, including peer-session
   submission, subscription delivery, SQL discovery, conversion isolation,
   reaping, main-server survival, `aa exec --local` / `aa acp --local`, and
-  `ashe-agent relay pair` + `serve` relay smoke checks.
+  `ashe-agent connect` + `down` relay smoke checks.
 
 `bun run typecheck` runs the TypeScript checker across the workspace.
 
@@ -93,12 +97,17 @@ environment.
 ## Bundle and release gate
 
 `bun run bundle` builds, from a worktree without changes, the server and `aa`
-CLI client as `bun build --compile` executables for linux-x64, both stamped
-with the commit, and packages them as `bin/ashe-agent`, `bin/aa`, and the
-content, shell, and codemode license/notice files (`NOTICE-content`,
-`PDFIUM_LICENSE`, `PDFIUM_THIRD_PARTY_NOTICES`, `LICENSE-pngjs`,
-`LICENSE-pdfium-wrapper`, `NOTICE-shell`, `LICENSE-shell`, and
-`LICENSE-codemode`) into `dist/ashe-agent-linux-x64.tar`.
+CLI client as `bun build --compile` executables for the selected target
+(default `linux-x64`, supporting `linux-x64`, `linux-arm64`, `darwin-arm64`,
+`darwin-x64`, and `windows-x64`, with optional `--version <semver>` and
+`--vendor-telemetry-endpoint <url>`), stamped with the commit (and SemVer on
+tag builds), and packages them as `bin/ashe-agent`, `bin/aa`, and the content,
+shell, and codemode license/notice files (`NOTICE-content`, `PDFIUM_LICENSE`,
+`PDFIUM_THIRD_PARTY_NOTICES`, `LICENSE-pngjs`, `LICENSE-pdfium-wrapper`,
+`NOTICE-shell`, `LICENSE-shell`, and `LICENSE-codemode`) into
+`dist/ashe-agent-<target>.tar`. `bun run release-bundle` packages all five OS
+archives (`.tar.gz` and `.zip`) plus `SHA256SUMS.txt` into `dist/release/` and
+`dist/ashe-agent-release.tar`.
 
 `bun run test:qualification` qualifies that file, or the bundle it is given: it
 checks that `bin/aa --version` matches `bin/ashe-agent --version` and that no
@@ -113,7 +122,7 @@ unbounded launch and a constraining data limit fail closed, and verifies
 wall-deadline, output-cap, and full-queue reaping. It exercises cross-session
 submission and subscription, `db dump-agent-dbs`, the documented `sqlite3
 -readonly` queries (requiring `sqlite3` on `PATH`), and an end-to-end
-`ashe-agent relay pair` + `serve` virtual stream smoke check against a loopback
+`ashe-agent connect` + `down` virtual stream smoke check against a loopback
 hub. The worker qualification needs util-linux `prlimit`.
 
 `bun run release-gate` is the release gate: the fast gate, integration tests,
@@ -122,18 +131,24 @@ and building and qualifying `dist/ashe-agent-linux-x64.tar`.
 ## CI
 
 CI runs on GitHub-hosted runners. Every non-draft pull request, every
-default-branch push, and every manual dispatch runs the fast gate, the
-integration tests, the bundle build, and qualification of that bundle.
-Pull request runs receive no secrets and no OIDC token, and no workflow
-uses `pull_request_target`; the repository requires approval before the
-workflows of any outside contributor's pull request run.
+default-branch push, every `v<version>` tag push, and every manual dispatch
+runs the fast gate, the integration tests, the bundle build, and qualification
+of that bundle. Pull request runs receive no secrets and no OIDC token, and no
+workflow uses `pull_request_target`; the repository requires approval before
+the workflows of any outside contributor's pull request run.
 
-On a default-branch push or a manual dispatch on a branch, the job that
-qualified the bundle then publishes it to the artifact registry named by the
-`ARTIFACT_REGISTRY` repository variable: one `oras push`, with the job's OIDC
-token, of the bundle as the single layer of
+On a default-branch push, a manual dispatch on a branch, or a `v<version>` tag
+push on `main`, the job that qualified the bundle publishes it to the artifact
+registry named by the `ARTIFACT_REGISTRY` repository variable via one `oras
+push` with the job's OIDC token to
 `ashe-agent/<area>:<commit>-<run id>-<run attempt>`, where the area is
-`default` on `main` and `branches` elsewhere. Only that job may request
-an OIDC token. It checks that the pushed layer is the qualified bundle
-and logs `SHA-256: <hex>` for the manifest digest. The `oras` it runs is
-a pinned release whose archive and binary SHA-256 it checks first.
+`default` on `main`, `branches` on other branches, and `releases` on valid
+SemVer 2.0.0 `v<version>` tags on `main` (publishing the five-target
+`ashe-agent-release.tar` after qualifying its `linux-x64` archive and verifying
+`SHA256SUMS.txt`). On `v<version>` tag runs, the downstream `release` job
+pulls that exact artifact by digest from `ashe-agent/releases`, verifies the
+manifest and layer digests plus `SHA256SUMS.txt`, generates release notes from
+commits since the previous tag, and publishes the GitHub Release with all five
+platform archives, `SHA256SUMS.txt`, `install.sh`, and `install.ps1`. The
+`oras` it runs is a pinned release whose archive and binary SHA-256 it checks
+first.

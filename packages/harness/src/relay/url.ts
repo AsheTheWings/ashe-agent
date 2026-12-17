@@ -39,7 +39,7 @@ export const validateRelayWebSocketUrl = (raw: string, profile?: Profile): Resul
 }
 
 /**
- * Validates the base HTTP(S) URL passed to `ashe-agent relay pair` (`https://`
+ * Validates the base HTTP(S) URL passed to `ashe-agent connect` (`https://`
  * everywhere; `http://` only for loopback hosts in the `development` profile).
  */
 export const validateRelayPairBaseUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {

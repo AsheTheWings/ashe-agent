@@ -67,7 +67,10 @@ import { startLocalHarnessServer } from "./local.ts"
 import { createRetryBudget } from "./retry.ts"
 
 declare const ASHE_AGENT_REVISION: string | undefined
+declare const ASHE_AGENT_VERSION: string | undefined
 const revision = typeof ASHE_AGENT_REVISION === "undefined" ? "unknown" : ASHE_AGENT_REVISION
+const version = typeof ASHE_AGENT_VERSION === "undefined" ? null : ASHE_AGENT_VERSION
+const displayVersion = version !== null ? `${version}+${revision}` : revision
 
 const out = (text: string) => {
   process.stdout.write(`${text}\n`)
@@ -575,7 +578,7 @@ const uploadAttachments = async (
 const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
   const parsed = parseGlobalArgv(argv)
   if (parsed.version) {
-    out(`aa ${revision}`)
+    out(`aa ${displayVersion}`)
     return 0
   }
   if (parsed.help || parsed.command === null) {
@@ -1663,7 +1666,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
 
         const runtime = createAcpAgent({
           port,
-          version: revision,
+          version: displayVersion,
           ...(defaultSelection === undefined ? {} : { defaultSelection }),
           permissionPolicy,
           questionPolicy,

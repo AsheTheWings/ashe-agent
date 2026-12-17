@@ -187,3 +187,21 @@ export const AuxiliaryModels = Schema.Struct({
 export type AuxiliaryModels = typeof AuxiliaryModels.Type
 
 export type AuxiliaryTask = keyof AuxiliaryModels
+
+export const CONNECTION_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+
+export const isConnectionName = (name: string): boolean => CONNECTION_NAME_PATTERN.test(name)
+
+export const ConnectionEntry = Schema.Struct({
+  url: WebSocketUrl,
+  tokenFile: AbsolutePath,
+  enabled: Schema.optionalKey(Schema.Boolean),
+})
+export type ConnectionEntry = typeof ConnectionEntry.Type
+
+export const Connections = keyedRecord(
+  ConnectionEntry,
+  isConnectionName,
+  "must be 1 to 64 letters, digits, dots, underscores, or hyphens starting with a letter or digit",
+)
+export type Connections = typeof Connections.Type

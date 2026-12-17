@@ -6,32 +6,59 @@ exits with status 2 naming every invalid or missing input before doing
 anything else. A usage error exits with status 64 and any other failure
 with status 1.
 
+## Lifecycle and Remote Commands
+
 | Command | What it does |
 | --- | --- |
-| `serve` | Runs the loopback server (and outbound relay client when configured) and prints its loopback WebSocket URL on standard output once it listens. |
-| `check` | Validates `serve`'s inputs, reads its provider API key files, reads its relay token file when configured, and parses its OTLP headers file, then prints the WebSocket URL `serve` would listen on, without opening the database or listening. With listen port 0 the URL carries port 0, since `serve` picks the port only when it listens. |
+| `setup` | Runs interactive first-run onboarding on a TTY: prompts for provider, default model, masked API key (stored under `<stateDir>/secrets/`), and opt-in telemetry preference, writes `config.json`, and runs `migrate`. Fails closed on non-TTY invocations. |
+| `up` | Auto-runs `setup` on a TTY when no provider is configured, applies pending migrations, validates `serve` inputs, starts a detached background daemon under `<stateDir>/daemon.lock`, waits for readiness over the owner-only control endpoint, and prints the listening WebSocket URL. |
+| `down` | Sends `daemon.stop` over the local control endpoint and waits for clean daemon shutdown. |
+| `restart` | Stops a running daemon (if active) and starts a fresh instance via `up`. |
+| `status` | Reports daemon state, PID, listening URL, build version/revision, profile, and per-connection status. |
+| `logs [-n <lines>] [-f\|--follow]` | Prints or follows the bounded rotating daemon lifecycle log at `<stateDir>/daemon.log`. |
+| `connect <url> [--name <name>] [--pair-token-file <path>]` | Auto-runs `setup` on a TTY when no provider is configured, validates TLS on `<url>`, reads a one-time pairing token via masked stdin prompt (or `--pair-token-file`), exchanges `POST <url>/v1/relay/pair`, stores the connector token under `<stateDir>/secrets/connection-<name>`, writes `connections[name]` in `config.json`, and hot-reloads the running daemon (or starts it via `up`). |
+| `disconnect <name>` | Removes `connections[name]` from `config.json`, deletes its app-managed secret file, and hot-detaches the live connection on a running daemon. |
+| `serve` | Runs the loopback server, owner-only local control endpoint, and configured outbound remote connections in the foreground, printing its loopback WebSocket URL on standard output once it listens. |
+| `check` | Validates `serve`'s inputs, reads its provider API key files, reads its enabled connection token files, and parses its OTLP headers file, then prints the WebSocket URL `serve` would listen on without opening the database or listening. |
+| `--version` | Prints `AsheAgent` and the stamped build version/revision (`<version>+<revision>` on release builds, `<revision>` otherwise). |
+
+## Management Subcommand Groups
+
+| Command | What it does |
+| --- | --- |
+| `provider add --id <id> --base-url <url> --model <model> [--api-key-file <path>] [--context-limit <tokens>]` | Registers a provider in `config.json` with a masked stdin API key (saved under `<stateDir>/secrets/`) or an existing owner-only `--api-key-file`. |
+| `provider list` | Lists configured providers, their models, and the active `defaultModel`. |
+| `provider remove <id>` | Removes a provider from `config.json` (and deletes its app-managed secret file). |
+| `provider set-default <provider>/<model>` | Sets `defaultModel` in `config.json` to a registered model. |
+| `connection list` | Lists configured remote connections from `config.json`. |
+| `connection status` | Queries live per-connection status from the running daemon (or reports offline state). |
+| `token create <name>` | Creates an API token and prints it once. |
+| `token list` | Lists active API tokens with their creation and last use. |
+| `token revoke <name>` | Revokes an API token and closes its connections. |
+| `telemetry status` | Prints operator OTLP exporter state and opt-in vendor telemetry status. |
+| `telemetry enable` | Sets `vendorTelemetryOptIn: true` in `config.json`. |
+| `telemetry disable` | Sets `vendorTelemetryOptIn: false` in `config.json`. |
+| `autostart install` | Installs OS-native login persistence (`systemd --user` unit on Linux, `LaunchAgent` plist on macOS, or logon Scheduled Task `AsheAgentDaemon` on Windows). |
+| `autostart remove` | Removes the OS-native autostart registration. |
+| `autostart status` | Reports whether OS-native autostart is installed and active. |
 | `migrate` | Creates the state directory and database when absent and applies pending migrations. |
 | `migrate status` | Lists applied and pending migrations without writing; drift fails it. |
 | `db dump <path>` | Writes a consistent copy of the live database to `<path>`. |
 | `db dump-agent-dbs <dir>` | Stages consistent copies of every named agent SQLite database into `<dir>` and prunes stale dumps after full success. |
-| `token create <name>` | Creates an API token and prints it once. |
-| `token list` | Lists active API tokens with their creation and last use. |
-| `token revoke <name>` | Revokes an API token and closes its connections. |
-| `relay pair --url <base-url> --pair-token-file <path> [--token-file <output-path>]` | Validates TLS on `<base-url>`, reads an owner-only pairing token file, exchanges `POST <base-url>/v1/relay/pair` with `harnessId` and build revision, validates the returned `relayUrl`, writes the connector token atomically at mode `0600` (defaulting to configured `relayTokenFile` or `<stateDir>/relay-token`), and prints `{ harnessId, harnessRecordId, relayUrl, tokenFile }` without printing any secret. |
-| `--version` | Prints `AsheAgent` and the revision the command was built from. |
 
-`serve`, `db dump`, `token`, and `relay pair` refuse to run until `migrate`
-has applied every migration, and `serve` also refuses a ledger that drifted
-from the migrations it carries. `db dump-agent-dbs` reads
-`<state-dir>/agent-dbs/` directly and succeeds as a clean no-op when that
-directory is absent or empty. See [storage](storage.md).
+`serve`, `db dump`, and `token` refuse to run until `migrate` has applied every
+migration, and `serve` also refuses a ledger that drifted from the migrations
+it carries. `up`, `setup`, and `connect` run `migrate` explicitly before
+serving. `db dump-agent-dbs` reads `<state-dir>/agent-dbs/` directly and
+succeeds as a clean no-op when that directory is absent or empty. See
+[storage](storage.md).
 
-The agent's read-only session discovery workflow requires the official
-`sqlite3` executable. Bounded PDF and image conversion requires util-linux
-`prlimit`. Startup reports unavailable paths through the affected operation
-and never installs either prerequisite. Bundle qualification exercises both
-when they are available, as [testing](testing.md#bundle-and-release-gate)
-describes.
+The agent's read-only session discovery workflow uses the official `sqlite3`
+executable. Bounded PDF and image conversion uses util-linux `prlimit` on
+Linux, POSIX `ulimit` on macOS, and a Win32 Job Object on Windows. Startup
+reports unavailable prerequisites through the affected operation and never
+installs them. Bundle qualification exercises both on Linux when available, as
+[testing](testing.md#bundle-and-release-gate) describes.
 
 Media conversion (`conversion-worker`) is an internal child-process entry
 point launched by `ashe-agent` under its configured limits. It is not an
@@ -52,9 +79,9 @@ Global options accepted before or after the subcommand (until `--`):
 - `--home <dir>`: scope config and state under `<dir>` (`ASHE_AGENT_HOME`).
 - `--config <path>`: explicit CLI config file path (`ASHE_AGENT_CLI_CONFIG_FILE`).
 - `--server <url>`: server WebSocket or HTTP URL (HTTP/HTTPS URLs normalize to `/v1/ws`).
-- `--token-file <path>`: owner-only (`0600`) file holding an API token.
+- `--token-file <path>`: owner-only (`0600` on POSIX, owner-only NTFS DACL on Windows) file holding an API token.
 - `--json`: emit machine-readable JSON (or NDJSON for streaming commands).
-- `--version`, `-h`/`--help`: print `aa <revision>` or usage help.
+- `--version`, `-h`/`--help`: print `aa <version-or-revision>` or usage help.
 
 | Command | What it does |
 | --- | --- |

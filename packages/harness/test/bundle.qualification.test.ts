@@ -67,13 +67,20 @@ const textReply = (id: string, text: string) => [
   { type: "response.completed", response: completed(id) },
 ]
 
+const VERSION_STAMP_PATTERN =
+  /^(?:(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?\+)?[0-9a-f]{40}$/
+const expectedVersion = process.env.ASHE_AGENT_QUALIFICATION_VERSION
+
 describe("the bundle", () => {
   test("holds the headless binaries and bundled notices of one revision without web assets", async () => {
     const version = Bun.spawnSync([binary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(version.exitCode).toBe(0)
     const [product, revision = ""] = version.stdout.toString().trim().split(" ")
     expect(product).toBe("AsheAgent")
-    expect(revision).toMatch(/^[0-9a-f]{40}$/)
+    expect(revision).toMatch(VERSION_STAMP_PATTERN)
+    if (expectedVersion !== undefined && expectedVersion.length > 0) {
+      expect(revision.startsWith(`${expectedVersion}+`)).toBe(true)
+    }
     const cliVersion = Bun.spawnSync([cliBinary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(cliVersion.exitCode).toBe(0)
     expect(cliVersion.stdout.toString().trim()).toBe(`aa ${revision}`)
@@ -594,7 +601,7 @@ describe("the bundle", () => {
       expect(initResp.id).toBe(1)
       expect(initResp.result.protocolVersion).toBe(1)
       expect(initResp.result.agentInfo?.name).toBe("ashe-agent")
-      expect(initResp.result.agentInfo?.version).toMatch(/^[0-9a-f]{40}$/)
+      expect(initResp.result.agentInfo?.version).toMatch(VERSION_STAMP_PATTERN)
 
       const tokens = Bun.spawnSync([binary, "token", "list"], {
         env: { ...env, ASHE_AGENT_HOME: homeDir, ASHE_AGENT_PROFILE: "development" },
@@ -655,7 +662,7 @@ describe("the bundle", () => {
     }
   }, 60_000)
 
-  test("the exact standalone binary runs relay pair and serves multiplexed virtual streams over outbound relay", async () => {
+  test("the exact standalone binary runs connect and serves multiplexed virtual streams over outbound relay", async () => {
     const pairSecret = "qual-pair-token-secret"
     const connectorSecret = "qual-connector-token-secret"
     const frames: Array<RelayFrame> = []
@@ -717,37 +724,24 @@ describe("the bundle", () => {
     const pairFile = join(temp, "pair-token")
     writeFileSync(pairFile, pairSecret, { mode: 0o600 })
     chmodSync(pairFile, 0o600)
-    const tokenOut = join(temp, "relay-token")
-    const run = new CliRun(
-      {
-        ASHE_AGENT_RELAY_URL: `ws://127.0.0.1:${hub.port}${RELAY_CONNECT_PATH}`,
-        ASHE_AGENT_RELAY_TOKEN_FILE: tokenOut,
-      },
-      [binary],
-    )
+    const run = new CliRun({}, [binary])
     try {
       await run.prepare()
       const paired = await run.run([
-        "relay",
-        "pair",
-        "--url",
+        "connect",
         `http://127.0.0.1:${hub.port}`,
+        "--name",
+        "qual",
         "--pair-token-file",
         pairFile,
-        "--token-file",
-        tokenOut,
       ])
       expect(paired.code).toBe(0)
       expect(paired.stdout).not.toContain(pairSecret)
       expect(paired.stdout).not.toContain(connectorSecret)
-      const parsed = JSON.parse(paired.stdout) as { harnessId: string; harnessRecordId: string; relayUrl: string; tokenFile: string }
-      expect(parsed.harnessRecordId).toBe("hrec-qual-1")
-      expect(parsed.relayUrl).toBe(`ws://127.0.0.1:${hub.port}${RELAY_CONNECT_PATH}`)
-      expect(parsed.tokenFile).toBe(tokenOut)
+      const tokenOut = join(run.stateDir, "secrets", "connection-qual")
       expect(readFileSync(tokenOut, "utf8")).toBe(connectorSecret)
       expect(statSync(tokenOut).mode & 0o777).toBe(0o600)
 
-      await run.serve()
       await waitFor("qualified binary connects over relay", () =>
         frames.find((frame) => frame.type === "relay.hello"),
       15_000)
@@ -769,9 +763,10 @@ describe("the bundle", () => {
       expect((reply.payload as { id: string; result: { models: unknown[] } }).id).toBe("qm1")
       expect((reply.payload as { result: { models: unknown[] } }).result.models.length).toBeGreaterThan(0)
 
-      await run.cleanup()
+      await run.run(["down"])
       await waitFor("qualified binary closes relay tunnel with 1001", () => (closeCode === 1001 ? true : undefined), 10_000)
     } finally {
+      await run.run(["down"])
       await run.cleanup()
       removeTree(temp)
       hub.stop(true)

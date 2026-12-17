@@ -1,7 +1,8 @@
+import { posix, win32 } from "node:path"
 import type { Schema } from "effect"
 import type { Profile } from "./shapes.ts"
 
-/** Platform directories that path defaults are built from. */
+/** App-scoped platform directories that path defaults are built from. */
 export interface Dirs {
   readonly home: string
   readonly configHome: string
@@ -41,10 +42,19 @@ export type Input<P extends string = string> =
 
 export type InputCatalog<P extends string = string> = Readonly<Record<string, Input<P>>>
 
-export const trimRoot = (root: string) => (root === "/" ? "" : root.replace(/\/+$/, ""))
+const isWindowsRoot = (root: string): boolean => /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\")
 
-export const scoped = (dirs: Dirs, insideHome: string, xdg: string) =>
-  dirs.asheAgentHome ? `${trimRoot(dirs.asheAgentHome)}/${insideHome}` : xdg
+export const joinDir = (root: string, ...parts: ReadonlyArray<string>): string =>
+  isWindowsRoot(root) ? win32.join(root, ...parts) : posix.join(root, ...parts)
+
+export const trimRoot = (root: string) => {
+  if (root === "/") return ""
+  if (/^[A-Za-z]:[\\/]+$/.test(root)) return root.slice(0, 3)
+  return root.replace(/[\\/]+$/, "")
+}
+
+export const scoped = (dirs: Dirs, insideHome: string, defaultPath: string) =>
+  dirs.asheAgentHome ? joinDir(dirs.asheAgentHome, ...insideHome.split("/")) : defaultPath
 
 export const configuration = <S extends Schema.Top, P extends string = string>(
   input: Omit<ConfigurationInput<S, P>, "class" | "configFile"> & { readonly configFile?: boolean },

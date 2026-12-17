@@ -4482,6 +4482,10 @@
                                   "type": "string",
                                   "minLength": 1
                                 },
+                                "connectionName": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
                                 "label": {
                                   "type": "string"
                                 }
@@ -4802,6 +4806,10 @@
                                   "type": "string",
                                   "minLength": 1
                                 },
+                                "connectionName": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
                                 "label": {
                                   "type": "string"
                                 }
@@ -5015,6 +5023,10 @@
                                   ]
                                 },
                                 "relayId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "connectionName": {
                                   "type": "string",
                                   "minLength": 1
                                 },
@@ -5555,6 +5567,10 @@
                                   "type": "string",
                                   "minLength": 1
                                 },
+                                "connectionName": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
                                 "label": {
                                   "type": "string"
                                 }
@@ -5685,6 +5701,10 @@
                                   ]
                                 },
                                 "relayId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "connectionName": {
                                   "type": "string",
                                   "minLength": 1
                                 },
@@ -7145,6 +7165,10 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "connectionName": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "label": {
                       "type": "string"
                     }
@@ -7465,6 +7489,10 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "connectionName": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "label": {
                       "type": "string"
                     }
@@ -7678,6 +7706,10 @@
                       ]
                     },
                     "relayId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "connectionName": {
                       "type": "string",
                       "minLength": 1
                     },
@@ -8218,6 +8250,10 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "connectionName": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "label": {
                       "type": "string"
                     }
@@ -8348,6 +8384,10 @@
                       ]
                     },
                     "relayId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "connectionName": {
                       "type": "string",
                       "minLength": 1
                     },
@@ -9061,6 +9101,10 @@
                   ]
                 },
                 "relayId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "connectionName": {
                   "type": "string",
                   "minLength": 1
                 },
@@ -12482,6 +12526,10 @@
                                 "type": "string",
                                 "minLength": 1
                               },
+                              "connectionName": {
+                                "type": "string",
+                                "minLength": 1
+                              },
                               "label": {
                                 "type": "string"
                               }
@@ -12802,6 +12850,10 @@
                                 "type": "string",
                                 "minLength": 1
                               },
+                              "connectionName": {
+                                "type": "string",
+                                "minLength": 1
+                              },
                               "label": {
                                 "type": "string"
                               }
@@ -13015,6 +13067,10 @@
                                 ]
                               },
                               "relayId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "connectionName": {
                                 "type": "string",
                                 "minLength": 1
                               },
@@ -13555,6 +13611,10 @@
                                 "type": "string",
                                 "minLength": 1
                               },
+                              "connectionName": {
+                                "type": "string",
+                                "minLength": 1
+                              },
                               "label": {
                                 "type": "string"
                               }
@@ -13685,6 +13745,10 @@
                                 ]
                               },
                               "relayId": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "connectionName": {
                                 "type": "string",
                                 "minLength": 1
                               },
@@ -14768,6 +14832,10 @@
                             ]
                           },
                           "relayId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "connectionName": {
                             "type": "string",
                             "minLength": 1
                           },
@@ -16245,6 +16313,10 @@
                             ]
                           },
                           "relayId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "connectionName": {
                             "type": "string",
                             "minLength": 1
                           },
@@ -18904,6 +18976,10 @@
                                     "type": "string",
                                     "minLength": 1
                                   },
+                                  "connectionName": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
                                   "label": {
                                     "type": "string"
                                   }
@@ -20660,6 +20736,10 @@
                           ]
                         },
                         "relayId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "connectionName": {
                           "type": "string",
                           "minLength": 1
                         },

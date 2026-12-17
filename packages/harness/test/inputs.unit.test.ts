@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Redacted, Result } from "effect"
-import { readProtectedFile, readProviderKeys, resolveInputs, type FileRead, type Sources } from "../src/inputs/resolve.ts"
+import { readConnectionTokens, readProtectedFile, readProviderKeys, resolveInputs, type FileRead, type Sources } from "../src/inputs/resolve.ts"
 
-const dirs = { home: "/home/owner", configHome: "/home/owner/.config", stateHome: "/home/owner/.local/state", cacheHome: "/home/owner/.cache" }
+const dirs = { home: "/home/owner", configHome: "/home/owner/.config/ashe-agent", stateHome: "/home/owner/.local/state/ashe-agent", cacheHome: "/home/owner/.cache/ashe-agent" }
 const configPath = "/home/owner/.config/ashe-agent/config.json"
 const keyPath = "/run/ashe-agent/exa-api-key"
 
@@ -34,10 +34,10 @@ const issuesOf = (resolution: ReturnType<typeof resolveInputs>) =>
   resolution.ok ? [] : resolution.issues.map((issue) => issue.input)
 
 describe("profiles", () => {
-  test("an absent profile is required", () => {
+  test("an absent profile defaults to production", () => {
     const resolution = resolveInputs("token", { ...sources({}), env: {} })
-    expect(resolution.ok).toBe(false)
-    expect(issuesOf(resolution)).toEqual(["ASHE_AGENT_PROFILE"])
+    expect(resolution.ok).toBe(true)
+    if (resolution.ok) expect(resolution.profile).toBe("production")
   })
 
   test("an unknown profile is refused", () => {
@@ -97,14 +97,42 @@ describe("defaults", () => {
     expect(resolution.inputs.sqlite3Path).toBe("/usr/bin/sqlite3")
   })
 
-  test("an input without a production default is required in production", () => {
+  test("production provides safe personal-harness defaults and leaves unconfigured operator OTLP dormant", () => {
     const resolution = resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production" }, serveFiles))
-    expect(issuesOf(resolution).sort()).toEqual([
-      "ASHE_AGENT_DEPLOYMENT_ENVIRONMENT",
-      "ASHE_AGENT_LISTEN_PORT",
-      "ASHE_AGENT_USER_TIME_ZONE",
-      "OTEL_EXPORTER_OTLP_ENDPOINT",
-    ])
+    if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
+    expect(resolution.inputs.listenHost).toBe("127.0.0.1")
+    expect(resolution.inputs.listenPort).toBe(7430)
+    expect(resolution.inputs.deploymentEnvironment).toBe("production")
+    expect(resolution.inputs.otlpEndpoint).toBeNull()
+    expect(resolution.inputs.userTimeZone.length).toBeGreaterThan(0)
+  })
+
+  test("explicit OTEL_*_EXPORTER=otlp without OTEL_EXPORTER_OTLP_ENDPOINT fails closed in production", () => {
+    const fromEnv = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", OTEL_TRACES_EXPORTER: "otlp" }, serveFiles),
+    )
+    expect(issuesOf(fromEnv)).toEqual(["OTEL_EXPORTER_OTLP_ENDPOINT"])
+
+    const fromConfig = resolveInputs(
+      "serve",
+      sources(
+        { ...serveEnv, ASHE_AGENT_PROFILE: "production" },
+        { ...serveFiles, [configPath]: configFile({ logsExporter: "otlp" }) },
+      ),
+    )
+    expect(issuesOf(fromConfig)).toEqual(["OTEL_EXPORTER_OTLP_ENDPOINT"])
+
+    const explicitNone = resolveInputs(
+      "serve",
+      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", OTEL_TRACES_EXPORTER: "none" }, serveFiles),
+    )
+    expect(explicitNone.ok).toBe(true)
+  })
+
+  test("providers and defaultModel remain required in production", () => {
+    const resolution = resolveInputs("serve", sources({ ASHE_AGENT_PROFILE: "production" }))
+    expect(issuesOf(resolution).sort()).toEqual(["ASHE_AGENT_DEFAULT_MODEL", "ASHE_AGENT_PROVIDERS"])
   })
 
   test("production serve resolves cleanly without OAuth, password, or origins inputs", () => {
@@ -390,45 +418,30 @@ describe("ASHE_AGENT_HOME", () => {
   })
 })
 
-describe("relay inputs", () => {
-  const relayTokenPath = "/run/ashe-agent/relay-token"
-  const relayFiles = { ...serveFiles, [relayTokenPath]: protectedFile("connector-token-secret") }
+describe("connections inputs", () => {
+  const connTokenPath = "/run/ashe-agent/connection-main"
+  const connFiles = { ...serveFiles, [connTokenPath]: protectedFile("connector-token-secret") }
 
-  test("serve defaults leave relay disabled with bounded ceilings", () => {
+  test("serve defaults leave connections empty with bounded ceilings", () => {
     const resolution = resolveInputs("serve", sources(serveEnv, serveFiles))
     if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
-    expect(resolution.inputs.relayUrl).toBeNull()
-    expect(resolution.inputs.relayTokenFile).toBeNull()
-    expect(resolution.inputs.relayToken).toBeNull()
+    expect(resolution.inputs.connections).toEqual({})
     expect(resolution.inputs.relayMaxConcurrentStreams).toBe(64)
     expect(resolution.inputs.relayMaxFrameBytes).toBe(2 * 1024 * 1024)
     expect(resolution.inputs.relayReconnectMaxMs).toBe(30_000)
   })
 
-  test("requires both relayUrl and relayTokenFile when either is provided", () => {
-    const urlOnly = resolveInputs(
-      "serve",
-      sources({ ...serveEnv, ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect" }, serveFiles),
-    )
-    expect(issuesOf(urlOnly)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
-
-    const tokenOnly = resolveInputs(
-      "serve",
-      sources({ ...serveEnv, ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath }, relayFiles),
-    )
-    expect(issuesOf(tokenOnly)).toEqual(["ASHE_AGENT_RELAY_URL"])
-  })
-
-  test("enforces TLS on relayUrl and bounds on relayMaxFrameBytes and relayToken", () => {
+  test("enforces TLS on connection URLs, bounds on relayMaxFrameBytes, and token permissions", () => {
     const devLoopback = resolveInputs(
       "serve",
       sources(
         {
           ...serveEnv,
-          ASHE_AGENT_RELAY_URL: "ws://127.0.0.1:8080/v1/relay/connect",
-          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+          ASHE_AGENT_CONNECTIONS: JSON.stringify({
+            local: { url: "ws://127.0.0.1:8080/v1/relay/connect", tokenFile: connTokenPath },
+          }),
         },
-        relayFiles,
+        connFiles,
       ),
     )
     expect(devLoopback.ok).toBe(true)
@@ -438,13 +451,14 @@ describe("relay inputs", () => {
       sources(
         {
           ...serveEnv,
-          ASHE_AGENT_RELAY_URL: "ws://relay.example.com/v1/relay/connect",
-          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+          ASHE_AGENT_CONNECTIONS: JSON.stringify({
+            remote: { url: "ws://relay.example.com/v1/relay/connect", tokenFile: connTokenPath },
+          }),
         },
-        relayFiles,
+        connFiles,
       ),
     )
-    expect(issuesOf(devRemoteWs)).toEqual(["ASHE_AGENT_RELAY_URL"])
+    expect(issuesOf(devRemoteWs)).toEqual(["ASHE_AGENT_CONNECTIONS"])
 
     const prodLoopbackWs = resolveInputs(
       "serve",
@@ -456,13 +470,14 @@ describe("relay inputs", () => {
           ASHE_AGENT_USER_TIME_ZONE: "UTC",
           ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
           OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
-          ASHE_AGENT_RELAY_URL: "ws://127.0.0.1:8080/v1/relay/connect",
-          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
+          ASHE_AGENT_CONNECTIONS: JSON.stringify({
+            local: { url: "ws://127.0.0.1:8080/v1/relay/connect", tokenFile: connTokenPath },
+          }),
         },
-        relayFiles,
+        connFiles,
       ),
     )
-    expect(issuesOf(prodLoopbackWs)).toEqual(["ASHE_AGENT_RELAY_URL"])
+    expect(issuesOf(prodLoopbackWs)).toEqual(["ASHE_AGENT_CONNECTIONS"])
 
     const tooSmallFrame = resolveInputs(
       "serve",
@@ -476,38 +491,27 @@ describe("relay inputs", () => {
     )
     expect(minFrame.ok && minFrame.inputs.relayMaxFrameBytes).toBe(65_536)
 
-    const laxPerms = resolveInputs(
-      "serve",
-      sources(
-        {
-          ...serveEnv,
-          ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect",
-          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
-        },
-        { ...serveFiles, [relayTokenPath]: protectedFile("secret", 0o644) },
-      ),
+    const laxRead = readConnectionTokens(
+      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: connTokenPath } },
+      (p) => (p === connTokenPath ? protectedFile("secret", 0o644) : { kind: "absent" }),
     )
-    expect(issuesOf(laxPerms)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
+    expect(Result.isFailure(laxRead)).toBe(true)
 
-    const emptyToken = resolveInputs(
-      "serve",
-      sources(
-        {
-          ...serveEnv,
-          ASHE_AGENT_RELAY_URL: "wss://relay.example.com/v1/relay/connect",
-          ASHE_AGENT_RELAY_TOKEN_FILE: relayTokenPath,
-        },
-        { ...serveFiles, [relayTokenPath]: protectedFile("", 0o600) },
-      ),
+    const emptyRead = readConnectionTokens(
+      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: connTokenPath } },
+      (p) => (p === connTokenPath ? protectedFile("", 0o600) : { kind: "absent" }),
     )
-    expect(issuesOf(emptyToken)).toEqual(["ASHE_AGENT_RELAY_TOKEN_FILE"])
+    expect(Result.isFailure(emptyRead)).toBe(true)
+
+    const disabledSkipped = readConnectionTokens(
+      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: "/nonexistent", enabled: false } },
+      () => ({ kind: "absent" }),
+    )
+    expect(Result.isSuccess(disabledSkipped) && disabledSkipped.success.size).toBe(0)
   })
 
-  test("relay process accepts relayTokenFile path without reading it before pairing", () => {
-    const resolution = resolveInputs(
-      "relay",
-      sources({ ASHE_AGENT_RELAY_TOKEN_FILE: "/srv/nonexistent/relay-token" }),
-    )
-    expect(resolution.ok && resolution.inputs.relayTokenFile).toBe("/srv/nonexistent/relay-token")
+  test("connect process resolves configFile and stateDir without requiring providers", () => {
+    const resolution = resolveInputs("connect", sources({}))
+    expect(resolution.ok).toBe(true)
   })
 })

@@ -36,7 +36,12 @@ export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, ma
 /** Who sent an input or an answer: an API token or a relay-scoped principal. */
 export const Sender = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("token"), tokenId: Id, name: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal("relay"), relayId: Id, label: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("relay"),
+    relayId: Id,
+    connectionName: Schema.optionalKey(Id),
+    label: Schema.String,
+  }),
 ])
 
 export type Sender = typeof Sender.Type

@@ -18,11 +18,14 @@ export const softLimit = async (label: string): Promise<number | null> => {
 }
 
 /** Fails closed unless the process runs under limits no weaker than requested. */
-export const verifyWorkerLimits = async (limits: {
-  readonly dataBytes: number
-  readonly stackBytes: number
-  readonly cpuSeconds: number
-}) => {
+export const verifyWorkerLimits = async (
+  limits: {
+    readonly dataBytes: number
+    readonly stackBytes: number
+    readonly cpuSeconds: number
+  },
+  platform: NodeJS.Platform = process.platform,
+) => {
   if (
     typeof limits !== "object" ||
     limits === null ||
@@ -35,6 +38,9 @@ export const verifyWorkerLimits = async (limits: {
   ) {
     throw new Error("worker received invalid resource limit specification")
   }
+  // Linux verifies kernel-enforced prlimit ceilings via /proc/self/limits.
+  // macOS enforces ulimit + wall-clock/output caps; Windows enforces Win32 Job Object memory ceiling + wall-clock/output caps.
+  if (platform !== "linux") return
   const data = await softLimit("Max data size")
   const stack = await softLimit("Max stack size")
   const cpu = await softLimit("Max cpu time")

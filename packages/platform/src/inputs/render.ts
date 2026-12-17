@@ -4,9 +4,9 @@ import type { ConfigurationInput, Dirs, Input, InputCatalog } from "./types.ts"
 /** Path defaults shown by the variables they come from, so no machine's paths are written. */
 const symbolicDirs: Dirs = {
   home: "$HOME",
-  configHome: "$XDG_CONFIG_HOME",
-  stateHome: "$XDG_STATE_HOME",
-  cacheHome: "$XDG_CACHE_HOME",
+  configHome: "$XDG_CONFIG_HOME/ashe-agent",
+  stateHome: "$XDG_STATE_HOME/ashe-agent",
+  cacheHome: "$XDG_CACHE_HOME/ashe-agent",
   asheAgentHome: null,
 }
 
