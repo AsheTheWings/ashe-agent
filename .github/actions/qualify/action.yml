@@ -3,6 +3,12 @@ description: >-
   Run the fast gate and the other test commands, build the bundle from the
   checked-out commit, and qualify that exact bundle in the calling job.
 
+inputs:
+  version:
+    description: Optional SemVer 2.0.0 version stamped into the bundle on tag runs
+    required: false
+    default: ""
+
 outputs:
   bundle:
     description: Path of the qualified bundle
@@ -26,9 +32,15 @@ runs:
     - name: Build the bundle
       id: bundle
       shell: bash
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        bun run bundle
+        if [ -n "$RELEASE_VERSION" ]; then
+          bun run bundle -- --version "$RELEASE_VERSION"
+        else
+          bun run bundle
+        fi
         bundle="$PWD/dist/ashe-agent-linux-x64.tar"
         echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
         echo "digest=$(sha256sum "$bundle" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
@@ -43,9 +55,14 @@ runs:
       env:
         BUNDLE: ${{ steps.bundle.outputs.bundle }}
         DIGEST: ${{ steps.bundle.outputs.digest }}
+        RELEASE_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        bun run test:qualification "$BUNDLE"
+        if [ -n "$RELEASE_VERSION" ]; then
+          bun run test:qualification -- "$BUNDLE" --version "$RELEASE_VERSION"
+        else
+          bun run test:qualification "$BUNDLE"
+        fi
         # Publishing checks the pushed layer against this digest, so qualification fails if the file changed.
         test "$(sha256sum "$BUNDLE" | cut -d ' ' -f 1)" = "$DIGEST"
         echo "Qualified bundle: $(basename "$BUNDLE") sha256:$DIGEST"

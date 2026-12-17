@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/qualify
 
-  # Push and dispatch runs on the repository's branches publish the bundle this job qualified.
+  # Push, tag, and dispatch runs publish the exact qualified artifact to the artifact registry.
   publish:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -34,20 +35,103 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      is_release: ${{ steps.release_tag.outputs.is_release }}
+      version: ${{ steps.release_tag.outputs.version }}
+      release_repo: ${{ steps.publish_bundle.outputs.release_repo }}
+      manifest_digest: ${{ steps.publish_bundle.outputs.manifest_digest }}
+      bundle_digest: ${{ steps.publish_bundle.outputs.bundle_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Classify ref and validate release tag
+        id: release_tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/tags/v*)
+              version="${GITHUB_REF#refs/tags/v}"
+              if ! printf '%s' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'; then
+                echo "release tag $GITHUB_REF is not valid SemVer 2.0.0 without build metadata" >&2
+                exit 1
+              fi
+              if ! git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null 2>&1; then
+                echo "cannot verify default branch ancestry: refs/remotes/origin/$DEFAULT_BRANCH missing" >&2
+                exit 1
+              fi
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"; then
+                echo "release tag $GITHUB_REF ($GITHUB_SHA) is not on $DEFAULT_BRANCH" >&2
+                exit 1
+              fi
+              echo "is_release=true" >> "$GITHUB_OUTPUT"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              echo "area=releases" >> "$GITHUB_OUTPUT"
+              ;;
+            "refs/heads/$DEFAULT_BRANCH")
+              echo "is_release=false" >> "$GITHUB_OUTPUT"
+              echo "version=" >> "$GITHUB_OUTPUT"
+              echo "area=default" >> "$GITHUB_OUTPUT"
+              ;;
+            refs/heads/*)
+              echo "is_release=false" >> "$GITHUB_OUTPUT"
+              echo "version=" >> "$GITHUB_OUTPUT"
+              echo "area=branches" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "only branches and v<semver> tags publish" >&2
+              exit 1
+              ;;
+          esac
       - id: qualify
         uses: ./.github/actions/qualify
+        with:
+          version: ${{ steps.release_tag.outputs.version }}
+      - name: Build and qualify multi-OS release bundle
+        id: release_bundle
+        if: steps.release_tag.outputs.is_release == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.release_tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          bun run release-bundle -- --version "$RELEASE_VERSION"
+          (
+            cd dist/release
+            sha256sum -c SHA256SUMS.txt
+          )
+          for file in \
+            ashe-agent-linux-x64.tar.gz \
+            ashe-agent-linux-arm64.tar.gz \
+            ashe-agent-darwin-arm64.tar.gz \
+            ashe-agent-darwin-x64.tar.gz \
+            ashe-agent-windows-x64.zip \
+            SHA256SUMS.txt; do
+            test -s "dist/release/$file"
+          done
+          python3 -m zipfile -t dist/release/ashe-agent-windows-x64.zip
+          bun run test:qualification -- "$PWD/dist/release/ashe-agent-linux-x64.tar.gz" --version "$RELEASE_VERSION"
+          verify_dir="$RUNNER_TEMP/verify-release-linux"
+          mkdir -p "$verify_dir"
+          tar -xzf dist/release/ashe-agent-linux-x64.tar.gz -C "$verify_dir"
+          test "$("$verify_dir/bin/ashe-agent" --version)" = "AsheAgent ${RELEASE_VERSION}+${GITHUB_SHA}"
+          test "$("$verify_dir/bin/aa" --version)" = "aa ${RELEASE_VERSION}+${GITHUB_SHA}"
+          bundle="$PWD/dist/ashe-agent-release.tar"
+          echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$bundle" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - id: oras
         uses: ./.github/actions/setup-oras
       - name: Publish the qualified bundle
+        id: publish_bundle
         env:
           ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          BUNDLE: ${{ steps.qualify.outputs.bundle }}
-          DIGEST: ${{ steps.qualify.outputs.digest }}
+          AREA: ${{ steps.release_tag.outputs.area }}
+          IS_RELEASE: ${{ steps.release_tag.outputs.is_release }}
+          RELEASE_VERSION: ${{ steps.release_tag.outputs.version }}
+          BUNDLE: ${{ steps.release_tag.outputs.is_release == 'true' && steps.release_bundle.outputs.bundle || steps.qualify.outputs.bundle }}
+          DIGEST: ${{ steps.release_tag.outputs.is_release == 'true' && steps.release_bundle.outputs.digest || steps.qualify.outputs.digest }}
           ORAS: ${{ steps.oras.outputs.oras }}
         run: |
           set -euo pipefail
@@ -55,19 +139,19 @@ jobs:
             echo "the repository variable ARTIFACT_REGISTRY names no registry" >&2
             exit 1
           fi
-          case "$GITHUB_REF" in
-            "refs/heads/$DEFAULT_BRANCH") area=default ;;
-            refs/heads/*) area=branches ;;
-            *) echo "only branches publish" >&2; exit 1 ;;
-          esac
           audience="$(jq -rn --arg a "https://$ARTIFACT_REGISTRY" '$a | @uri')"
           token="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -r .value)"
           echo "::add-mask::$token"
           created="$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$GITHUB_SHA")"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          reference="$ARTIFACT_REGISTRY/${GITHUB_REPOSITORY#*/}/$area:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir "$RUNNER_TEMP/oras-config"
+          repo="$ARTIFACT_REGISTRY/${GITHUB_REPOSITORY#*/}/$AREA"
+          reference="$repo:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$RUNNER_TEMP/oras-config"
+          version_args=()
+          if [ "$IS_RELEASE" = "true" ]; then
+            version_args=(--annotation "org.opencontainers.image.version=$RELEASE_VERSION")
+          fi
           cd "$(dirname "$BUNDLE")"
           manifest="$(printf '%s' "$token" | "$ORAS" push -u oidc --password-stdin \
             --registry-config "$RUNNER_TEMP/oras-config/registry-config.json" \
@@ -75,6 +159,7 @@ jobs:
             --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --annotation "org.opencontainers.image.url=$run_url" \
             --annotation "org.opencontainers.image.created=$created" \
+            "${version_args[@]}" \
             --export-manifest "$RUNNER_TEMP/manifest.json" \
             --format go-template='{{.digest}}' \
             "$reference" "$(basename "$BUNDLE")")"
@@ -87,3 +172,119 @@ jobs:
           fi
           echo "Published $reference"
           echo "SHA-256: ${manifest#sha256:}"
+          echo "release_repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "manifest_digest=$manifest" >> "$GITHUB_OUTPUT"
+          echo "bundle_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # Downstream release job ingests the exact qualified tag artifact by digest and publishes the GitHub Release.
+  release:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish.outputs.is_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: oras
+        uses: ./.github/actions/setup-oras
+      - name: Pull and verify qualified release artifact
+        env:
+          ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY }}
+          RELEASE_REPO: ${{ needs.publish.outputs.release_repo }}
+          MANIFEST_DIGEST: ${{ needs.publish.outputs.manifest_digest }}
+          BUNDLE_DIGEST: ${{ needs.publish.outputs.bundle_digest }}
+          ORAS: ${{ steps.oras.outputs.oras }}
+        run: |
+          set -euo pipefail
+          audience="$(jq -rn --arg a "https://$ARTIFACT_REGISTRY" '$a | @uri')"
+          token="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -r .value)"
+          echo "::add-mask::$token"
+          mkdir -p "$RUNNER_TEMP/oras-release-config" "$RUNNER_TEMP/release-pull" "$RUNNER_TEMP/release-assets"
+          printf '%s' "$token" | "$ORAS" manifest fetch -u oidc --password-stdin \
+            --registry-config "$RUNNER_TEMP/oras-release-config/registry-config.json" \
+            "$RELEASE_REPO@$MANIFEST_DIGEST" > "$RUNNER_TEMP/pulled-manifest.json"
+          test "sha256:$(sha256sum "$RUNNER_TEMP/pulled-manifest.json" | cut -d ' ' -f 1)" = "$MANIFEST_DIGEST"
+          layers="$(jq -r '[.layers[].digest] | join(" ")' "$RUNNER_TEMP/pulled-manifest.json")"
+          if [ "$layers" != "sha256:$BUNDLE_DIGEST" ]; then
+            echo "pulled manifest layers $layers do not match expected sha256:$BUNDLE_DIGEST" >&2
+            exit 1
+          fi
+          printf '%s' "$token" | "$ORAS" pull -u oidc --password-stdin \
+            --registry-config "$RUNNER_TEMP/oras-release-config/registry-config.json" \
+            -o "$RUNNER_TEMP/release-pull" \
+            "$RELEASE_REPO@$MANIFEST_DIGEST"
+          pulled_bundle="$RUNNER_TEMP/release-pull/ashe-agent-release.tar"
+          test "$(sha256sum "$pulled_bundle" | cut -d ' ' -f 1)" = "$BUNDLE_DIGEST"
+          tar -xf "$pulled_bundle" -C "$RUNNER_TEMP/release-assets"
+          (
+            cd "$RUNNER_TEMP/release-assets"
+            sha256sum -c SHA256SUMS.txt
+          )
+          for file in \
+            ashe-agent-linux-x64.tar.gz \
+            ashe-agent-linux-arm64.tar.gz \
+            ashe-agent-darwin-arm64.tar.gz \
+            ashe-agent-darwin-x64.tar.gz \
+            ashe-agent-windows-x64.zip \
+            SHA256SUMS.txt; do
+            test -s "$RUNNER_TEMP/release-assets/$file"
+          done
+      - name: Generate release notes and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          MANIFEST_DIGEST: ${{ needs.publish.outputs.manifest_digest }}
+        run: |
+          set -euo pipefail
+          prev_tag="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## AsheAgent ${TAG}"
+            echo ""
+            echo "Commit: \`${GITHUB_SHA}\`"
+            echo "Qualified artifact manifest: \`${MANIFEST_DIGEST}\`"
+            echo ""
+            if [ -n "$prev_tag" ]; then
+              echo "### Changes since ${prev_tag}"
+              echo ""
+              git log "${prev_tag}..${GITHUB_SHA}" --no-merges --pretty=format:'- %s (%h)'
+            else
+              echo "### Changes"
+              echo ""
+              git log "${GITHUB_SHA}" --no-merges --pretty=format:'- %s (%h)'
+            fi
+            echo ""
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat "$RUNNER_TEMP/release-assets/SHA256SUMS.txt"
+            echo '```'
+          } > "$notes_file"
+          cp install.sh "$RUNNER_TEMP/release-assets/install.sh"
+          cp install.ps1 "$RUNNER_TEMP/release-assets/install.ps1"
+          prerelease_args=()
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "AsheAgent ${TAG}" \
+            --notes-file "$notes_file" \
+            --verify-tag \
+            "${prerelease_args[@]}" \
+            "$RUNNER_TEMP/release-assets/ashe-agent-linux-x64.tar.gz" \
+            "$RUNNER_TEMP/release-assets/ashe-agent-linux-arm64.tar.gz" \
+            "$RUNNER_TEMP/release-assets/ashe-agent-darwin-arm64.tar.gz" \
+            "$RUNNER_TEMP/release-assets/ashe-agent-darwin-x64.tar.gz" \
+            "$RUNNER_TEMP/release-assets/ashe-agent-windows-x64.zip" \
+            "$RUNNER_TEMP/release-assets/SHA256SUMS.txt" \
+            "$RUNNER_TEMP/release-assets/install.sh" \
+            "$RUNNER_TEMP/release-assets/install.ps1"
