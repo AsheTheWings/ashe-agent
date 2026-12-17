@@ -6,7 +6,8 @@ import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { createApiToken } from "../../src/auth/credentials.ts"
 import type { AuxiliaryModels, Permission } from "../../src/inputs/shapes.ts"
 import type { MemoryLimits } from "../../src/memory/index.ts"
-import { ProtocolServer, type ServeRelayOptions } from "../../src/server/serve.ts"
+import { ProtocolServer, type ServeRelayLimits } from "../../src/server/serve.ts"
+import type { ManagedConnectionConfig } from "../../src/relay/manager.ts"
 import type { ModelPort } from "../../src/agent/model.ts"
 import type { Tool } from "../../src/agent/tools.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
@@ -44,7 +45,15 @@ export type TestServerOptions = {
     readonly coherenceIdleMs?: number
     readonly coherenceModel?: string | null
   }
-  readonly relay?: ServeRelayOptions
+  readonly relay?: {
+    readonly url: string
+    readonly token: import("effect").Redacted.Redacted<string>
+    readonly maxConcurrentStreams: number
+    readonly maxFrameBytes: number
+    readonly reconnectMaxMs: number
+  }
+  readonly connections?: ReadonlyArray<ManagedConnectionConfig>
+  readonly relayLimits?: ServeRelayLimits
 }
 
 /**
@@ -164,11 +173,26 @@ export class TestServer {
   }
 
   async start() {
+    const connections: ReadonlyArray<ManagedConnectionConfig> | undefined =
+      this.options.connections ??
+      (this.options.relay === undefined
+        ? undefined
+        : [{ name: "default", url: this.options.relay.url, token: this.options.relay.token, enabled: true }])
+    const relayLimits: ServeRelayLimits | undefined =
+      this.options.relayLimits ??
+      (this.options.relay === undefined
+        ? undefined
+        : {
+            maxConcurrentStreams: this.options.relay.maxConcurrentStreams,
+            maxFrameBytes: this.options.relay.maxFrameBytes,
+            reconnectMaxMs: this.options.relay.reconnectMaxMs,
+          })
     const layer = ProtocolServer.layer({
       hostname: "127.0.0.1",
       port: 0,
       serverRevision: "test-rev",
-      ...(this.options.relay === undefined ? {} : { relay: this.options.relay }),
+      ...(connections === undefined ? {} : { connections }),
+      ...(relayLimits === undefined ? {} : { relayLimits }),
     }).pipe(
       Layer.provideMerge(
         Sessions.layer({

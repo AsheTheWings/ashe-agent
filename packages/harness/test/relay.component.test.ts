@@ -547,10 +547,10 @@ describe("RelayClient virtual HTTP allowlist, concurrency cap, and empty bodies"
       )!
       expect(idChunk.eof).toBe(true)
       const idBody = JSON.parse(Buffer.from(idChunk.dataBase64, "base64").toString("utf8")) as {
-        principal: { kind: string; relayId: string; label: string }
+        principal: { kind: string; relayId: string; connectionName?: string; label: string }
         harnessId: string
       }
-      expect(idBody.principal).toEqual({ kind: "relay", relayId: "hrec-http", label: "relay" })
+      expect(idBody.principal).toEqual({ kind: "relay", relayId: "hrec-http", connectionName: "default", label: "relay" })
       expect(idBody.harnessId).toBe(harnessIdentity(harness.db))
 
       const badResp = frames.find(

@@ -21,7 +21,7 @@ export const senderOwner = (sender: Sender): string => {
     case "token":
       return `token:${sender.tokenId}`
     case "relay":
-      return `relay:${sender.relayId}`
+      return `remote:${sender.connectionName ?? "default"}:${sender.relayId}`
   }
 }
 

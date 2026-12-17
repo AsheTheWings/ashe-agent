@@ -192,16 +192,41 @@ const waitForStreamReply = async (peer: HubPeer, streamId: string, id: string) =
     return found?.payload as { id: string; result?: any; error?: any } | undefined
   })
 
-describe("ashe-agent relay pair CLI", () => {
+describe("ashe-agent connect and disconnect CLI", () => {
   test(
-    "validates permissions and TLS, exchanges pairing token, persists 0600 connector token, and hides secrets",
+    "validates permissions and TLS, exchanges pairing token, persists 0600 connector token in secrets/, updates config.json, and hides secrets",
     async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ashe-agent-relay-pair-"))
+    const dir = mkdtempSync(join(tmpdir(), "ashe-agent-connect-"))
     const stateDir = join(dir, "state")
+    const configPath = join(dir, "config.json")
+    const apiKeyFile = join(dir, "api-key")
+    writeFileSync(apiKeyFile, "test-api-key", { mode: 0o600 })
+    chmodSync(apiKeyFile, 0o600)
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        listenPort: 0,
+        providers: {
+          mock: {
+            baseURL: "http://127.0.0.1:9999/v1",
+            apiKeyFile,
+            models: { m1: { limit: { context: 400_000 }, capabilities: { input: ["text"] } } },
+          },
+        },
+        defaultModel: "mock/m1",
+      }),
+    )
     const dbPath = databasePath(stateDir)
     const pairSecret = "PAIR-SECRET-MARKER-111"
     const connectorSecret = "CONNECTOR-SECRET-MARKER-222"
     const hub = new TestRelayHub({ pairToken: pairSecret, expectedToken: connectorSecret, harnessRecordId: "hrec-pair-1" })
+    const cliEnv = {
+      ASHE_AGENT_STATE_DIR: stateDir,
+      ASHE_AGENT_CONFIG_FILE: configPath,
+      OTEL_TRACES_EXPORTER: "none",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_LOGS_EXPORTER: "none",
+    }
     try {
       const db = openMigratedTestDatabase(dbPath)
       const expectedHarnessId = harnessIdentity(db)
@@ -211,8 +236,8 @@ describe("ashe-agent relay pair CLI", () => {
       writeFileSync(laxPairFile, pairSecret, { mode: 0o644 })
       chmodSync(laxPairFile, 0o644)
       const laxResult = await runHarnessCli(
-        ["relay", "pair", "--url", hub.baseUrl, "--pair-token-file", laxPairFile],
-        { ASHE_AGENT_STATE_DIR: stateDir },
+        ["connect", hub.baseUrl, "--name", "local", "--pair-token-file", laxPairFile],
+        cliEnv,
       )
       expect(laxResult.exitCode).toBe(2)
       expect(laxResult.stderr).not.toContain(pairSecret)
@@ -223,15 +248,15 @@ describe("ashe-agent relay pair CLI", () => {
 
       // Non-loopback http:// fails closed.
       const badTls = await runHarnessCli(
-        ["relay", "pair", "--url", "http://relay.example.com", "--pair-token-file", pairFile],
-        { ASHE_AGENT_STATE_DIR: stateDir },
+        ["connect", "http://relay.example.com", "--name", "bad", "--pair-token-file", pairFile],
+        cliEnv,
       )
       expect(badTls.exitCode).toBe(2)
 
-      // Successful pairing writes default <stateDir>/relay-token at mode 0600.
+      // Successful connect writes <stateDir>/secrets/connection-local at mode 0600, updates config.json, and starts daemon.
       const ok = await runHarnessCli(
-        ["relay", "pair", "--url", hub.baseUrl, "--pair-token-file", pairFile],
-        { ASHE_AGENT_STATE_DIR: stateDir },
+        ["connect", hub.baseUrl, "--name", "local", "--pair-token-file", pairFile],
+        cliEnv,
       )
       expect(ok.exitCode).toBe(0)
       expect(ok.stdout).not.toContain(pairSecret)
@@ -239,17 +264,19 @@ describe("ashe-agent relay pair CLI", () => {
       expect(ok.stderr).not.toContain(pairSecret)
       expect(ok.stderr).not.toContain(connectorSecret)
 
-      const defaultTokenPath = join(stateDir, "relay-token")
-      expect(JSON.parse(ok.stdout)).toEqual({
-        harnessId: expectedHarnessId,
-        harnessRecordId: "hrec-pair-1",
-        relayUrl: hub.wsUrl,
-        tokenFile: defaultTokenPath,
-      })
-      expect(readFileSync(defaultTokenPath, "utf8")).toBe(connectorSecret)
-      expect(statSync(defaultTokenPath).mode & 0o777).toBe(0o600)
+      const storedTokenPath = join(stateDir, "secrets", "connection-local")
+      expect(readFileSync(storedTokenPath, "utf8")).toBe(connectorSecret)
+      expect(statSync(storedTokenPath).mode & 0o777).toBe(0o600)
       expect(hub.pairRequests).toHaveLength(1)
       expect(hub.pairRequests[0]!.harnessId).toBe(expectedHarnessId)
+      const savedConfig = JSON.parse(readFileSync(configPath, "utf8")) as {
+        connections?: Record<string, { url: string; tokenFile: string; enabled?: boolean }>
+      }
+      expect(savedConfig.connections?.local).toEqual({
+        url: hub.wsUrl,
+        tokenFile: storedTokenPath,
+        enabled: true,
+      })
 
       // Hub returning a non-loopback ws:// relayUrl fails closed.
       const unsafeHub = new TestRelayHub({
@@ -258,28 +285,28 @@ describe("ashe-agent relay pair CLI", () => {
       })
       try {
         const unsafe = await runHarnessCli(
-          [
-            "relay",
-            "pair",
-            "--url",
-            unsafeHub.baseUrl,
-            "--pair-token-file",
-            pairFile,
-            "--token-file",
-            join(dir, "never-written"),
-          ],
-          { ASHE_AGENT_STATE_DIR: stateDir },
+          ["connect", unsafeHub.baseUrl, "--name", "unsafe", "--pair-token-file", pairFile],
+          cliEnv,
         )
         expect(unsafe.exitCode).toBe(1)
       } finally {
         await unsafeHub.stop()
       }
+
+      // Disconnect removes connection from config.json and deletes app-managed secret file.
+      const disc = await runHarnessCli(["disconnect", "local"], cliEnv)
+      expect(disc.exitCode).toBe(0)
+      const afterDisconnect = JSON.parse(readFileSync(configPath, "utf8")) as {
+        connections?: Record<string, unknown>
+      }
+      expect(afterDisconnect.connections?.local).toBeUndefined()
     } finally {
+      await runHarnessCli(["down"], cliEnv)
       await hub.stop()
       removeTree(dir)
     }
   },
-    15_000,
+    20_000,
   )
 })
 

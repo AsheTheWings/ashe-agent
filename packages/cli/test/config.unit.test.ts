@@ -8,9 +8,9 @@ import {
 
 const defaultDirs = {
   home: "/home/alice",
-  configHome: "/home/alice/.config",
-  stateHome: "/home/alice/.local/state",
-  cacheHome: "/home/alice/.cache",
+  configHome: "/home/alice/.config/ashe-agent",
+  stateHome: "/home/alice/.local/state/ashe-agent",
+  cacheHome: "/home/alice/.cache/ashe-agent",
 } as const
 
 const makeSources = (

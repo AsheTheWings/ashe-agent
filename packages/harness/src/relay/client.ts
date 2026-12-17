@@ -112,6 +112,7 @@ export const createBunRelaySocket: RelaySocketFactory = (url, options) => {
 
 export interface RelayClientOptions {
   readonly db: Database
+  readonly connectionName?: string
   readonly url: string
   readonly token: Redacted.Redacted<string>
   readonly serverRevision: string
@@ -652,9 +653,15 @@ export class RelayClient {
       })
       return
     }
-    const principal: Sender = { kind: "relay", relayId: tunnel.harnessRecordId, label: principalLabel }
+    const connectionName = this.options.connectionName ?? "default"
+    const principal: Sender = {
+      kind: "relay",
+      relayId: tunnel.harnessRecordId,
+      connectionName,
+      label: principalLabel,
+    }
     const connection: Connection = {
-      id: `relay:${tunnel.id}:${streamId}`,
+      id: `remote:${connectionName}:${tunnel.id}:${streamId}`,
       principal,
       authenticating: false,
       deadline: null,
@@ -787,10 +794,11 @@ export class RelayClient {
     let outcome: "ok" | "not_found" | "conflict" | "overloaded" | "canceled" | "failed" = "failed"
     let errorClass: ErrorClass | undefined
     try {
+      const connectionName = this.options.connectionName ?? "default"
       const result = dispatchAuthorizedGet(
         path,
         {
-          principal: { kind: "relay", relayId: tunnel.harnessRecordId, label: "relay" },
+          principal: { kind: "relay", relayId: tunnel.harnessRecordId, connectionName, label: "relay" },
           credentialExpiresAt: null,
         },
         {

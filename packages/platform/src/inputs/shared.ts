@@ -8,20 +8,21 @@ import {
   PositiveInt,
   Profile,
 } from "./shapes.ts"
-import { both, configuration, scoped, type ProtectedInput } from "./types.ts"
+import { both, configuration, joinDir, scoped, type ProtectedInput } from "./types.ts"
+import type { InputIssue } from "./resolve.ts"
 
 const MiB = 1024 ** 2
 const GiB = 1024 * MiB
 
 export const profileInput = <P extends string>(processes: ReadonlyArray<P>) =>
   configuration<typeof Profile, P>({
-    description: "Profile selecting the defaults: development or production. It has no default.",
+    description: "Profile selecting the defaults: development or production (defaults to production).",
     env: "ASHE_AGENT_PROFILE",
     codec: "string",
     schema: Profile,
     configFile: false,
     processes,
-    defaults: {},
+    defaults: both(() => "production" as const),
   })
 
 export const homeInput = <P extends string>(processes: ReadonlyArray<P>) =>
@@ -50,7 +51,7 @@ export const configFileInput = <P extends string>(options: {
     configFile: false,
     processes: options.processes,
     defaults: both((dirs) =>
-      scoped(dirs, options.defaultFileName, `${dirs.configHome}/ashe-agent/${options.defaultFileName}`),
+      scoped(dirs, options.defaultFileName, joinDir(dirs.configHome, options.defaultFileName)),
     ),
   })
 
@@ -80,13 +81,13 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     processes,
     defaults: both(() => "otlp" as const),
   }),
-  otlpEndpoint: configuration<typeof HttpUrl, P>({
-    description: "OTLP endpoint the otlp exporters send to.",
+  otlpEndpoint: configuration({
+    description: "OTLP endpoint the otlp exporters send to; null leaves operator OTLP dormant unless an OTLP exporter is explicitly enabled.",
     env: "OTEL_EXPORTER_OTLP_ENDPOINT",
     codec: "string",
-    schema: HttpUrl,
+    schema: Schema.NullOr(HttpUrl),
     processes,
-    defaults: { development: () => "http://127.0.0.1:4318" },
+    defaults: { development: () => "http://127.0.0.1:4318", production: () => null },
   }),
   otlpProtocol: configuration<typeof OtlpProtocol, P>({
     description: "OTLP transport protocol.",
@@ -117,19 +118,40 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: Schema.NonEmptyString,
     processes,
-    defaults: { development: () => "development" },
+    defaults: { development: () => "development", production: () => "production" },
   }),
 })
 
-/** Shared prlimit bounded-worker resource ceiling inputs. */
+/**
+ * Fails closed whenever any `OTEL_*_EXPORTER` is explicitly set to `"otlp"` in
+ * an env or config-file layer without `OTEL_EXPORTER_OTLP_ENDPOINT`.
+ */
+export const validateTelemetryInputs = (context: {
+  readonly explicitKeys: ReadonlySet<string>
+  readonly values: Readonly<Record<string, unknown>>
+  readonly issues: Array<InputIssue>
+}): void => {
+  const exporterKeys = ["tracesExporter", "metricsExporter", "logsExporter"] as const
+  const explicitOtlp = exporterKeys.some(
+    (key) => context.explicitKeys.has(key) && context.values[key] === "otlp",
+  )
+  if (explicitOtlp && Object.hasOwn(context.values, "otlpEndpoint") && context.values.otlpEndpoint === null) {
+    context.issues.push({
+      input: "OTEL_EXPORTER_OTLP_ENDPOINT",
+      problem: "is required when an OTEL_*_EXPORTER is explicitly set to otlp",
+    })
+  }
+}
+
+/** Shared bounded-worker resource ceiling inputs. */
 export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>) => ({
-  conversionPrlimitPath: configuration<typeof AbsolutePath, P>({
-    description: "util-linux prlimit executable that launches bounded conversion workers.",
+  conversionPrlimitPath: configuration<typeof NullablePath, P>({
+    description: "util-linux prlimit executable that launches bounded conversion workers on Linux; null on other platforms.",
     env: "ASHE_AGENT_CONVERSION_PRLIMIT_PATH",
     codec: "string",
-    schema: AbsolutePath,
+    schema: NullablePath,
     processes,
-    defaults: both(() => "/usr/bin/prlimit"),
+    defaults: both(() => (process.platform === "linux" ? "/usr/bin/prlimit" : null)),
   }),
   conversionDataLimitBytes: configuration<typeof PositiveInt, P>({
     description: "RLIMIT_DATA virtual private-data ceiling for one bounded worker.",

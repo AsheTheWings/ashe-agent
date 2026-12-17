@@ -7,6 +7,14 @@
     "./inputs": {
       "types": "./src/inputs/index.ts",
       "default": "./src/inputs/index.ts"
+    },
+    "./win32": {
+      "types": "./src/win32/index.ts",
+      "default": "./src/win32/index.ts"
+    },
+    "./secrets": {
+      "types": "./src/secrets/index.ts",
+      "default": "./src/secrets/index.ts"
     }
   },
   "dependencies": {

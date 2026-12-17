@@ -54,8 +54,8 @@ and every path outside `/v1/ws`, `/v1/auth/identity`,
 
 ## Outbound relay protocol
 
-When configured with a relay endpoint and connector token, `ashe-agent serve`
-opens an outbound WebSocket tunnel (`wss://`, or loopback `ws://` in
+For each enabled entry in `connections`, `ashe-agent serve` opens an
+independent outbound WebSocket tunnel (`wss://`, or loopback `ws://` in
 development) sending `Authorization: Bearer <connectorToken>`. Every frame on
 the tunnel is a closed Effect schema in `packages/protocol/src/relay.ts`
 (exported in [`schemas/protocol.schema.json`](../schemas/protocol.schema.json))
@@ -74,15 +74,16 @@ with excess properties rejected:
 - **Multiplexed virtual JSON-RPC streams:** The hub opens an isolated in-process
   `SessionHub` connection with `relay.stream.open` (`streamId`,
   `principalLabel`) under principal `{ kind: "relay", relayId:
-  welcome.harnessRecordId, label: principalLabel }` and may immediately
-  pipeline `relay.stream.data` (`streamId`, `payload`) frames carrying standard
-  protocol v2 JSON-RPC messages. `relay.stream.close` (`streamId`, `code`,
-  `reason`) tears down only that stream's subscriptions, client actions, and
-  `client.registerTitles`/`client.registerTools` registrations.
+  welcome.harnessRecordId, label: principalLabel, connectionName }` and may
+  immediately pipeline `relay.stream.data` (`streamId`, `payload`) frames
+  carrying standard protocol v2 JSON-RPC messages. `relay.stream.close`
+  (`streamId`, `code`, `reason`) tears down only that stream's subscriptions,
+  client actions, and `client.registerTitles`/`client.registerTools`
+  registrations.
 - **Bounded virtual HTTP `GET`:** The hub sends `relay.http.request`
   (`requestId`, `method: "GET"`, `path` rejecting `?` and `#`), dispatched
-  under `{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay" }`
-  strictly to `/v1/auth/identity`,
+  under `{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay",
+  connectionName }` strictly to `/v1/auth/identity`,
   `/v1/content/<sessionId>/<contentId>/<referenceId>`, and
   `/v1/uploads/<uploadId>/content` (returning `404` for every other path and
   `503` beyond `16` concurrent transfers). Each `relay.http.response`
@@ -94,9 +95,10 @@ with excess properties rejected:
 - **Backpressure and pairing:** Per-stream outbound queues are capped at `256`
   frames (closing only that stream with `code: "backpressure"`); total tunnel
   queued outbound bytes are capped at `16 MiB` (closing the tunnel with `1008`
-  and reconnecting). `POST <base-url>/v1/relay/pair` (`RelayPairRequest` ->
-  `RelayPairResponse`) exchanges a one-time pairing token for a connector token,
-  `harnessRecordId`, and `relayUrl`; see [commands](commands.md).
+  and reconnecting). `ashe-agent connect` exchanges `POST <base-url>/v1/relay/pair`
+  (`RelayPairRequest` -> `RelayPairResponse`) with a one-time pairing token for
+  a connector token, `harnessRecordId`, and `relayUrl`; see
+  [commands](commands.md).
 
 ## Methods
 
@@ -294,7 +296,7 @@ A missing identity returns `404` and an unavailable representation returns
 and active-looking MIME types, and are never cached.
 
 `GET /v1/uploads/<uploadId>/content` returns one staged upload's original
-bytes for the authenticated owner (`token:<tokenId>` or `relay:<relayId>`) that
+bytes for the authenticated owner (`token:<tokenId>` or `remote:<connectionName>:<harnessRecordId>`) that
 staged it, using the same `Cache-Control: no-store`,
 `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and
 sandbox CSP headers; unknown or foreign uploads return `404`.

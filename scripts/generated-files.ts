@@ -6,7 +6,7 @@ import { harnessSignalSlice } from "../packages/harness/src/telemetry/signals.ts
 import { cliCatalog } from "../packages/cli/src/inputs/catalog.ts"
 
 /** Repository-wide signal catalog version; bump whenever any composed signal, attribute, unit, or error class changes. */
-export const SIGNAL_CATALOG_VERSION = 21
+export const SIGNAL_CATALOG_VERSION = 22
 
 export const composedInputCatalog = () =>
   composeInputCatalogs([harnessInputs, cliCatalog])

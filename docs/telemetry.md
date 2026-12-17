@@ -91,9 +91,11 @@ signal names.
   built checkpoint window's estimated size, its harness instructions and
   seed; a counter counts failed validations.
 - Log records report protocol requests that failed with an internal
-  error, MCP servers that failed to connect or were lost, and MCP tool
-  names that collide; a collision record names the shared registered
-  name and each colliding tool with its server.
+  error, MCP servers that failed to connect or were lost, MCP tool names that
+  collide (naming the shared registered name and each colliding tool with its
+  server), and minimal non-PII lifecycle events (`ashe_agent.lifecycle.startup`
+  and `ashe_agent.lifecycle.crash`, carrying only `os.type`, `host.arch`, and
+  bounded `ashe_agent.crash.kind`).
 
 Attributes are bounded: configured model ids, registered tool names,
 configured MCP server names, protocol method names, outcomes, attempt
@@ -110,21 +112,35 @@ questions, answers, or feedback; a log record's body is its catalog
 description.
 
 Every signal carries `service.namespace` `ashe-agent`, `service.name`
-`ashe-agent-server`, `service.version` set to the build revision, a
+`ashe-agent-server`, `service.version` set to the build version/revision
+(`<version>+<revision>` on release builds, `<revision>` otherwise), a
 `service.instance.id` new for each process, and
 `deployment.environment.name` from the server's input.
 
 ## Export
 
-Each signal's exporter is `otlp`, `console`, or `none`, with one selection
-for traces, metrics, and logs in the input schema. The `otlp` exporters send over HTTP,
-as protobuf or JSON, to `<endpoint>/v1/traces`, `/v1/metrics`, and
-`/v1/logs`. Export headers, which may carry the endpoint's credentials,
-come only from a protected file of `name=value` lines whose values are
-percent-decoded per the OpenTelemetry OTLP headers convention; the server sends
-them with every export and never records them. `serve` and `check`
-refuse a malformed headers file as an invalid input, with status 2, naming
-the line, never its content.
+Operator telemetry and opt-in vendor lifecycle telemetry are separate channels:
+
+- **Operator channel:** Each signal's exporter is `otlp`, `console`, or `none`,
+  with one selection for traces, metrics, and logs in the input schema. When
+  no `OTEL_*` exporter or endpoint layer is configured, operator OTLP export
+  stays dormant. When any `OTEL_*_EXPORTER` is explicitly set to `otlp` in a
+  layer without `OTEL_EXPORTER_OTLP_ENDPOINT`, validation fails closed with
+  status 2. Active `otlp` exporters send over HTTP, as protobuf or JSON, to
+  `<endpoint>/v1/traces`, `/v1/metrics`, and `/v1/logs`. Export headers, which
+  may carry the endpoint's credentials, come only from a protected file of
+  `name=value` lines whose values are percent-decoded per the OpenTelemetry
+  OTLP headers convention; the server sends them with every export and never
+  records them. `serve` and `check` refuse a malformed headers file as an
+  invalid input, with status 2, naming the line, never its content.
+- **Opt-in vendor lifecycle channel:** Controlled by `vendorTelemetryOptIn`
+  (default `false`, toggled via `ashe-agent telemetry enable | disable`). This
+  channel is active only when both `vendorTelemetryOptIn` is `true` and the
+  binary was built with a non-null `--vendor-telemetry-endpoint <url>` (default
+  `null`). It exports only `ashe_agent.lifecycle.startup` and
+  `ashe_agent.lifecycle.crash` LogRecords with `service.version`, `os.type`,
+  `host.arch`, and bounded `ashe_agent.crash.kind` over OTLP/HTTP with bounded
+  timeouts and silent drop on export failure.
 
 Spans and log records leave in batches and metrics every 60 seconds, each
 export bounded by 10 seconds. A failed export is dropped, with no other

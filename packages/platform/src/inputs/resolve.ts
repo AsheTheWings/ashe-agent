@@ -1,4 +1,5 @@
 import { Redacted, Result, Schema } from "effect"
+import { decodeProtectedSecret, type SecretStorageOptions } from "../secrets/storage.ts"
 import type { Profile } from "./shapes.ts"
 import type { ConfigurationInput, Dirs, Input, InputCatalog, ProtectedInput } from "./types.ts"
 
@@ -6,7 +7,7 @@ import type { ConfigurationInput, Dirs, Input, InputCatalog, ProtectedInput } fr
 export type FileRead =
   | { readonly kind: "absent" }
   | { readonly kind: "error"; readonly message: string }
-  | { readonly kind: "ok"; readonly text: string; readonly mode: number }
+  | { readonly kind: "ok"; readonly text: string; readonly mode: number; readonly aclProtected?: boolean }
 
 /** Everything the resolver reads, so it stays free of the filesystem and process state. */
 export interface Sources {
@@ -60,17 +61,31 @@ const fromProcessInput = (input: ConfigurationInput<Schema.Top, string>, raw: st
 
 /**
  * Reads a protected file: its bytes, redacted, or the problem that refuses
- * it. A file its group or others can access is refused.
+ * it. On POSIX a file its group or others can access is refused; on Windows
+ * a file without an owner-only NTFS DACL is refused. App-managed DPAPI
+ * envelopes are decrypted transparently.
  */
 export const readProtectedFile = (
   path: string,
   readFile: Sources["readFile"],
+  options: SecretStorageOptions = {},
 ): Result.Result<Redacted.Redacted<string>, string> => {
   const read = readFile(path)
   if (read.kind === "absent") return Result.fail("names a file that does not exist")
   if (read.kind === "error") return Result.fail(`names an unreadable file: ${read.message}`)
-  if ((read.mode & 0o077) !== 0) return Result.fail("names a file that its group or others can access")
-  return Result.succeed(Redacted.make(read.text))
+  const platform = options.platform ?? process.platform
+  if (platform === "win32" || read.aclProtected !== undefined) {
+    if (read.aclProtected !== true) return Result.fail("names a file whose NTFS ACL allows non-owner access")
+  } else if ((read.mode & 0o077) !== 0) {
+    return Result.fail("names a file that its group or others can access")
+  }
+  try {
+    const text = decodeProtectedSecret(read.text, options)
+    return Result.succeed(Redacted.make(text))
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return Result.fail(`holds an unreadable protected secret: ${message}`)
+  }
 }
 
 /** The default every profile shares, used when no valid profile selects one. */
@@ -86,6 +101,7 @@ export type InputValidator<P extends string> = (context: {
   readonly process: P
   readonly profile: Profile | undefined
   readonly values: Readonly<Record<string, unknown>>
+  readonly explicitKeys: ReadonlySet<string>
   readonly issues: Array<InputIssue>
 }) => void
 
@@ -151,8 +167,16 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
     let profile: Profile | undefined
     if (needsProfile && profileInput !== undefined) {
       const rawProfile = sources.env[profileInput.env]
-      const profileResult =
-        rawProfile === undefined ? Result.fail("is required") : decode(profileInput.schema, rawProfile)
+      let profileResult: Result.Result<unknown, string>
+      if (rawProfile !== undefined) {
+        profileResult = decode(profileInput.schema, rawProfile)
+      } else {
+        const fallback = profileInput.defaults.production ?? profileInput.defaults.development
+        profileResult =
+          fallback === undefined
+            ? Result.fail("is required")
+            : decode(profileInput.schema, fallback(sources.dirs))
+      }
       profile = Result.isSuccess(profileResult) ? (profileResult.success as Profile) : undefined
       if (Result.isFailure(profileResult)) issues.push({ input: profileInput.env, problem: profileResult.failure })
     } else {
@@ -179,6 +203,7 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
       ...(needsProfile ? { profile } : {}),
       ...(homeInput !== undefined ? { home: resolvedHome } : {}),
     }
+    const explicitKeys = new Set<string>()
 
     const resolveConfig = (
       key: string,
@@ -187,9 +212,13 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
     ) => {
       const raw = sources.env[input.env]
       let candidate: Result.Result<unknown, string>
-      if (raw !== undefined) candidate = fromProcessInput(input, raw)
-      else if (input.configFile && Object.hasOwn(config, key)) candidate = Result.succeed(config[key])
-      else if (profile === undefined) {
+      if (raw !== undefined) {
+        explicitKeys.add(key)
+        candidate = fromProcessInput(input, raw)
+      } else if (input.configFile && Object.hasOwn(config, key)) {
+        explicitKeys.add(key)
+        candidate = Result.succeed(config[key])
+      } else if (profile === undefined) {
         const shared = sharedDefault(input, effectiveDirs)
         if (Result.isFailure(shared)) return
         candidate = Result.succeed(shared.success)
@@ -231,7 +260,7 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
       else values[key] = read.success
     }
 
-    options.validate?.({ process, profile, values, issues })
+    options.validate?.({ process, profile, values, explicitKeys, issues })
 
     if (issues.length > 0 || profile === undefined) return { ok: false, issues }
     return { ok: true, profile, inputs: values as unknown as InputsOf<C, Pr> }

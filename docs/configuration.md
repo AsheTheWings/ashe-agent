@@ -20,14 +20,14 @@ while either file differs from what the schema gives.
 
 ## Profiles
 
-The profile selector chooses `development` or `production` and has no
-default. Each input's default applies only to the profiles it is safe for.
-An input with no default in the selected profile is required, and a
-process refuses to start without it. Production has no defaults for values
-an operator must choose, such as the listen port and the user's time
-zone; the providers and the default model have no default in any profile.
-The `cli` entry point (`aa`) resolves only CLI-scoped inputs and requires
-no profile selector.
+The profile selector chooses `production` (default) or `development`. Each
+input's default applies only to the profiles it is safe for. An input with no
+default in the selected profile is required, and a process refuses to start
+without it. `production` provides safe personal-harness defaults (loopback
+`127.0.0.1:7430`, system IANA time zone with `UTC` fallback, dormant unconfigured
+operator OTLP, and TLS-required remote connections) while keeping `providers`
+and `defaultModel` required when serving. The `cli` entry point (`aa`) resolves
+only CLI-scoped inputs and requires no profile selector.
 
 ## Layers
 
@@ -45,16 +45,16 @@ only the inputs it uses, after merging, and reports every invalid or
 missing input by name before doing any other work. A report never
 contains a protected value.
 
-An invalid or absent profile stops the process too, and the other layers
-are still checked so that their problems are reported with it. Without a
-profile, an input falls back only to a default every profile shares, and
-no input is reported missing.
+An invalid profile stops the process too, and the other layers are still
+checked so that their problems are reported with it. Without a valid profile,
+an input falls back only to a default every profile shares, and no input is
+reported missing.
 
 ## The config file
 
 The config file is a JSON object whose keys are input names for that binary
 (`config.json` for `ashe-agent` and `cli.json` for `aa`). Each binary's
-config-file input names its path, which lies under the XDG configuration
+config-file input names its path, which lies under the OS configuration
 directory by default. A missing file is skipped. A key that is not an input
 of that binary or names a protected input makes the file invalid, and so does
 a value the input's shape refuses. The profile, `ASHE_AGENT_HOME`, and the
@@ -67,20 +67,35 @@ rules, are JSON in process input too.
 
 ## Protected inputs
 
-A protected input grants access or identity, such as a provider's API
-key. Its value is read only from a file that a configuration input names,
-for example a provider's `apiKeyFile`, never from the config file or the
-environment. The file must not be accessible to its group or others, and
-its bytes are used exactly as stored, so a trailing newline becomes part
-of the value.
+A protected input grants access or identity, such as a provider's API key or a
+remote connection's connector token. Its value is read only from a file that a
+configuration input names, for example a provider's `apiKeyFile` or a
+connection's `tokenFile`, never from the config file or the environment.
+
+On Linux and macOS, the file must not be accessible to its group or others
+(mode `0600`). On Windows, the file must carry an owner-only NTFS DACL
+(rejecting non-owner ACEs); app-managed secrets written under
+`<stateDir>/secrets/` by `ashe-agent setup`, `provider add`, or `connect` are
+stored as DPAPI-protected envelopes (`CRYPTPROTECT_UI_FORBIDDEN`) with
+owner-only NTFS DACLs and decrypted transparently when read. Operator-managed
+plaintext secret files at explicit `*File` paths work on every OS as long as
+their permissions are owner-only, and their bytes are used exactly as stored.
 
 ## Paths
 
-Path inputs must be absolute. When the optional `ASHE_AGENT_HOME` root
-override is unset, path defaults follow the XDG base directories:
-configuration under `$XDG_CONFIG_HOME`, state under `$XDG_STATE_HOME`,
-and cache under `$XDG_CACHE_HOME`, falling back to `~/.config`,
-`~/.local/state`, and `~/.cache`.
+Path inputs must be absolute (POSIX `/…`, or Windows drive `C:\…` and UNC
+`\\server\share\…` paths). When the optional `ASHE_AGENT_HOME` root override is
+unset, default directories follow each operating system's conventions:
+
+- **Linux:** `$XDG_CONFIG_HOME/ashe-agent` (`~/.config/ashe-agent`),
+  `$XDG_STATE_HOME/ashe-agent` (`~/.local/state/ashe-agent`), and
+  `$XDG_CACHE_HOME/ashe-agent` (`~/.cache/ashe-agent`).
+- **macOS:** `~/Library/Application Support/ashe-agent` for config and state
+  and `~/Library/Caches/ashe-agent` for cache (honoring explicit
+  `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides).
+- **Windows:** `%APPDATA%\ashe-agent` for config and
+  `%LOCALAPPDATA%\ashe-agent\state` / `%LOCALAPPDATA%\ashe-agent\cache` for
+  state and cache.
 
 When `ASHE_AGENT_HOME` is set to an absolute directory, every default
 path resolves under that root instead: `config.json`, `cli.json`, `AGENTS.md`,
@@ -100,7 +115,8 @@ explains both.
 The user's time zone is an IANA zone name. The session facts and each
 dates changed component give the user's date in it beside the server's
 date in the server's own zone, as [model context](model-context.md#developer-components)
-explains. Development defaults it to `UTC`; production requires it.
+explains. Development defaults it to `UTC`; production defaults it to the
+host's resolved IANA time zone (falling back to `UTC`).
 
 ## Providers and models
 
@@ -202,35 +218,42 @@ The model and graph libraries' own process variables configure nothing:
 ### Content conversion
 
 PDF page slicing, fallback PDF page rendering, and bounded image optimization
-run in short-lived child processes of `ashe-agent`, launched through util-linux
-`prlimit`. Each worker receives only the selected input bytes, verifies its own
-data, stack, and CPU limits before processing, and runs under parent-enforced
-wall deadlines and byte ceilings. Active and queued work are bounded
-separately, and cancellation, failure, or overflow reaps the worker without an
-unrestricted fallback. [Content](content.md#media-conversion) owns media
-representation routes, and [trust model](trust-model.md) states the limits of
-this isolation.
+run in short-lived child processes of `ashe-agent`. On Linux, workers launch
+through util-linux `prlimit` and verify their own data, stack, and CPU limits
+via `/proc/self/limits` before processing; on macOS, workers run under POSIX
+`ulimit` bounds plus parent-enforced wall deadlines and byte ceilings; on
+Windows, workers attach to a Win32 Job Object enforcing memory limits and
+kill-on-close termination alongside wall deadlines and byte ceilings. Active
+and queued work are bounded separately, and cancellation, failure, or overflow
+reaps the worker without an unrestricted fallback.
+[Content](content.md#media-conversion) owns media representation routes, and
+[trust model](trust-model.md) states the limits of this isolation.
 
-## Outbound relay
+## Remote connections
 
-`serve` accepts optional relay configuration inputs (declared in
-[`schemas/config.schema.json`](../schemas/config.schema.json)): the full relay
-WebSocket URL, the owner-only protected file holding the connector token (also
-accepted by the `relay` process to select the pairing output path), the maximum
-concurrent virtual streams, the maximum relay frame byte size (floor `65536`),
-and the maximum reconnect backoff delay.
+`serve` accepts an optional `connections` map (declared in
+[`schemas/config.schema.json`](../schemas/config.schema.json)) mapping each
+connection name to `{ url, tokenFile, enabled? }` alongside shared tunnel
+limits: maximum concurrent virtual streams, maximum relay frame byte size
+(floor `65536`), and maximum reconnect backoff delay. Each enabled entry opens
+an independent outbound WebSocket reverse tunnel alongside local loopback
+clients.
 
-Validation fails closed when only one of the relay URL and relay token file is
-configured, when the protected token file is group/other-accessible, empty, or
-multi-line, or when a non-TLS `ws://` URL is used in `production` or against a
-non-loopback host in `development`. [Protocol](protocol.md#outbound-relay-protocol)
-and [authentication](authentication.md#outbound-relay-authentication) own the
-wire contract and pairing lifecycle.
+Validation fails closed when any connection's protected token file is
+group/other-accessible, empty, or multi-line, or when a non-TLS `ws://` URL is
+used in `production` or against a non-loopback host in `development`.
+`ashe-agent connect` and `ashe-agent disconnect` update `connections` and
+hot-reload active tunnels over the daemon control endpoint without dropping
+active sessions. [Protocol](protocol.md#outbound-relay-protocol) and
+[authentication](authentication.md#outbound-relay-authentication) own the wire
+contract and pairing lifecycle.
 
 ## Changing configuration
 
-The server reads its inputs once, at start. Changing the providers, the
-titles, `defaultTitle`, or any other input takes a server restart.
+The server reads its inputs once at start, except `connections`, which
+hot-reloads through the daemon control endpoint (`ashe-agent connect` and
+`ashe-agent disconnect`). Changing providers, titles, `defaultTitle`, or other
+inputs takes a restart (`ashe-agent restart`).
 Title files, the global instructions file, and the skills are read when a
 session is created and again with each delivery into a turn, as
 [titles and skills](titles-and-skills.md#title-files-and-user-instructions)
@@ -273,9 +296,10 @@ The schema names every input; these docs explain what each group does:
   background coherence idle delay, and optional coherence model.
 - [Code mode](code-mode.md): the limits on each program's tool calls
   and output.
-- [Telemetry](telemetry.md): the exporter for each signal, the OTLP
-  endpoint and its protocol, the protected file of export headers, and
-  the deployment environment every signal reports.
+- [Telemetry](telemetry.md): operator OTLP exporter selections (dormant when
+  unconfigured; fail-closed when explicit `otlp` lacks an endpoint), OTLP
+  endpoint/protocol/headers, deployment environment, and opt-in
+  `vendorTelemetryOptIn`.
 - [Commands](commands.md#aa): the `aa` CLI client's server endpoint,
   protected API token file, local harness binary path, and default session
   selection settings.

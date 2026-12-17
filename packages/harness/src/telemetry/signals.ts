@@ -98,6 +98,7 @@ export const RELAY_CONNECT_OUTCOMES = ["connected", "rejected", "failed"] as con
 export const RELAY_STREAM_ACTIONS = ["open", "close", "rejected"] as const
 export const RELAY_HTTP_ROUTES = ["identity", "content", "upload", "other"] as const
 export const RELAY_HTTP_OUTCOMES = ["ok", "not_found", "conflict", "overloaded", "canceled", "failed"] as const
+export const CRASH_KINDS = ["uncaught_exception", "unhandled_rejection", "serve_failed"] as const
 
 export const ATTRIBUTES = {
   "rpc.method": { type: "string", description: "The protocol method, or `unknown` for a method the protocol does not define." },
@@ -223,6 +224,19 @@ export const ATTRIBUTES = {
     type: "string",
     values: RELAY_HTTP_OUTCOMES,
     description: "How a virtual relay HTTP dispatch ended.",
+  },
+  "os.type": {
+    type: "string",
+    description: "Operating system platform running the harness binary.",
+  },
+  "host.arch": {
+    type: "string",
+    description: "CPU architecture running the harness binary.",
+  },
+  "ashe_agent.crash.kind": {
+    type: "string",
+    values: CRASH_KINDS,
+    description: "Low-cardinality classification of a fatal harness lifecycle failure.",
   },
 } as const
 
@@ -441,6 +455,16 @@ export const LOGS = {
     severity: "WARN",
     description: "The outbound relay tunnel closed or failed and will reconnect.",
     attributes: ["error.type"],
+  },
+  "ashe_agent.lifecycle.startup": {
+    severity: "INFO",
+    description: "Harness process startup signal emitted to the opt-in vendor OTLP channel.",
+    attributes: ["os.type", "host.arch"],
+  },
+  "ashe_agent.lifecycle.crash": {
+    severity: "ERROR",
+    description: "Harness fatal crash signal emitted to the opt-in vendor OTLP channel.",
+    attributes: ["os.type", "host.arch", "ashe_agent.crash.kind"],
   },
 } as const satisfies Record<string, { severity: "ERROR" | "WARN" | "INFO"; description: string; attributes: ReadonlyArray<AttributeName> }>
 

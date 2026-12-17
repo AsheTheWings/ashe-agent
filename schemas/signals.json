@@ -1,5 +1,5 @@
 {
-  "version": 21,
+  "version": 22,
   "scope": "ashe-agent",
   "attributes": {
     "rpc.method": {
@@ -357,6 +357,23 @@
         "failed"
       ],
       "description": "How a virtual relay HTTP dispatch ended."
+    },
+    "os.type": {
+      "type": "string",
+      "description": "Operating system platform running the harness binary."
+    },
+    "host.arch": {
+      "type": "string",
+      "description": "CPU architecture running the harness binary."
+    },
+    "ashe_agent.crash.kind": {
+      "type": "string",
+      "values": [
+        "uncaught_exception",
+        "unhandled_rejection",
+        "serve_failed"
+      ],
+      "description": "Low-cardinality classification of a fatal harness lifecycle failure."
     }
   },
   "errorClasses": [
@@ -825,6 +842,23 @@
       "description": "The outbound relay tunnel closed or failed and will reconnect.",
       "attributes": [
         "error.type"
+      ]
+    },
+    "ashe_agent.lifecycle.startup": {
+      "severity": "INFO",
+      "description": "Harness process startup signal emitted to the opt-in vendor OTLP channel.",
+      "attributes": [
+        "os.type",
+        "host.arch"
+      ]
+    },
+    "ashe_agent.lifecycle.crash": {
+      "severity": "ERROR",
+      "description": "Harness fatal crash signal emitted to the opt-in vendor OTLP channel.",
+      "attributes": [
+        "os.type",
+        "host.arch",
+        "ashe_agent.crash.kind"
       ]
     }
   }

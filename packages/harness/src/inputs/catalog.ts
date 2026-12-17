@@ -12,10 +12,10 @@ import {
   configFileInput,
   configuration,
   homeInput,
+  joinDir,
   profileInput,
   scoped,
   telemetryInputs,
-  trimRoot,
   workerLimitInputs,
   type Dirs,
   type Input,
@@ -26,6 +26,7 @@ import {
   AgentDbMaxBytes,
   AuxiliaryModels,
   CodeModeLimits,
+  Connections,
   McpServers,
   MemoryMaxFileChars,
   MemoryMaxFiles,
@@ -38,12 +39,33 @@ import {
 export type { Dirs }
 
 /** The processes the harness binary can start; each validates only its own inputs. */
-export type Process = "serve" | "migrate" | "db" | "token" | "relay"
+export type Process = "serve" | "migrate" | "db" | "token" | "connect" | "telemetry"
 
-const allHarness: ReadonlyArray<Process> = ["serve", "migrate", "db", "token", "relay"]
+const allHarness: ReadonlyArray<Process> = ["serve", "migrate", "db", "token", "connect", "telemetry"]
 const serve: ReadonlyArray<Process> = ["serve"]
-const serveAndRelay: ReadonlyArray<Process> = ["serve", "relay"]
+const serveAndTelemetry: ReadonlyArray<Process> = ["serve", "telemetry"]
 const MiB = 1024 ** 2
+
+const defaultSystemTimeZone = (): string => {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (typeof zone === "string" && zone.length > 0) {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone })
+      return zone
+    }
+  } catch {}
+  return "UTC"
+}
+
+const defaultSqlite3Path = (): string => {
+  if (process.platform === "win32") {
+    return Bun.which("sqlite3.exe") ?? Bun.which("sqlite3") ?? "C:\\Windows\\System32\\sqlite3.exe"
+  }
+  if (process.platform === "darwin") {
+    return Bun.which("sqlite3") ?? "/usr/bin/sqlite3"
+  }
+  return "/usr/bin/sqlite3"
+}
 
 /** Every input owned by the domain-agnostic harness binary. */
 export const catalog = {
@@ -61,7 +83,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: allHarness,
-    defaults: both((dirs) => scoped(dirs, "state", `${dirs.stateHome}/ashe-agent`)),
+    defaults: both((dirs) => scoped(dirs, "state", dirs.stateHome)),
   }),
   listenHost: configuration<typeof Schema.NonEmptyString, Process>({
     description: "Address the WebSocket server listens on.",
@@ -77,7 +99,7 @@ export const catalog = {
     codec: "json",
     schema: Port,
     processes: serve,
-    defaults: { development: () => 7420 },
+    defaults: { development: () => 7420, production: () => 7430 },
   }),
   providers: configuration<typeof Providers, Process>({
     description:
@@ -150,7 +172,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "AGENTS.md", `${dirs.configHome}/ashe-agent/AGENTS.md`)),
+    defaults: both((dirs) => scoped(dirs, "AGENTS.md", joinDir(dirs.configHome, "AGENTS.md"))),
   }),
   titles: configuration<typeof Titles, Process>({
     description: "Configured titles by key, each an instructions and permissions template with optional preferredSettings; the key untitled is reserved.",
@@ -180,7 +202,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "titles", `${dirs.configHome}/ashe-agent/titles`)),
+    defaults: both((dirs) => scoped(dirs, "titles", joinDir(dirs.configHome, "titles"))),
   }),
   scratchRoot: configuration<typeof AbsolutePath, Process>({
     description: "Directory holding each session's scratch directory, for reproducible and disposable files.",
@@ -188,7 +210,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "cache/scratch", `${dirs.cacheHome}/ashe-agent/scratch`)),
+    defaults: both((dirs) => scoped(dirs, "cache/scratch", joinDir(dirs.cacheHome, "scratch"))),
   }),
   userTimeZone: configuration<typeof TimeZone, Process>({
     description: "The user's IANA time zone, in which session facts give the user's date.",
@@ -196,7 +218,7 @@ export const catalog = {
     codec: "string",
     schema: TimeZone,
     processes: serve,
-    defaults: { development: () => "UTC" },
+    defaults: { development: () => "UTC", production: defaultSystemTimeZone },
   }),
   skillRoots: configuration({
     description: "Directories searched for skills, the first winning a duplicate name.",
@@ -206,8 +228,8 @@ export const catalog = {
     processes: serve,
     defaults: both((dirs) =>
       dirs.asheAgentHome
-        ? [`${trimRoot(dirs.asheAgentHome)}/skills`]
-        : [`${dirs.home}/.agents/skills`, `${dirs.configHome}/ashe-agent/skills`],
+        ? [joinDir(dirs.asheAgentHome, "skills")]
+        : [joinDir(dirs.home, ".agents", "skills"), joinDir(dirs.configHome, "skills")],
     ),
   }),
   mcpServers: configuration<typeof McpServers, Process>({
@@ -481,7 +503,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both(() => "/usr/bin/sqlite3"),
+    defaults: both(defaultSqlite3Path),
   }),
   toolTimeoutMs: configuration<typeof PositiveInt, Process>({
     description: "Elapsed milliseconds one tool invocation may take, including validation, permission waits, and effects.",
@@ -522,29 +544,15 @@ export const catalog = {
     schema: Schema.String,
     processes: serve,
   } satisfies ProtectedInput<typeof Schema.String, Process>,
-  relayUrl: configuration({
-    description: "Optional full WebSocket endpoint URL for the outbound reverse-tunnel relay.",
-    env: "ASHE_AGENT_RELAY_URL",
-    codec: "string",
-    schema: Schema.NullOr(WebSocketUrl),
+  connections: configuration<typeof Connections, Process>({
+    description:
+      "Named outbound remote hub connections, each with its WebSocket endpoint URL, protected connector token file, and optional enabled flag.",
+    env: "ASHE_AGENT_CONNECTIONS",
+    codec: "json",
+    schema: Connections,
     processes: serve,
-    defaults: both(() => null),
+    defaults: both(() => ({})),
   }),
-  relayTokenFile: configuration<typeof NullablePath, Process>({
-    description: "Optional path of the protected file holding the relay connector token.",
-    env: "ASHE_AGENT_RELAY_TOKEN_FILE",
-    codec: "string",
-    schema: NullablePath,
-    processes: serveAndRelay,
-    defaults: both(() => null),
-  }),
-  relayToken: {
-    class: "protected",
-    description: "Bearer connector token sent to the relay hub when opening the outbound tunnel.",
-    file: "relayTokenFile",
-    schema: Schema.String,
-    processes: serve,
-  } satisfies ProtectedInput<typeof Schema.String, Process>,
   relayMaxConcurrentStreams: configuration<typeof PositiveInt, Process>({
     description: "Maximum concurrent multiplexed virtual JSON-RPC streams over the outbound relay tunnel.",
     env: "ASHE_AGENT_RELAY_MAX_CONCURRENT_STREAMS",
@@ -569,7 +577,15 @@ export const catalog = {
     processes: serve,
     defaults: both(() => 30_000),
   }),
-  ...telemetryInputs(serve),
+  vendorTelemetryOptIn: configuration({
+    description: "Opt in to sending minimal non-PII lifecycle signals to the build's vendor OTLP endpoint, when present.",
+    env: "ASHE_AGENT_VENDOR_TELEMETRY_OPT_IN",
+    codec: "json",
+    schema: Schema.Boolean,
+    processes: serveAndTelemetry,
+    defaults: both(() => false),
+  }),
+  ...telemetryInputs(serveAndTelemetry),
 } as const satisfies Record<string, Input<Process>>
 
 export type Catalog = typeof catalog

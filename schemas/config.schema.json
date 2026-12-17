@@ -5,7 +5,6 @@
   "properties": {
     "stateDir": {
       "type": "string",
-      "pattern": "^\\/",
       "description": "Directory holding the server's database and other state."
     },
     "listenHost": {
@@ -28,8 +27,7 @@
             "type": "string"
           },
           "apiKeyFile": {
-            "type": "string",
-            "pattern": "^\\/"
+            "type": "string"
           },
           "models": {
             "type": "object",
@@ -194,8 +192,7 @@
     "shellEnvFile": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^\\/"
+          "type": "string"
         },
         {
           "type": "null"
@@ -223,7 +220,6 @@
     },
     "instructionsFile": {
       "type": "string",
-      "pattern": "^\\/",
       "description": "Global instructions file, the user instructions of sessions whose title has no title file."
     },
     "titles": {
@@ -320,12 +316,10 @@
     },
     "titlesDir": {
       "type": "string",
-      "pattern": "^\\/",
       "description": "Directory of title files, <title>.md, holding each title's description and user instructions."
     },
     "scratchRoot": {
       "type": "string",
-      "pattern": "^\\/",
       "description": "Directory holding each session's scratch directory, for reproducible and disposable files."
     },
     "userTimeZone": {
@@ -336,8 +330,7 @@
     "skillRoots": {
       "type": "array",
       "items": {
-        "type": "string",
-        "pattern": "^\\/"
+        "type": "string"
       },
       "description": "Directories searched for skills, the first winning a duplicate name."
     },
@@ -369,8 +362,7 @@
                 }
               },
               "envFile": {
-                "type": "string",
-                "pattern": "^\\/"
+                "type": "string"
               },
               "codemode": {
                 "type": "boolean",
@@ -398,8 +390,7 @@
                 "type": "string"
               },
               "headersFile": {
-                "type": "string",
-                "pattern": "^\\/"
+                "type": "string"
               },
               "codemode": {
                 "type": "boolean",
@@ -556,9 +547,15 @@
       "description": "Largest bytes one upload append may send."
     },
     "conversionPrlimitPath": {
-      "type": "string",
-      "pattern": "^\\/",
-      "description": "util-linux prlimit executable that launches bounded conversion workers."
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "util-linux prlimit executable that launches bounded conversion workers on Linux; null on other platforms."
     },
     "conversionDataLimitBytes": {
       "type": "integer",
@@ -663,7 +660,6 @@
     },
     "sqlite3Path": {
       "type": "string",
-      "pattern": "^\\/",
       "description": "Official sqlite3 executable used for bounded read-only session discovery."
     },
     "toolTimeoutMs": {
@@ -695,8 +691,7 @@
     "exaApiKeyFile": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^\\/"
+          "type": "string"
         },
         {
           "type": "null"
@@ -704,28 +699,28 @@
       ],
       "description": "Optional path of the protected file holding the Exa API key; without it the web tools are off."
     },
-    "relayUrl": {
-      "anyOf": [
-        {
-          "type": "string"
+    "connections": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "tokenFile": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Optional full WebSocket endpoint URL for the outbound reverse-tunnel relay."
-    },
-    "relayTokenFile": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^\\/"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Optional path of the protected file holding the relay connector token."
+        "required": [
+          "url",
+          "tokenFile"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Named outbound remote hub connections, each with its WebSocket endpoint URL, protected connector token file, and optional enabled flag."
     },
     "relayMaxConcurrentStreams": {
       "type": "integer",
@@ -744,6 +739,10 @@
       "minimum": 1,
       "maximum": 9007199254740991,
       "description": "Maximum backoff delay in milliseconds between transient relay reconnect attempts."
+    },
+    "vendorTelemetryOptIn": {
+      "type": "boolean",
+      "description": "Opt in to sending minimal non-PII lifecycle signals to the build's vendor OTLP endpoint, when present."
     },
     "tracesExporter": {
       "type": "string",
@@ -773,8 +772,15 @@
       "description": "Log exporter: otlp, console, or none."
     },
     "otlpEndpoint": {
-      "type": "string",
-      "description": "OTLP endpoint the otlp exporters send to."
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "OTLP endpoint the otlp exporters send to; null leaves operator OTLP dormant unless an OTLP exporter is explicitly enabled."
     },
     "otlpProtocol": {
       "type": "string",
@@ -787,8 +793,7 @@
     "otlpHeadersFile": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^\\/"
+          "type": "string"
         },
         {
           "type": "null"
@@ -815,8 +820,7 @@
     "cliTokenFile": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^\\/"
+          "type": "string"
         },
         {
           "type": "null"
@@ -827,8 +831,7 @@
     "cliHarnessBin": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^\\/"
+          "type": "string"
         },
         {
           "type": "null"

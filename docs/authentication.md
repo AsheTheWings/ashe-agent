@@ -1,9 +1,10 @@
 # Authentication
 
 AsheAgent serves one owner. Local loopback clients authenticate solely with
-named API tokens in both `development` and `production` profiles, and remote
-hubs connect through an outbound WSS reverse tunnel authenticated with a
-connector token.
+named API tokens in both `development` and `production` profiles, local daemon
+control commands authenticate through OS owner-only IPC permissions, and remote
+hubs connect through concurrent named outbound WSS reverse tunnels
+authenticated with per-connection connector tokens.
 
 ## API tokens
 
@@ -12,10 +13,10 @@ among active tokens; a revoked token's name can be reused with a new identity.
 Revocation closes its active loopback connections within about a second and
 refuses all further authentication.
 
-The `aa` CLI authenticates with an owner-only (`0600`) API token file delivered
-byte-for-byte via `--token-file` or `cli.json`, or in `--local` mode by minting
-an ephemeral API token against its temporary loopback harness and revoking it
-on exit.
+The `aa` CLI authenticates with an owner-only API token file (`0600` on POSIX,
+owner-only NTFS DACL on Windows) delivered byte-for-byte via `--token-file` or
+`cli.json`, or in `--local` mode by minting an ephemeral API token against its
+temporary loopback harness and revoking it on exit.
 
 ## Loopback connections and HTTP endpoints
 
@@ -42,28 +43,40 @@ tokens receive `401`.
 
 The database stores API tokens only as SHA-256 hashes in `api_tokens`.
 
+## Local daemon control endpoint
+
+The background daemon exposes `daemon.status`, `daemon.stop`, and
+`daemon.connections.reload` over an owner-only local control endpoint: a mode
+`0600` Unix domain socket (`<stateDir>/control.sock`) on Linux and macOS, or a
+user-scoped named pipe (`\\.\pipe\ashe-agent-<hash>`) on Windows.
+
 ## Outbound relay authentication
 
-When configured with both a relay WebSocket URL and a protected connector token
-file, `ashe-agent serve` opens an outbound WebSocket tunnel sending
+For each enabled entry in `connections`, `ashe-agent serve` opens an
+independent outbound WebSocket tunnel sending
 `Authorization: Bearer <connectorToken>` (never placing the token in URLs or
 telemetry).
 
-Operators obtain a connector token through the one-shot command
-`ashe-agent relay pair --url <base-url> --pair-token-file <path> [--token-file <output-path>]`,
-which reads the one-time pairing token from an owner-only file, validates TLS
-on both `<base-url>` and the returned `relayUrl`, exchanges `POST <base-url>/v1/relay/pair`
-with the database's `harnessId` and build revision, and persists the returned
-connector token atomically at mode `0600`.
+Users pair a hub with `ashe-agent connect <url> [--name <name>] [--pair-token-file <path>]`,
+which validates TLS on both `<url>` and the returned `relayUrl`, reads the
+one-time pairing token from masked stdin or an owner-only file, exchanges
+`POST <url>/v1/relay/pair` with the database's `harnessId` and build revision,
+stores the returned connector token in `<stateDir>/secrets/connection-<name>`
+(`0600` on POSIX; DPAPI-protected with an owner-only NTFS DACL on Windows),
+writes `connections[name]` in `config.json`, and reloads active connections on
+the daemon. `ashe-agent disconnect <name>` detaches the connection, removes
+`connections[name]`, and deletes its app-managed secret file.
 
-Once the hub answers `relay.welcome`, every virtual JSON-RPC stream opened on
-the tunnel binds principal `{ kind: "relay", relayId: welcome.harnessRecordId, label: principalLabel }`,
+Once a hub answers `relay.welcome`, every virtual JSON-RPC stream opened on
+that tunnel binds principal
+`{ kind: "relay", relayId: welcome.harnessRecordId, label: principalLabel, connectionName }`,
 and every virtual HTTP `GET` request dispatches under
-`{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay" }`. Both
-map to upload owner `relay:<harnessRecordId>`, so staged uploads created on a
-virtual stream match relayed `GET /v1/uploads/<uploadId>/content`. On
-permanent rejection (`relay.rejected` with `unauthorized`, `revoked`,
-`harness_mismatch`, or `unsupported_version`, or HTTP `401`/`403` upgrade
-refusal), the relay client stops reconnecting while local loopback serving
-stays operational. See [protocol](protocol.md#outbound-relay-protocol) and
-[configuration](configuration.md#outbound-relay).
+`{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay", connectionName }`.
+Both map to upload owner `remote:<connectionName>:<harnessRecordId>`, scoping
+staged uploads per connection so distinct hubs never collide while matching
+relayed `GET /v1/uploads/<uploadId>/content`. On permanent rejection
+(`relay.rejected` with `unauthorized`, `revoked`, `harness_mismatch`, or
+`unsupported_version`, or HTTP `401`/`403` upgrade refusal), that connection's
+client stops reconnecting while other connections and local loopback serving
+stay operational. See [protocol](protocol.md#outbound-relay-protocol) and
+[configuration](configuration.md#remote-connections).

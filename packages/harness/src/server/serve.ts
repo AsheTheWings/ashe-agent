@@ -1,14 +1,12 @@
-import { Context, Effect, Layer, type Redacted } from "effect"
-import { startRelayClient } from "../relay/client.ts"
+import { Context, Effect, Layer } from "effect"
+import { ConnectionManager, type ManagedConnectionConfig } from "../relay/manager.ts"
 import { sessionHandlers } from "../sessions/handlers.ts"
 import { senderOwner } from "../sessions/hub-helpers.ts"
 import { Sessions } from "../sessions/hub.ts"
 import { Store } from "../store/database.ts"
 import { startWebSocketServer, type WebSocketServer, type WebSocketServerOptions } from "./websocket.ts"
 
-export interface ServeRelayOptions {
-  readonly url: string
-  readonly token: Redacted.Redacted<string>
+export interface ServeRelayLimits {
   readonly maxConcurrentStreams: number
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
@@ -18,11 +16,22 @@ export interface ServeOptions {
   readonly hostname: string
   readonly port: number
   readonly serverRevision?: string
-  readonly relay?: ServeRelayOptions
+  readonly connections?: ReadonlyArray<ManagedConnectionConfig>
+  readonly relayLimits?: ServeRelayLimits
+}
+
+export interface ProtocolServerHandle extends WebSocketServer {
+  readonly connections: ConnectionManager
+}
+
+const DEFAULT_RELAY_LIMITS: ServeRelayLimits = {
+  maxConcurrentStreams: 64,
+  maxFrameBytes: 2 * 1024 * 1024,
+  reconnectMaxMs: 30_000,
 }
 
 /** The listening protocol server over the session hub, stopped when its layer is released. */
-export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketServer>()(
+export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServerHandle>()(
   "ashe-agent/server/ProtocolServer",
 ) {
   static readonly layer = (options: ServeOptions) =>
@@ -55,8 +64,10 @@ export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketSer
         const stagedUploadOriginal: WebSocketServerOptions["stagedUploadOriginal"] = (principal, uploadId) =>
           hub.attachments.stagedUploadOriginal(senderOwner(principal), uploadId, Date.now())
 
+        const limits = options.relayLimits ?? DEFAULT_RELAY_LIMITS
+
         return yield* Effect.acquireRelease(
-          Effect.sync(() => {
+          Effect.promise(async () => {
             const server = startWebSocketServer({
               db,
               hostname: options.hostname,
@@ -67,29 +78,28 @@ export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketSer
               retainedOriginal,
               stagedUploadOriginal,
             })
-            const relay =
-              options.relay === undefined
-                ? null
-                : startRelayClient({
-                    db,
-                    url: options.relay.url,
-                    token: options.relay.token,
-                    serverRevision: options.serverRevision ?? "unknown",
-                    handlers,
-                    onClose,
-                    retainedOriginal,
-                    stagedUploadOriginal,
-                    maxConcurrentStreams: options.relay.maxConcurrentStreams,
-                    maxFrameBytes: options.relay.maxFrameBytes,
-                    reconnectMaxMs: options.relay.reconnectMaxMs,
-                  })
+            const connections = new ConnectionManager({
+              db,
+              serverRevision: options.serverRevision ?? "unknown",
+              handlers,
+              onClose,
+              retainedOriginal,
+              stagedUploadOriginal,
+              maxConcurrentStreams: limits.maxConcurrentStreams,
+              maxFrameBytes: limits.maxFrameBytes,
+              reconnectMaxMs: limits.reconnectMaxMs,
+            })
+            if (options.connections !== undefined && options.connections.length > 0) {
+              await connections.reconcile(options.connections)
+            }
             return {
               url: server.url,
+              connections,
               stop: async () => {
-                await relay?.stop()
+                await connections.stop()
                 await server.stop()
               },
-            } satisfies WebSocketServer
+            } satisfies ProtocolServerHandle
           }),
           (server) => Effect.promise(() => server.stop()),
         )
@@ -98,12 +108,12 @@ export class ProtocolServer extends Context.Service<ProtocolServer, WebSocketSer
 }
 
 /**
- * Runs the server until interrupted: reports its URL through `onListening`,
- * then waits, releasing the server and the database on interruption.
+ * Runs the server until interrupted: reports its URL and connection manager
+ * through `onListening`, then waits, releasing the server and database on interruption.
  */
-export const serveProgram = (onListening: (url: string) => void) =>
+export const serveProgram = (onListening: (url: string, connections: ConnectionManager) => void) =>
   Effect.gen(function* () {
     const server = yield* ProtocolServer
-    onListening(server.url)
+    onListening(server.url, server.connections)
     return yield* Effect.never
   })

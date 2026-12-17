@@ -1,8 +1,19 @@
 import { Schema } from "effect"
 
-/** An absolute filesystem path. */
+/**
+ * Returns whether `value` is an absolute POSIX (`/…`), Windows drive (`C:\…` or `C:/…`),
+ * or Windows UNC (`\\server\share\…`) path.
+ */
+export const isAbsolutePath = (value: string): boolean => {
+  if (value.startsWith("/")) return true
+  if (/^[A-Za-z]:[\\/]/.test(value)) return true
+  if (/^\\\\[^\\/]+\\[^\\/]+/.test(value)) return true
+  return false
+}
+
+/** An absolute filesystem path on Linux, macOS, or Windows. */
 export const AbsolutePath = Schema.String.check(
-  Schema.isStartingWith("/", { message: "must be an absolute path" }),
+  Schema.makeFilter((value: string) => isAbsolutePath(value) || "must be an absolute path"),
 )
 
 export const NullablePath = Schema.NullOr(AbsolutePath)

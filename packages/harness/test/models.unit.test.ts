@@ -6,7 +6,7 @@ import { isTitle, type Providers } from "../src/inputs/shapes.ts"
 import { callSettings, configuredModels, maxCheckpointWindowSize, workingMargin, type ConfiguredModel } from "../src/models/registry.ts"
 import { compileRules, whollyDenied } from "../src/permissions/rules.ts"
 
-const dirs = { home: "/home/owner", configHome: "/home/owner/.config", stateHome: "/home/owner/.local/state", cacheHome: "/home/owner/.cache" }
+const dirs = { home: "/home/owner", configHome: "/home/owner/.config/ashe-agent", stateHome: "/home/owner/.local/state/ashe-agent", cacheHome: "/home/owner/.cache/ashe-agent" }
 
 const entry = (fields: Record<string, unknown> = {}) => ({ limit: { context: 400_000 }, capabilities: { input: ["text"] }, ...fields })
 
