@@ -1,5 +1,5 @@
 import { Redacted, Result } from "effect"
-import { readProtectedFile, type Profile, type Sources } from "@ashe-agent/platform/inputs"
+import { readProtectedFile, type Sources } from "@ashe-agent/platform/inputs"
 import { writeProtectedSecret } from "@ashe-agent/platform/secrets"
 import { decodeRemotePairResponse, REMOTE_PAIR_PATH } from "@ashe-agent/protocol"
 import { validateRemotePairBaseUrl, validateRemoteWebSocketUrl } from "./url.ts"
@@ -21,7 +21,6 @@ export interface ExecuteRemotePairOptions {
   readonly pairToken?: string
   readonly pairTokenFile?: string
   readonly outputTokenFile: string
-  readonly profile?: Profile
   readonly harnessId: string
   readonly serverRevision: string
   readonly readFile: Sources["readFile"]
@@ -50,7 +49,7 @@ export const deriveConnectionName = (baseUrl: string): string => {
 export const executeRemotePair = async (
   options: ExecuteRemotePairOptions,
 ): Promise<Result.Result<RemotePairOutput, RemotePairFailure>> => {
-  const baseUrlCheck = validateRemotePairBaseUrl(options.baseUrl, options.profile)
+  const baseUrlCheck = validateRemotePairBaseUrl(options.baseUrl)
   if (Result.isFailure(baseUrlCheck)) {
     return Result.fail({ exitCode: 2, message: `invalid inputs\n  url: ${baseUrlCheck.failure}` })
   }
@@ -128,7 +127,7 @@ export const executeRemotePair = async (
     return Result.fail({ exitCode: 1, message: "pairing returned an invalid connector token" })
   }
 
-  const remoteUrlCheck = validateRemoteWebSocketUrl(paired.remoteUrl, options.profile)
+  const remoteUrlCheck = validateRemoteWebSocketUrl(paired.remoteUrl)
   if (Result.isFailure(remoteUrlCheck)) {
     return Result.fail({ exitCode: 1, message: `pairing returned an invalid remoteUrl: ${remoteUrlCheck.failure}` })
   }

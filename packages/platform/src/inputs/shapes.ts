@@ -54,9 +54,6 @@ export const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 655
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
-export const Profile = Schema.Literals(["development", "production"])
-export type Profile = typeof Profile.Type
-
 export const ExporterSelection = Schema.Literals(["otlp", "console", "none"])
 export const OtlpProtocol = Schema.Literals(["http/protobuf", "http/json"])
 

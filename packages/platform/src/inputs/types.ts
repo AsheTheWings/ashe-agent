@@ -1,6 +1,5 @@
 import { posix, win32 } from "node:path"
 import type { Schema } from "effect"
-import type { Profile } from "./shapes.ts"
 
 /** App-scoped platform directories that path defaults are built from. */
 export interface Dirs {
@@ -26,7 +25,7 @@ export interface ConfigurationInput<S extends Schema.Top, P extends string = str
   readonly codec: "string" | "json"
   /** Whether the config file may set it. */
   readonly configFile: boolean
-  readonly defaults: { readonly [Pr in Profile]?: (dirs: Dirs) => S["Type"] }
+  readonly default?: (dirs: Dirs) => S["Type"]
 }
 
 /** A value that grants access; it is read only from the file another input names. */
@@ -59,5 +58,3 @@ export const scoped = (dirs: Dirs, insideHome: string, defaultPath: string) =>
 export const configuration = <S extends Schema.Top, P extends string = string>(
   input: Omit<ConfigurationInput<S, P>, "class" | "configFile"> & { readonly configFile?: boolean },
 ): ConfigurationInput<S, P> => ({ class: "configuration", configFile: true, ...input })
-
-export const both = <A>(value: (dirs: Dirs) => A) => ({ development: value, production: value })

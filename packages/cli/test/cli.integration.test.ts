@@ -310,7 +310,6 @@ describe("aa CLI integration", () => {
 
     const serverEnv = baseEnv({
       ASHE_AGENT_HOME: serverHome,
-      ASHE_AGENT_PROFILE: "development",
     })
     const migrated = await runCmd([process.execPath, harnessMain, "migrate"], serverEnv, dir)
     expect(migrated.code).toBe(0)
@@ -650,7 +649,7 @@ describe("aa CLI integration", () => {
     // Ephemeral API token must be revoked on exit.
     const tokens = await runCmd(
       [process.execPath, harnessMain, "token", "list"],
-      baseEnv({ ASHE_AGENT_HOME: localHome, ASHE_AGENT_PROFILE: "development" }),
+      baseEnv({ ASHE_AGENT_HOME: localHome }),
       dir,
     )
     expect(tokens.code).toBe(0)
@@ -681,7 +680,7 @@ describe("aa CLI integration", () => {
     await waitFor("ephemeral token cleanup after failed local exec", async () => {
       const checkTokens = await runCmd(
         [process.execPath, harnessMain, "token", "list"],
-        baseEnv({ ASHE_AGENT_HOME: localHome, ASHE_AGENT_PROFILE: "development" }),
+        baseEnv({ ASHE_AGENT_HOME: localHome }),
         dir,
       )
       return checkTokens.code === 0 && checkTokens.stdout.trim() === "" ? true : undefined
@@ -726,7 +725,7 @@ describe("aa CLI integration", () => {
     await waitFor("ephemeral token cleanup after SIGTERM local exec", async () => {
       const checkTokens = await runCmd(
         [process.execPath, harnessMain, "token", "list"],
-        baseEnv({ ASHE_AGENT_HOME: localHome, ASHE_AGENT_PROFILE: "development" }),
+        baseEnv({ ASHE_AGENT_HOME: localHome }),
         dir,
       )
       return checkTokens.code === 0 && checkTokens.stdout.trim() === "" ? true : undefined

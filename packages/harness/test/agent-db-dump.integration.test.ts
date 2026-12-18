@@ -11,7 +11,6 @@ const runCli = (stateDir: string, args: ReadonlyArray<string>) =>
   Bun.spawnSync([process.execPath, CLI, ...args], {
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
-      ASHE_AGENT_PROFILE: "development",
       ASHE_AGENT_STATE_DIR: stateDir,
     },
     stdout: "pipe",

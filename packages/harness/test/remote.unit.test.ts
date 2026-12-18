@@ -29,51 +29,48 @@ describe("isLoopbackHostname", () => {
 })
 
 describe("validateRemoteWebSocketUrl", () => {
-  test("accepts wss:// in development and production", () => {
-    expect(Result.isSuccess(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect", "development"))).toBe(true)
-    expect(Result.isSuccess(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect", "production"))).toBe(true)
+  test("accepts wss:// for any host", () => {
+    expect(Result.isSuccess(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect"))).toBe(true)
   })
 
-  test("accepts loopback ws:// only in development", () => {
+  test("accepts ws:// strictly on loopback hosts", () => {
     for (const url of [
       "ws://127.0.0.1:8080/v1/remote/connect",
+      "ws://127.0.0.2:8080/v1/remote/connect",
       "ws://localhost:8080/v1/remote/connect",
       "ws://[::1]:8080/v1/remote/connect",
     ]) {
-      expect(Result.isSuccess(validateRemoteWebSocketUrl(url, "development"))).toBe(true)
-      expect(Result.isFailure(validateRemoteWebSocketUrl(url, "production"))).toBe(true)
+      expect(Result.isSuccess(validateRemoteWebSocketUrl(url))).toBe(true)
     }
   })
 
   test("rejects non-loopback ws://, non-WS schemes, credentials, and fragments", () => {
-    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://remote.example.com/v1/remote/connect", "development"))).toBe(true)
-    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://10.0.0.2:8080/v1/remote/connect", "development"))).toBe(true)
-    expect(Result.isFailure(validateRemoteWebSocketUrl("https://remote.example.com/v1/remote/connect", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://user:pass@remote.example.com/v1/remote/connect", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect#frag", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemoteWebSocketUrl("not-a-url", "development"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://remote.example.com/v1/remote/connect"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://10.0.0.2:8080/v1/remote/connect"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("https://remote.example.com/v1/remote/connect"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://user:pass@remote.example.com/v1/remote/connect"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect#frag"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("not-a-url"))).toBe(true)
   })
 })
 
 describe("validateRemotePairBaseUrl", () => {
-  test("accepts https:// in development and production", () => {
-    expect(Result.isSuccess(validateRemotePairBaseUrl("https://remote.example.com", "development"))).toBe(true)
-    expect(Result.isSuccess(validateRemotePairBaseUrl("https://remote.example.com", "production"))).toBe(true)
+  test("accepts https:// for any host", () => {
+    expect(Result.isSuccess(validateRemotePairBaseUrl("https://remote.example.com"))).toBe(true)
   })
 
-  test("accepts loopback http:// only in development", () => {
+  test("accepts http:// strictly on loopback hosts", () => {
     for (const url of ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"]) {
-      expect(Result.isSuccess(validateRemotePairBaseUrl(url, "development"))).toBe(true)
-      expect(Result.isFailure(validateRemotePairBaseUrl(url, "production"))).toBe(true)
+      expect(Result.isSuccess(validateRemotePairBaseUrl(url))).toBe(true)
     }
   })
 
   test("rejects non-loopback http://, ws://, credentials, query, and fragments", () => {
-    expect(Result.isFailure(validateRemotePairBaseUrl("http://remote.example.com", "development"))).toBe(true)
-    expect(Result.isFailure(validateRemotePairBaseUrl("wss://remote.example.com", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemotePairBaseUrl("https://user:pass@remote.example.com", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com?a=1", "production"))).toBe(true)
-    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com#x", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("http://remote.example.com"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("wss://remote.example.com"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://user:pass@remote.example.com"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com?a=1"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com#x"))).toBe(true)
   })
 })
 

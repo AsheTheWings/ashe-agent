@@ -1,34 +1,34 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { both, composeInputCatalogs, configuration, profileInput } from "../src/inputs/index.ts"
+import { composeInputCatalogs, configuration, homeInput } from "../src/inputs/index.ts"
 
 describe("platform catalog composition", () => {
   test("composeInputCatalogs unions process lists for identical shared inputs and rejects collisions", () => {
     const sliceA = {
-      profile: profileInput(["serve"]),
+      home: homeInput(["serve"]),
       alpha: configuration({
         description: "Alpha setting.",
         env: "APP_ALPHA",
         codec: "string",
         schema: Schema.String,
         processes: ["serve"],
-        defaults: both(() => "a"),
+        default: () => "a",
       }),
     }
     const sliceB = {
-      profile: profileInput(["webServe"]),
+      home: homeInput(["webServe"]),
       beta: configuration({
         description: "Beta setting.",
         env: "APP_BETA",
         codec: "string",
         schema: Schema.String,
         processes: ["webServe"],
-        defaults: both(() => "b"),
+        default: () => "b",
       }),
     }
     const composed = composeInputCatalogs([sliceA, sliceB])
-    expect(composed.profile?.processes).toEqual(["serve", "webServe"])
-    expect(Object.keys(composed)).toEqual(["profile", "alpha", "beta"])
+    expect(composed.home?.processes).toEqual(["serve", "webServe"])
+    expect(Object.keys(composed)).toEqual(["home", "alpha", "beta"])
 
     // Duplicate env var across distinct keys fails closed
     expect(() =>
@@ -41,7 +41,7 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["webServe"],
-            defaults: both(() => "g"),
+            default: () => "g",
           }),
         },
       ]),
@@ -58,7 +58,7 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["webServe"],
-            defaults: both(() => "a"),
+            default: () => "a",
           }),
         },
       ]),
@@ -75,7 +75,7 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.Literals(["a", "b"]),
             processes: ["webServe"],
-            defaults: both(() => "a" as const),
+            default: () => "a" as const,
           }),
         },
       ]),
@@ -92,13 +92,13 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["webServe"],
-            defaults: both(() => "different"),
+            default: () => "different",
           }),
         },
       ]),
     ).toThrow(/conflicting input definition/)
 
-    // Conflicting default profile scope (both vs developmentOnly) fails closed
+    // Conflicting required vs defaulted input fails closed
     expect(() =>
       composeInputCatalogs([
         sliceA,
@@ -109,7 +109,6 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["webServe"],
-            defaults: { development: () => "a" },
           }),
         },
       ]),
@@ -125,7 +124,7 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["serve"],
-            defaults: both((dirs) => `${dirs.asheAgentHome ?? dirs.stateHome}/one`),
+            default: (dirs) => `${dirs.asheAgentHome ?? dirs.stateHome}/one`,
           }),
         },
         {
@@ -135,7 +134,7 @@ describe("platform catalog composition", () => {
             codec: "string",
             schema: Schema.String,
             processes: ["webServe"],
-            defaults: both((dirs) => `${dirs.stateHome}/one`),
+            default: (dirs) => `${dirs.stateHome}/one`,
           }),
         },
       ]),

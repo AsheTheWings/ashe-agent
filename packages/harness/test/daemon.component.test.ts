@@ -34,7 +34,6 @@ describe("daemon lock, metadata, and rotating logs", () => {
         listenUrl: "ws://127.0.0.1:7430/v1/ws",
         controlEndpoint: controlEndpointFor(dir, "linux"),
         revision: "rev-1",
-        profile: "production",
       })
       expect(readDaemonMetadata(dir)?.pid).toBe(22222)
       // Releasing stale first handle does not clobber recovered lock or metadata.

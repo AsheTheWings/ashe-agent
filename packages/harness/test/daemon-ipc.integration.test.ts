@@ -34,7 +34,6 @@ describe("local daemon control IPC", () => {
             listenUrl: "ws://127.0.0.1:7430/v1/ws",
             controlEndpoint: endpoint,
             revision: "abc123",
-            profile: "production",
             connections: [],
           }
         },
@@ -52,7 +51,6 @@ describe("local daemon control IPC", () => {
                 enabled: true,
                 status: "connected",
                 rejectionCode: null,
-                activeStreams: 1,
                 activeHttp: 0,
                 reconnectAttempts: 0,
               },
@@ -110,7 +108,6 @@ describe("local daemon control IPC", () => {
             listenUrl: "ws://127.0.0.1:7430/v1/ws",
             controlEndpoint: endpoint,
             revision: "rev",
-            profile: "production",
             connections: [],
           }),
           stop: () => ({ stopping: true }),

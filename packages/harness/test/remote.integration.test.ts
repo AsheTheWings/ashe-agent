@@ -162,7 +162,6 @@ const runHarnessCli = async (args: ReadonlyArray<string>, env: Record<string, st
     env: {
       PATH: process.env.PATH ?? "",
       HOME: env.HOME ?? tmpdir(),
-      ASHE_AGENT_PROFILE: "development",
       ...env,
     },
     stdout: "pipe",

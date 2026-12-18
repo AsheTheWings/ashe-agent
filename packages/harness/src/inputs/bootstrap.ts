@@ -3,7 +3,6 @@ import {
   platformDirs,
   processSources,
   readDiskFile,
-  type Profile,
   type Sources,
 } from "@ashe-agent/platform/inputs"
 import type { Process } from "./catalog.ts"
@@ -28,5 +27,5 @@ export const removeDependencyVariables = (env: Record<string, string | undefined
 export const loadInputsOrExit = <P extends Process>(
   name: P,
   sources: Sources = processSources(),
-): { readonly profile: Profile; readonly inputs: Inputs<P> } =>
+): { readonly inputs: Inputs<P> } =>
   loadInputsOrExitWith(resolveInputs, name, sources, "ashe-agent")

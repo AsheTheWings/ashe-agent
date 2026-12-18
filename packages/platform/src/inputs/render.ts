@@ -43,8 +43,7 @@ const sameInputContract = (left: Input, right: Input): boolean => {
       left.codec === right.codec &&
       left.configFile === right.configFile &&
       serializedSchema(left.schema) === serializedSchema(right.schema) &&
-      sameDefault(left.defaults.development, right.defaults.development) &&
-      sameDefault(left.defaults.production, right.defaults.production)
+      sameDefault(left.default, right.default)
     )
   }
   return false
@@ -99,20 +98,20 @@ const configurationInputsOf = (catalog: InputCatalog): ReadonlyArray<[string, Co
   )
 
 /**
- * Renders the tracked `.env`: every process input with its development default,
+ * Renders the tracked `.env`: every process input with its default,
  * for reading only. No process or tool loads it.
  */
 export const renderDotEnv = (catalog: InputCatalog): string => {
   const lines = [
     "# Generated from package input catalogs by `bun run generate`; do not edit.",
-    "# Development defaults of every process input, for reading only: no process or tool loads this file.",
-    "# An input shown as `# NAME=` has no development default and is required where its process uses it.",
+    "# Defaults of every process input, for reading only: no process or tool loads this file.",
+    "# An input shown as `# NAME=` has no default and is required where its process uses it.",
     "# An input shown as `# NAME= (optional)` is unset by default and may stay unset.",
   ]
   for (const [, input] of configurationInputsOf(catalog)) {
     lines.push("")
     lines.push(`# ${input.description} Used by: ${input.processes.join(", ")}.`)
-    const fallback = input.defaults.development
+    const fallback = input.default
     if (fallback === undefined) lines.push(`# ${input.env}=`)
     else {
       const value = fallback(symbolicDirs)

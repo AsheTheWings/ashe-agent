@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { Result } from "effect"
-import { isAbsolutePath, type ExporterSelection, type Profile, type Sources } from "@ashe-agent/platform/inputs"
+import { isAbsolutePath, type ExporterSelection, type Sources } from "@ashe-agent/platform/inputs"
 import { deleteProtectedSecret, secretsDir, writeProtectedSecret } from "@ashe-agent/platform/secrets"
 import { isConnectionName } from "./inputs/shapes.ts"
 import { deriveConnectionName, executeRemotePair } from "./remote/pair.ts"
@@ -278,7 +278,6 @@ export interface ExecuteConnectOptions {
   readonly pairTokenFile?: string
   readonly configPath: string
   readonly stateDir: string
-  readonly profile: Profile
   readonly harnessId: string
   readonly serverRevision: string
   readonly readFile: Sources["readFile"]
@@ -319,7 +318,6 @@ export const executeConnectConfig = async (
     ...(pairToken === undefined ? {} : { pairToken }),
     ...(options.pairTokenFile === undefined ? {} : { pairTokenFile: resolve(options.pairTokenFile) }),
     outputTokenFile: tokenFile,
-    profile: options.profile,
     harnessId: options.harnessId,
     serverRevision: options.serverRevision,
     readFile: options.readFile,

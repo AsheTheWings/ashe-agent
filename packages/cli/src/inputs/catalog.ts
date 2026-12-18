@@ -4,7 +4,6 @@ import {
   NullablePath,
   PositiveInt,
   WebSocketUrl,
-  both,
   configFileInput,
   configuration,
   homeInput,
@@ -30,7 +29,7 @@ export const cliCatalog = {
     codec: "string",
     schema: Schema.NullOr(WebSocketUrl),
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
   cliTokenFile: configuration({
     description: "Optional path of the protected file holding the API token the aa CLI authenticates with.",
@@ -38,7 +37,7 @@ export const cliCatalog = {
     codec: "string",
     schema: NullablePath,
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
   cliToken: {
     class: "protected",
@@ -53,7 +52,7 @@ export const cliCatalog = {
     codec: "string",
     schema: NullablePath,
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
   cliDefaultModel: configuration({
     description: "Optional default <provider>/<model> id selected by the aa CLI when creating sessions.",
@@ -61,7 +60,7 @@ export const cliCatalog = {
     codec: "string",
     schema: Schema.NullOr(ModelId),
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
   cliDefaultTitle: configuration({
     description: "Optional default title key selected by the aa CLI when creating sessions.",
@@ -69,7 +68,7 @@ export const cliCatalog = {
     codec: "string",
     schema: Schema.NullOr(Schema.NonEmptyString),
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
   cliMaxCheckpointWindowSize: configuration({
     description: "Optional default maxCheckpointWindowSize selected by the aa CLI when creating sessions.",
@@ -77,7 +76,7 @@ export const cliCatalog = {
     codec: "json",
     schema: Schema.NullOr(PositiveInt),
     processes: cli,
-    defaults: both(() => null),
+    default: () => null,
   }),
 } as const satisfies Record<string, Input<CliProcess>>
 

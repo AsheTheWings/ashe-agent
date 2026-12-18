@@ -23,23 +23,25 @@ describe("connection isolation, path containment, and telemetry input validation
   })
 
   test("telemetry process resolves schema layers and formats effective status", () => {
-    const devRes = resolveInputs("telemetry", {
-      env: { ASHE_AGENT_PROFILE: "development", ASHE_AGENT_VENDOR_TELEMETRY_OPT_IN: "true" },
+    const configuredRes = resolveInputs("telemetry", {
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
+        ASHE_AGENT_VENDOR_TELEMETRY_OPT_IN: "true",
+      },
       dirs: { home: "/tmp", configHome: "/tmp/c", stateHome: "/tmp/s", cacheHome: "/tmp/x" },
       readFile: () => ({ kind: "absent" }),
     })
-    expect(devRes.ok).toBe(true)
-    if (devRes.ok) {
-      expect(devRes.inputs.otlpEndpoint).toBe("http://127.0.0.1:4318")
-      expect(devRes.inputs.vendorTelemetryOptIn).toBe(true)
-      const rendered = formatTelemetryStatus({ ...devRes.inputs, vendorEndpoint: null })
+    expect(configuredRes.ok).toBe(true)
+    if (configuredRes.ok) {
+      expect(configuredRes.inputs.otlpEndpoint).toBe("http://127.0.0.1:4318")
+      expect(configuredRes.inputs.vendorTelemetryOptIn).toBe(true)
+      const rendered = formatTelemetryStatus({ ...configuredRes.inputs, vendorEndpoint: null })
       expect(rendered).toContain("operator otlp: http://127.0.0.1:4318")
       expect(rendered).toContain("vendor telemetry opt-in: enabled")
     }
 
     const noneRes = resolveInputs("telemetry", {
       env: {
-        ASHE_AGENT_PROFILE: "production",
         OTEL_TRACES_EXPORTER: "none",
         OTEL_METRICS_EXPORTER: "none",
         OTEL_LOGS_EXPORTER: "none",
@@ -58,7 +60,6 @@ describe("connection isolation, path containment, and telemetry input validation
   test("fails closed when OTEL_*_EXPORTER is explicitly set to otlp without endpoint", () => {
     const failed = resolveInputs("serve", {
       env: {
-        ASHE_AGENT_PROFILE: "production",
         ASHE_AGENT_PROVIDERS: JSON.stringify({
           p: {
             baseURL: "https://api.example.com/v1",

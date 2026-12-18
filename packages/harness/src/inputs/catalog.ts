@@ -8,12 +8,10 @@ import {
   PositiveInt,
   TimeZone,
   WebSocketUrl,
-  both,
   configFileInput,
   configuration,
   homeInput,
   joinDir,
-  profileInput,
   scoped,
   telemetryInputs,
   workerLimitInputs,
@@ -46,7 +44,8 @@ const serve: ReadonlyArray<Process> = ["serve"]
 const serveAndTelemetry: ReadonlyArray<Process> = ["serve", "telemetry"]
 const MiB = 1024 ** 2
 
-const defaultSystemTimeZone = (): string => {
+const defaultSystemTimeZone = (dirs: Dirs): string => {
+  if (dirs.home === "$HOME") return "UTC"
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
     if (typeof zone === "string" && zone.length > 0) {
@@ -69,7 +68,6 @@ const defaultSqlite3Path = (): string => {
 
 /** Every input owned by the domain-agnostic harness binary. */
 export const catalog = {
-  profile: profileInput(allHarness),
   home: homeInput(allHarness),
   configFile: configFileInput({
     env: "ASHE_AGENT_CONFIG_FILE",
@@ -83,7 +81,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: allHarness,
-    defaults: both((dirs) => scoped(dirs, "state", dirs.stateHome)),
+    default: (dirs) => scoped(dirs, "state", dirs.stateHome),
   }),
   listenHost: configuration<typeof Schema.NonEmptyString, Process>({
     description: "Address the WebSocket server listens on.",
@@ -91,7 +89,7 @@ export const catalog = {
     codec: "string",
     schema: Schema.NonEmptyString,
     processes: serve,
-    defaults: both(() => "127.0.0.1"),
+    default: () => "127.0.0.1",
   }),
   listenPort: configuration<typeof Port, Process>({
     description: "Port the WebSocket server listens on; 0 picks a free port.",
@@ -99,7 +97,7 @@ export const catalog = {
     codec: "json",
     schema: Port,
     processes: serve,
-    defaults: { development: () => 7420, production: () => 7430 },
+    default: () => 7430,
   }),
   providers: configuration<typeof Providers, Process>({
     description:
@@ -108,7 +106,6 @@ export const catalog = {
     codec: "json",
     schema: Providers,
     processes: serve,
-    defaults: {},
   }),
   defaultModel: configuration<typeof ModelId, Process>({
     description: "The <provider>/<model> id sessions start with when neither the request nor the title's preferredSettings names a model.",
@@ -116,7 +113,6 @@ export const catalog = {
     codec: "string",
     schema: ModelId,
     processes: serve,
-    defaults: {},
   }),
   auxiliaryModels: configuration<typeof AuxiliaryModels, Process>({
     description: "Optional <provider>/<model> ids for the handoff, compaction, research, and title tasks.",
@@ -124,7 +120,7 @@ export const catalog = {
     codec: "json",
     schema: AuxiliaryModels,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   permission: configuration<typeof Permission, Process>({
     description: "Permission rules in opencode's shape; a tool call no rule matches is allowed.",
@@ -132,7 +128,7 @@ export const catalog = {
     codec: "json",
     schema: Permission,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   shellEnvFile: configuration<typeof NullablePath, Process>({
     description: "Optional script every shell command sources before it runs.",
@@ -140,7 +136,7 @@ export const catalog = {
     codec: "string",
     schema: NullablePath,
     processes: serve,
-    defaults: both(() => null),
+    default: () => null,
   }),
   shellYieldMs: configuration({
     description: "Milliseconds a shell command runs before it yields, unless its call says otherwise.",
@@ -148,7 +144,7 @@ export const catalog = {
     codec: "json",
     schema: Schema.Int.check(Schema.isBetween({ minimum: 250, maximum: 240_000 })),
     processes: serve,
-    defaults: both(() => 30_000),
+    default: () => 30_000,
   }),
   shellMaxOutputTokens: configuration<typeof PositiveInt, Process>({
     description: "Estimated tokens a shell result holds, unless its call says otherwise.",
@@ -156,7 +152,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 10_000),
+    default: () => 10_000,
   }),
   shellMaxProcesses: configuration<typeof PositiveInt, Process>({
     description: "Shell processes a session holds at most.",
@@ -164,7 +160,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 64),
+    default: () => 64,
   }),
   instructionsFile: configuration<typeof AbsolutePath, Process>({
     description: "Global instructions file, the user instructions of sessions whose title has no title file.",
@@ -172,7 +168,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "AGENTS.md", joinDir(dirs.configHome, "AGENTS.md"))),
+    default: (dirs) => scoped(dirs, "AGENTS.md", joinDir(dirs.configHome, "AGENTS.md")),
   }),
   titles: configuration<typeof Titles, Process>({
     description: "Configured titles by key, each an instructions and permissions template with optional preferredSettings; the key untitled is reserved.",
@@ -180,7 +176,7 @@ export const catalog = {
     codec: "json",
     schema: Titles,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   defaultTitle: configuration({
     description: "Optional key of the title new sessions start with by default; the synthetic untitled title is not configurable.",
@@ -194,7 +190,7 @@ export const catalog = {
       ),
     ),
     processes: serve,
-    defaults: both(() => null),
+    default: () => null,
   }),
   titlesDir: configuration<typeof AbsolutePath, Process>({
     description: "Directory of title files, <title>.md, holding each title's description and user instructions.",
@@ -202,7 +198,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "titles", joinDir(dirs.configHome, "titles"))),
+    default: (dirs) => scoped(dirs, "titles", joinDir(dirs.configHome, "titles")),
   }),
   scratchRoot: configuration<typeof AbsolutePath, Process>({
     description: "Directory holding each session's scratch directory, for reproducible and disposable files.",
@@ -210,7 +206,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both((dirs) => scoped(dirs, "cache/scratch", joinDir(dirs.cacheHome, "scratch"))),
+    default: (dirs) => scoped(dirs, "cache/scratch", joinDir(dirs.cacheHome, "scratch")),
   }),
   userTimeZone: configuration<typeof TimeZone, Process>({
     description: "The user's IANA time zone, in which session facts give the user's date.",
@@ -218,7 +214,7 @@ export const catalog = {
     codec: "string",
     schema: TimeZone,
     processes: serve,
-    defaults: { development: () => "UTC", production: defaultSystemTimeZone },
+    default: defaultSystemTimeZone,
   }),
   skillRoots: configuration({
     description: "Directories searched for skills, the first winning a duplicate name.",
@@ -226,11 +222,10 @@ export const catalog = {
     codec: "json",
     schema: Schema.Array(AbsolutePath),
     processes: serve,
-    defaults: both((dirs) =>
+    default: (dirs) =>
       dirs.asheAgentHome
         ? [joinDir(dirs.asheAgentHome, "skills")]
         : [joinDir(dirs.home, ".agents", "skills"), joinDir(dirs.configHome, "skills")],
-    ),
   }),
   mcpServers: configuration<typeof McpServers, Process>({
     description: "MCP servers by name: stdio commands or Streamable HTTP URLs.",
@@ -238,7 +233,7 @@ export const catalog = {
     codec: "json",
     schema: McpServers,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   codeModeLimits: configuration<typeof CodeModeLimits, Process>({
     description: "Optional limits on a code mode program's tool calls and output bytes.",
@@ -246,7 +241,7 @@ export const catalog = {
     codec: "json",
     schema: CodeModeLimits,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   contentMaxOriginalBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest submitted original file the harness accepts.",
@@ -254,7 +249,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 32 * MiB),
+    default: () => 32 * MiB,
   }),
   contentMaxImageBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest submitted image original the harness accepts.",
@@ -262,7 +257,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 20 * MiB),
+    default: () => 20 * MiB,
   }),
   contentMaxAttachments: configuration<typeof PositiveInt, Process>({
     description: "Most attachments one submission may hold.",
@@ -270,7 +265,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 10),
+    default: () => 10,
   }),
   contentMaxSubmissionBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest combined original bytes one submission may hold.",
@@ -278,7 +273,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 128 * MiB),
+    default: () => 128 * MiB,
   }),
   contentCollectionBytes: configuration<typeof PositiveInt, Process>({
     description: "Bytes a tool producer may collect before recording capture loss.",
@@ -286,7 +281,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => MiB),
+    default: () => MiB,
   }),
   contentPreviewLines: configuration<typeof PositiveInt, Process>({
     description: "Lines of oversized retained text a model observation includes.",
@@ -294,7 +289,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 2_000),
+    default: () => 2_000,
   }),
   contentPreviewBytes: configuration<typeof PositiveInt, Process>({
     description: "Bytes of oversized retained text a model observation includes.",
@@ -302,7 +297,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 50 * 1024),
+    default: () => 50 * 1024,
   }),
   contentPdfPagesPerWindow: configuration<typeof PositiveInt, Process>({
     description: "Most PDF pages one fallback model observation includes.",
@@ -310,7 +305,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 8),
+    default: () => 8,
   }),
   contentPdfDpi: configuration<typeof PositiveInt, Process>({
     description: "Dots per inch used to render fallback PDF pages.",
@@ -318,7 +313,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 144),
+    default: () => 144,
   }),
   contentPdfMaxLongEdge: configuration<typeof PositiveInt, Process>({
     description: "Longest pixel edge of one rendered PDF page.",
@@ -326,7 +321,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 2_048),
+    default: () => 2_048,
   }),
   contentPdfMaxPixelsPerPage: configuration<typeof PositiveInt, Process>({
     description: "Most pixels one rendered PDF page may allocate.",
@@ -334,7 +329,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 4_194_304),
+    default: () => 4_194_304,
   }),
   contentPdfDocumentTokens: configuration<typeof PositiveInt, Process>({
     description: "Estimated token allowance for one native PDF contribution.",
@@ -342,7 +337,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 2_000),
+    default: () => 2_000,
   }),
   contentImageTokens: configuration<typeof PositiveInt, Process>({
     description: "Estimated token allowance for one model-facing image.",
@@ -350,7 +345,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 1_500),
+    default: () => 1_500,
   }),
   contentImageMaxLongEdge: configuration<typeof PositiveInt, Process>({
     description: "Longest pixel edge of one bounded model-facing image representation.",
@@ -358,7 +353,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 1_568),
+    default: () => 1_568,
   }),
   contentImageMaxPixels: configuration<typeof PositiveInt, Process>({
     description: "Most pixels one bounded model-facing image representation may contain.",
@@ -366,7 +361,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 4_194_304),
+    default: () => 4_194_304,
   }),
   contentImageTargetBytes: configuration<typeof PositiveInt, Process>({
     description: "Target raw byte ceiling for one bounded model-facing image representation.",
@@ -374,7 +369,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 3 * MiB),
+    default: () => 3 * MiB,
   }),
   contentRequestMaxMediaBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest combined raw media bytes one model call request may carry.",
@@ -382,7 +377,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 12 * MiB),
+    default: () => 12 * MiB,
   }),
   contentUploadQuotaBytes: configuration<typeof PositiveInt, Process>({
     description: "Unclaimed upload staging bytes allowed for one owner.",
@@ -390,7 +385,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 512 * MiB),
+    default: () => 512 * MiB,
   }),
   contentUploadExpiryMs: configuration<typeof PositiveInt, Process>({
     description: "Milliseconds after creation that unclaimed upload staging expires.",
@@ -398,7 +393,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 24 * 60 * 60 * 1_000),
+    default: () => 24 * 60 * 60 * 1_000,
   }),
   contentUploadChunkBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest bytes one upload append may send.",
@@ -406,7 +401,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => MiB),
+    default: () => MiB,
   }),
   ...workerLimitInputs(serve),
   conversionWallMs: configuration<typeof PositiveInt, Process>({
@@ -415,7 +410,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 30_000),
+    default: () => 30_000,
   }),
   conversionOutputBytes: configuration<typeof PositiveInt, Process>({
     description: "Largest result bytes one conversion worker may return.",
@@ -423,7 +418,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 128 * MiB),
+    default: () => 128 * MiB,
   }),
   agentDbMaxDatabases: configuration<typeof PositiveInt, Process>({
     description: "Maximum number of named agent SQLite databases allowed under <state-dir>/agent-dbs.",
@@ -431,7 +426,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 16),
+    default: () => 16,
   }),
   agentDbMaxBytesPerDb: configuration<typeof AgentDbMaxBytes, Process>({
     description: "Maximum SQLite file size in bytes enforced per agent database via PRAGMA max_page_count (at least 4096).",
@@ -439,7 +434,7 @@ export const catalog = {
     codec: "json",
     schema: AgentDbMaxBytes,
     processes: serve,
-    defaults: both(() => 32 * MiB),
+    default: () => 32 * MiB,
   }),
   agentDbMaxQueryRows: configuration<typeof PositiveInt, Process>({
     description: "Maximum number of rows returned by one db_query call before truncating.",
@@ -447,7 +442,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 500),
+    default: () => 500,
   }),
   agentDbMaxResultBytes: configuration<typeof PositiveInt, Process>({
     description: "Maximum UTF-8 JSON byte length returned by one db_query call before truncating.",
@@ -455,7 +450,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 128 * 1024),
+    default: () => 128 * 1024,
   }),
   agentDbBusyTimeoutMs: configuration<typeof PositiveInt, Process>({
     description: "SQLite busy timeout in milliseconds applied to every agent database connection.",
@@ -463,7 +458,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 5_000),
+    default: () => 5_000,
   }),
   memoryMaxFileChars: configuration<typeof MemoryMaxFileChars, Process>({
     description: "Maximum Unicode characters allowed in one shared memory file under memory/ (at least 256).",
@@ -471,7 +466,7 @@ export const catalog = {
     codec: "json",
     schema: MemoryMaxFileChars,
     processes: serve,
-    defaults: both(() => 4_000),
+    default: () => 4_000,
   }),
   memoryMaxFiles: configuration<typeof MemoryMaxFiles, Process>({
     description: "Maximum number of shared memory files under memory/ (at least 2 for built-in user.md and memory.md).",
@@ -479,7 +474,7 @@ export const catalog = {
     codec: "json",
     schema: MemoryMaxFiles,
     processes: serve,
-    defaults: both(() => 32),
+    default: () => 32,
   }),
   memoryCoherenceIdleMs: configuration<typeof PositiveInt, Process>({
     description: "Idle milliseconds after a turn that patched memory before running the background coherence agent.",
@@ -487,7 +482,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 1_800_000),
+    default: () => 1_800_000,
   }),
   memoryCoherenceModel: configuration({
     description: "Optional <provider>/<model> id for background shared-memory coherence; null uses the triggering session's model.",
@@ -495,7 +490,7 @@ export const catalog = {
     codec: "string",
     schema: Schema.NullOr(ModelId),
     processes: serve,
-    defaults: both(() => null),
+    default: () => null,
   }),
   sqlite3Path: configuration<typeof AbsolutePath, Process>({
     description: "Official sqlite3 executable used for bounded read-only session discovery.",
@@ -503,7 +498,7 @@ export const catalog = {
     codec: "string",
     schema: AbsolutePath,
     processes: serve,
-    defaults: both(defaultSqlite3Path),
+    default: defaultSqlite3Path,
   }),
   toolTimeoutMs: configuration<typeof PositiveInt, Process>({
     description: "Elapsed milliseconds one tool invocation may take, including validation, permission waits, and effects.",
@@ -511,7 +506,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 300_000),
+    default: () => 300_000,
   }),
   toolTimeoutOverrides: configuration<typeof ToolTimeoutOverrides, Process>({
     description: "Elapsed-time limits by exact registered tool name; null disables a tool's local limit.",
@@ -519,7 +514,7 @@ export const catalog = {
     codec: "json",
     schema: ToolTimeoutOverrides,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   exaBaseUrl: configuration<typeof HttpUrl, Process>({
     description: "Base URL of the Exa API behind the web tools.",
@@ -527,7 +522,7 @@ export const catalog = {
     codec: "string",
     schema: HttpUrl,
     processes: serve,
-    defaults: both(() => "https://api.exa.ai"),
+    default: () => "https://api.exa.ai",
   }),
   exaApiKeyFile: configuration<typeof NullablePath, Process>({
     description: "Optional path of the protected file holding the Exa API key; without it the web tools are off.",
@@ -535,7 +530,7 @@ export const catalog = {
     codec: "string",
     schema: NullablePath,
     processes: serve,
-    defaults: both(() => null),
+    default: () => null,
   }),
   exaApiKey: {
     class: "protected",
@@ -551,7 +546,7 @@ export const catalog = {
     codec: "json",
     schema: Connections,
     processes: serve,
-    defaults: both(() => ({})),
+    default: () => ({}),
   }),
   relayMaxFrameBytes: configuration({
     description: "Maximum UTF-8 byte length of one outbound or inbound remote frame (at least 65536).",
@@ -559,7 +554,7 @@ export const catalog = {
     codec: "json",
     schema: Schema.Int.check(Schema.isGreaterThanOrEqualTo(REMOTE_MIN_MAX_FRAME_BYTES)),
     processes: serve,
-    defaults: both(() => 2 * MiB),
+    default: () => 2 * MiB,
   }),
   relayReconnectMaxMs: configuration<typeof PositiveInt, Process>({
     description: "Maximum backoff delay in milliseconds between transient remote reconnect attempts.",
@@ -567,7 +562,7 @@ export const catalog = {
     codec: "json",
     schema: PositiveInt,
     processes: serve,
-    defaults: both(() => 30_000),
+    default: () => 30_000,
   }),
   vendorTelemetryOptIn: configuration({
     description: "Opt in to sending minimal non-PII lifecycle signals to the build's vendor OTLP endpoint, when present.",
@@ -575,7 +570,7 @@ export const catalog = {
     codec: "json",
     schema: Schema.Boolean,
     processes: serveAndTelemetry,
-    defaults: both(() => false),
+    default: () => false,
   }),
   ...telemetryInputs(serveAndTelemetry),
 } as const satisfies Record<string, Input<Process>>

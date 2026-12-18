@@ -6,24 +6,12 @@ import {
   NullablePath,
   OtlpProtocol,
   PositiveInt,
-  Profile,
 } from "./shapes.ts"
-import { both, configuration, joinDir, scoped, type ProtectedInput } from "./types.ts"
+import { configuration, joinDir, scoped, type ProtectedInput } from "./types.ts"
 import type { InputIssue } from "./resolve.ts"
 
 const MiB = 1024 ** 2
 const GiB = 1024 * MiB
-
-export const profileInput = <P extends string>(processes: ReadonlyArray<P>) =>
-  configuration<typeof Profile, P>({
-    description: "Profile selecting the defaults: development or production (defaults to production).",
-    env: "ASHE_AGENT_PROFILE",
-    codec: "string",
-    schema: Profile,
-    configFile: false,
-    processes,
-    defaults: both(() => "production" as const),
-  })
 
 export const homeInput = <P extends string>(processes: ReadonlyArray<P>) =>
   configuration<typeof NullablePath, P>({
@@ -34,7 +22,7 @@ export const homeInput = <P extends string>(processes: ReadonlyArray<P>) =>
     schema: NullablePath,
     configFile: false,
     processes,
-    defaults: both(() => null),
+    default: () => null,
   })
 
 export const configFileInput = <P extends string>(options: {
@@ -50,9 +38,8 @@ export const configFileInput = <P extends string>(options: {
     schema: AbsolutePath,
     configFile: false,
     processes: options.processes,
-    defaults: both((dirs) =>
+    default: (dirs) =>
       scoped(dirs, options.defaultFileName, joinDir(dirs.configHome, options.defaultFileName)),
-    ),
   })
 
 /** Shared OpenTelemetry exporter and environment inputs for any instrumented process. */
@@ -63,7 +50,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: ExporterSelection,
     processes,
-    defaults: both(() => "otlp" as const),
+    default: () => "otlp" as const,
   }),
   metricsExporter: configuration<typeof ExporterSelection, P>({
     description: "Metric exporter: otlp, console, or none.",
@@ -71,7 +58,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: ExporterSelection,
     processes,
-    defaults: both(() => "otlp" as const),
+    default: () => "otlp" as const,
   }),
   logsExporter: configuration<typeof ExporterSelection, P>({
     description: "Log exporter: otlp, console, or none.",
@@ -79,7 +66,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: ExporterSelection,
     processes,
-    defaults: both(() => "otlp" as const),
+    default: () => "otlp" as const,
   }),
   otlpEndpoint: configuration({
     description: "OTLP endpoint the otlp exporters send to; null leaves operator OTLP dormant unless an OTLP exporter is explicitly enabled.",
@@ -87,7 +74,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: Schema.NullOr(HttpUrl),
     processes,
-    defaults: { development: () => "http://127.0.0.1:4318", production: () => null },
+    default: () => null,
   }),
   otlpProtocol: configuration<typeof OtlpProtocol, P>({
     description: "OTLP transport protocol.",
@@ -95,7 +82,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: OtlpProtocol,
     processes,
-    defaults: both(() => "http/protobuf" as const),
+    default: () => "http/protobuf" as const,
   }),
   otlpHeadersFile: configuration<typeof NullablePath, P>({
     description: "Optional path of the protected file holding OTLP export headers as key=value pairs.",
@@ -103,7 +90,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: NullablePath,
     processes,
-    defaults: both(() => null),
+    default: () => null,
   }),
   otlpHeaders: {
     class: "protected",
@@ -118,7 +105,7 @@ export const telemetryInputs = <P extends string>(processes: ReadonlyArray<P>) =
     codec: "string",
     schema: Schema.NonEmptyString,
     processes,
-    defaults: { development: () => "development", production: () => "production" },
+    default: () => "local",
   }),
 })
 
@@ -151,7 +138,7 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "string",
     schema: NullablePath,
     processes,
-    defaults: both(() => (process.platform === "linux" ? "/usr/bin/prlimit" : null)),
+    default: () => (process.platform === "linux" ? "/usr/bin/prlimit" : null),
   }),
   conversionDataLimitBytes: configuration<typeof PositiveInt, P>({
     description: "RLIMIT_DATA virtual private-data ceiling for one bounded worker.",
@@ -159,7 +146,7 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "json",
     schema: PositiveInt,
     processes,
-    defaults: both(() => 4 * GiB),
+    default: () => 4 * GiB,
   }),
   conversionStackLimitBytes: configuration<typeof PositiveInt, P>({
     description: "RLIMIT_STACK ceiling for one bounded worker.",
@@ -167,7 +154,7 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "json",
     schema: PositiveInt,
     processes,
-    defaults: both(() => 8 * MiB),
+    default: () => 8 * MiB,
   }),
   conversionCpuSeconds: configuration<typeof PositiveInt, P>({
     description: "RLIMIT_CPU seconds for one bounded worker.",
@@ -175,7 +162,7 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "json",
     schema: PositiveInt,
     processes,
-    defaults: both(() => 20),
+    default: () => 20,
   }),
   conversionActiveWorkers: configuration<typeof PositiveInt, P>({
     description: "Bounded workers the process runs concurrently.",
@@ -183,7 +170,7 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "json",
     schema: PositiveInt,
     processes,
-    defaults: both(() => 2),
+    default: () => 2,
   }),
   conversionQueuedJobs: configuration<typeof PositiveInt, P>({
     description: "Bounded worker jobs the process queues.",
@@ -191,6 +178,6 @@ export const workerLimitInputs = <P extends string>(processes: ReadonlyArray<P>)
     codec: "json",
     schema: PositiveInt,
     processes,
-    defaults: both(() => 16),
+    default: () => 16,
   }),
 })

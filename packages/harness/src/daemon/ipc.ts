@@ -24,7 +24,6 @@ export interface DaemonStatusPayload {
   readonly listenUrl: string
   readonly controlEndpoint: string
   readonly revision: string
-  readonly profile: string
   readonly connections: ReadonlyArray<ConnectionStatusSnapshot>
 }
 

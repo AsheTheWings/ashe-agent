@@ -80,7 +80,6 @@ describe("interactive setup", () => {
       })
       expect(enabled.ok).toBe(true)
       if (enabled.ok) {
-        expect(enabled.profile).toBe("production")
         expect(enabled.inputs.vendorTelemetryOptIn).toBe(true)
         expect(enabled.inputs.defaultModel).toBe("openai/gpt-4.1")
       }
