@@ -20,7 +20,7 @@ export type Resolution<P extends Process> = ResolutionOf<Catalog, P>
 
 const resolver = createInputResolver<Process, Catalog>(catalog, {
   configFileKey: "configFile",
-  validate: ({ process, profile, values, explicitKeys, issues }) => {
+  validate: ({ process, values, explicitKeys, issues }) => {
     if (process === "serve" || process === "telemetry") {
       validateTelemetryInputs({ explicitKeys, values, issues })
     }
@@ -41,7 +41,7 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
         Record<string, { readonly url: string; readonly tokenFile: string; readonly enabled?: boolean }>
       >
       for (const [name, entry] of Object.entries(connections)) {
-        const checked = validateRemoteWebSocketUrl(entry.url, profile)
+        const checked = validateRemoteWebSocketUrl(entry.url)
         if (Result.isFailure(checked)) {
           issues.push({
             input: catalog.connections.env,

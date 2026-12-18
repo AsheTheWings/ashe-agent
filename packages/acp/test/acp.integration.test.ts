@@ -314,7 +314,7 @@ describe("aa acp --local subprocess integration", () => {
 
     // Verify ephemeral tokens were revoked after both ACP runs exited
     const tokenList = Bun.spawnSync([process.execPath, harnessMain, "token", "list"], {
-      env: { ...env, ASHE_AGENT_HOME: homeDir, ASHE_AGENT_PROFILE: "development" },
+      env: { ...env, ASHE_AGENT_HOME: homeDir },
       cwd: dir,
     })
     expect(tokenList.exitCode).toBe(0)

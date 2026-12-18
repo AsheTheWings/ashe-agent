@@ -448,7 +448,6 @@ const withTempHarnessServer = async <T>(
   const harnessCmd = resolveHarnessInvocation(opts.harnessBin, opts.aaBin)
   const serverEnv: Record<string, string> = {
     ...env,
-    ASHE_AGENT_PROFILE: "development",
     ASHE_AGENT_LISTEN_HOST: "127.0.0.1",
     ASHE_AGENT_LISTEN_PORT: "0",
     // Require explicit permission approval so `aa exec --auto-approve always|reject` enforces `probe.allowTools`.

@@ -12,7 +12,6 @@ import {
   writeSync,
 } from "node:fs"
 import { join } from "node:path"
-import type { Profile } from "@ashe-agent/platform/inputs"
 import { deleteProtectedSecret, secretsDir } from "@ashe-agent/platform/secrets"
 
 /** Maximum size in bytes of `<stateDir>/daemon.log` before rotating to `daemon.log.1`. */
@@ -25,7 +24,6 @@ export interface DaemonMetadata {
   readonly listenUrl: string
   readonly controlEndpoint: string
   readonly revision: string
-  readonly profile: Profile
 }
 
 /** Raised when another live daemon already holds `<stateDir>/daemon.lock`. */
@@ -83,8 +81,7 @@ export const readDaemonMetadata = (stateDir: string): DaemonMetadata | null => {
       typeof record.startedAt !== "number" ||
       typeof record.listenUrl !== "string" ||
       typeof record.controlEndpoint !== "string" ||
-      typeof record.revision !== "string" ||
-      (record.profile !== "development" && record.profile !== "production")
+      typeof record.revision !== "string"
     ) {
       return null
     }
@@ -94,7 +91,6 @@ export const readDaemonMetadata = (stateDir: string): DaemonMetadata | null => {
       listenUrl: record.listenUrl,
       controlEndpoint: record.controlEndpoint,
       revision: record.revision,
-      profile: record.profile,
     }
   } catch {
     return null

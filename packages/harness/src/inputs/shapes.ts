@@ -9,7 +9,6 @@ import {
   OtlpProtocol,
   Port,
   PositiveInt,
-  Profile,
   TimeZone,
   WebSocketUrl,
 } from "@ashe-agent/platform/inputs"
@@ -26,7 +25,6 @@ export {
   OtlpProtocol,
   Port,
   PositiveInt,
-  Profile,
   TimeZone,
   WebSocketUrl,
 }

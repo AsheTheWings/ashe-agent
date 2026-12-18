@@ -147,7 +147,7 @@ const buildManagedConnections = (
  */
 const loadValidatedServeInputs = (options: { readonly stripDependencyVars: boolean }) => {
   const sources = processSources()
-  const { profile, inputs } = loadInputsOrExit("serve", sources)
+  const { inputs } = loadInputsOrExit("serve", sources)
   if (options.stripDependencyVars) removeDependencyVariables(process.env)
   const keys = readProviderKeys(inputs.providers, readDiskFile)
   if (Result.isFailure(keys)) {
@@ -161,7 +161,6 @@ const loadValidatedServeInputs = (options: { readonly stripDependencyVars: boole
   if (Result.isFailure(headers)) fail(`invalid inputs\n  ${catalog.otlpHeadersFile.env}: ${headers.failure}`, 2)
   return {
     sources,
-    profile,
     inputs,
     apiKeys: Result.getOrThrow(keys),
     connectionTokens: Result.getOrThrow(connectionTokens),
@@ -190,7 +189,7 @@ const makeCommands = (
 ): Record<string, (args: ReadonlyArray<string>) => Promise<void>> => ({
   async serve(args) {
     if (args.length > 0) usageError("serve takes no arguments")
-    const { sources, profile, inputs, apiKeys, connectionTokens, otlpHeaders } = serveInputs()
+    const { sources, inputs, apiKeys, connectionTokens, otlpHeaders } = serveInputs()
     const models = configuredModels(inputs.providers)
     openCurrentDatabase(inputs.stateDir).close()
 
@@ -423,7 +422,6 @@ const makeCommands = (
                     listenUrl: server.url,
                     controlEndpoint,
                     revision,
-                    profile,
                     connections: server.connections.status(),
                   }),
                   stop: () => {
@@ -454,7 +452,6 @@ const makeCommands = (
                 listenUrl: server.url,
                 controlEndpoint,
                 revision,
-                profile,
               })
               return control
             },
@@ -550,7 +547,6 @@ const makeCommands = (
     process.stdout.write(`pid: ${status.pid}\n`)
     process.stdout.write(`listen: ${status.listenUrl}\n`)
     process.stdout.write(`revision: ${status.revision}\n`)
-    process.stdout.write(`profile: ${status.profile}\n`)
     process.stdout.write(`uptime: ${Math.floor(status.uptimeMs / 1000)}s\n`)
     if (status.connections.length === 0) {
       process.stdout.write("connections: none\n")
@@ -627,7 +623,7 @@ const makeCommands = (
   async connect(args) {
     const parsed = parseConnectArgs(args)
     if (Result.isFailure(parsed)) return usageError(parsed.failure)
-    const { profile, inputs } = loadInputsOrExit("connect")
+    const { inputs } = loadInputsOrExit("connect")
     await ensureSetupForInteractiveCommand(inputs.configFile, inputs.stateDir)
     ensureDatabaseMigrated(inputs.stateDir)
     const db = openCurrentDatabase(inputs.stateDir)
@@ -641,7 +637,6 @@ const makeCommands = (
       ...parsed.success,
       configPath: inputs.configFile,
       stateDir: inputs.stateDir,
-      profile,
       harnessId,
       serverRevision: revision,
       readFile: readDiskFile,

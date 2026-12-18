@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs"
 import { posix, win32 } from "node:path"
 import { verifyOwnerOnlyDacl } from "../win32/index.ts"
 import type { FileRead, InputsOf, ResolutionOf, Sources } from "./resolve.ts"
-import { isAbsolutePath, type Profile } from "./shapes.ts"
+import { isAbsolutePath } from "./shapes.ts"
 import type { Dirs, InputCatalog } from "./types.ts"
 
 /** Reads a file with its permission bits (and Windows NTFS DACL check), as protected files need. */
@@ -83,7 +83,7 @@ export const loadInputsOrExitWith = <P extends string, C extends InputCatalog<P>
   name: Pr,
   sources: Sources = processSources(),
   binaryLabel = "ashe-agent",
-): { readonly profile: Profile; readonly inputs: InputsOf<C, Pr> } => {
+): { readonly inputs: InputsOf<C, Pr> } => {
   const resolution = resolve(name, sources)
   if (resolution.ok) return resolution
   const lines = resolution.issues.map((issue) => `  ${issue.input}: ${issue.problem}`)

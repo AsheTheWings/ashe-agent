@@ -14,7 +14,7 @@ const sources = (
   env: Record<string, string>,
   files: Record<string, FileRead> = {},
 ): Sources => ({
-  env: { ASHE_AGENT_PROFILE: "development", ...env },
+  env,
   dirs,
   readFile: (path) => files[path] ?? { kind: "absent" },
 })
@@ -22,7 +22,7 @@ const sources = (
 const protectedFile = (text: string, mode = 0o600): FileRead => ({ kind: "ok", text, mode })
 const configFile = (config: unknown): FileRead => ({ kind: "ok", text: JSON.stringify(config), mode: 0o644 })
 
-/** Process input that satisfies every input serve requires in development, with the Exa key file as a protected input. */
+/** Process input that satisfies every input serve requires, with the Exa key file as a protected input. */
 const serveEnv = {
   ASHE_AGENT_EXA_API_KEY_FILE: keyPath,
   ASHE_AGENT_PROVIDERS: JSON.stringify(providers),
@@ -33,45 +33,19 @@ const serveFiles = { [keyPath]: protectedFile("sk-test-key") }
 const issuesOf = (resolution: ReturnType<typeof resolveInputs>) =>
   resolution.ok ? [] : resolution.issues.map((issue) => issue.input)
 
-describe("profiles", () => {
-  test("an absent profile defaults to production", () => {
-    const resolution = resolveInputs("token", { ...sources({}), env: {} })
-    expect(resolution.ok).toBe(true)
-    if (resolution.ok) expect(resolution.profile).toBe("production")
-  })
-
-  test("an unknown profile is refused", () => {
-    const resolution = resolveInputs("token", sources({ ASHE_AGENT_PROFILE: "staging" }))
-    expect(issuesOf(resolution)).toEqual(["ASHE_AGENT_PROFILE"])
-  })
-
-  test("an invalid profile still reports invalid process input", () => {
-    const resolution = resolveInputs("token", sources({ ASHE_AGENT_PROFILE: "staging", ASHE_AGENT_STATE_DIR: "state" }))
-    expect(issuesOf(resolution).sort()).toEqual(["ASHE_AGENT_PROFILE", "ASHE_AGENT_STATE_DIR"])
-  })
-
-  test("an invalid profile still reports the config file and protected files", () => {
-    const env = { ...serveEnv, ASHE_AGENT_PROFILE: "staging" }
-    const files = { [configPath]: { kind: "ok", text: "{", mode: 0o644 } as const }
-    expect(issuesOf(resolveInputs("serve", sources(env, files))).sort()).toEqual([
-      "ASHE_AGENT_CONFIG_FILE",
-      "ASHE_AGENT_EXA_API_KEY_FILE",
-      "ASHE_AGENT_PROFILE",
-    ])
-  })
-})
-
 describe("defaults", () => {
-  test("development defaults apply and paths follow the XDG directories", () => {
+  test("unified defaults apply and paths follow the XDG directories with dormant operator OTLP", () => {
     const resolution = resolveInputs("serve", sources(serveEnv, serveFiles))
     if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
     expect(resolution.inputs.listenHost).toBe("127.0.0.1")
-    expect(resolution.inputs.listenPort).toBe(7420)
+    expect(resolution.inputs.listenPort).toBe(7430)
+    expect(resolution.inputs.deploymentEnvironment).toBe("local")
+    expect(resolution.inputs.otlpEndpoint).toBeNull()
     expect(resolution.inputs.stateDir).toBe("/home/owner/.local/state/ashe-agent")
     expect(resolution.inputs.instructionsFile).toBe("/home/owner/.config/ashe-agent/AGENTS.md")
     expect(resolution.inputs.titlesDir).toBe("/home/owner/.config/ashe-agent/titles")
     expect(resolution.inputs.scratchRoot).toBe("/home/owner/.cache/ashe-agent/scratch")
-    expect(resolution.inputs.userTimeZone).toBe("UTC")
+    expect(resolution.inputs.userTimeZone.length).toBeGreaterThan(0)
     expect(resolution.inputs.titles).toEqual({})
     expect(resolution.inputs.defaultTitle).toBeNull()
     expect(resolution.inputs.auxiliaryModels).toEqual({})
@@ -97,27 +71,17 @@ describe("defaults", () => {
     expect(resolution.inputs.sqlite3Path).toBe("/usr/bin/sqlite3")
   })
 
-  test("production provides safe personal-harness defaults and leaves unconfigured operator OTLP dormant", () => {
-    const resolution = resolveInputs("serve", sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production" }, serveFiles))
-    if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
-    expect(resolution.inputs.listenHost).toBe("127.0.0.1")
-    expect(resolution.inputs.listenPort).toBe(7430)
-    expect(resolution.inputs.deploymentEnvironment).toBe("production")
-    expect(resolution.inputs.otlpEndpoint).toBeNull()
-    expect(resolution.inputs.userTimeZone.length).toBeGreaterThan(0)
-  })
-
-  test("explicit OTEL_*_EXPORTER=otlp without OTEL_EXPORTER_OTLP_ENDPOINT fails closed in production", () => {
+  test("explicit OTEL_*_EXPORTER=otlp without OTEL_EXPORTER_OTLP_ENDPOINT fails closed", () => {
     const fromEnv = resolveInputs(
       "serve",
-      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", OTEL_TRACES_EXPORTER: "otlp" }, serveFiles),
+      sources({ ...serveEnv, OTEL_TRACES_EXPORTER: "otlp" }, serveFiles),
     )
     expect(issuesOf(fromEnv)).toEqual(["OTEL_EXPORTER_OTLP_ENDPOINT"])
 
     const fromConfig = resolveInputs(
       "serve",
       sources(
-        { ...serveEnv, ASHE_AGENT_PROFILE: "production" },
+        serveEnv,
         { ...serveFiles, [configPath]: configFile({ logsExporter: "otlp" }) },
       ),
     )
@@ -125,23 +89,22 @@ describe("defaults", () => {
 
     const explicitNone = resolveInputs(
       "serve",
-      sources({ ...serveEnv, ASHE_AGENT_PROFILE: "production", OTEL_TRACES_EXPORTER: "none" }, serveFiles),
+      sources({ ...serveEnv, OTEL_TRACES_EXPORTER: "none" }, serveFiles),
     )
     expect(explicitNone.ok).toBe(true)
   })
 
-  test("providers and defaultModel remain required in production", () => {
-    const resolution = resolveInputs("serve", sources({ ASHE_AGENT_PROFILE: "production" }))
+  test("providers and defaultModel remain required", () => {
+    const resolution = resolveInputs("serve", sources({}))
     expect(issuesOf(resolution).sort()).toEqual(["ASHE_AGENT_DEFAULT_MODEL", "ASHE_AGENT_PROVIDERS"])
   })
 
-  test("production serve resolves cleanly without OAuth, password, or origins inputs", () => {
+  test("serve resolves cleanly with explicit port, timezone, deploymentEnvironment, and OTLP endpoint", () => {
     const resolution = resolveInputs(
       "serve",
       sources(
         {
           ...serveEnv,
-          ASHE_AGENT_PROFILE: "production",
           ASHE_AGENT_LISTEN_PORT: "7420",
           ASHE_AGENT_USER_TIME_ZONE: "UTC",
           ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
@@ -459,12 +422,11 @@ describe("connections inputs", () => {
     )
     expect(issuesOf(devRemoteWs)).toEqual(["ASHE_AGENT_CONNECTIONS"])
 
-    const prodLoopbackWs = resolveInputs(
+    const loopbackWs = resolveInputs(
       "serve",
       sources(
         {
           ...serveEnv,
-          ASHE_AGENT_PROFILE: "production",
           ASHE_AGENT_LISTEN_PORT: "7420",
           ASHE_AGENT_USER_TIME_ZONE: "UTC",
           ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
@@ -476,7 +438,7 @@ describe("connections inputs", () => {
         connFiles,
       ),
     )
-    expect(issuesOf(prodLoopbackWs)).toEqual(["ASHE_AGENT_CONNECTIONS"])
+    expect(loopbackWs.ok).toBe(true)
 
     const tooSmallFrame = resolveInputs(
       "serve",

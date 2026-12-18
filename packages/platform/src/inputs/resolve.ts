@@ -1,6 +1,5 @@
 import { Redacted, Result, Schema } from "effect"
 import { decodeProtectedSecret, type SecretStorageOptions } from "../secrets/storage.ts"
-import type { Profile } from "./shapes.ts"
 import type { ConfigurationInput, Dirs, Input, InputCatalog, ProtectedInput } from "./types.ts"
 
 /** What reading a file found. `mode` is the file's permission bits. */
@@ -39,7 +38,7 @@ export type InputsOf<C extends InputCatalog<string>, P extends string> = {
 }
 
 export type ResolutionOf<C extends InputCatalog<string>, P extends string> =
-  | { readonly ok: true; readonly profile: Profile; readonly inputs: InputsOf<C, P> }
+  | { readonly ok: true; readonly inputs: InputsOf<C, P> }
   | { readonly ok: false; readonly issues: ReadonlyArray<InputIssue> }
 
 const decode = (schema: Schema.Top, value: unknown): Result.Result<unknown, string> => {
@@ -88,18 +87,8 @@ export const readProtectedFile = (
   }
 }
 
-/** The default every profile shares, used when no valid profile selects one. */
-const sharedDefault = (input: ConfigurationInput<Schema.Top, string>, dirs: Dirs): Result.Result<unknown, undefined> => {
-  const development = input.defaults.development
-  const production = input.defaults.production
-  if (development === undefined || production === undefined) return Result.fail(undefined)
-  const value = development(dirs)
-  return JSON.stringify(value) === JSON.stringify(production(dirs)) ? Result.succeed(value) : Result.fail(undefined)
-}
-
 export type InputValidator<P extends string> = (context: {
   readonly process: P
-  readonly profile: Profile | undefined
   readonly values: Readonly<Record<string, unknown>>
   readonly explicitKeys: ReadonlySet<string>
   readonly issues: Array<InputIssue>
@@ -118,7 +107,6 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
 ) => {
   const entries = Object.entries(catalog) as ReadonlyArray<[string, Input<P>]>
   const configFileInput = catalog[options.configFileKey] as ConfigurationInput<Schema.Top, P>
-  const profileInput = catalog.profile as ConfigurationInput<Schema.Top, P> | undefined
   const homeInput = catalog.home as ConfigurationInput<Schema.Top, P> | undefined
 
   const configFileProblem = (key: string): string | undefined => {
@@ -162,27 +150,6 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
   const resolveInputs = <Pr extends P>(process: Pr, sources: Sources): ResolutionOf<C, Pr> => {
     const issues: Array<InputIssue> = []
 
-    const needsProfile =
-      profileInput !== undefined && (profileInput.processes as ReadonlyArray<string>).includes(process)
-    let profile: Profile | undefined
-    if (needsProfile && profileInput !== undefined) {
-      const rawProfile = sources.env[profileInput.env]
-      let profileResult: Result.Result<unknown, string>
-      if (rawProfile !== undefined) {
-        profileResult = decode(profileInput.schema, rawProfile)
-      } else {
-        const fallback = profileInput.defaults.production ?? profileInput.defaults.development
-        profileResult =
-          fallback === undefined
-            ? Result.fail("is required")
-            : decode(profileInput.schema, fallback(sources.dirs))
-      }
-      profile = Result.isSuccess(profileResult) ? (profileResult.success as Profile) : undefined
-      if (Result.isFailure(profileResult)) issues.push({ input: profileInput.env, problem: profileResult.failure })
-    } else {
-      profile = "development"
-    }
-
     let resolvedHome: string | null = sources.dirs.asheAgentHome ?? null
     let homeInvalid = false
     if (homeInput !== undefined) {
@@ -200,7 +167,6 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
     const effectiveDirs: Dirs = { ...sources.dirs, asheAgentHome: resolvedHome }
 
     const values: Record<string, unknown> = {
-      ...(needsProfile ? { profile } : {}),
       ...(homeInput !== undefined ? { home: resolvedHome } : {}),
     }
     const explicitKeys = new Set<string>()
@@ -218,16 +184,10 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
       } else if (input.configFile && Object.hasOwn(config, key)) {
         explicitKeys.add(key)
         candidate = Result.succeed(config[key])
-      } else if (profile === undefined) {
-        const shared = sharedDefault(input, effectiveDirs)
-        if (Result.isFailure(shared)) return
-        candidate = Result.succeed(shared.success)
+      } else if (input.default === undefined) {
+        candidate = Result.fail("is required")
       } else {
-        const fallback = input.defaults[profile]
-        candidate =
-          fallback === undefined
-            ? Result.fail(`is required in the ${profile} profile`)
-            : Result.succeed(fallback(effectiveDirs))
+        candidate = Result.succeed(input.default(effectiveDirs))
       }
       const decoded = Result.flatMap(candidate, (value) => decode(input.schema, value))
       if (Result.isFailure(decoded)) issues.push({ input: input.env, problem: decoded.failure })
@@ -241,7 +201,7 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
       !skipDefaultConfig && typeof configPath === "string" ? readConfigFile(configPath, sources, issues) : {}
 
     for (const [key, input] of entries) {
-      if (key === "profile" || key === "home" || key === options.configFileKey) continue
+      if (key === "home" || key === options.configFileKey) continue
       if (input.class !== "configuration" || !input.processes.includes(process)) continue
       resolveConfig(key, input, config)
     }
@@ -260,10 +220,10 @@ export const createInputResolver = <P extends string, C extends InputCatalog<P>>
       else values[key] = read.success
     }
 
-    options.validate?.({ process, profile, values, explicitKeys, issues })
+    options.validate?.({ process, values, explicitKeys, issues })
 
-    if (issues.length > 0 || profile === undefined) return { ok: false, issues }
-    return { ok: true, profile, inputs: values as unknown as InputsOf<C, Pr> }
+    if (issues.length > 0) return { ok: false, issues }
+    return { ok: true, inputs: values as unknown as InputsOf<C, Pr> }
   }
 
   return { resolveInputs }

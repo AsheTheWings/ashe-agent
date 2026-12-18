@@ -1,5 +1,4 @@
 import { Result } from "effect"
-import type { Profile } from "@ashe-agent/platform/inputs"
 
 const IPV4_LOOPBACK = /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
 
@@ -17,47 +16,32 @@ export const isLoopbackHostname = (hostname: string): boolean => {
 
 /**
  * Validates a remote WebSocket endpoint URL (`wss://` everywhere; `ws://` only
- * for loopback hosts in the `development` profile). Never embeds credentials
- * or fragments.
+ * for loopback hosts). Never embeds credentials or fragments.
  */
-export const validateRemoteWebSocketUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
+export const validateRemoteWebSocketUrl = (raw: string): Result.Result<URL, string> => {
   if (!URL.canParse(raw)) return Result.fail("must be a valid ws:// or wss:// URL")
   const url = new URL(raw)
   if (url.protocol !== "ws:" && url.protocol !== "wss:") return Result.fail("must use ws:// or wss://")
   if (url.username || url.password || raw.includes("#")) return Result.fail("must have no credentials or fragment")
-  if (url.protocol === "ws:") {
-    if (profile !== "development") {
-      return Result.fail(
-        profile === "production"
-          ? "must use wss:// in the production profile"
-          : "must use wss:// outside the development profile",
-      )
-    }
-    if (!isLoopbackHostname(url.hostname)) return Result.fail("must use wss:// for non-loopback hosts")
+  if (url.protocol === "ws:" && !isLoopbackHostname(url.hostname)) {
+    return Result.fail("must use wss:// for non-loopback hosts")
   }
   return Result.succeed(url)
 }
 
 /**
  * Validates the base HTTP(S) URL passed to `ashe-agent connect` (`https://`
- * everywhere; `http://` only for loopback hosts in the `development` profile).
+ * everywhere; `http://` only for loopback hosts).
  */
-export const validateRemotePairBaseUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
+export const validateRemotePairBaseUrl = (raw: string): Result.Result<URL, string> => {
   if (!URL.canParse(raw)) return Result.fail("must be a valid http:// or https:// URL")
   const url = new URL(raw)
   if (url.protocol !== "http:" && url.protocol !== "https:") return Result.fail("must use http:// or https://")
   if (url.username || url.password || raw.includes("#") || url.search) {
     return Result.fail("must have no credentials, query, or fragment")
   }
-  if (url.protocol === "http:") {
-    if (profile !== "development") {
-      return Result.fail(
-        profile === "production"
-          ? "must use https:// in the production profile"
-          : "must use https:// outside the development profile",
-      )
-    }
-    if (!isLoopbackHostname(url.hostname)) return Result.fail("must use https:// for non-loopback hosts")
+  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) {
+    return Result.fail("must use https:// for non-loopback hosts")
   }
   return Result.succeed(url)
 }

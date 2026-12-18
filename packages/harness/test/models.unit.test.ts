@@ -25,7 +25,7 @@ const config = (overrides: Record<string, unknown> = {}) => ({
 /** Resolves serve's inputs with `config` as the config file. */
 const resolve = (overrides: Record<string, unknown> = {}) => {
   const files: Record<string, FileRead> = { "/run/key": { kind: "ok", text: "synthetic", mode: 0o600 }, "/home/owner/.config/ashe-agent/config.json": { kind: "ok", text: JSON.stringify(config(overrides)), mode: 0o600 } }
-  const sources: Sources = { env: { ASHE_AGENT_PROFILE: "development" }, dirs, readFile: (path) => files[path] ?? { kind: "absent" } }
+  const sources: Sources = { env: {}, dirs, readFile: (path) => files[path] ?? { kind: "absent" } }
   return resolveInputs("serve", sources)
 }
 

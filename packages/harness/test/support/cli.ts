@@ -41,7 +41,6 @@ export class CliRun {
     this.env = {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: this.dir,
-      ASHE_AGENT_PROFILE: "development",
       ASHE_AGENT_STATE_DIR: this.stateDir,
       ASHE_AGENT_CONFIG_FILE: join(this.dir, "config.json"),
       ASHE_AGENT_PROVIDERS: JSON.stringify({
