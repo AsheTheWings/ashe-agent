@@ -375,7 +375,6 @@ class AsheAgentHarborTest(unittest.TestCase):
         bin_dir = root / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         (bin_dir / "ashe-agent").write_bytes(b"#!/bin/sh\necho AsheAgent 7c4c8501\n")
-        (bin_dir / "aa").write_bytes(b"#!/bin/sh\necho aa 7c4c8501\n")
         return bin_dir
 
     def test_credential_isolation_across_direct_and_socket_modes(self):
@@ -466,7 +465,10 @@ class AsheAgentHarborTest(unittest.TestCase):
 
             asyncio.run(agent.install(env))
             self.assertIn("/installed-agent/bin/ashe-agent", env.uploads)
-            self.assertIn("/installed-agent/bin/aa", env.uploads)
+            self.assertNotIn("/installed-agent/bin/aa", env.uploads)
+            install_cmd = env.commands[-1]["command"]
+            self.assertIn("exec /installed-agent/bin/ashe-agent __cli \"$@\"", install_cmd)
+            self.assertIn("/usr/local/bin/aa", install_cmd)
 
             asyncio.run(agent.configure(env))
             self.assertEqual(env.uploads["/installed-agent/ashe-agent-home/api-key"], b"synthetic-bridge-token")

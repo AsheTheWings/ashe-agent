@@ -6,16 +6,19 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import {
-  archiveFilename,
   binaryFilename,
+  buildPlatformPackageJson,
+  buildWrapperPackageJson,
   BUN_TARGETS,
-  createDeterministicZip,
   formatSha256Sums,
   isValidSemver,
+  NPM_WRAPPER_PACKAGE,
+  npmPlatformPackageName,
+  npmTarballFilename,
   parseBuildOptions,
   parseReleaseBundleOptions,
+  renderWrapperShim,
   type BuildOptions,
-  type ReleaseTarget,
   type Sha256SumEntry,
 } from "./release-utils.ts"
 
@@ -158,7 +161,9 @@ const compileBinaryForTarget = async (
     outfile,
   ])
 
-/** Compiles the server and its commands into one target executable under `dist/bundle/bin/`. */
+const binaryEntry = join(root, "scripts/bin-entry.ts")
+
+/** Compiles the unified multi-call `ashe-agent` executable under `dist/bundle/bin/`. */
 const buildBinary = async (override?: BuildOptions) => {
   const parsed = override === undefined ? parseBuildOptions(process.argv.slice(3)) : { ok: true as const, value: override }
   if (!parsed.ok) {
@@ -172,33 +177,14 @@ const buildBinary = async (override?: BuildOptions) => {
   return await compileBinaryForTarget(
     revision,
     options,
-    join(root, "packages/harness/src/main.ts"),
-    join(dist, "bundle/bin", binaryFilename("ashe-agent", options.target)),
-  )
-}
-
-/** Compiles the stateless `aa` CLI client into one target executable under `dist/bundle/bin/`. */
-const buildCli = async (override?: BuildOptions) => {
-  const parsed = override === undefined ? parseBuildOptions(process.argv.slice(3)) : { ok: true as const, value: override }
-  if (!parsed.ok) {
-    process.stderr.write(`${parsed.error}\n`)
-    return 1
-  }
-  const options = parsed.value
-  process.stdout.write(`\n== cli build (${options.target}) ==\n`)
-  const revision = cleanRevision()
-  if (revision === null) return 1
-  return await compileBinaryForTarget(
-    revision,
-    options,
-    join(root, "packages/cli/src/main.ts"),
-    join(dist, "bundle/bin", binaryFilename("aa", options.target)),
+    binaryEntry,
+    join(dist, "bundle/bin", binaryFilename(options.target)),
   )
 }
 
 /**
- * Builds the server binary and the `aa` CLI binary for the selected target
- * (default `linux-x64`) and packages them with third-party notices into
+ * Builds the unified multi-call `ashe-agent` binary for the selected target
+ * (default `linux-x64`) and packages it with third-party notices into
  * `dist/ashe-agent-<target>.tar`, with entries in name order, owned by root,
  * and dated at the commit.
  */
@@ -210,7 +196,7 @@ const bundle = async () => {
   }
   const options = parsed.value
   rmSync(dist, { recursive: true, force: true })
-  const built = await steps([() => buildBinary(options), () => buildCli(options)])
+  const built = await buildBinary(options)
   if (built !== 0) return built
   process.stdout.write(`\n== bundle (${options.target}) ==\n`)
   const staging = join(dist, "bundle")
@@ -228,56 +214,32 @@ const bundle = async () => {
   ])
 }
 
-const packageTargetArchive = async (
-  target: ReleaseTarget,
-  staging: string,
-  releaseDir: string,
+/** Packs a staged `package/` directory into a deterministic gzipped npm `.tgz` tarball. */
+const packDeterministicTgz = async (
+  parentDir: string,
+  outPath: string,
   committed: string,
 ): Promise<number> => {
-  const outPath = join(releaseDir, archiveFilename(target))
-  const mtimeSec = Number(committed)
-  if (target === "windows-x64") {
-    const entries = [
-      {
-        name: `bin/${binaryFilename("ashe-agent", target)}`,
-        data: readFileSync(join(staging, "bin", binaryFilename("ashe-agent", target))),
-        mode: 0o755,
-      },
-      {
-        name: `bin/${binaryFilename("aa", target)}`,
-        data: readFileSync(join(staging, "bin", binaryFilename("aa", target))),
-        mode: 0o755,
-      },
-      ...NOTICE_FILES.map(([, dest]) => ({
-        name: dest,
-        data: readFileSync(join(staging, dest)),
-        mode: 0o644,
-      })),
-    ]
-    writeFileSync(outPath, createDeterministicZip(entries, Number.isFinite(mtimeSec) ? mtimeSec : 0))
-    return 0
-  }
-
-  const tmpTar = join(dist, `ashe-agent-${target}.raw.tar`)
+  const tmpTar = `${outPath}.raw.tar`
   const tarCode = await run([
     "tar",
     "--sort=name",
     "--owner=0",
     "--group=0",
     "--numeric-owner",
+    "--mode=u=rwX,go=rX",
     `--mtime=@${committed}`,
     "-C",
-    staging,
+    parentDir,
     "-cf",
     tmpTar,
-    "bin",
-    ...NOTICE_FILES.map(([, dest]) => dest),
+    "package",
   ])
   if (tarCode !== 0) return tarCode
   try {
     const gz = Bun.spawnSync(["gzip", "-n", "-c", tmpTar], { stdout: "pipe", stderr: "pipe" })
     if (gz.exitCode !== 0) {
-      process.stderr.write(`gzip failed for ${target}: ${gz.stderr.toString()}\n`)
+      process.stderr.write(`gzip failed for ${outPath}: ${gz.stderr.toString()}\n`)
       return 1
     }
     writeFileSync(outPath, gz.stdout)
@@ -288,10 +250,10 @@ const packageTargetArchive = async (
 }
 
 /**
- * Builds all five platform archives (`linux-x64`, `linux-arm64`, `darwin-arm64`,
- * `darwin-x64`, `windows-x64`, or explicit `--target` selections), emits
- * `dist/release/SHA256SUMS.txt`, and packs the deterministic release bundle
- * `dist/ashe-agent-release.tar` for artifact registry publication.
+ * Builds all five platform packages (`ashe-agent-<target>`) plus the wrapper
+ * package (`ashe-agent`) as deterministic npm `.tgz` tarballs with
+ * `SHA256SUMS.txt` into `dist/release/` and packs `dist/ashe-agent-release.tar`
+ * for artifact registry publication.
  */
 const releaseBundle = async () => {
   const parsed = parseReleaseBundleOptions(process.argv.slice(3))
@@ -307,36 +269,64 @@ const releaseBundle = async () => {
   rmSync(releaseDir, { recursive: true, force: true })
   mkdirSync(releaseDir, { recursive: true })
   const committed = git("log", "-1", "--format=%ct")
+  const noticeNames = NOTICE_FILES.map(([, dest]) => dest)
   const checksums: Array<Sha256SumEntry> = []
 
   for (const target of options.targets) {
-    const staging = join(dist, `staging-${target}`)
-    rmSync(staging, { recursive: true, force: true })
-    mkdirSync(join(staging, "bin"), { recursive: true })
+    const pkgName = npmPlatformPackageName(target)
+    const stageRoot = join(dist, `staging-${target}`)
+    const pkgDir = join(stageRoot, "package")
+    rmSync(stageRoot, { recursive: true, force: true })
+    mkdirSync(join(pkgDir, "bin"), { recursive: true })
     const targetOpts: BuildOptions = {
       target,
       version: options.version,
       vendorTelemetryEndpoint: options.vendorTelemetryEndpoint,
     }
     process.stdout.write(`\n== release target (${target}) ==\n`)
-    const harnessPath = join(staging, "bin", binaryFilename("ashe-agent", target))
-    const cliPath = join(staging, "bin", binaryFilename("aa", target))
-    const built = await steps([
-      () => compileBinaryForTarget(revision, targetOpts, join(root, "packages/harness/src/main.ts"), harnessPath),
-      () => compileBinaryForTarget(revision, targetOpts, join(root, "packages/cli/src/main.ts"), cliPath),
-    ])
+    const binPath = join(pkgDir, "bin", binaryFilename(target))
+    const built = await compileBinaryForTarget(revision, targetOpts, binaryEntry, binPath)
     if (built !== 0) return built
     if (target !== "windows-x64") {
-      chmodSync(harnessPath, 0o755)
-      chmodSync(cliPath, 0o755)
+      chmodSync(binPath, 0o755)
     }
-    copyNotices(staging)
-    const packed = await packageTargetArchive(target, staging, releaseDir, committed)
-    rmSync(staging, { recursive: true, force: true })
+    copyNotices(pkgDir)
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      `${JSON.stringify(buildPlatformPackageJson(target, options.version, noticeNames), null, 2)}\n`,
+      "utf8",
+    )
+    const file = npmTarballFilename(pkgName, options.version)
+    const outPath = join(releaseDir, file)
+    const packed = await packDeterministicTgz(stageRoot, outPath, committed)
+    rmSync(stageRoot, { recursive: true, force: true })
     if (packed !== 0) return packed
-    const file = archiveFilename(target)
-    checksums.push({ file, sha256: sha256File(join(releaseDir, file)) })
+    checksums.push({ file, sha256: sha256File(outPath) })
   }
+
+  process.stdout.write("\n== release wrapper package (ashe-agent) ==\n")
+  const wrapperRoot = join(dist, "staging-wrapper")
+  const wrapperPkgDir = join(wrapperRoot, "package")
+  rmSync(wrapperRoot, { recursive: true, force: true })
+  mkdirSync(join(wrapperPkgDir, "bin"), { recursive: true })
+  writeFileSync(
+    join(wrapperPkgDir, "package.json"),
+    `${JSON.stringify(buildWrapperPackageJson(options.version), null, 2)}\n`,
+    "utf8",
+  )
+  const harnessShimPath = join(wrapperPkgDir, "bin", "ashe-agent.js")
+  const cliShimPath = join(wrapperPkgDir, "bin", "aa.js")
+  writeFileSync(harnessShimPath, renderWrapperShim("harness"), "utf8")
+  writeFileSync(cliShimPath, renderWrapperShim("cli"), "utf8")
+  chmodSync(harnessShimPath, 0o755)
+  chmodSync(cliShimPath, 0o755)
+  cpSync(join(root, "README.md"), join(wrapperPkgDir, "README.md"))
+  const wrapperFile = npmTarballFilename(NPM_WRAPPER_PACKAGE, options.version)
+  const wrapperOutPath = join(releaseDir, wrapperFile)
+  const wrapperPacked = await packDeterministicTgz(wrapperRoot, wrapperOutPath, committed)
+  rmSync(wrapperRoot, { recursive: true, force: true })
+  if (wrapperPacked !== 0) return wrapperPacked
+  checksums.push({ file: wrapperFile, sha256: sha256File(wrapperOutPath) })
 
   writeFileSync(join(releaseDir, "SHA256SUMS.txt"), formatSha256Sums(checksums), "utf8")
 
@@ -348,6 +338,7 @@ const releaseBundle = async () => {
     "--owner=0",
     "--group=0",
     "--numeric-owner",
+    "--mode=u=rwX,go=rX",
     `--mtime=@${committed}`,
     "-C",
     releaseDir,
@@ -357,10 +348,11 @@ const releaseBundle = async () => {
   ])
 }
 
-/** Qualifies the bundle at the given path, by default the one `bundle` wrote. */
+/** Qualifies the single-binary bundle and/or packed npm release tarballs. */
 const qualification = async () => {
   const args = process.argv.slice(3)
   let given: string | undefined
+  let npmDir: string | undefined
   let expectedVersion: string | undefined
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
@@ -372,6 +364,13 @@ const qualification = async () => {
         return 1
       }
       expectedVersion = value
+    } else if (arg === "--npm-dir" || arg.startsWith("--npm-dir=")) {
+      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i]
+      if (value === undefined || value.length === 0) {
+        process.stderr.write("--npm-dir requires a directory path\n")
+        return 1
+      }
+      npmDir = isAbsolute(value) ? value : join(process.cwd(), value)
     } else if (arg.startsWith("--")) {
       process.stderr.write(`unknown qualification option ${JSON.stringify(arg)}\n`)
       return 1
@@ -382,14 +381,49 @@ const qualification = async () => {
       return 1
     }
   }
-  const resolvedGiven = given ?? join(dist, bundleName)
-  const path = isAbsolute(resolvedGiven) ? resolvedGiven : join(process.cwd(), resolvedGiven)
-  if (!existsSync(path)) {
-    process.stderr.write(`no bundle at ${path}; run bun run bundle first\n`)
+
+  const defaultBundle = join(dist, bundleName)
+  const defaultReleaseDir = join(dist, "release")
+  let bundlePath: string | undefined
+  if (given !== undefined) {
+    bundlePath = isAbsolute(given) ? given : join(process.cwd(), given)
+    if (!existsSync(bundlePath)) {
+      process.stderr.write(`no bundle at ${bundlePath}; run bun run bundle first\n`)
+      return 1
+    }
+  } else if (npmDir === undefined && existsSync(defaultBundle)) {
+    bundlePath = defaultBundle
+  }
+
+  if (npmDir !== undefined) {
+    if (!existsSync(npmDir)) {
+      process.stderr.write(`no npm release directory at ${npmDir}; run bun run release-bundle first\n`)
+      return 1
+    }
+  } else if (given === undefined && existsSync(join(defaultReleaseDir, "SHA256SUMS.txt"))) {
+    npmDir = defaultReleaseDir
+  }
+
+  if (bundlePath === undefined && npmDir === undefined) {
+    process.stderr.write(`no bundle at ${defaultBundle} or npm tarballs in ${defaultReleaseDir}; run bun run bundle or bun run release-bundle first\n`)
     return 1
   }
+
+  const extraPathDirs: Array<string> = []
+  for (const bin of ["node", "npm"]) {
+    const found = Bun.which(bin)
+    if (found !== null) {
+      const binDir = dirname(found)
+      if (!extraPathDirs.includes(binDir)) extraPathDirs.push(binDir)
+    }
+  }
+  const basePath = `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`
+  const pathEnv = extraPathDirs.length > 0 ? `${extraPathDirs.join(":")}:${basePath}` : basePath
+
   return await test("qualification", {
-    ASHE_AGENT_QUALIFICATION_BUNDLE: path,
+    PATH: pathEnv,
+    ...(bundlePath === undefined ? {} : { ASHE_AGENT_QUALIFICATION_BUNDLE: bundlePath }),
+    ...(npmDir === undefined ? {} : { ASHE_AGENT_QUALIFICATION_NPM_DIR: npmDir }),
     ...(expectedVersion === undefined ? {} : { ASHE_AGENT_QUALIFICATION_VERSION: expectedVersion }),
   })
 }
@@ -440,7 +474,6 @@ const tasks: Record<string, () => Promise<number>> = {
   "test:conformance": () => test("conformance"),
   "test:eval-harbor": testEvalHarbor,
   "build:binary": () => buildBinary(),
-  "build:cli": () => buildCli(),
   bundle,
   "release-bundle": releaseBundle,
   "test:qualification": qualification,

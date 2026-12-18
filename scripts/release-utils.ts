@@ -1,5 +1,3 @@
-import { deflateRawSync } from "node:zlib"
-
 export const RELEASE_TARGETS = [
   "linux-x64",
   "linux-arm64",
@@ -18,12 +16,24 @@ export const BUN_TARGETS: Readonly<Record<ReleaseTarget, string>> = {
   "windows-x64": "bun-windows-x64",
 }
 
-export const ARCHIVE_EXTENSIONS: Readonly<Record<ReleaseTarget, ".tar.gz" | ".zip">> = {
-  "linux-x64": ".tar.gz",
-  "linux-arm64": ".tar.gz",
-  "darwin-arm64": ".tar.gz",
-  "darwin-x64": ".tar.gz",
-  "windows-x64": ".zip",
+export const NPM_WRAPPER_PACKAGE = "ashe-agent"
+export const NPM_REPOSITORY_URL = "git+https://github.com/AsheTheWings/ashe-agent.git"
+
+export const NPM_PLATFORM_META: Readonly<
+  Record<
+    ReleaseTarget,
+    {
+      readonly os: ReadonlyArray<string>
+      readonly cpu: ReadonlyArray<string>
+      readonly libc?: ReadonlyArray<string>
+    }
+  >
+> = {
+  "linux-x64": { os: ["linux"], cpu: ["x64"], libc: ["glibc"] },
+  "linux-arm64": { os: ["linux"], cpu: ["arm64"], libc: ["glibc"] },
+  "darwin-arm64": { os: ["darwin"], cpu: ["arm64"] },
+  "darwin-x64": { os: ["darwin"], cpu: ["x64"] },
+  "windows-x64": { os: ["win32"], cpu: ["x64"] },
 }
 
 /** Strict SemVer 2.0.0 without build metadata (build metadata carries `+<revision>`). */
@@ -48,13 +58,135 @@ export const isValidVendorTelemetryEndpoint = (value: string): boolean => {
   }
 }
 
-export const binaryFilename = (base: "ashe-agent" | "aa", target: ReleaseTarget): string =>
-  target === "windows-x64" ? `${base}.exe` : base
+export const binaryFilename = (target: ReleaseTarget): string =>
+  target === "windows-x64" ? "ashe-agent.exe" : "ashe-agent"
 
-export const archiveFilename = (target: ReleaseTarget): string => `ashe-agent-${target}${ARCHIVE_EXTENSIONS[target]}`
+export const npmPlatformPackageName = (target: ReleaseTarget): string => `${NPM_WRAPPER_PACKAGE}-${target}`
+
+export const npmTarballFilename = (pkgName: string, version: string): string => `${pkgName}-${version}.tgz`
 
 export const formatDisplayVersion = (version: string | null, revision: string): string =>
   version === null ? revision : `${version}+${revision}`
+
+export const buildPlatformPackageJson = (
+  target: ReleaseTarget,
+  version: string,
+  noticeFiles: ReadonlyArray<string>,
+): Record<string, unknown> => {
+  const meta = NPM_PLATFORM_META[target]
+  return {
+    name: npmPlatformPackageName(target),
+    version,
+    description: `AsheAgent native binary for ${target}`,
+    license: "MIT",
+    repository: { type: "git", url: NPM_REPOSITORY_URL },
+    os: [...meta.os],
+    cpu: [...meta.cpu],
+    ...(meta.libc === undefined ? {} : { libc: [...meta.libc] }),
+    preferUnplugged: true,
+    files: ["bin", ...noticeFiles],
+  }
+}
+
+export const buildWrapperPackageJson = (version: string): Record<string, unknown> => ({
+  name: NPM_WRAPPER_PACKAGE,
+  version,
+  description: "Personal AI coding harness and aa CLI",
+  license: "MIT",
+  type: "module",
+  repository: { type: "git", url: NPM_REPOSITORY_URL },
+  bin: {
+    "ashe-agent": "bin/ashe-agent.js",
+    aa: "bin/aa.js",
+  },
+  engines: {
+    node: ">=18",
+  },
+  files: ["bin", "README.md"],
+  optionalDependencies: Object.fromEntries(
+    RELEASE_TARGETS.map((target) => [npmPlatformPackageName(target), version]),
+  ),
+})
+
+/**
+ * Generates a zero-postinstall Node `>=18` shim for `ashe-agent` or `aa`.
+ * Resolves the optional platform binary via `createRequire`, uses
+ * `process.execve` on POSIX when available (after installing a `SIGXFSZ`
+ * handler), and falls back to `spawn` with signal/exit forwarding on older
+ * Node runtimes and Windows.
+ */
+export const renderWrapperShim = (mode: "harness" | "cli"): string => {
+  const argsExpr = mode === "cli" ? `["__cli", ...process.argv.slice(2)]` : `process.argv.slice(2)`
+  return `#!/usr/bin/env node
+import { spawn } from "node:child_process"
+import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
+
+const PLATFORM_PACKAGES = {
+  "linux:x64": { pkg: "ashe-agent-linux-x64", bin: "bin/ashe-agent" },
+  "linux:arm64": { pkg: "ashe-agent-linux-arm64", bin: "bin/ashe-agent" },
+  "darwin:arm64": { pkg: "ashe-agent-darwin-arm64", bin: "bin/ashe-agent" },
+  "darwin:x64": { pkg: "ashe-agent-darwin-x64", bin: "bin/ashe-agent" },
+  "win32:x64": { pkg: "ashe-agent-windows-x64", bin: "bin/ashe-agent.exe" },
+}
+
+const key = \`\${process.platform}:\${process.arch}\`
+const target = PLATFORM_PACKAGES[key]
+if (!target) {
+  process.stderr.write(\`ashe-agent: unsupported platform \${process.platform}/\${process.arch}\\n\`)
+  process.exit(1)
+}
+
+const require = createRequire(import.meta.url)
+let binaryPath
+try {
+  const pkgJsonPath = require.resolve(\`\${target.pkg}/package.json\`)
+  binaryPath = join(dirname(pkgJsonPath), target.bin)
+} catch {
+  process.stderr.write(
+    \`ashe-agent: platform package \${target.pkg} is not installed (ensure optionalDependencies are enabled; Linux requires glibc).\\n\`,
+  )
+  process.exit(1)
+}
+
+const args = ${argsExpr}
+
+if (process.platform !== "win32" && typeof process.execve === "function") {
+  process.on("SIGXFSZ", () => {})
+  try {
+    process.execve(binaryPath, [binaryPath, ...args], process.env)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    process.stderr.write(\`ashe-agent: failed to exec \${binaryPath}: \${message}\\n\`)
+    process.exit(1)
+  }
+}
+
+const child = spawn(binaryPath, args, { stdio: "inherit" })
+const forward = (signal) => {
+  if (child.pid !== undefined) {
+    try {
+      process.kill(child.pid, signal)
+    } catch {}
+  }
+}
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => forward(signal))
+}
+child.on("error", (error) => {
+  process.stderr.write(\`ashe-agent: failed to launch \${binaryPath}: \${error.message}\\n\`)
+  process.exit(1)
+})
+const SIGNAL_CODES = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 }
+child.on("exit", (code, signal) => {
+  if (signal) {
+    const num = SIGNAL_CODES[signal]
+    process.exit(num !== undefined ? 128 + num : 1)
+  }
+  process.exit(code ?? 1)
+})
+`
+}
 
 export interface BuildOptions {
   readonly target: ReleaseTarget
@@ -64,7 +196,7 @@ export interface BuildOptions {
 
 export interface ReleaseBundleOptions {
   readonly targets: ReadonlyArray<ReleaseTarget>
-  readonly version: string | null
+  readonly version: string
   readonly vendorTelemetryEndpoint: string | null
 }
 
@@ -73,7 +205,7 @@ type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: 
 const takeFlagValue = (
   argv: ReadonlyArray<string>,
   index: number,
-  flag: string,
+  _flag: string,
 ): { readonly value: string; readonly nextIndex: number } | null => {
   const arg = argv[index]!
   const eq = arg.indexOf("=")
@@ -146,7 +278,7 @@ export const parseBuildOptions = (argv: ReadonlyArray<string>): ParseResult<Buil
   return { ok: true, value: { target, version, vendorTelemetryEndpoint } }
 }
 
-/** Parses optional repeatable `--target`, `--version`, and `--vendor-telemetry-endpoint` for `release-bundle`. */
+/** Parses required `--version`, optional repeatable `--target`, and `--vendor-telemetry-endpoint` for `release-bundle`. */
 export const parseReleaseBundleOptions = (argv: ReadonlyArray<string>): ParseResult<ReleaseBundleOptions> => {
   const targets: Array<ReleaseTarget> = []
   let version: string | null = null
@@ -200,6 +332,10 @@ export const parseReleaseBundleOptions = (argv: ReadonlyArray<string>): ParseRes
     }
   }
 
+  if (version === null) {
+    return { ok: false, error: "--version <semver> is required for release-bundle" }
+  }
+
   return {
     ok: true,
     value: {
@@ -221,117 +357,3 @@ export const formatSha256Sums = (entries: ReadonlyArray<Sha256SumEntry>): string
     .sort((a, b) => a.file.localeCompare(b.file))
     .map((entry) => `${entry.sha256.toLowerCase()}  ${entry.file}\n`)
     .join("")
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let c = i
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    }
-    table[i] = c >>> 0
-  }
-  return table
-})()
-
-export const crc32 = (data: Uint8Array): number => {
-  let c = 0xffffffff
-  for (let i = 0; i < data.length; i++) {
-    c = CRC32_TABLE[(c ^ data[i]!) & 0xff]! ^ (c >>> 8)
-  }
-  return (c ^ 0xffffffff) >>> 0
-}
-
-export interface ZipInputEntry {
-  readonly name: string
-  readonly data: Uint8Array
-  readonly mode?: number
-}
-
-const toDosDateTime = (mtimeSeconds: number): { readonly dosTime: number; readonly dosDate: number } => {
-  const dt = new Date(mtimeSeconds * 1000)
-  const year = Math.max(1980, Math.min(2107, dt.getUTCFullYear()))
-  const dosDate = ((year - 1980) << 9) | ((dt.getUTCMonth() + 1) << 5) | dt.getUTCDate()
-  const dosTime = (dt.getUTCHours() << 11) | (dt.getUTCMinutes() << 5) | (dt.getUTCSeconds() >> 1)
-  return { dosTime, dosDate }
-}
-
-/** Creates a deterministic PKZIP 2.0 archive sorted by entry name at a fixed commit timestamp. */
-export const createDeterministicZip = (entries: ReadonlyArray<ZipInputEntry>, mtimeSeconds: number): Uint8Array => {
-  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name))
-  const { dosTime, dosDate } = toDosDateTime(mtimeSeconds)
-  const localParts: Array<Uint8Array> = []
-  const centralParts: Array<Uint8Array> = []
-  let offset = 0
-
-  for (const entry of sorted) {
-    const nameBytes = Buffer.from(entry.name.replaceAll("\\", "/"), "utf8")
-    const raw = entry.data
-    const deflated = deflateRawSync(raw, { level: 6 })
-    const useDeflate = deflated.byteLength < raw.byteLength
-    const payload = useDeflate ? deflated : raw
-    const method = useDeflate ? 8 : 0
-    const checksum = crc32(raw)
-    const mode = entry.mode ?? 0o644
-
-    if (offset > 0xffffffff || raw.byteLength > 0xffffffff || payload.byteLength > 0xffffffff) {
-      throw new Error(`ZIP archive exceeded 32-bit size limit at entry ${entry.name}`)
-    }
-
-    const local = Buffer.alloc(30 + nameBytes.byteLength)
-    local.writeUInt32LE(0x04034b50, 0)
-    local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(0x0800, 6)
-    local.writeUInt16LE(method, 8)
-    local.writeUInt16LE(dosTime, 10)
-    local.writeUInt16LE(dosDate, 12)
-    local.writeUInt32LE(checksum, 14)
-    local.writeUInt32LE(payload.byteLength, 18)
-    local.writeUInt32LE(raw.byteLength, 22)
-    local.writeUInt16LE(nameBytes.byteLength, 26)
-    local.writeUInt16LE(0, 28)
-    nameBytes.copy(local, 30)
-
-    localParts.push(local, payload)
-
-    const central = Buffer.alloc(46 + nameBytes.byteLength)
-    central.writeUInt32LE(0x02014b50, 0)
-    central.writeUInt16LE((3 << 8) | 20, 4)
-    central.writeUInt16LE(20, 6)
-    central.writeUInt16LE(0x0800, 8)
-    central.writeUInt16LE(method, 10)
-    central.writeUInt16LE(dosTime, 12)
-    central.writeUInt16LE(dosDate, 14)
-    central.writeUInt32LE(checksum, 16)
-    central.writeUInt32LE(payload.byteLength, 20)
-    central.writeUInt32LE(raw.byteLength, 24)
-    central.writeUInt16LE(nameBytes.byteLength, 28)
-    central.writeUInt16LE(0, 30)
-    central.writeUInt16LE(0, 32)
-    central.writeUInt16LE(0, 34)
-    central.writeUInt16LE(0, 36)
-    central.writeUInt32LE(((0o100000 | (mode & 0o777)) << 16) >>> 0, 38)
-    central.writeUInt32LE(offset, 42)
-    nameBytes.copy(central, 46)
-
-    centralParts.push(central)
-    offset += local.byteLength + payload.byteLength
-  }
-
-  const centralBuffer = Buffer.concat(centralParts)
-  if (offset > 0xffffffff || centralBuffer.byteLength > 0xffffffff || sorted.length > 0xffff) {
-    throw new Error("ZIP central directory exceeded 32-bit bounds")
-  }
-
-  const eocd = Buffer.alloc(22)
-  eocd.writeUInt32LE(0x06054b50, 0)
-  eocd.writeUInt16LE(0, 4)
-  eocd.writeUInt16LE(0, 6)
-  eocd.writeUInt16LE(sorted.length, 8)
-  eocd.writeUInt16LE(sorted.length, 10)
-  eocd.writeUInt32LE(centralBuffer.byteLength, 12)
-  eocd.writeUInt32LE(offset, 16)
-  eocd.writeUInt16LE(0, 20)
-
-  return Buffer.concat([...localParts, centralBuffer, eocd])
-}

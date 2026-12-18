@@ -16,7 +16,6 @@
     "test:conformance": "bun scripts/task.ts test:conformance",
     "test:eval-harbor": "bun scripts/task.ts test:eval-harbor",
     "build:binary": "bun scripts/task.ts build:binary",
-    "build:cli": "bun scripts/task.ts build:cli",
     "bundle": "bun scripts/task.ts bundle",
     "release-bundle": "bun scripts/task.ts release-bundle",
     "test:qualification": "bun scripts/task.ts test:qualification",
