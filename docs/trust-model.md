@@ -75,11 +75,12 @@ states how far that reach goes and what limits it.
   session, every tool, and every permission answer. Loopback endpoints reject
   any request carrying an `Origin` header with `403` to block cross-origin
   browser access.
-- When the outbound relay client is configured, the paired relay hub holds
-  full owner reach over every session, tool, and allowlisted virtual HTTP
+- When outbound remote connections are configured, each paired remote client
+  holds full owner reach over every session, tool, and allowlisted virtual HTTP
   endpoint (`/v1/auth/identity`, `/v1/content/*`, `/v1/uploads/*`) for the
-  duration of the tunnel. Connector tokens are delivered strictly through
+  duration of its connection. Connector tokens are delivered strictly through
   owner-only (`0600`) files and transmitted only in the `Authorization` header
-  over TLS (`wss://` in production; loopback `ws://` permitted only in
-  development). Revoking the harness on the hub stops reconnects while leaving
-  local loopback API-token access operational.
+  over TLS (`wss://` is required on every non-loopback host; `ws://` is
+  permitted strictly on loopback hosts). Revoking the harness on the remote
+  server stops reconnects for that connection while leaving other connections
+  and local loopback API-token access operational.

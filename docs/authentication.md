@@ -1,10 +1,9 @@
 # Authentication
 
 AsheAgent serves one owner. Local loopback clients authenticate solely with
-named API tokens in both `development` and `production` profiles, local daemon
-control commands authenticate through OS owner-only IPC permissions, and remote
-hubs connect through concurrent named outbound WSS reverse tunnels
-authenticated with per-connection connector tokens.
+named API tokens, local daemon control commands authenticate through OS
+owner-only IPC permissions, and remote clients connect through concurrent named
+outbound WSS connections authenticated with per-connection connector tokens.
 
 ## API tokens
 
@@ -26,7 +25,7 @@ and refuses any HTTP or WebSocket request carrying an `Origin` header with HTTP
 
 A WebSocket connection to `/v1/ws` authenticates with its first message within
 ten seconds using `auth.authenticate` with an active API token and
-`protocolVersion: 2`. On success, `auth.authenticate` returns the authenticated
+`protocolVersion: 3`. On success, `auth.authenticate` returns the authenticated
 `principal` (`{ kind: "token", tokenId, name }`), `protocolVersion`,
 `supportedVersions`, the database's durable opaque `harnessId`,
 `serverRevision`, and declared `capabilities`. A failed authentication,
@@ -50,33 +49,34 @@ The background daemon exposes `daemon.status`, `daemon.stop`, and
 `0600` Unix domain socket (`<stateDir>/control.sock`) on Linux and macOS, or a
 user-scoped named pipe (`\\.\pipe\ashe-agent-<hash>`) on Windows.
 
-## Outbound relay authentication
+## Outbound remote authentication
 
-For each enabled entry in `connections`, `ashe-agent serve` opens an
-independent outbound WebSocket tunnel sending
+For each enabled entry in `connections`, `ashe-agent serve` opens one
+independent outbound WebSocket connection sending
 `Authorization: Bearer <connectorToken>` (never placing the token in URLs or
 telemetry).
 
-Users pair a hub with `ashe-agent connect <url> [--name <name>] [--pair-token-file <path>]`,
-which validates TLS on both `<url>` and the returned `relayUrl`, reads the
-one-time pairing token from masked stdin or an owner-only file, exchanges
-`POST <url>/v1/relay/pair` with the database's `harnessId` and build revision,
-stores the returned connector token in `<stateDir>/secrets/connection-<name>`
-(`0600` on POSIX; DPAPI-protected with an owner-only NTFS DACL on Windows),
-writes `connections[name]` in `config.json`, and reloads active connections on
-the daemon. `ashe-agent disconnect <name>` detaches the connection, removes
+Users pair a remote client with `ashe-agent connect <url> [--name <name>] [--pair-token-file <path>]`,
+which validates TLS on both `<url>` and the returned `remoteUrl` (permitting
+`http://`/`ws://` strictly on loopback hosts), reads the one-time pairing token
+from masked stdin or an owner-only file, exchanges `POST <url>/v1/remote/pair`
+with the database's `harnessId` and build revision, stores the returned
+connector token in `<stateDir>/secrets/connection-<name>` (`0600` on POSIX;
+DPAPI-protected with an owner-only NTFS DACL on Windows), writes
+`connections[name]` in `config.json`, and reloads active connections on the
+daemon. `ashe-agent disconnect <name>` detaches the connection, removes
 `connections[name]`, and deletes its app-managed secret file.
 
-Once a hub answers `relay.welcome`, every virtual JSON-RPC stream opened on
-that tunnel binds principal
-`{ kind: "relay", relayId: welcome.harnessRecordId, label: principalLabel, connectionName }`,
-and every virtual HTTP `GET` request dispatches under
-`{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay", connectionName }`.
-Both map to upload owner `remote:<connectionName>:<harnessRecordId>`, scoping
-staged uploads per connection so distinct hubs never collide while matching
-relayed `GET /v1/uploads/<uploadId>/content`. On permanent rejection
-(`relay.rejected` with `unauthorized`, `revoked`, `harness_mismatch`, or
+Once a remote client answers `remote.welcome`, the connection binds directly to
+one `SessionHub` `Connection` and one principal
+`{ kind: "remote", remoteId: welcome.harnessRecordId, label: connectionName, connectionName }`,
+which handles both `remote.rpc` Protocol v3 JSON-RPC messages and bounded
+virtual HTTP `GET` requests. Its upload owner is
+`remote:<connectionName>:<harnessRecordId>`, scoping staged uploads per
+connection so distinct remote clients never collide while matching virtual
+`GET /v1/uploads/<uploadId>/content`. On permanent rejection
+(`remote.rejected` with `unauthorized`, `revoked`, `harness_mismatch`, or
 `unsupported_version`, or HTTP `401`/`403` upgrade refusal), that connection's
 client stops reconnecting while other connections and local loopback serving
-stay operational. See [protocol](protocol.md#outbound-relay-protocol) and
+stay operational. See [protocol](protocol.md#outbound-remote-protocol) and
 [configuration](configuration.md#remote-connections).

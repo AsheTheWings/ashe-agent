@@ -7,7 +7,7 @@ is generated from it for clients in other languages, and accepts and
 rejects exactly what the Effect decoders do. Each message's fields are
 defined there; this page explains how they fit together.
 
-The protocol is at version 2 and may change incompatibly at any revision
+The protocol is at version 3 and may change incompatibly at any revision
 before AsheAgent 1.0.
 
 ## Messages
@@ -30,10 +30,10 @@ params define no fields accepts any object, including one with fields.
 ## Versions and authentication
 
 A loopback WebSocket connection's first request authenticates it with
-`auth.authenticate` carrying an active API token and `protocolVersion: 2`. A
+`auth.authenticate` carrying an active API token and `protocolVersion: 3`. A
 server that does not support the stated version answers with the
 `unsupportedVersion` error, whose `data.supportedVersions` lists the versions
-it supports (`[2]`). On success, `auth.authenticate` returns:
+it supports (`[3]`). On success, `auth.authenticate` returns:
 
 - `principal`: `{ kind: "token", tokenId, name }`;
 - `protocolVersion` and `supportedVersions`;
@@ -46,58 +46,55 @@ it supports (`[2]`). On success, `auth.authenticate` returns:
 message and `Origin` header rejection.
 
 `GET /v1/auth/identity` returns `{ principal, credentialExpiresAt, harnessId }`
-(`credentialExpiresAt` is `null` for API tokens and relay principals). Every
+(`credentialExpiresAt` is `null` for API tokens and remote principals). Every
 loopback HTTP and WebSocket request carrying an `Origin` header receives `403`,
 and every path outside `/v1/ws`, `/v1/auth/identity`,
 `/v1/content/<sessionId>/<contentId>/<referenceId>`, and
 `/v1/uploads/<uploadId>/content` receives `404`.
 
-## Outbound relay protocol
+## Outbound remote protocol
 
-For each enabled entry in `connections`, `ashe-agent serve` opens an
-independent outbound WebSocket tunnel (`wss://`, or loopback `ws://` in
-development) sending `Authorization: Bearer <connectorToken>`. Every frame on
-the tunnel is a closed Effect schema in `packages/protocol/src/relay.ts`
+For each enabled entry in `connections`, `ashe-agent serve` opens one
+independent outbound WebSocket connection (`wss://`, or `ws://` strictly on
+loopback hosts) sending `Authorization: Bearer <connectorToken>`. Every frame
+on the connection is a closed Effect schema in `packages/protocol/src/remote.ts`
 (exported in [`schemas/protocol.schema.json`](../schemas/protocol.schema.json))
 with excess properties rejected:
 
-- **Handshake:** The harness sends `relay.hello` (`relayVersion: 1`,
-  `protocolVersion`, `supportedVersions`, `harnessId`, `serverRevision`,
-  `capabilities`). The hub answers `relay.welcome` (`harnessRecordId`,
-  `heartbeatIntervalMs`, `maxFrameBytes >= 65536`, `maxConcurrentStreams`) or
-  `relay.rejected` (`code: "unauthorized" | "revoked" | "harness_mismatch" |
-  "unsupported_version"`, `message`). Effective bounds are the minimum of local
-  and hub limits.
-- **Liveness:** Peers exchange `relay.ping` and `relay.pong` (`id`, `sentAt`);
-  missed pong deadlines tear down half-open tunnels and trigger bounded
+- **Handshake:** The harness sends `remote.hello` (`remoteVersion: 2`,
+  `protocolVersion: 3`, `supportedVersions`, `harnessId`, `serverRevision`,
+  `capabilities`). The remote client answers `remote.welcome` (`harnessRecordId`,
+  `heartbeatIntervalMs`, `maxFrameBytes >= 65536`) or `remote.rejected`
+  (`code: "unauthorized" | "revoked" | "harness_mismatch" |
+  "unsupported_version"`, `message`). Effective frame size is the minimum of
+  local and remote limits.
+- **Liveness:** Peers exchange `remote.ping` and `remote.pong` (`id`, `sentAt`);
+  missed pong deadlines tear down half-open connections and trigger bounded
   exponential-backoff reconnects.
-- **Multiplexed virtual JSON-RPC streams:** The hub opens an isolated in-process
-  `SessionHub` connection with `relay.stream.open` (`streamId`,
-  `principalLabel`) under principal `{ kind: "relay", relayId:
-  welcome.harnessRecordId, label: principalLabel, connectionName }` and may
-  immediately pipeline `relay.stream.data` (`streamId`, `payload`) frames
-  carrying standard protocol v2 JSON-RPC messages. `relay.stream.close`
-  (`streamId`, `code`, `reason`) tears down only that stream's subscriptions,
-  client actions, and `client.registerTitles`/`client.registerTools`
+- **Single-client JSON-RPC:** Once `remote.welcome` completes, the connection
+  binds directly to one `SessionHub` `Connection` and one principal
+  `{ kind: "remote", remoteId: welcome.harnessRecordId, label: connectionName,
+  connectionName }`. Both peers exchange standard Protocol v3 JSON-RPC 2.0
+  messages inside `remote.rpc` (`payload`) frames without stream multiplexing.
+  Closing the connection tears down that single client's subscriptions,
+  advertised client actions, and `client.registerTitles`/`client.registerTools`
   registrations.
-- **Bounded virtual HTTP `GET`:** The hub sends `relay.http.request`
+- **Bounded virtual HTTP `GET`:** The remote client sends `remote.http.request`
   (`requestId`, `method: "GET"`, `path` rejecting `?` and `#`), dispatched
-  under `{ kind: "relay", relayId: welcome.harnessRecordId, label: "relay",
-  connectionName }` strictly to `/v1/auth/identity`,
+  under the same remote principal strictly to `/v1/auth/identity`,
   `/v1/content/<sessionId>/<contentId>/<referenceId>`, and
   `/v1/uploads/<uploadId>/content` (returning `404` for every other path and
-  `503` beyond `16` concurrent transfers). Each `relay.http.response`
-  (`requestId`, `status`, `headers`) streams `relay.http.chunk` (`requestId`,
+  `503` beyond `16` concurrent transfers). Each `remote.http.response`
+  (`requestId`, `status`, `headers`) streams `remote.http.chunk` (`requestId`,
   `seq`, `dataBase64`, `eof`) frames bounded to
   `min(512 KiB, floor((effectiveMaxFrameBytes - 4096) * 3 / 4))` raw bytes,
   terminating with `eof: true` (including empty and error bodies) unless
-  aborted earlier by `relay.http.cancel` (`requestId`, `reason`).
-- **Backpressure and pairing:** Per-stream outbound queues are capped at `256`
-  frames (closing only that stream with `code: "backpressure"`); total tunnel
-  queued outbound bytes are capped at `16 MiB` (closing the tunnel with `1008`
-  and reconnecting). `ashe-agent connect` exchanges `POST <base-url>/v1/relay/pair`
-  (`RelayPairRequest` -> `RelayPairResponse`) with a one-time pairing token for
-  a connector token, `harnessRecordId`, and `relayUrl`; see
+  aborted earlier by `remote.http.cancel` (`requestId`, `reason`).
+- **Backpressure and pairing:** Total queued outbound bytes on a connection are
+  capped at `16 MiB` (closing the connection with `1008` and reconnecting).
+  `ashe-agent connect` exchanges `POST <base-url>/v1/remote/pair`
+  (`RemotePairRequest` -> `RemotePairResponse`) with a one-time pairing token
+  for a connector token, `harnessRecordId`, and `remoteUrl`; see
   [commands](commands.md).
 
 ## Methods
@@ -145,18 +142,23 @@ the next section explains, and then sends any of these:
   execution/history eligibility, live session-owned `pendingActions`, and
   validated action-attention facts. Developer pending work is typed, but its
   full content stays in Session.
-- `session.semantics.page` returns bounded pages of `turns` or typed `entries`
-  in ascending order, paging either `"forward"` (default) or `"backward"` from
-  the tail; `revision` and `cursor` must agree, and a stale pair is an explicit
-  conflict. `session.semantics.body` reads one omitted entry body.
-- `session.checkpointWindows.list` lists the session's checkpoint windows with
-  their snapshot counts and latest snapshot ids;
-  `session.checkpointWindows.snapshots` pages successful
-  `CheckpointWindowSnapshotSummary` entries (optionally filtered by
-  `checkpointWindowPosition`); and `session.checkpointWindows.snapshot` reads
-  one full immutable `CheckpointWindowSnapshot` by `snapshotId` or generating
-  `modelCallId`. `session.modelCalls.usage` returns stored nullable provider
-  counts for at most 100 calls.
+- `session.items.list` returns bounded pages of canonical `SessionItem` records
+  (`user`, `assistant`, `reasoning`, `tool`, `system`, `developer`) in ascending
+  order, paging either `"forward"` (default) or `"backward"` from the tail;
+  `includeContext` defaults to `false` (omitting `system` and `developer` items)
+  and includes them when `true`; `revision` and `cursor` must agree, and a stale
+  pair is an explicit conflict. `session.items.get` reads one `SessionItem` by
+  `itemId`. `session.turns.list` returns bounded pages of immutable `Turn`
+  records under the same revision and cursor rules.
+- `diagnostics.checkpointWindows.list` lists the session's checkpoint windows
+  with their snapshot counts and latest snapshot ids;
+  `diagnostics.checkpointWindows.snapshots` pages successful
+  `CheckpointWindowSnapshotSummary` entries (each carrying `byteLength` and
+  optionally filtered by `checkpointWindowPosition`); and
+  `diagnostics.checkpointWindows.snapshot` reads one full immutable
+  `CheckpointWindowSnapshot` by `snapshotId` or generating `modelCallId`.
+  `diagnostics.modelCalls.usage` returns stored nullable provider counts for at
+  most 100 calls.
 - `session.timelines.get` returns the session's exact agent-visible indexed
   secondary timelines and untrimmed primary timeline entries (with
   `createdInCurrentCheckpointWindow`, `resolvedBy`, and `trimmedOpenCount`).
@@ -233,29 +235,21 @@ the next section explains, and then sends any of these:
   confirmation. `session.history.result` resolves an operation's durable
   result independently of the transport, reporting an unresolved
   acknowledgement explicitly.
-- `session.semantics` returns the session's immutable turns, canonical
-  semantic entries (`system-message`, `developer-message`, `user-message`,
-  `agent-message`, `agent-thought`, `agent-tool`), and every successful
-  `CheckpointWindowSnapshot` under `snapshots`. Each snapshot carries its
-  ordered semantic items (including synthesized `transcript` and `attachments`
-  developer components, cleared-result state, and projected media), offered
-  tool definitions, and measurement, so an owner client can inspect the
-  session's checkpoint window snapshots without database access or presentation
-  assumptions.
-- `session.semantics.page` reads `turns` or typed `entries` in bounded cursor
-  pages under one history revision. A stale revision, a cursor without its
-  revision, or a cursor of another collection fails explicitly. An entry whose
-  retained body exceeds the inline bound carries a body reference;
-  `session.semantics.body` reads the full immutable body. The page result also
-  names the latest successful snapshot (`latestCheckpointWindowSnapshotId`).
-- `session.checkpointWindows.list`, `session.checkpointWindows.snapshots`, and
-  `session.checkpointWindows.snapshot` expose checkpoint windows and their
-  retained snapshots (resolving a full snapshot by `snapshotId` or generating
-  `modelCallId`).
-- `session.modelCalls.usage` returns stored nullable provider input,
-  output, total, reasoning, and cached token counts by `modelCallId`,
-  separately from the snapshot measurement. Missing counts stay null and are
-  never estimated.
+- `session.items.list`, `session.items.get`, and `session.turns.list` expose
+  the session's canonical immutable `SessionItem` (`user`, `assistant`,
+  `reasoning`, `tool`, `system`, `developer`, each with stable `id`, `turnId`,
+  `position`, `createdAt`, `authorship`, `ownership`, and structured parts) and
+  `Turn` history in bounded cursor pages under one history revision. A stale
+  revision, a cursor without its revision, or a cursor of another collection
+  fails explicitly.
+- `diagnostics.checkpointWindows.list`, `diagnostics.checkpointWindows.snapshots`,
+  and `diagnostics.checkpointWindows.snapshot` expose checkpoint windows and
+  their retained `CheckpointWindowSnapshot` forensics (resolving a full snapshot
+  by `snapshotId` or generating `modelCallId`, carrying ordered snapshot items,
+  offered tool definitions, and measurement).
+- `diagnostics.modelCalls.usage` returns stored nullable provider input, output,
+  total, reasoning, and cached token counts by `modelCallId`, separately from
+  the snapshot measurement. Missing counts stay null and are never estimated.
 - `session.observe` returns a coherent cursor-bound owner snapshot: the
   ordered pending user and developer input with requested selection patches
   and attachment references, active execution (`activeWorkflow`: `"none"` or
@@ -280,8 +274,8 @@ the next section explains, and then sends any of these:
   bounded entry/time limits with basename-priority fuzzy ranking).
 
 `GET /v1/auth/identity` accepts an active API token in an
-`Authorization: Bearer` header on loopback (or runs under the tunnel's relay
-principal over virtual HTTP). It returns
+`Authorization: Bearer` header on loopback (or runs under the connection's
+remote principal over virtual HTTP). It returns
 `{ principal, credentialExpiresAt: null, harnessId }`, where `harnessId` is the
 durable opaque identity of the retained harness database. Responses use
 `Cache-Control: no-store`, accept no token in the URL, and loopback requests
@@ -316,7 +310,7 @@ accepts a `draftId`, optional `sessionId`, and host or workspace path, stages
 supported non-text files (raster images, PDFs, and non-text office/ebook
 documents) directly on the server with `sourcePath` recorded on the returned
 `RetainedAttachmentRef`, and reports `not_attachable` or `rejected` otherwise.
-An `agent-message` semantic entry may also carry `media` parts with a `source`
+An `assistant` `SessionItem` may also carry `media` parts with a `source`
 string naming the local Markdown image destination snapshotted on commit.
 
 The upload id remains stable across disconnects. Unclaimed staging belongs
@@ -374,10 +368,8 @@ after `afterSeq`, then live events. Each `session.event` notification
 carries one event under `event`, inside an envelope of `sessionId`, `seq`,
 and `timestamp` in milliseconds since the Unix epoch.
 
-Events for text, reasoning, tool calls, and run lifecycle use the
-[AG-UI 1.0](https://docs.ag-ui.com) event types and fields: a run is a
-turn, and AG-UI's `threadId` is the session id. The protocol's own events
-cover what AG-UI does not:
+Turn and item lifecycles use canonical Protocol v3 events alongside session
+coordination events:
 
 | Event | Meaning |
 | --- | --- |
@@ -388,10 +380,16 @@ cover what AG-UI does not:
 | `INPUT_WAITING` | A message stored as waiting input, with its id, text, mode, and sender: the user or the session whose agent submitted it. |
 | `INPUT_WAITING_UPDATED` | A waiting human input was edited, coalesced, or promoted, carrying its updated `inputId`, `text`, `mode`, attachments, and selection. |
 | `INPUT_WAITING_REMOVED` | A waiting human input was deleted before admission, naming its `inputId`. |
-| `INPUT_RECEIVED` | A user message entering the conversation, with its sender and mode; a session sender records the source session identity and effective title and model. |
+| `INPUT_WAITING_REORDERED` | Waiting human inputs were reordered into the named `inputIds` admission order. |
 | `OBSERVATION_CHANGED` | The canonical pending/history/eligibility revision changed; reread `session.observe`. |
 | `ACTION_ATTENTION` | A live client action signaled or cleared its human-interaction need, with its action, name, and AgentTurn. |
-| `DEVELOPER_MESSAGE` | A developer message delivered into a run, with each component's type, heading, and text. |
+| `TURN_STARTED` | A turn started, carrying `runId`, immutable `selection`, `selectionRevision`, `cause`, `membership`, and `userMessageIds`. |
+| `TURN_FINISHED` | A turn settled cleanly (`outcome: { type: "success" }` or `{ type: "cancelled" }`), carrying `runId` and `outcome`. |
+| `TURN_ERROR` | A turn ended in failure, carrying `runId`, `code`, and `message`. |
+| `TURN_INTERRUPTED` | A turn the server was still running when it stopped, carrying `runId`. |
+| `ITEM_STARTED` | A provisional streaming item opened before SQLite commitment, carrying `item: ProvisionalSessionItem` (`position: null`, stable `id`, `turnId`, and `modelCallId`). |
+| `ITEM_DELTA` | An incremental streaming delta for an open provisional item (`itemId`, `modelCallId`, `field: "text" \| "reasoning" \| "tool_args"`, `delta`). |
+| `ITEM_COMPLETED` | A committed `SessionItem` (`user`, `assistant`, `reasoning`, `tool`, `system`, `developer`) with non-null `position`, matching `session.items.list` and `session.items.get`. |
 | `SESSION_ERROR` | An error that ends nothing, such as unreadable user instructions, with a code, a message, and the run it arose in. |
 | `TIMELINE_ENTRY` | A timeline entry recorded in a run: its number, kind, fields, and for a `done` entry the entries it resolves. |
 | `WORKFLOW_STARTED` | A session workflow started (`workflow: "context_management"`), with its trigger (`threshold` when the reserve ran short, `limit` at the context limit) and `runId`. |
@@ -402,7 +400,6 @@ cover what AG-UI does not:
 | `ACTION_SETTLED` | That action's one terminal outcome. |
 | `QUESTIONS_ASKED` | A `context_ask_question` call's question set, with its id, the tool call, the questions, and `feedback` on the session's previous set. |
 | `QUESTIONS_ANSWERED` | The first answer to a question set, with its sender. |
-| `RUN_INTERRUPTED` | A run the server was still running when it stopped. |
 | `MODEL_CALL_STARTED` | A model-call attempt whose streamed content remains provisional. |
 | `MODEL_CALL_COMMITTED` | Whole-response success made the attempt's content and checkpoint window snapshot (`snapshotId`) durable. |
 | `MODEL_CALL_DISCARDED` | A failed, cancelled, or interrupted attempt whose provisional output clients must discard. |
@@ -411,19 +408,19 @@ cover what AG-UI does not:
 | `PROGRAM_CALL_FINISHED` | A tool call made by the code mode program of an `execute` call ended. |
 | `PERMISSION_REQUESTED`, `PERMISSION_RESOLVED`, `PERMISSION_WITHDRAWN` | A tool call waiting for an answer, and its end. |
 
-`RUN_STARTED` adds to AG-UI's fields the run's immutable `selection`,
+`TURN_STARTED` carries the turn's `runId`, immutable `selection`,
 `selectionRevision`, `cause`, `membership`, and `userMessageIds`.
 `membership` is the ordered content identities admitted with the UserTurn,
 and `userMessageIds` holds the user messages its starting input carries.
-The cause is `continuation` for the run that starts a checkpoint window
+The cause is `continuation` for the turn that starts a checkpoint window
 after a context management workflow, `retry` for one started by `session.retry`, `user`
 for one whose starting input holds a user message, and `notification` for
 one a developer message started on its own, such as a timelines restored
 component.
 
-A user message is waiting from its `INPUT_WAITING` until its
-`INPUT_RECEIVED`. A context workflow holds the messages that arrive during
-it, so they stay waiting until its continuation run receives them.
+A user message is waiting from its `INPUT_WAITING` until its admitted
+`ITEM_COMPLETED` (`kind: "user"`). A context workflow holds the messages that
+arrive during it, so they stay waiting until its continuation turn admits them.
 
 A client applying `SESSION_REWOUND` drops its events numbered
 `firstRemovedSeq` and later before it applies the events after it. The

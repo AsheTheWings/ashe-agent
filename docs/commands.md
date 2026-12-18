@@ -14,9 +14,9 @@ with status 1.
 | `up` | Auto-runs `setup` on a TTY when no provider is configured, applies pending migrations, validates `serve` inputs, starts a detached background daemon under `<stateDir>/daemon.lock`, waits for readiness over the owner-only control endpoint, and prints the listening WebSocket URL. |
 | `down` | Sends `daemon.stop` over the local control endpoint and waits for clean daemon shutdown. |
 | `restart` | Stops a running daemon (if active) and starts a fresh instance via `up`. |
-| `status` | Reports daemon state, PID, listening URL, build version/revision, profile, and per-connection status. |
+| `status` | Reports daemon state, PID, listening URL, build version/revision, and per-connection status. |
 | `logs [-n <lines>] [-f\|--follow]` | Prints or follows the bounded rotating daemon lifecycle log at `<stateDir>/daemon.log`. |
-| `connect <url> [--name <name>] [--pair-token-file <path>]` | Auto-runs `setup` on a TTY when no provider is configured, validates TLS on `<url>`, reads a one-time pairing token via masked stdin prompt (or `--pair-token-file`), exchanges `POST <url>/v1/relay/pair`, stores the connector token under `<stateDir>/secrets/connection-<name>`, writes `connections[name]` in `config.json`, and hot-reloads the running daemon (or starts it via `up`). |
+| `connect <url> [--name <name>] [--pair-token-file <path>]` | Auto-runs `setup` on a TTY when no provider is configured, validates TLS on `<url>` (loopback `http://`/`ws://` allowed), reads a one-time pairing token via masked stdin prompt (or `--pair-token-file`), exchanges `POST <url>/v1/remote/pair`, stores the connector token under `<stateDir>/secrets/connection-<name>`, writes `connections[name]` in `config.json`, and hot-reloads the running daemon (or starts it via `up`). |
 | `disconnect <name>` | Removes `connections[name]` from `config.json`, deletes its app-managed secret file, and hot-detaches the live connection on a running daemon. |
 | `serve` | Runs the loopback server, owner-only local control endpoint, and configured outbound remote connections in the foreground, printing its loopback WebSocket URL on standard output once it listens. |
 | `check` | Validates `serve`'s inputs, reads its provider API key files, reads its enabled connection token files, and parses its OTLP headers file, then prints the WebSocket URL `serve` would listen on without opening the database or listening. |
@@ -67,12 +67,13 @@ operator subcommand or a general-purpose execution interface; see
 
 ## `aa`
 
-`aa` is the stateless CLI client for AsheAgent. It resolves its inputs
-through the shared schema described in [configuration](configuration.md)
-(without requiring a server profile), honors `ASHE_AGENT_HOME` via the
-environment or `--home <dir>`, and uses the same exit codes as
-`ashe-agent`: `0` on success, `1` on runtime or RPC failure, `2` on
-invalid inputs, and `64` on usage errors.
+`aa` is the stateless CLI client for AsheAgent. In npm installs, `aa` is a thin
+Node shim that invokes the unified `ashe-agent` binary with `__cli`; from a
+source checkout, run `bun packages/cli/src/main.ts`. It resolves its inputs
+through the shared schema described in [configuration](configuration.md),
+honors `ASHE_AGENT_HOME` via the environment or `--home <dir>`, and uses the
+same exit codes as `ashe-agent`: `0` on success, `1` on runtime or RPC failure,
+`2` on invalid inputs, and `64` on usage errors.
 
 Global options accepted before or after the subcommand (until `--`):
 
@@ -104,11 +105,11 @@ Global options accepted before or after the subcommand (until `--`):
 | `rewind <sessionId> --turn <runId> [text...]` | Rewinds a session to `<runId>` and reruns its user input or replacement text. |
 | `cancel <sessionId> [--turn <runId>]` | Cancels the active or specified turn. |
 | `retry <sessionId> [opts]` | Retries the latest abnormally ended turn on an idle session. |
-| `history <sessionId> [--turns\|--entries] [--revision <rev> --cursor <id>]` | Pages immutable turns or typed semantic entries (`--cursor` requires `--revision`). |
+| `history <sessionId> [--turns\|--items] [--include-context] [--revision <rev> --cursor <id>]` | Pages immutable turns or unified `SessionItem` records (`--cursor` requires `--revision`). |
 | `timelines <sessionId>` | Shows the primary and secondary timelines visible to the agent. |
-| `windows <sessionId>` | Lists checkpoint windows and snapshot summaries. |
-| `snapshot <sessionId> <snapshotId>` | Prints one full immutable checkpoint window snapshot as JSON. |
-| `usage <sessionId>` | Prints per-model-call token usage across snapshots. |
+| `windows <sessionId>` | Lists checkpoint windows and snapshot summaries via `diagnostics.checkpointWindows.*`. |
+| `snapshot <sessionId> <snapshotId>` | Prints one full immutable checkpoint window snapshot via `diagnostics.checkpointWindows.snapshot` as JSON. |
+| `usage <sessionId>` | Prints per-model-call token usage across snapshots via `diagnostics.modelCalls.usage`. |
 | `log <sessionId> [--replay compact\|tail\|events] [--follow]` | Replays and optionally follows session events. |
 | `grants <sessionId> [list\|revoke <title> <pos>\|clear <title>]` | Inspects, revokes, or clears persisted session permission grants. |
-| `rpc <method> [jsonParams]` | Invokes any declared protocol v2 JSON-RPC method directly and prints the JSON result. |
+| `rpc <method> [jsonParams]` | Invokes any declared Protocol v3 JSON-RPC method directly and prints the JSON result. |

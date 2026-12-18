@@ -54,7 +54,7 @@ as one turn with one `runId`; a tool-loop iteration starts no turn of its
 own.
 
 A turn starts from waiting input: user messages, notification components,
-or both. Its `RUN_STARTED` event gives its cause, `continuation` when it
+or both. Its `TURN_STARTED` event gives its cause, `continuation` when it
 is a continuation turn, else `user` when its starting input holds a user
 message, else `notification`, and the ids of those user messages. Its
 `membership` is the ordered content identities admitted with it and never
@@ -138,12 +138,12 @@ effective selection without injecting a continuation developer message.
 immediately while the queue is paused or promotes a `queue` input to
 `steer` while a turn runs.
 
-A message's `INPUT_RECEIVED` event follows its `INPUT_WAITING` event when
-it enters an admitted UserTurn. A steering message admitted at the current
-turn's complete step starts the next UserTurn; it never joins that turn's
-AgentTurn. Messages of each mode enter in order of arrival, so a steering
-batch enters before an earlier queued batch, which waits for the turn to
-end. A turn's input, its events, and its `RUN_STARTED` event commit with
+A user message's `ITEM_COMPLETED` (`kind: "user"`) event follows its
+`INPUT_WAITING` event when it enters an admitted UserTurn. A steering message
+admitted at the current turn's complete step starts the next UserTurn; it never
+joins that turn's AgentTurn. Messages of each mode enter in order of arrival, so
+a steering batch enters before an earlier queued batch, which waits for the turn
+to end. A turn's input, its events, and its `TURN_STARTED` event commit with
 the removal of that input from the waiting input.
 
 The harness delivers developer messages too. A notification component,
@@ -156,8 +156,8 @@ model last saw it. A delivery keeps its notification components and user
 messages in arrival order, places a component a rewind or fork caused
 directly after that rewind's or fork's component, and places its state
 components before its first user message. Each delivered developer
-message has a `DEVELOPER_MESSAGE` event; [model context](model-context.md)
-explains the components.
+message emits an `ITEM_COMPLETED` (`kind: "developer"`) event;
+[model context](model-context.md) explains the components.
 
 During a context management workflow, external user messages and unrelated
 notifications wait for its continuation turn, which takes eligible held
@@ -290,7 +290,7 @@ it while starting; a path that is not an executable also reports unavailable.
 Qualification runs the documented commands against a
 built, migrated database.
 
-`session.cancel` ends the running turn with a `RUN_FINISHED` event whose
+`session.cancel` ends the running turn with a `TURN_FINISHED` event whose
 outcome is `cancelled`. It aborts the running model call and tool call,
 and gives each of the turn's tool calls without a result a `canceled`
 result saying whether it had started. A turn that ends in any way
@@ -400,7 +400,7 @@ context management workflow a stop left running, then
 ends each turn a stopped server left running: it withdraws the turn's
 unanswered permission requests with `PERMISSION_WITHDRAWN` events, gives
 each of its tool calls without a result an `interrupted` result saying
-whether it had started, then emits `RUN_INTERRUPTED`. Because the latest
+whether it had started, then emits `TURN_INTERRUPTED`. Because the latest
 turn ended abnormally, automatic draining of waiting input pauses until
 `session.retry`, a new human `session.input`, or `session.input.sendNow`.
 Recovery creates no continuation and replays no tool call or client action;

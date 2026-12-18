@@ -18,20 +18,19 @@ A test's class is the suffix of its file name.
 | Class | File suffix | Command | Boundary |
 | --- | --- | --- | --- |
 | unit | `.unit.test.ts` | `bun run test:unit` | pure functions: no filesystem, sockets, processes, process configuration, or waits |
-| component | `.component.test.ts` | `bun run test:component` | the session hub, relay client, and turn loop in the test's process, with fake project-owned ports (`ModelPort`, `RelaySocket`, tools), on SQLite in the test's temporary directory; code mode programs in the interpreter |
-| integration | `.integration.test.ts` | `bun run test:integration` | real SQLite files, `ashe-agent`, `aa`, bash processes, loopback WebSocket servers and relay hubs, and fake upstream APIs on dynamic loopback ports, with files in a run-owned temporary directory |
+| component | `.component.test.ts` | `bun run test:component` | the session hub, remote client, and turn loop in the test's process, with fake project-owned ports (`ModelPort`, `RemoteSocket`, tools), on SQLite in the test's temporary directory; code mode programs in the interpreter |
+| integration | `.integration.test.ts` | `bun run test:integration` | real SQLite files, `ashe-agent`, `aa`, bash processes, loopback WebSocket servers and remote client servers, and fake upstream APIs on dynamic loopback ports, with files in a run-owned temporary directory |
 | conformance | `.conformance.test.ts` | `bun run test:conformance` | read-only checks that generated files, package boundaries, embedded migrations, pins, and versions match their sources |
-| qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the compiled `bin/ashe-agent` and `bin/aa` binaries of a built bundle, extracted into a run-owned directory and exercised against run-owned state and fake loopback services |
+| qualification | `.qualification.test.ts` | `bun run test:qualification [<bundle>]` | the compiled single multi-call `bin/ashe-agent` binary of a built bundle and/or packed npm `.tgz` tarballs (`--npm-dir <dir>`), extracted or installed with `npm install --ignore-scripts` into a run-owned directory and exercised against run-owned state and fake loopback services |
 
-CI runs the integration tests after the fast gate. Relay integration tests
+CI runs the integration tests after the fast gate. Remote integration tests
 connect real `ProtocolServer` and `ConnectionManager` instances to run-owned
-loopback WebSocket relay hubs and exercise `ashe-agent connect` and
-`disconnect`, multi-connection isolation, multi-stream JSON-RPC turns, relayed
-uploads and chunked retained content downloads, mid-stream `relay.http.cancel`,
-reconnect after hub restart, permanent revocation, and HTTP `401` upgrade
-refusal. Daemon and installer integration tests verify single-instance
-`up`/`status`/`logs`/`down` lifecycle over the control socket and `install.sh`
-SHA-256 verification before extraction (both valid and tampered archives).
+loopback WebSocket remote servers and exercise `ashe-agent connect` and
+`disconnect`, multi-connection isolation, single-client JSON-RPC turns,
+uploads and chunked retained content downloads over virtual HTTP, mid-stream
+`remote.http.cancel`, reconnect after remote server restart, permanent
+revocation, and HTTP `401` upgrade refusal. Daemon integration tests verify
+single-instance `up`/`status`/`logs`/`down` lifecycle over the control socket.
 
 Process-spawning conversion and worker tests use the integration class. The
 content component tests cover multi-part observation bounds, compatible
@@ -65,22 +64,23 @@ the slot, and an unbounded invocation rejects before stdin is read.
   media measurement, bounded worker failure, and final reference
   reclamation. [Content](content.md) owns the routes and limits.
 - Owner-access scenarios authenticate with synthetic API tokens, verify
-  protocol v2 capability negotiation, exercise token revocation, reject any
+  Protocol v3 capability negotiation, exercise token revocation, reject any
   request carrying an `Origin` header with `403`, and check cache, ownership,
   missing-representation, and attachment response headers.
   [Authentication](authentication.md) and [protocol](protocol.md#methods) own
   the contracts.
-- Relay scenarios cover unit URL/TLS/backoff/chunk-size bounds, component
-  virtual stream multiplexing, pipelined stream data,
-  `remote:<connectionName>:<harnessRecordId>` upload ownership isolation across
-  connections, hub registration cleanup on close and tunnel drop, virtual HTTP
-  allowlisting, concurrent HTTP cap `16`, per-stream (`256` frames) and tunnel
-  (`16 MiB`) outbound backpressure, heartbeats, and permanent rejection
-  telemetry, plus real loopback hub integration tests.
-- Exact-artifact qualification runs the built bundle, including peer-session
+- Remote scenarios cover unit URL/TLS/backoff/chunk-size bounds, component
+  single-client `remote.rpc` dispatch, `remote:<connectionName>:<harnessRecordId>`
+  upload ownership isolation across connections, registration cleanup on
+  disconnect, virtual HTTP allowlisting, concurrent HTTP cap `16`, connection
+  outbound backpressure (`16 MiB`), heartbeats, and permanent rejection
+  telemetry, plus real loopback remote server integration tests.
+- Exact-artifact qualification runs the built single-binary bundle (and packed
+  npm tarballs via `npm install --ignore-scripts`), including peer-session
   submission, subscription delivery, SQL discovery, conversion isolation,
-  reaping, main-server survival, `aa exec --local` / `aa acp --local`, and
-  `ashe-agent connect` + `down` relay smoke checks.
+  reaping, main-server survival, `aa exec --local` / `aa acp --local` via
+  `bin/ashe-agent __cli` and npm-installed `aa`, and `ashe-agent connect` +
+  `down` remote smoke checks.
 
 `bun run typecheck` runs the TypeScript checker across the workspace.
 
@@ -96,34 +96,41 @@ environment.
 
 ## Bundle and release gate
 
-`bun run bundle` builds, from a worktree without changes, the server and `aa`
-CLI client as `bun build --compile` executables for the selected target
-(default `linux-x64`, supporting `linux-x64`, `linux-arm64`, `darwin-arm64`,
-`darwin-x64`, and `windows-x64`, with optional `--version <semver>` and
-`--vendor-telemetry-endpoint <url>`), stamped with the commit (and SemVer on
-tag builds), and packages them as `bin/ashe-agent`, `bin/aa`, and the content,
-shell, and codemode license/notice files (`NOTICE-content`, `PDFIUM_LICENSE`,
+`bun run bundle` builds, from a worktree without changes, the unified
+multi-call executable (`bin/ashe-agent`, compiled from `scripts/bin-entry.ts`)
+for the selected target (default `linux-x64`, supporting `linux-x64`,
+`linux-arm64`, `darwin-arm64`, `darwin-x64`, and `windows-x64`, with optional
+`--version <semver>` and `--vendor-telemetry-endpoint <url>`), stamped with the
+commit (and SemVer on tag builds), and packages it with the content, shell, and
+codemode license/notice files (`NOTICE-content`, `PDFIUM_LICENSE`,
 `PDFIUM_THIRD_PARTY_NOTICES`, `LICENSE-pngjs`, `LICENSE-pdfium-wrapper`,
 `NOTICE-shell`, `LICENSE-shell`, and `LICENSE-codemode`) into
-`dist/ashe-agent-<target>.tar`. `bun run release-bundle` packages all five OS
-archives (`.tar.gz` and `.zip`) plus `SHA256SUMS.txt` into `dist/release/` and
+`dist/ashe-agent-<target>.tar`. `bun run release-bundle -- --version <semver>`
+builds all five targets and packs the five platform npm `.tgz` tarballs
+(`ashe-agent-<target>-<semver>.tgz`), the wrapper npm `.tgz` tarball
+(`ashe-agent-<semver>.tgz`), and `SHA256SUMS.txt` into `dist/release/` and
 `dist/ashe-agent-release.tar`.
 
-`bun run test:qualification` qualifies that file, or the bundle it is given: it
-checks that `bin/aa --version` matches `bin/ashe-agent --version` and that no
-`web/` directory is present, verifies `bin/aa` `ASHE_AGENT_HOME` config
-scoping, `aa exec --local`, and `aa acp --local` against the sibling
-`bin/ashe-agent` executable, migrates, creates an API token, authenticates over
-protocol v2 WebSocket, and exercises a steering-created turn boundary, one
-session-owned permission action, a shell timeout followed by model
+`bun run test:qualification` qualifies that bundle, packed npm tarballs
+(`--npm-dir <dir>`), or both: it verifies that `bin/ashe-agent __cli --version`
+matches `bin/ashe-agent --version` and that no `bin/aa` executable or `web/`
+directory is present in the bundle, verifies `ASHE_AGENT_HOME` config scoping,
+`__cli exec --local`, and `__cli acp --local`, migrates, creates an API token,
+authenticates over Protocol v3 WebSocket, and exercises a steering-created turn
+boundary, one session-owned permission action, a shell timeout followed by model
 continuation, and a `file_read` of a docx. It runs the bundled conversion
 worker on a real PDF, checks its PNG output and geometry, proves that a direct
 unbounded launch and a constraining data limit fail closed, and verifies
 wall-deadline, output-cap, and full-queue reaping. It exercises cross-session
 submission and subscription, `db dump-agent-dbs`, the documented `sqlite3
 -readonly` queries (requiring `sqlite3` on `PATH`), and an end-to-end
-`ashe-agent connect` + `down` virtual stream smoke check against a loopback
-hub. The worker qualification needs util-linux `prlimit`.
+`ashe-agent connect` + `down` remote smoke check against a loopback remote
+server. When `dist/release/SHA256SUMS.txt` is present (or `--npm-dir <dir>` is
+passed), it also installs the exact packed `ashe-agent` and
+`ashe-agent-linux-x64` `.tgz` tarballs into an isolated prefix with
+`npm install --ignore-scripts` and verifies both `ashe-agent --version` and
+`aa --version` report `<version>+<revision>` and run `aa check`. The worker
+qualification needs util-linux `prlimit`.
 
 `bun run release-gate` is the release gate: the fast gate, integration tests,
 and building and qualifying `dist/ashe-agent-linux-x64.tar`.
@@ -143,12 +150,17 @@ registry named by the `ARTIFACT_REGISTRY` repository variable via one `oras
 push` with the job's OIDC token to
 `ashe-agent/<area>:<commit>-<run id>-<run attempt>`, where the area is
 `default` on `main`, `branches` on other branches, and `releases` on valid
-SemVer 2.0.0 `v<version>` tags on `main` (publishing the five-target
-`ashe-agent-release.tar` after qualifying its `linux-x64` archive and verifying
-`SHA256SUMS.txt`). On `v<version>` tag runs, the downstream `release` job
-pulls that exact artifact by digest from `ashe-agent/releases`, verifies the
-manifest and layer digests plus `SHA256SUMS.txt`, generates release notes from
-commits since the previous tag, and publishes the GitHub Release with all five
-platform archives, `SHA256SUMS.txt`, `install.sh`, and `install.ps1`. The
-`oras` it runs is a pinned release whose archive and binary SHA-256 it checks
-first.
+SemVer 2.0.0 `v<version>` tags on `main` (building `dist/ashe-agent-release.tar`
+and qualifying the exact packed npm `.tgz` tarballs in `dist/release/` with
+`npm install --ignore-scripts` before pushing). On `v<version>` tag runs, the
+downstream `release` job runs on `ubuntu-24.04` with pinned Node `>= 22.14.0` /
+npm `>= 11.5.1` and OIDC permissions (`id-token: write`, `contents: write`, zero
+`NPM_TOKEN` secrets), pulls that exact artifact by digest from
+`ashe-agent/releases`, verifies the manifest and layer digests plus
+`SHA256SUMS.txt`, publishes all five `ashe-agent-<target>` packages to
+`https://registry.npmjs.org` via npm OIDC Trusted Publishing (`--access public
+--ignore-scripts`, using `--tag next` for prerelease versions and `--tag latest`
+otherwise), waits for all five to resolve via `npm view --prefer-online`,
+publishes `ashe-agent` last, and creates a notes-only GitHub Release from
+commits since the previous `v*` tag with zero binary assets attached. The `oras`
+it runs is a pinned release whose archive and binary SHA-256 it checks first.
