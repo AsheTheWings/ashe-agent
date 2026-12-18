@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 
 export interface LocalServerHandle {
   readonly wsUrl: string
@@ -14,8 +14,8 @@ export interface LocalHarnessCommand {
 }
 
 /**
- * Resolves the `ashe-agent` server command to spawn for `aa exec --local`:
- * explicit flag/config path, sibling binary next to standalone `aa`,
+ * Resolves the `ashe-agent` server command to spawn for `aa exec --local` / `aa acp --local`:
+ * explicit flag/config path, the unified standalone executable itself (invoked without `"__cli"`),
  * workspace harness entry when running under Bun from source, or `ashe-agent` on PATH.
  */
 export const resolveHarnessCommand = (explicitBin: string | null): LocalHarnessCommand => {
@@ -23,8 +23,7 @@ export const resolveHarnessCommand = (explicitBin: string | null): LocalHarnessC
     return { executable: explicitBin, prefixArgs: [] }
   }
   if (Bun.isStandaloneExecutable) {
-    const sibling = join(dirname(process.execPath), "ashe-agent")
-    if (existsSync(sibling)) return { executable: sibling, prefixArgs: [] }
+    return { executable: process.execPath, prefixArgs: [] }
   } else {
     const workspaceEntry = join(import.meta.dir, "..", "..", "harness", "src", "main.ts")
     if (existsSync(workspaceEntry)) {
@@ -120,7 +119,6 @@ export const startLocalHarnessServer = async (opts: {
   const sourceEnv = opts.env ?? process.env
   const baseEnv: Record<string, string | undefined> = {
     ...sourceEnv,
-    ASHE_AGENT_PROFILE: "development",
     ASHE_AGENT_LISTEN_HOST: "127.0.0.1",
     ASHE_AGENT_LISTEN_PORT: "0",
   }

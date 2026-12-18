@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -25,20 +25,88 @@ import { databaseGuide } from "../src/tools/session/index.ts"
  */
 
 const bundle = process.env.ASHE_AGENT_QUALIFICATION_BUNDLE
-if (bundle === undefined) throw new Error("ASHE_AGENT_QUALIFICATION_BUNDLE names no bundle; run bun run test:qualification")
+const npmDir = process.env.ASHE_AGENT_QUALIFICATION_NPM_DIR
+if (bundle === undefined && npmDir === undefined) {
+  throw new Error("ASHE_AGENT_QUALIFICATION_BUNDLE or ASHE_AGENT_QUALIFICATION_NPM_DIR must be set; run bun run test:qualification")
+}
 
 const dir = mkdtempSync(join(tmpdir(), "ashe-agent-qualification-"))
 afterAll(() => removeTree(dir))
 const extracted = join(dir, "bundle")
-const binary = join(extracted, "bin/ashe-agent")
-const cliBinary = join(extracted, "bin/aa")
+const npmPrefix = join(dir, "npm-prefix")
+let binary = join(extracted, "bin/ashe-agent")
+let workerBinary = binary
+let cliCmd: ReadonlyArray<string> = [binary, "__cli"]
+let noticesDir = extracted
+let npmInstalledVersion: string | null = null
 const docx = join(import.meta.dir, "fixtures/documents/report.docx")
 
+const findNpmTarballs = (releaseDir: string): { readonly version: string; readonly wrapper: string; readonly platform: string } => {
+  const files = readdirSync(releaseDir)
+  const platformFile = files.find((name) => /^ashe-agent-linux-x64-.+\.tgz$/.test(name))
+  if (platformFile === undefined) {
+    throw new Error(`no ashe-agent-linux-x64-*.tgz found in ${releaseDir}`)
+  }
+  const version = platformFile.slice("ashe-agent-linux-x64-".length, -".tgz".length)
+  const wrapperFile = `ashe-agent-${version}.tgz`
+  if (!files.includes(wrapperFile)) {
+    throw new Error(`missing ${wrapperFile} in ${releaseDir}`)
+  }
+  return {
+    version,
+    wrapper: join(releaseDir, wrapperFile),
+    platform: join(releaseDir, platformFile),
+  }
+}
+
 beforeAll(() => {
-  mkdirSync(extracted)
-  const tar = Bun.spawnSync(["tar", "-xf", bundle, "-C", extracted])
-  if (tar.exitCode !== 0) throw new Error(`tar could not extract ${bundle}: ${tar.stderr.toString()}`)
-})
+  if (bundle !== undefined) {
+    mkdirSync(extracted)
+    const tar = Bun.spawnSync(["tar", "-xf", bundle, "-C", extracted])
+    if (tar.exitCode !== 0) throw new Error(`tar could not extract ${bundle}: ${tar.stderr.toString()}`)
+  }
+  if (npmDir !== undefined) {
+    const { version, wrapper, platform } = findNpmTarballs(npmDir)
+    npmInstalledVersion = version
+    mkdirSync(npmPrefix, { recursive: true })
+    const installed = Bun.spawnSync(
+      [
+        "npm",
+        "install",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--offline",
+        "--omit=optional",
+        "--prefix",
+        npmPrefix,
+        wrapper,
+        platform,
+      ],
+      {
+        cwd: npmPrefix,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: dir,
+          TMPDIR: tmpdir(),
+          npm_config_cache: join(dir, "npm-cache"),
+          npm_config_update_notifier: "false",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    if (installed.exitCode !== 0) {
+      throw new Error(`npm install failed: ${installed.stderr.toString() || installed.stdout.toString()}`)
+    }
+    if (bundle === undefined) {
+      binary = join(npmPrefix, "node_modules/.bin/ashe-agent")
+      workerBinary = join(npmPrefix, "node_modules/ashe-agent-linux-x64/bin/ashe-agent")
+      cliCmd = [join(npmPrefix, "node_modules/.bin/aa")]
+      noticesDir = join(npmPrefix, "node_modules/ashe-agent-linux-x64")
+    }
+  }
+}, 60_000)
 
 const sse = (events: ReadonlyArray<Record<string, unknown>>) =>
   events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
@@ -73,7 +141,7 @@ const VERSION_STAMP_PATTERN =
 const expectedVersion = process.env.ASHE_AGENT_QUALIFICATION_VERSION
 
 describe("the bundle", () => {
-  test("holds the headless binaries and bundled notices of one revision without web assets", async () => {
+  test("holds the unified multi-call binary and bundled notices of one revision without web assets", async () => {
     const version = Bun.spawnSync([binary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(version.exitCode).toBe(0)
     const [product, revision = ""] = version.stdout.toString().trim().split(" ")
@@ -82,15 +150,18 @@ describe("the bundle", () => {
     if (expectedVersion !== undefined && expectedVersion.length > 0) {
       expect(revision.startsWith(`${expectedVersion}+`)).toBe(true)
     }
-    const cliVersion = Bun.spawnSync([cliBinary, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
+    const cliVersion = Bun.spawnSync([...cliCmd, "--version"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } })
     expect(cliVersion.exitCode).toBe(0)
     expect(cliVersion.stdout.toString().trim()).toBe(`aa ${revision}`)
-    expect(existsSync(join(extracted, "web"))).toBe(false)
-    const notice = readFileSync(join(extracted, "NOTICE-content"), "utf8")
+    if (bundle !== undefined) {
+      expect(existsSync(join(extracted, "bin/aa"))).toBe(false)
+      expect(existsSync(join(extracted, "web"))).toBe(false)
+    }
+    const notice = readFileSync(join(noticesDir, "NOTICE-content"), "utf8")
     expect(notice).toContain("@hyzyla/pdfium 3.0.0")
     expect(notice).toContain("SHA-256 beeaf5bbff216d555fecec7cd486072838c4632a2272d31b52ef1fd05008fe7c")
-    expect(readFileSync(join(extracted, "PDFIUM_LICENSE"), "utf8")).toContain("Copyright 2014 The PDFium Authors")
-    const thirdParty = readFileSync(join(extracted, "PDFIUM_THIRD_PARTY_NOTICES"), "utf8")
+    expect(readFileSync(join(noticesDir, "PDFIUM_LICENSE"), "utf8")).toContain("Copyright 2014 The PDFium Authors")
+    const thirdParty = readFileSync(join(noticesDir, "PDFIUM_THIRD_PARTY_NOTICES"), "utf8")
     expect(thirdParty).toContain("PDFium third-party notices")
     const inventory = thirdParty
       .split("Component inventory and mapping\n\n")[1]!
@@ -109,14 +180,46 @@ describe("the bundle", () => {
       expect(headings.some((heading) => heading.includes(marker))).toBe(true)
     }
     expect(thirdParty).not.toContain("FETCH FAILED")
-    const shellNotice = readFileSync(join(extracted, "NOTICE-shell"), "utf8")
+    const shellNotice = readFileSync(join(noticesDir, "NOTICE-shell"), "utf8")
     expect(shellNotice).toContain("OpenAI Codex")
     expect(shellNotice).toContain("MIT License")
     expect(shellNotice).toContain("The Ratatui Developers")
-    expect(readFileSync(join(extracted, "LICENSE-shell"), "utf8")).toContain("Apache License")
-    expect(readFileSync(join(extracted, "LICENSE-codemode"), "utf8")).toContain("Copyright (c) 2025 opencode")
-    expect(readFileSync(join(extracted, "LICENSE-pngjs"), "utf8")).toContain("Permission is hereby granted")
-    expect(readFileSync(join(extracted, "LICENSE-pdfium-wrapper"), "utf8")).toContain("Permission is hereby granted")
+    expect(readFileSync(join(noticesDir, "LICENSE-shell"), "utf8")).toContain("Apache License")
+    expect(readFileSync(join(noticesDir, "LICENSE-codemode"), "utf8")).toContain("Copyright (c) 2025 opencode")
+    expect(readFileSync(join(noticesDir, "LICENSE-pngjs"), "utf8")).toContain("Permission is hereby granted")
+    expect(readFileSync(join(noticesDir, "LICENSE-pdfium-wrapper"), "utf8")).toContain("Permission is hereby granted")
+  })
+
+  test.skipIf(npmDir === undefined)("packed npm tarballs install cleanly with --ignore-scripts and execute both ashe-agent and aa", () => {
+    const wrapperPkg = JSON.parse(readFileSync(join(npmPrefix, "node_modules/ashe-agent/package.json"), "utf8")) as Record<string, unknown>
+    const platformPkg = JSON.parse(readFileSync(join(npmPrefix, "node_modules/ashe-agent-linux-x64/package.json"), "utf8")) as Record<string, unknown>
+    expect(wrapperPkg.scripts).toBeUndefined()
+    expect(platformPkg.scripts).toBeUndefined()
+    expect(wrapperPkg.engines).toEqual({ node: ">=18" })
+    expect(platformPkg.os).toEqual(["linux"])
+    expect(platformPkg.cpu).toEqual(["x64"])
+    expect(platformPkg.libc).toEqual(["glibc"])
+
+    const npmHarness = join(npmPrefix, "node_modules/.bin/ashe-agent")
+    const npmAa = join(npmPrefix, "node_modules/.bin/aa")
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir }
+
+    const harnessVer = Bun.spawnSync([npmHarness, "--version"], { env, stdout: "pipe", stderr: "pipe" })
+    expect({ code: harnessVer.exitCode, stderr: harnessVer.stderr.toString() }).toEqual({ code: 0, stderr: "" })
+    const [product, stamped = ""] = harnessVer.stdout.toString().trim().split(" ")
+    expect(product).toBe("AsheAgent")
+    expect(stamped).toMatch(VERSION_STAMP_PATTERN)
+    expect(stamped.startsWith(`${npmInstalledVersion!}+`)).toBe(true)
+
+    const aaVer = Bun.spawnSync([npmAa, "--version"], { env, stdout: "pipe", stderr: "pipe" })
+    expect({ code: aaVer.exitCode, stderr: aaVer.stderr.toString() }).toEqual({ code: 0, stderr: "" })
+    expect(aaVer.stdout.toString().trim()).toBe(`aa ${stamped}`)
+
+    const homeDir = join(dir, "npm-check-home")
+    mkdirSync(homeDir, { recursive: true })
+    const check = Bun.spawnSync([npmAa, "--home", homeDir, "--json", "check"], { env, stdout: "pipe", stderr: "pipe" })
+    expect({ code: check.exitCode, stderr: check.stderr.toString() }).toEqual({ code: 0, stderr: "" })
+    expect(JSON.parse(check.stdout.toString())).toMatchObject({ home: homeDir })
   })
 
   test("the exact artifact conversion worker renders bounded pages, optimizes images, and rejects an unbounded launch", async () => {
@@ -129,7 +232,7 @@ describe("the bundle", () => {
       geometry: { dpi: 144, maxLongEdge: 200, maxPixelsPerPage: 40_000 },
     })
     const expected = JSON.stringify({ dataBytes: 4 * 1024 ** 3, stackBytes: 8 * 1024 ** 2, cpuSeconds: 20 })
-    const unbounded = Bun.spawnSync([binary, "conversion-worker", expected], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
+    const unbounded = Bun.spawnSync([workerBinary, "conversion-worker", expected], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
     expect(unbounded.exitCode).not.toBe(0)
     expect(unbounded.stderr.toString()).toContain("RLIMIT_DATA")
     const bounded = Bun.spawnSync([
@@ -139,7 +242,7 @@ describe("the bundle", () => {
       "--cpu=20",
       "--core=0",
       "--",
-      binary,
+      workerBinary,
       "conversion-worker",
       expected,
     ], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
@@ -163,7 +266,7 @@ describe("the bundle", () => {
       "--cpu=20",
       "--core=0",
       "--",
-      binary,
+      workerBinary,
       "conversion-worker",
       expected,
     ], { stdin: Buffer.from(imageRequest), stdout: "pipe", stderr: "pipe" })
@@ -181,7 +284,7 @@ describe("the bundle", () => {
       "--cpu=20",
       "--core=0",
       "--",
-      binary,
+      workerBinary,
       "conversion-worker",
       JSON.stringify({ dataBytes: 16 * 1024 ** 2, stackBytes: 8 * 1024 ** 2, cpuSeconds: 20 }),
     ], { stdin: Buffer.from(request), stdout: "pipe", stderr: "pipe" })
@@ -549,7 +652,7 @@ describe("the bundle", () => {
       ),
     )
     const env = {
-      PATH: "/usr/bin:/bin",
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: cliDir,
       TMPDIR: tmpdir(),
       LANG: "C.UTF-8",
@@ -559,7 +662,7 @@ describe("the bundle", () => {
       OTEL_LOGS_EXPORTER: "none",
     }
     try {
-      const check = Bun.spawnSync([cliBinary, "--home", homeDir, "--json", "check"], { env, cwd: cliDir })
+      const check = Bun.spawnSync([...cliCmd, "--home", homeDir, "--json", "check"], { env, cwd: cliDir })
       expect(check.exitCode).toBe(0)
       const checked = JSON.parse(check.stdout.toString()) as Record<string, unknown>
       expect(checked).toMatchObject({
@@ -569,7 +672,7 @@ describe("the bundle", () => {
       expect(checked.cliStateDir).toBeUndefined()
 
       const execChild = Bun.spawn(
-        [cliBinary, "--home", homeDir, "exec", "--local", "--out", outDir, "--auto-approve", "once", "qualify cli"],
+        [...cliCmd, "--home", homeDir, "exec", "--local", "--out", outDir, "--auto-approve", "once", "qualify cli"],
         { env, cwd: cliDir, stdout: "pipe", stderr: "pipe" },
       )
       const [stdout, stderr, code] = await Promise.all([
@@ -583,9 +686,9 @@ describe("the bundle", () => {
       expect(existsSync(join(outDir, "events.jsonl"))).toBe(true)
       expect(existsSync(join(outDir, "observe.json"))).toBe(true)
 
-      // Qualified bin/aa also serves ACP v1 initialize over stdio using the sibling bin/ashe-agent.
+      // Qualified aa also serves ACP v1 initialize over stdio using the unified binary.
       const initReq = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })}\n`
-      const acpChild = Bun.spawn([cliBinary, "--home", homeDir, "acp", "--local"], {
+      const acpChild = Bun.spawn([...cliCmd, "--home", homeDir, "acp", "--local"], {
         env,
         cwd: cliDir,
         stdin: new TextEncoder().encode(initReq),
@@ -608,7 +711,7 @@ describe("the bundle", () => {
       expect(initResp.result.agentInfo?.version).toMatch(VERSION_STAMP_PATTERN)
 
       const tokens = Bun.spawnSync([binary, "token", "list"], {
-        env: { ...env, ASHE_AGENT_HOME: homeDir, ASHE_AGENT_PROFILE: "development" },
+        env: { ...env, ASHE_AGENT_HOME: homeDir },
         cwd: cliDir,
       })
       expect(tokens.exitCode).toBe(0)
@@ -640,10 +743,9 @@ describe("the bundle", () => {
       writeFileSync(join(dumpsDir, "stale.db"), "stale")
 
       const result = Bun.spawnSync([binary, "db", "dump-agent-dbs", dumpsDir], {
-        cwd: extracted,
+        cwd: noticesDir,
         env: {
           PATH: process.env.PATH ?? "/usr/bin:/bin",
-          ASHE_AGENT_PROFILE: "development",
           ASHE_AGENT_STATE_DIR: stateDir,
         },
         stdout: "pipe",

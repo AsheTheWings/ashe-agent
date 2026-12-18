@@ -70,15 +70,13 @@ def _resolve_bun(explicit: str | None) -> str:
     return candidate
 
 
-def _validate_host_binaries(bin_dir: Path) -> tuple[Path, Path]:
+def _validate_host_binaries(bin_dir: Path) -> Path:
     server_bin = bin_dir / "ashe-agent"
-    cli_bin = bin_dir / "aa"
-    for path in (server_bin, cli_bin):
-        if not path.is_file():
-            raise ValueError(
-                f"AsheAgent binary not found at {path}. Build or install ashe-agent or pass --ak bin_dir=<dir>."
-            )
-    return server_bin, cli_bin
+    if not server_bin.is_file():
+        raise ValueError(
+            f"AsheAgent binary not found at {server_bin}. Build or install ashe-agent or pass --ak bin_dir=<dir>."
+        )
+    return server_bin
 
 
 def _normalize_effort(raw: str | None) -> str | None:
@@ -124,7 +122,7 @@ class AsheAgentOptions(InstalledAgentOptions):
 
     bin_dir: str | None = Field(
         default=None,
-        description="Host directory holding compiled `ashe-agent` and `aa` binaries.",
+        description="Host directory holding the compiled unified `ashe-agent` binary.",
     )
     bun_bin: str | None = Field(
         default=None,
@@ -411,7 +409,7 @@ class AsheAgent(BaseInstalledAgent, ACPAgentMixin):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
-        server_bin, cli_bin = _validate_host_binaries(_resolve_bin_dir(self.options.bin_dir))
+        server_bin = _validate_host_binaries(_resolve_bin_dir(self.options.bin_dir))
         await self.exec_as_root(
             environment,
             command=f"mkdir -p {shlex.quote(_REMOTE_BIN_DIR.as_posix())}",
@@ -419,14 +417,15 @@ class AsheAgent(BaseInstalledAgent, ACPAgentMixin):
         remote_server = (_REMOTE_BIN_DIR / "ashe-agent").as_posix()
         remote_cli = (_REMOTE_BIN_DIR / "aa").as_posix()
         await environment.upload_file(server_bin, remote_server)
-        await environment.upload_file(cli_bin, remote_cli)
         await self.exec_as_root(
             environment,
             command=(
-                f"chmod 755 {shlex.quote(remote_server)} {shlex.quote(remote_cli)} && "
+                f"chmod 755 {shlex.quote(remote_server)} && "
                 f"ln -sf {shlex.quote(remote_server)} /usr/local/bin/ashe-agent && "
-                f"ln -sf {shlex.quote(remote_cli)} /usr/local/bin/aa && "
-                f"{shlex.quote(remote_cli)} --version"
+                f"printf '#!/bin/sh\\nexec /installed-agent/bin/ashe-agent __cli \"$@\"\\n' > /usr/local/bin/aa && "
+                f"chmod 755 /usr/local/bin/aa && "
+                f"ln -sf /usr/local/bin/aa {shlex.quote(remote_cli)} && "
+                f"/usr/local/bin/aa --version"
             ),
         )
 
