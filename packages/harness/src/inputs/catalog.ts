@@ -21,7 +21,7 @@ import {
   type Input,
   type ProtectedInput,
 } from "@ashe-agent/platform/inputs"
-import { RELAY_MIN_MAX_FRAME_BYTES, UNTITLED_TITLE } from "@ashe-agent/protocol"
+import { REMOTE_MIN_MAX_FRAME_BYTES, UNTITLED_TITLE } from "@ashe-agent/protocol"
 import {
   AgentDbMaxBytes,
   AuxiliaryModels,
@@ -553,24 +553,16 @@ export const catalog = {
     processes: serve,
     defaults: both(() => ({})),
   }),
-  relayMaxConcurrentStreams: configuration<typeof PositiveInt, Process>({
-    description: "Maximum concurrent multiplexed virtual JSON-RPC streams over the outbound relay tunnel.",
-    env: "ASHE_AGENT_RELAY_MAX_CONCURRENT_STREAMS",
-    codec: "json",
-    schema: PositiveInt,
-    processes: serve,
-    defaults: both(() => 64),
-  }),
   relayMaxFrameBytes: configuration({
-    description: "Maximum UTF-8 byte length of one outbound or inbound relay frame (at least 65536).",
+    description: "Maximum UTF-8 byte length of one outbound or inbound remote frame (at least 65536).",
     env: "ASHE_AGENT_RELAY_MAX_FRAME_BYTES",
     codec: "json",
-    schema: Schema.Int.check(Schema.isGreaterThanOrEqualTo(RELAY_MIN_MAX_FRAME_BYTES)),
+    schema: Schema.Int.check(Schema.isGreaterThanOrEqualTo(REMOTE_MIN_MAX_FRAME_BYTES)),
     processes: serve,
     defaults: both(() => 2 * MiB),
   }),
   relayReconnectMaxMs: configuration<typeof PositiveInt, Process>({
-    description: "Maximum backoff delay in milliseconds between transient relay reconnect attempts.",
+    description: "Maximum backoff delay in milliseconds between transient remote reconnect attempts.",
     env: "ASHE_AGENT_RELAY_RECONNECT_MAX_MS",
     codec: "json",
     schema: PositiveInt,

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { Schema } from "effect"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
-import { SemanticPage } from "@ashe-agent/protocol"
+import { PROTOCOL_VERSION, SessionItem, Turn } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
 import { builtinTool, EmptyArgs } from "../src/agent/tools.ts"
 import { Client, inspectHistory, waitFor } from "./support/cli.ts"
@@ -20,7 +20,7 @@ const bigTool = builtinTool({
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -31,8 +31,20 @@ const createSession = async (client: Client) => {
   return response.result.session.id as string
 }
 
-describe("bounded semantic reads", () => {
-  test("pages bodies and boundaries by revision and exposes provider usage and captures", async () => {
+const ItemsPage = Schema.Struct({
+  revision: Schema.String,
+  items: Schema.Array(SessionItem),
+  nextCursor: Schema.NullOr(Schema.String),
+})
+
+const TurnsPage = Schema.Struct({
+  revision: Schema.String,
+  turns: Schema.Array(Turn),
+  nextCursor: Schema.NullOr(Schema.String),
+})
+
+describe("bounded SessionItem, Turn, and diagnostics reads", () => {
+  test("pages items with includeContext filtering, serves session.items.get, and exposes diagnostics usage and captures", async () => {
     const model = new FakeModel()
     const server = new TestServer({ shell: "deny" }, {
       models,
@@ -40,7 +52,7 @@ describe("bounded semantic reads", () => {
       modelPort: model,
       tools: () => [...testTools(), bigTool],
     })
-    const token = server.token("semantic-pages")
+    const token = server.token("items-pages")
     try {
       await server.start()
       const client = await connect(server.url, token)
@@ -52,53 +64,58 @@ describe("bounded semantic reads", () => {
       )
       await client.request("session.input", { sessionId, text: large })
       await waitFor("the turn", async () =>
-        (await server.hub()).store.eventsAfter(sessionId, 0).some((event) => event.event.type === "RUN_FINISHED")
+        (await server.hub()).store.eventsAfter(sessionId, 0).some((event) => event.event.type === "TURN_FINISHED")
           ? true
           : undefined,
       )
 
-      const first = await client.request("session.semantics.page", { sessionId, object: "entries", limit: 10 })
-      expect(first.error).toBeUndefined()
-      expect(Schema.decodeUnknownExit(SemanticPage)(first.result)._tag).toBe("Success")
-      const systemEntry = first.result.items[0]
-      expect(systemEntry.entry.kind).toBe("system-message")
-      expect(systemEntry.entry.position).toBe(1)
-      expect(systemEntry.entry.ownership).toEqual({ kind: "local" })
-      expect(systemEntry.entry.content.text).toContain("AsheAgent is the harness that runs this session.")
-      expect(systemEntry.body).toBeNull()
-      const userEntry = first.result.items.find((item: { entry: { kind: string } }) => item.entry.kind === "user-message")
-      expect(userEntry.body).toMatchObject({ referenceId: userEntry.entry.id })
-      expect(userEntry.entry.parts).toEqual([])
-      expect(userEntry.entry.sender).toMatchObject({ kind: "token", name: "semantic-pages" })
-      const firstPage = await client.request("session.semantics.page", { sessionId, object: "entries", limit: 2 })
+      // Default includeContext=false omits system and developer items.
+      const defaultItems = await client.request("session.items.list", { sessionId, limit: 20 })
+      expect(defaultItems.error).toBeUndefined()
+      expect(Schema.decodeUnknownExit(ItemsPage)(defaultItems.result)._tag).toBe("Success")
+      expect(defaultItems.result.items.some((item: { kind: string }) => item.kind === "system" || item.kind === "developer")).toBe(false)
+
+      // includeContext=true includes system and developer items alongside user/assistant/tool items with full payloads.
+      const withContext = await client.request("session.items.list", { sessionId, includeContext: true, limit: 20 })
+      expect(withContext.error).toBeUndefined()
+      expect(Schema.decodeUnknownExit(ItemsPage)(withContext.result)._tag).toBe("Success")
+      const systemItem = withContext.result.items[0]
+      expect(systemItem.kind).toBe("system")
+      expect(systemItem.position).toBe(1)
+      expect(systemItem.ownership).toEqual({ kind: "local" })
+      expect(systemItem.content.text).toContain("AsheAgent is the harness that runs this session.")
+
+      const userItem = defaultItems.result.items.find((item: { kind: string }) => item.kind === "user")
+      expect(userItem.parts[0].text).toBe(large)
+      expect(userItem.sender).toMatchObject({ kind: "token", name: "items-pages" })
+
+      const firstPage = await client.request("session.items.list", { sessionId, includeContext: true, limit: 2 })
       expect(firstPage.result.nextCursor).toBeString()
-      const nextPage = await client.request("session.semantics.page", {
+      const nextPage = await client.request("session.items.list", {
         sessionId,
-        object: "entries",
+        includeContext: true,
         revision: firstPage.result.revision,
         cursor: firstPage.result.nextCursor,
         limit: 2,
       })
       expect(nextPage.error).toBeUndefined()
-      expect(nextPage.result.items[0].entry.position).toBeGreaterThan(firstPage.result.items.at(-1)!.entry.position)
+      expect(nextPage.result.items[0].position).toBeGreaterThan(firstPage.result.items.at(-1)!.position)
 
-      const body = await client.request("session.semantics.body", {
+      const fetchedItem = await client.request("session.items.get", {
         sessionId,
-        entryId: userEntry.entry.id,
-        contentId: userEntry.body.contentId,
+        itemId: userItem.id,
       })
-      expect(body.error).toBeUndefined()
-      expect(body.result.entry.parts[0].text).toBe(large)
-      expect(body.result.entry.sender).toMatchObject({ kind: "token", name: "semantic-pages" })
+      expect(fetchedItem.error).toBeUndefined()
+      expect(fetchedItem.result.item).toEqual(userItem)
 
-      const tool = first.result.items.find((item: { entry: { kind: string } }) => item.entry.kind === "agent-tool")
-      expect(tool.entry.tool.captures.length).toBeGreaterThan(0)
-      expect(tool.entry.tool.outcome).toBe("success")
-      const capture = tool.entry.tool.captures[0]
+      const tool = defaultItems.result.items.find((item: { kind: string }) => item.kind === "tool")
+      expect(tool.tool.captures.length).toBeGreaterThan(0)
+      expect(tool.tool.outcome).toBe("success")
+      const capture = tool.tool.captures[0]
       expect(capture.captureLossBytes).toBeGreaterThan(0)
       const chunk = await client.request("content.capture", {
         sessionId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: capture.contentId,
         offset: 0,
         length: 64,
@@ -114,24 +131,25 @@ describe("bounded semantic reads", () => {
         length: 1,
       })).error?.code).toBe(-32004)
 
-      const windowsList = await client.request("session.checkpointWindows.list", { sessionId })
+      const windowsList = await client.request("diagnostics.checkpointWindows.list", { sessionId })
       expect(windowsList.error).toBeUndefined()
       expect(windowsList.result.checkpointWindows).toHaveLength(1)
       expect(windowsList.result.checkpointWindows[0].position).toBe(1)
       expect(windowsList.result.checkpointWindows[0].snapshotCount).toBeGreaterThan(0)
 
-      const snapshots = await client.request("session.checkpointWindows.snapshots", {
+      const snapshots = await client.request("diagnostics.checkpointWindows.snapshots", {
         sessionId,
         checkpointWindowPosition: 1,
         limit: 10,
       })
       expect(snapshots.result.items.length).toBeGreaterThan(0)
-      const snapshotPage = await client.request("session.checkpointWindows.snapshots", {
+      expect(typeof snapshots.result.items[0].byteLength).toBe("number")
+      const snapshotPage = await client.request("diagnostics.checkpointWindows.snapshots", {
         sessionId,
         direction: "forward",
         limit: 1,
       })
-      const nextSnapshotPage = await client.request("session.checkpointWindows.snapshots", {
+      const nextSnapshotPage = await client.request("diagnostics.checkpointWindows.snapshots", {
         sessionId,
         direction: "forward",
         cursor: snapshotPage.result.nextCursor,
@@ -142,18 +160,18 @@ describe("bounded semantic reads", () => {
       const latest = snapshots.result.items.find(
         (item: { id: string }) => item.id === snapshots.result.latestSnapshotId,
       )
-      const full = await client.request("session.checkpointWindows.snapshot", {
+      const full = await client.request("diagnostics.checkpointWindows.snapshot", {
         sessionId,
         snapshotId: latest.id,
       })
       expect(full.result.snapshot.items.length).toBeGreaterThan(0)
       expect(full.result.snapshot.items[0]).toMatchObject({
-        kind: "system-message",
-        sourceEntryId: systemEntry.entry.id,
+        kind: "system",
+        sourceEntryId: systemItem.id,
       })
       expect(full.result.snapshot.tools.length).toBeGreaterThan(0)
 
-      const byCall = await client.request("session.checkpointWindows.snapshot", {
+      const byCall = await client.request("diagnostics.checkpointWindows.snapshot", {
         sessionId,
         modelCallId: full.result.snapshot.modelCallId,
       })
@@ -176,7 +194,7 @@ describe("bounded semantic reads", () => {
       expect(titleView.result.grants).toEqual([])
       expect(titleView.result.hasGrants).toBe(false)
 
-      const usage = await client.request("session.modelCalls.usage", {
+      const usage = await client.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: [full.result.snapshot.modelCallId],
       })
@@ -194,18 +212,18 @@ describe("bounded semantic reads", () => {
         operationId: crypto.randomUUID(),
       })
       const branchId = forked.result.session.id
-      expect((await client.request("session.modelCalls.usage", {
+      expect((await client.request("diagnostics.modelCalls.usage", {
         sessionId: branchId,
         modelCallIds: snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId),
       })).result.usage).toEqual(
-        (await client.request("session.modelCalls.usage", {
+        (await client.request("diagnostics.modelCalls.usage", {
           sessionId,
           modelCallIds: snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId),
         })).result.usage,
       )
-      expect((await client.request("session.semantics.page", {
+      expect((await client.request("session.items.list", {
         sessionId: branchId,
-        object: "entries",
+        includeContext: true,
         revision: firstPage.result.revision,
         cursor: firstPage.result.nextCursor,
         limit: 2,
@@ -213,52 +231,51 @@ describe("bounded semantic reads", () => {
 
       await server.restart()
       const afterRestart = await connect(server.url, server.token("after-restart"))
-      expect((await afterRestart.request("session.semantics.page", {
+      expect((await afterRestart.request("session.items.list", {
         sessionId,
-        object: "entries",
-        revision: first.result.revision,
+        includeContext: true,
+        revision: withContext.result.revision,
         limit: 1,
       })).error).toBeUndefined()
-      expect((await afterRestart.request("session.modelCalls.usage", {
+      expect((await afterRestart.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: [full.result.snapshot.modelCallId],
       })).result.usage).toEqual(usage.result.usage)
       expect((await afterRestart.request("content.capture", {
         sessionId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: capture.contentId,
         offset: 0,
         length: 16,
       })).error).toBeUndefined()
       expect((await afterRestart.request("content.capture", {
         sessionId: branchId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: capture.contentId,
         offset: 0,
         length: 16,
       })).error).toBeUndefined()
       const otherSession = await createSession(afterRestart)
-      expect((await afterRestart.request("session.semantics.body", {
+      expect((await afterRestart.request("session.items.get", {
         sessionId: otherSession,
-        entryId: userEntry.entry.id,
-        contentId: userEntry.entry.contentId,
+        itemId: userItem.id,
       })).error?.code).toBe(-32004)
       expect((await afterRestart.request("content.capture", {
         sessionId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: "../../ashe-agent.db",
         offset: 0,
         length: 1,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
+      expect((await afterRestart.request("diagnostics.checkpointWindows.snapshot", {
         sessionId: otherSession,
         snapshotId: full.result.snapshot.id,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
+      expect((await afterRestart.request("diagnostics.checkpointWindows.snapshot", {
         sessionId: otherSession,
         modelCallId: full.result.snapshot.modelCallId,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.checkpointWindows.snapshot", {
+      expect((await afterRestart.request("diagnostics.checkpointWindows.snapshot", {
         sessionId,
         modelCallId: "missing-model-call",
       })).error?.code).toBe(-32004)
@@ -268,7 +285,7 @@ describe("bounded semantic reads", () => {
         [sessionId, full.result.snapshot.modelCallId],
       )
       liveDb.close()
-      expect((await afterRestart.request("session.modelCalls.usage", {
+      expect((await afterRestart.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: [full.result.snapshot.modelCallId],
       })).result.usage).toEqual([
@@ -280,7 +297,7 @@ describe("bounded semantic reads", () => {
       rmSync(join(server.sessionsDir, branchId, "references", capture.name))
       expect((await afterRestart.request("content.capture", {
         sessionId: branchId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: capture.contentId,
         offset: 0,
         length: 1,
@@ -289,18 +306,18 @@ describe("bounded semantic reads", () => {
       model.next(say("next"))
       await afterRestart.request("session.input", { sessionId, text: "advance" })
       await waitFor("the next turn", async () =>
-        (await server.hub()).store.eventsAfter(sessionId, 0).filter((event) => event.event.type === "RUN_FINISHED").length >= 2
+        (await server.hub()).store.eventsAfter(sessionId, 0).filter((event) => event.event.type === "TURN_FINISHED").length >= 2
           ? true
           : undefined,
       )
       const survivingCalls = snapshots.result.items.map((item: { modelCallId: string }) => item.modelCallId)
-      const usageBeforeRewind = (await afterRestart.request("session.modelCalls.usage", {
+      const usageBeforeRewind = (await afterRestart.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: survivingCalls,
       })).result.usage
       const started = (await server.hub()).store.eventsAfter(sessionId, 0)
-        .filter((event) => event.event.type === "RUN_STARTED")
-      const secondRun = started[1]!.event.type === "RUN_STARTED" ? started[1]!.event.runId : ""
+        .filter((event) => event.event.type === "TURN_STARTED")
+      const secondRun = started[1]!.event.type === "TURN_STARTED" ? started[1]!.event.runId : ""
       const secondScope = await inspectHistory(afterRestart, sessionId, secondRun)
       await afterRestart.request("session.rewind", {
         sessionId,
@@ -308,12 +325,12 @@ describe("bounded semantic reads", () => {
         historyScope: secondScope.scope.token,
         operationId: crypto.randomUUID(),
       })
-      expect((await afterRestart.request("session.modelCalls.usage", {
+      expect((await afterRestart.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: survivingCalls,
       })).result.usage).toEqual(usageBeforeRewind)
 
-      const firstRun = started[0]!.event.type === "RUN_STARTED" ? started[0]!.event.runId : ""
+      const firstRun = started[0]!.event.type === "TURN_STARTED" ? started[0]!.event.runId : ""
       const firstScope = await inspectHistory(afterRestart, sessionId, firstRun)
       await afterRestart.request("session.rewind", {
         sessionId,
@@ -323,19 +340,18 @@ describe("bounded semantic reads", () => {
       })
       expect((await afterRestart.request("content.capture", {
         sessionId,
-        entryId: tool.entry.id,
+        entryId: tool.id,
         contentId: capture.contentId,
         offset: 0,
         length: 1,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.semantics.body", {
+      expect((await afterRestart.request("session.items.get", {
         sessionId,
-        entryId: userEntry.entry.id,
-        contentId: userEntry.entry.contentId,
+        itemId: userItem.id,
       })).error?.code).toBe(-32004)
-      expect((await afterRestart.request("session.semantics.page", {
+      expect((await afterRestart.request("session.items.list", {
         sessionId,
-        object: "entries",
+        includeContext: true,
         revision: firstPage.result.revision,
         cursor: firstPage.result.nextCursor,
         limit: 2,
@@ -346,15 +362,15 @@ describe("bounded semantic reads", () => {
       const revokedDb = new Database(server.databasePath)
       revokedDb.run("UPDATE api_tokens SET revoked_at = 1 WHERE name = 'revoked-usage'")
       revokedDb.close()
-      expect((await revoked.request("session.modelCalls.usage", {
+      expect((await revoked.request("diagnostics.modelCalls.usage", {
         sessionId,
         modelCallIds: survivingCalls,
       })).error?.code).toBe(-32001)
       await revoked.waitClosed()
-      const stale = await afterRestart.request("session.semantics.page", {
+      const stale = await afterRestart.request("session.items.list", {
         sessionId,
-        object: "entries",
-        revision: first.result.revision,
+        includeContext: true,
+        revision: withContext.result.revision,
         limit: 1,
       })
       expect(stale.error?.code).toBe(-32005)
@@ -363,7 +379,7 @@ describe("bounded semantic reads", () => {
     }
   }, 30_000)
 
-  test("exposes peer-session sender identity on user semantic entries", async () => {
+  test("exposes peer-session sender identity on user session items", async () => {
     const model = new FakeModel()
     const server = new TestServer({ shell: "deny" }, {
       models,
@@ -371,7 +387,7 @@ describe("bounded semantic reads", () => {
       modelPort: model,
       tools: () => testTools(),
     })
-    const token = server.token("semantic-peer")
+    const token = server.token("items-peer")
     try {
       await server.start()
       const client = await connect(server.url, token)
@@ -385,15 +401,15 @@ describe("bounded semantic reads", () => {
       await client.request("session.input", { sessionId: sourceSessionId, text: "notify peer" })
       await waitFor("both sessions finish", async () => {
         const hub = await server.hub()
-        const sourceDone = hub.store.eventsAfter(sourceSessionId, 0).some((event) => event.event.type === "RUN_FINISHED")
-        const targetDone = hub.store.eventsAfter(targetSessionId, 0).some((event) => event.event.type === "RUN_FINISHED")
+        const sourceDone = hub.store.eventsAfter(sourceSessionId, 0).some((event) => event.event.type === "TURN_FINISHED")
+        const targetDone = hub.store.eventsAfter(targetSessionId, 0).some((event) => event.event.type === "TURN_FINISHED")
         return sourceDone && targetDone ? true : undefined
       })
-      const targetPage = await client.request("session.semantics.page", { sessionId: targetSessionId, object: "entries", limit: 10 })
+      const targetPage = await client.request("session.items.list", { sessionId: targetSessionId, limit: 10 })
       expect(targetPage.error).toBeUndefined()
-      expect(Schema.decodeUnknownExit(SemanticPage)(targetPage.result)._tag).toBe("Success")
-      const peerUserEntry = targetPage.result.items.find((item: { entry: { kind: string } }) => item.entry.kind === "user-message")
-      expect(peerUserEntry.entry.sender).toEqual({
+      expect(Schema.decodeUnknownExit(ItemsPage)(targetPage.result)._tag).toBe("Success")
+      const peerUserItem = targetPage.result.items.find((item: { kind: string }) => item.kind === "user")
+      expect(peerUserItem.sender).toEqual({
         kind: "session",
         sessionId: sourceSessionId,
         title: "untitled",
@@ -404,7 +420,7 @@ describe("bounded semantic reads", () => {
     }
   }, 30_000)
 
-  test("pages backward from the tail for entries, turns, and contexts and supports inline compact and tail subscribe replay", async () => {
+  test("pages backward from the tail for items, turns, and snapshots, filters legacy non-v3 event rows, and supports inline compact and tail subscribe replay", async () => {
     const model = new FakeModel()
     const server = new TestServer({ shell: "deny" }, {
       models,
@@ -412,7 +428,7 @@ describe("bounded semantic reads", () => {
       modelPort: model,
       tools: () => testTools(),
     })
-    const token = server.token("semantic-backward-tail")
+    const token = server.token("items-backward-tail")
     try {
       await server.start()
       const client = await connect(server.url, token)
@@ -421,7 +437,7 @@ describe("bounded semantic reads", () => {
       model.next(say("first answer"))
       await client.request("session.input", { sessionId, text: "first prompt" })
       await waitFor("first turn", async () =>
-        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "RUN_FINISHED").length === 1
+        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "TURN_FINISHED").length === 1
           ? true
           : undefined,
       )
@@ -429,51 +445,66 @@ describe("bounded semantic reads", () => {
       model.next(say("second answer"))
       await client.request("session.input", { sessionId, text: "second prompt" })
       await waitFor("second turn", async () =>
-        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "RUN_FINISHED").length === 2
+        (await server.hub()).store.eventsAfter(sessionId, 0).filter((e) => e.event.type === "TURN_FINISHED").length === 2
           ? true
           : undefined,
       )
 
-      // Forward full entries list vs backward 2-by-2 traversal must produce identical ascending order.
-      const allForward = await client.request("session.semantics.page", { sessionId, object: "entries", limit: 50 })
+      // Inject legacy Protocol v2 rows into events table: eventsAfter and fork must skip them without breaking reads.
+      const db = new Database(server.databasePath)
+      const maxSeq = (db.query<{ s: number }, [string]>("SELECT max(seq) AS s FROM events WHERE session_id = ?").get(sessionId)?.s ?? 0) + 1
+      db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)").run(
+        sessionId,
+        maxSeq,
+        Date.now(),
+        JSON.stringify({ type: "TEXT_MESSAGE_CONTENT", modelCallId: "legacy", messageId: "m-legacy", delta: "old v2" }),
+      )
+      db.query("UPDATE sessions SET next_seq = ? WHERE id = ?").run(maxSeq + 1, sessionId)
+      db.close()
+
+      const filteredEvents = (await server.hub()).store.eventsAfter(sessionId, 0)
+      expect(filteredEvents.some((e) => (e.event as { type: string }).type === "TEXT_MESSAGE_CONTENT")).toBe(false)
+
+      // Forward full items list vs backward 2-by-2 traversal must produce identical ascending order.
+      const allForward = await client.request("session.items.list", { sessionId, includeContext: true, limit: 50 })
       expect(allForward.error).toBeUndefined()
-      const forwardIds = allForward.result.items.map((item: { entry: { id: string } }) => item.entry.id)
+      const forwardIds = allForward.result.items.map((item: { id: string }) => item.id)
 
       const collectedBack: Array<string> = []
       let cursor: string | undefined
       let revision: string | undefined
       for (let guard = 0; guard < 20; guard++) {
-        const page = await client.request("session.semantics.page", {
+        const page = await client.request("session.items.list", {
           sessionId,
-          object: "entries",
+          includeContext: true,
           direction: "backward",
           limit: 2,
           ...(revision === undefined ? {} : { revision }),
           ...(cursor === undefined ? {} : { cursor }),
         })
         expect(page.error).toBeUndefined()
-        expect(Schema.decodeUnknownExit(SemanticPage)(page.result)._tag).toBe("Success")
+        expect(Schema.decodeUnknownExit(ItemsPage)(page.result)._tag).toBe("Success")
         revision = page.result.revision
-        const ids = page.result.items.map((item: { entry: { id: string } }) => item.entry.id)
+        const ids = page.result.items.map((item: { id: string }) => item.id)
         collectedBack.unshift(...ids)
         if (page.result.nextCursor === null) break
         cursor = page.result.nextCursor
       }
       expect(collectedBack).toEqual(forwardIds)
 
-      // Backward paging for turns and contexts returns newest items in ascending order.
-      const tailTurn = await client.request("session.semantics.page", {
+      // Backward paging for turns and snapshots returns newest items in ascending order.
+      const tailTurn = await client.request("session.turns.list", {
         sessionId,
-        object: "turns",
         direction: "backward",
         limit: 1,
       })
       expect(tailTurn.error).toBeUndefined()
-      expect(tailTurn.result.items).toHaveLength(1)
-      expect(tailTurn.result.items[0].position).toBe(2)
+      expect(Schema.decodeUnknownExit(TurnsPage)(tailTurn.result)._tag).toBe("Success")
+      expect(tailTurn.result.turns).toHaveLength(1)
+      expect(tailTurn.result.turns[0].position).toBe(2)
       expect(tailTurn.result.nextCursor).toBe("turns:2")
 
-      const tailSnapshot = await client.request("session.checkpointWindows.snapshots", {
+      const tailSnapshot = await client.request("diagnostics.checkpointWindows.snapshots", {
         sessionId,
         direction: "backward",
         limit: 1,
@@ -482,12 +513,12 @@ describe("bounded semantic reads", () => {
       expect(tailSnapshot.result.items).toHaveLength(1)
       expect(tailSnapshot.result.nextCursor).toBe("snapshots:1")
 
-      // Inline compact replay returns compacted events directly; tail replay on finished idle session returns 0 events.
+      // Inline compact replay returns compacted v3 events directly; tail replay on finished idle session returns 0 events.
       const compactSub = await client.request("session.subscribe", { sessionId, replay: "compact" })
       expect(compactSub.error).toBeUndefined()
       expect(Array.isArray(compactSub.result.events)).toBe(true)
       expect(compactSub.result.events.length).toBeGreaterThan(0)
-      expect(compactSub.result.events.at(-1).seq).toBe(compactSub.result.session.lastSeq)
+      expect(compactSub.result.events.some((e: { event: { type: string } }) => e.event.type === "TEXT_MESSAGE_CONTENT")).toBe(false)
 
       const tailSub = await client.request("session.subscribe", { sessionId, replay: "tail" })
       expect(tailSub.error).toBeUndefined()

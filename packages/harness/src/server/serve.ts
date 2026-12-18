@@ -1,13 +1,12 @@
 import { Context, Effect, Layer } from "effect"
-import { ConnectionManager, type ManagedConnectionConfig } from "../relay/manager.ts"
+import { ConnectionManager, type ManagedConnectionConfig } from "../remote/manager.ts"
 import { sessionHandlers } from "../sessions/handlers.ts"
 import { senderOwner } from "../sessions/hub-helpers.ts"
 import { Sessions } from "../sessions/hub.ts"
 import { Store } from "../store/database.ts"
 import { startWebSocketServer, type WebSocketServer, type WebSocketServerOptions } from "./websocket.ts"
 
-export interface ServeRelayLimits {
-  readonly maxConcurrentStreams: number
+export interface ServeRemoteLimits {
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
 }
@@ -17,15 +16,14 @@ export interface ServeOptions {
   readonly port: number
   readonly serverRevision?: string
   readonly connections?: ReadonlyArray<ManagedConnectionConfig>
-  readonly relayLimits?: ServeRelayLimits
+  readonly relayLimits?: ServeRemoteLimits
 }
 
 export interface ProtocolServerHandle extends WebSocketServer {
   readonly connections: ConnectionManager
 }
 
-const DEFAULT_RELAY_LIMITS: ServeRelayLimits = {
-  maxConcurrentStreams: 64,
+const DEFAULT_REMOTE_LIMITS: ServeRemoteLimits = {
   maxFrameBytes: 2 * 1024 * 1024,
   reconnectMaxMs: 30_000,
 }
@@ -64,7 +62,7 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
         const stagedUploadOriginal: WebSocketServerOptions["stagedUploadOriginal"] = (principal, uploadId) =>
           hub.attachments.stagedUploadOriginal(senderOwner(principal), uploadId, Date.now())
 
-        const limits = options.relayLimits ?? DEFAULT_RELAY_LIMITS
+        const limits = options.relayLimits ?? DEFAULT_REMOTE_LIMITS
 
         return yield* Effect.acquireRelease(
           Effect.promise(async () => {
@@ -85,7 +83,6 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
               onClose,
               retainedOriginal,
               stagedUploadOriginal,
-              maxConcurrentStreams: limits.maxConcurrentStreams,
               maxFrameBytes: limits.maxFrameBytes,
               reconnectMaxMs: limits.reconnectMaxMs,
             })

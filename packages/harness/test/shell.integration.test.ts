@@ -10,7 +10,7 @@ import { holderScript, LeftGroup } from "../src/tools/shell/groups.ts"
 import { ShellProcesses, shellTools } from "../src/tools/shell/index.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools, gate, hold, say } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, hold, say, toolResults } from "./support/agent.ts"
 
 const options = { yieldMs: 10_000, maxOutputTokens: 10_000 }
 
@@ -100,7 +100,7 @@ describe("shell processes", () => {
         )
         h.input(id, "produce output")
         await h.turnsEnded(id, 1)
-        const result = ofType(h.events(id), "TOOL_CALL_RESULT")[0]
+        const result = toolResults(h.events(id))[0]!
         expect(result.content).toContain("The retained capture is available at references/")
         expect(result.content).toContain("Capture loss:")
         const row = h.db.query<{ name: string; capture_loss_bytes: number }, [string]>(
@@ -111,7 +111,7 @@ describe("shell processes", () => {
         const retained = readFileSync(join(h.sessionDir(id), "references", row!.name), "utf8")
         expect(retained).toContain("line-1\n")
         expect(retained).toContain("line-200000\n")
-        const run = ofType(h.events(id), "RUN_STARTED")[0].runId
+        const run = ofType(h.events(id), "TURN_STARTED")[0].runId
         const fork = h.hub.fork(id, run).id
         await h.restart()
         h.model.next(say("rewound"))
@@ -125,7 +125,7 @@ describe("shell processes", () => {
         )
         h.input(fork, "read the retained command output")
         await h.turnsEnded(fork, 1)
-        expect(ofType(h.events(fork), "TOOL_CALL_RESULT").at(-1).content).toContain("line-200000")
+        expect(toolResults(h.events(fork)).at(-1)!.content).toContain("line-200000")
       },
     )
   }, 30_000)
@@ -142,7 +142,7 @@ describe("shell processes", () => {
       h.input(id, "run")
       const request = await waitFor("the shell request", () => ofType(h.events(id), "PERMISSION_REQUESTED")[0])
       expect(request).toMatchObject({ permission: "shell", subjects: ["read line; echo got:$line"], patterns: ["read line; echo got:$line"] })
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
+      expect(toolResults(h.events(id))[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
       h.model.next(say("waiting"))
       h.answer(id, request.requestId, "once")
       await h.turnsEnded(id, 1)
@@ -151,7 +151,7 @@ describe("shell processes", () => {
       h.input(id, "answer it")
       await h.turnsEnded(id, 2)
       expect(ofType(h.events(id), "PERMISSION_REQUESTED")).toHaveLength(1)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT").at(-1).content).toContain("got:hi")
+      expect(toolResults(h.events(id)).at(-1)!.content).toContain("got:hi")
     })
   }, 30_000)
 
@@ -208,7 +208,7 @@ describe("shell processes", () => {
       h.model.next(callTools([{ name: "shell_command", args: { cmd: "pwd; ls -a" } }]), say("done"))
       h.input(fork, "where")
       await h.turnsEnded(fork, 2)
-      const result = h.events(fork).find((event) => event.event.type === "TOOL_CALL_RESULT")!.event as { content: string }
+      const result = toolResults(h.events(fork))[0]!
       const lines = output(result.content).split("\n")
       expect(lines[0]).toBe(realpathSync(h.sessionDir(fork)))
       expect(lines).toEqual(expect.arrayContaining(["memory", "research", "scratch", "timelines"]))
@@ -334,7 +334,7 @@ describe("shell limits", () => {
       h.model.next(callTools([{ name: "shell_write_stdin", args: { process_id: process, chars: "", yield_time_ms: 5_000 } }]), say("polled"))
       h.input(id, "poll")
       await h.turnsEnded(id, 2)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")[1].content).toEndWith(`Process running with process_id ${process}\nOutput:\nstarted\n`)
+      expect(toolResults(h.events(id))[1]!.content).toEndWith(`Process running with process_id ${process}\nOutput:\nstarted\n`)
     })
   }, 30_000)
 
@@ -347,7 +347,7 @@ describe("shell limits", () => {
       h.hub.cancel(id)
       await h.turnsEnded(id, 1)
       const [process] = processes.ids(id)
-      const result = ofType(h.events(id), "TOOL_CALL_RESULT")[0]
+      const result = toolResults(h.events(id))[0]!
       expect(result).toMatchObject({ outcome: "canceled" })
       expect(result.content).toBe(
         `The tool call was canceled by the user after it started; it may have had effects. Its process keeps running as process_id ${process}; poll it or write to it with shell_write_stdin.`,
@@ -355,7 +355,7 @@ describe("shell limits", () => {
       h.model.next(callTools([{ name: "shell_write_stdin", args: { process_id: process, chars: "", yield_time_ms: 5_000 } }]), say("polled"))
       h.input(id, "poll")
       await h.turnsEnded(id, 2)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")[1].content).toContain(`Process running with process_id ${process}\nOutput:\nstarted\n`)
+      expect(toolResults(h.events(id))[1]!.content).toContain(`Process running with process_id ${process}\nOutput:\nstarted\n`)
     })
   }, 30_000)
 
@@ -391,20 +391,20 @@ describe("shell processes after a history change", () => {
       h.model.next(say("second"))
       h.input(id, "second")
       await h.turnsEnded(id, 2)
-      const second = ofType(h.events(id), "RUN_STARTED").at(-1).runId
+      const second = ofType(h.events(id), "TURN_STARTED").at(-1).runId
       const open = gate()
       h.model.next(hold(open.promise, callTools([{ name: "shell_write_stdin", args: { process_id: process, chars: "", yield_time_ms: 5_000 } }])), say("polled"))
       h.hub.rewind(id, second, "poll it", h.sender)
       open.open()
-      await waitFor("the rerun", () => (ofType(h.events(id), "RUN_FINISHED").length === 2 && !h.hub.isRunning(id) ? true : undefined), 15_000)
+      await waitFor("the rerun", () => (ofType(h.events(id), "TURN_FINISHED").length === 2 && !h.hub.isRunning(id) ? true : undefined), 15_000)
       expect(processes.ids(id)).toEqual([process])
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT").at(-1).content).toContain(`Process running with process_id ${process}`)
+      expect(toolResults(h.events(id)).at(-1)!.content).toContain(`Process running with process_id ${process}`)
       const fork = h.hub.fork(id, undefined).id
       expect(processes.ids(fork)).toEqual([])
       h.model.next(callTools([{ name: "shell_write_stdin", args: { process_id: process, chars: "" } }]), say("none"))
       h.input(fork, "poll in the fork")
-      await waitFor("the fork's turn", () => (!h.hub.isRunning(fork) && ofType(h.events(fork), "RUN_FINISHED").length >= 3 ? true : undefined), 15_000)
-      expect(ofType(h.events(fork), "TOOL_CALL_RESULT").at(-1).content).toStartWith(`There is no process with process_id ${process} in this session`)
+      await waitFor("the fork's turn", () => (!h.hub.isRunning(fork) && ofType(h.events(fork), "TURN_FINISHED").length >= 3 ? true : undefined), 15_000)
+      expect(toolResults(h.events(fork)).at(-1)!.content).toStartWith(`There is no process with process_id ${process} in this session`)
     })
   }, 30_000)
 })

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import { Redacted } from "effect"
 import type { ConnectionStatusSnapshot } from "../daemon/ipc.ts"
 import type { Connection, Handlers, WebSocketServerOptions } from "../server/websocket.ts"
-import { RelayClient, startRelayClient, type RelaySocketFactory } from "./client.ts"
+import { RemoteClient, startRemoteClient, type RemoteSocketFactory } from "./client.ts"
 
 export interface ManagedConnectionConfig {
   readonly name: string
@@ -19,19 +19,18 @@ export interface ConnectionManagerOptions {
   readonly onInternalError?: (method: string, failure: unknown) => void
   readonly retainedOriginal?: WebSocketServerOptions["retainedOriginal"]
   readonly stagedUploadOriginal?: WebSocketServerOptions["stagedUploadOriginal"]
-  readonly maxConcurrentStreams: number
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
-  readonly connectSocket?: RelaySocketFactory
+  readonly connectSocket?: RemoteSocketFactory
 }
 
 interface ManagedEntry {
   config: ManagedConnectionConfig
-  client: RelayClient | null
+  client: RemoteClient | null
 }
 
 /**
- * Manages concurrent named outbound remote connections (`RelayClient` instances)
+ * Manages concurrent named outbound remote connections (`RemoteClient` instances)
  * with hot-reload reconciliation that leaves unchanged connections untouched.
  */
 export class ConnectionManager {
@@ -50,11 +49,11 @@ export class ConnectionManager {
     return run
   }
 
-  private createClient(config: ManagedConnectionConfig): RelayClient {
+  private createClient(config: ManagedConnectionConfig): RemoteClient {
     if (config.token === null) {
       throw new Error(`connection ${config.name} is enabled without a connector token`)
     }
-    return startRelayClient({
+    return startRemoteClient({
       db: this.options.db,
       connectionName: config.name,
       url: config.url,
@@ -67,7 +66,6 @@ export class ConnectionManager {
       ...(this.options.stagedUploadOriginal === undefined
         ? {}
         : { stagedUploadOriginal: this.options.stagedUploadOriginal }),
-      maxConcurrentStreams: this.options.maxConcurrentStreams,
       maxFrameBytes: this.options.maxFrameBytes,
       reconnectMaxMs: this.options.reconnectMaxMs,
       ...(this.options.connectSocket === undefined ? {} : { connectSocket: this.options.connectSocket }),
@@ -86,7 +84,6 @@ export class ConnectionManager {
       const desiredMap = new Map<string, ManagedConnectionConfig>()
       for (const config of desired) desiredMap.set(config.name, config)
 
-      // Stop and remove entries absent from desired config.
       for (const [name, entry] of [...this.entries.entries()]) {
         if (!desiredMap.has(name)) {
           await entry.client?.stop()
@@ -145,7 +142,6 @@ export class ConnectionManager {
             enabled: entry.config.enabled,
             status: "disabled" as const,
             rejectionCode: null,
-            activeStreams: 0,
             activeHttp: 0,
             reconnectAttempts: 0,
           }
@@ -157,7 +153,6 @@ export class ConnectionManager {
           enabled: true,
           status: snap.status,
           rejectionCode: snap.rejectionCode,
-          activeStreams: snap.activeStreams,
           activeHttp: snap.activeHttp,
           reconnectAttempts: snap.reconnectAttempts,
         }

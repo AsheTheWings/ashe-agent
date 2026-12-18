@@ -10,7 +10,7 @@ import {
   type Sources,
 } from "@ashe-agent/platform/inputs"
 import { modelConfigIssues, type ModelConfig } from "../models/registry.ts"
-import { validateRelayWebSocketUrl } from "../relay/url.ts"
+import { validateRemoteWebSocketUrl } from "../remote/url.ts"
 import { catalog, type Catalog, type Process } from "./catalog.ts"
 
 export { readProtectedFile, type FileRead, type InputIssue, type Sources }
@@ -41,7 +41,7 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
         Record<string, { readonly url: string; readonly tokenFile: string; readonly enabled?: boolean }>
       >
       for (const [name, entry] of Object.entries(connections)) {
-        const checked = validateRelayWebSocketUrl(entry.url, profile)
+        const checked = validateRemoteWebSocketUrl(entry.url, profile)
         if (Result.isFailure(checked)) {
           issues.push({
             input: catalog.connections.env,

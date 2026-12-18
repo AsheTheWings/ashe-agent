@@ -506,15 +506,17 @@ class AsheAgentHarborTest(unittest.TestCase):
 
             out_dir = logs_dir / "ashe-agent"
             out_dir.mkdir(parents=True)
+            auth = {"sessionId": "s-42", "title": "untitled", "model": {"id": "harbor/gpt-5.4", "temperature": None, "reasoningEffort": None}}
+            own = {"kind": "local"}
             (out_dir / "events.jsonl").write_text(
                 "\n".join([
-                    json.dumps({"sessionId": "s-42", "seq": 1, "timestamp": 1_700_000_000_000, "event": {"type": "INPUT_RECEIVED", "inputId": "i1", "text": "Create /app/ok.txt", "mode": "queue", "sender": {"kind": "human", "id": "owner"}}}),
+                    json.dumps({"sessionId": "s-42", "seq": 1, "timestamp": 1_700_000_000_000, "event": {"type": "ITEM_COMPLETED", "item": {"id": "i1", "contentId": "c-i1", "position": 1, "turnId": "r1", "authorship": auth, "ownership": own, "createdAt": 1_700_000_000_000, "kind": "user", "inputId": "i1", "sender": {"kind": "token", "tokenId": "tok-1", "name": "eval"}, "parts": [{"kind": "text", "text": "Create /app/ok.txt"}]}}}),
                     json.dumps({"sessionId": "s-42", "seq": 2, "timestamp": 1_700_000_001_000, "event": {"type": "MODEL_CALL_STARTED", "runId": "r1", "modelCallId": "c1", "ordinal": 1}}),
-                    json.dumps({"sessionId": "s-42", "seq": 3, "timestamp": 1_700_000_001_100, "event": {"type": "TOOL_CALL_START", "modelCallId": "c1", "toolCallId": "tc1", "toolCallName": "jira_lookup"}}),
-                    json.dumps({"sessionId": "s-42", "seq": 4, "timestamp": 1_700_000_001_200, "event": {"type": "TOOL_CALL_ARGS", "modelCallId": "c1", "toolCallId": "tc1", "delta": '{"id":"1"}'}}),
-                    json.dumps({"sessionId": "s-42", "seq": 5, "timestamp": 1_700_000_001_500, "event": {"type": "TOOL_CALL_RESULT", "modelCallId": "c1", "messageId": "tm1", "toolCallId": "tc1", "role": "tool", "content": "ok", "outcome": "success"}}),
+                    json.dumps({"sessionId": "s-42", "seq": 3, "timestamp": 1_700_000_001_100, "event": {"type": "ITEM_STARTED", "item": {"id": "it-tc1", "contentId": None, "position": None, "turnId": "r1", "authorship": auth, "ownership": own, "createdAt": 1_700_000_001_100, "kind": "tool", "tool": {"id": "tc1", "modelCallId": "c1", "providerCallId": "tc1", "parentInvocationId": None, "name": "jira_lookup", "arguments": {"id": "arg-tc1", "kind": "structured", "value": ""}, "startedAt": None, "settledAt": None, "outcome": None, "result": None, "captures": []}}}}),
+                    json.dumps({"sessionId": "s-42", "seq": 4, "timestamp": 1_700_000_001_200, "event": {"type": "ITEM_DELTA", "modelCallId": "c1", "itemId": "it-tc1", "field": "tool_args", "delta": '{"id":"1"}'}}),
+                    json.dumps({"sessionId": "s-42", "seq": 5, "timestamp": 1_700_000_001_500, "event": {"type": "ITEM_COMPLETED", "item": {"id": "it-tc1", "contentId": "c-tc1", "position": 2, "turnId": "r1", "authorship": auth, "ownership": own, "createdAt": 1_700_000_001_500, "kind": "tool", "tool": {"id": "tc1", "modelCallId": "c1", "providerCallId": "tc1", "parentInvocationId": None, "name": "jira_lookup", "arguments": {"id": "arg-tc1", "kind": "structured", "value": {"id": "1"}}, "startedAt": 1_700_000_001_200, "settledAt": 1_700_000_001_500, "outcome": "success", "result": {"content": [{"id": "rt-1", "kind": "text", "text": "ok"}], "structured": None}, "captures": []}}}}),
                     json.dumps({"sessionId": "s-42", "seq": 6, "timestamp": 1_700_000_002_000, "event": {"type": "MODEL_CALL_STARTED", "runId": "r1", "modelCallId": "c2", "ordinal": 2}}),
-                    json.dumps({"sessionId": "s-42", "seq": 7, "timestamp": 1_700_000_002_100, "event": {"type": "TEXT_MESSAGE_CONTENT", "modelCallId": "c2", "messageId": "m2", "delta": "Created /app/ok.txt."}}),
+                    json.dumps({"sessionId": "s-42", "seq": 7, "timestamp": 1_700_000_002_100, "event": {"type": "ITEM_DELTA", "modelCallId": "c2", "itemId": "m2", "field": "text", "delta": "Created /app/ok.txt."}}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -557,9 +559,10 @@ class AsheAgentHarborTest(unittest.TestCase):
                     "seq": 8,
                     "timestamp": 1_700_000_002_200,
                     "event": {
-                        "type": "TEXT_MESSAGE_CONTENT",
+                        "type": "ITEM_DELTA",
                         "modelCallId": "c2",
-                        "messageId": "m2",
+                        "itemId": "m2",
+                        "field": "text",
                         "delta": "x" * 300_000,
                     },
                 })

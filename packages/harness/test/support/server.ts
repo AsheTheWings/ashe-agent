@@ -6,8 +6,8 @@ import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { createApiToken } from "../../src/auth/credentials.ts"
 import type { AuxiliaryModels, Permission } from "../../src/inputs/shapes.ts"
 import type { MemoryLimits } from "../../src/memory/index.ts"
-import { ProtocolServer, type ServeRelayLimits } from "../../src/server/serve.ts"
-import type { ManagedConnectionConfig } from "../../src/relay/manager.ts"
+import { ProtocolServer, type ServeRemoteLimits } from "../../src/server/serve.ts"
+import type { ManagedConnectionConfig } from "../../src/remote/manager.ts"
 import type { ModelPort } from "../../src/agent/model.ts"
 import type { Tool } from "../../src/agent/tools.ts"
 import type { ConfiguredModel } from "../../src/models/registry.ts"
@@ -48,12 +48,11 @@ export type TestServerOptions = {
   readonly relay?: {
     readonly url: string
     readonly token: import("effect").Redacted.Redacted<string>
-    readonly maxConcurrentStreams: number
     readonly maxFrameBytes: number
     readonly reconnectMaxMs: number
   }
   readonly connections?: ReadonlyArray<ManagedConnectionConfig>
-  readonly relayLimits?: ServeRelayLimits
+  readonly relayLimits?: ServeRemoteLimits
 }
 
 /**
@@ -100,9 +99,22 @@ export class ScriptedRunner {
         const modelCallId = crypto.randomUUID()
         const messageId = crypto.randomUUID()
         context.emit({ type: "MODEL_CALL_STARTED", runId: context.turn.runId, modelCallId, ordinal: 1 })
-        context.emit({ type: "TEXT_MESSAGE_START", modelCallId, messageId, role: "assistant" })
-        context.emit({ type: "TEXT_MESSAGE_CONTENT", modelCallId, messageId, delta: message })
-        context.emit({ type: "TEXT_MESSAGE_END", modelCallId, messageId })
+        context.emit({
+          type: "ITEM_STARTED",
+          item: {
+            id: messageId,
+            contentId: null,
+            position: null,
+            turnId: context.turn.runId,
+            authorship: context.authorship,
+            ownership: { kind: "local" },
+            createdAt: Date.now(),
+            kind: "assistant",
+            modelCallId,
+            parts: [],
+          },
+        })
+        context.emit({ type: "ITEM_DELTA", modelCallId, itemId: messageId, field: "text", delta: message })
         context.emit({
           type: "MODEL_CALL_COMMITTED",
           runId: context.turn.runId,
@@ -178,12 +190,11 @@ export class TestServer {
       (this.options.relay === undefined
         ? undefined
         : [{ name: "default", url: this.options.relay.url, token: this.options.relay.token, enabled: true }])
-    const relayLimits: ServeRelayLimits | undefined =
+    const relayLimits: ServeRemoteLimits | undefined =
       this.options.relayLimits ??
       (this.options.relay === undefined
         ? undefined
         : {
-            maxConcurrentStreams: this.options.relay.maxConcurrentStreams,
             maxFrameBytes: this.options.relay.maxFrameBytes,
             reconnectMaxMs: this.options.relay.reconnectMaxMs,
           })
@@ -316,7 +327,9 @@ export class SessionView {
   }
 
   texts() {
-    return this.events.filter((event) => event.event.type === "TEXT_MESSAGE_CONTENT").map((event) => event.event.delta)
+    return this.events
+      .filter((event) => event.event.type === "ITEM_DELTA" && event.event.field === "text")
+      .map((event) => event.event.delta)
   }
 
   async waitFor(what: string, predicate: (view: SessionView) => boolean, timeoutMs = 10_000) {

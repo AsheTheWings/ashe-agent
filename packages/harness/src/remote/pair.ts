@@ -1,27 +1,27 @@
 import { Redacted, Result } from "effect"
 import { readProtectedFile, type Profile, type Sources } from "@ashe-agent/platform/inputs"
 import { writeProtectedSecret } from "@ashe-agent/platform/secrets"
-import { decodeRelayPairResponse, RELAY_PAIR_PATH } from "@ashe-agent/protocol"
-import { validateRelayPairBaseUrl, validateRelayWebSocketUrl } from "./url.ts"
+import { decodeRemotePairResponse, REMOTE_PAIR_PATH } from "@ashe-agent/protocol"
+import { validateRemotePairBaseUrl, validateRemoteWebSocketUrl } from "./url.ts"
 
-export interface RelayPairOutput {
+export interface RemotePairOutput {
   readonly harnessId: string
   readonly harnessRecordId: string
-  readonly relayUrl: string
+  readonly remoteUrl: string
   readonly tokenFile: string
 }
 
-export interface RelayPairFailure {
+export interface RemotePairFailure {
   readonly exitCode: 1 | 2
   readonly message: string
 }
 
-export interface ExecuteRelayPairOptions {
+export interface ExecuteRemotePairOptions {
   readonly baseUrl: string
   readonly pairToken?: string
   readonly pairTokenFile?: string
   readonly outputTokenFile: string
-  readonly profile: Profile
+  readonly profile?: Profile
   readonly harnessId: string
   readonly serverRevision: string
   readonly readFile: Sources["readFile"]
@@ -30,7 +30,7 @@ export interface ExecuteRelayPairOptions {
   readonly timeoutMs?: number
 }
 
-/** Derives a safe default connection name from an `http(s)://` hub URL's hostname. */
+/** Derives a safe default connection name from an `http(s)://` remote URL's hostname. */
 export const deriveConnectionName = (baseUrl: string): string => {
   try {
     const parsed = new URL(baseUrl)
@@ -43,15 +43,14 @@ export const deriveConnectionName = (baseUrl: string): string => {
 }
 
 /**
- * Exchanges a one-time pairing token with a remote hub for a durable connector
- * token, validating TLS on both endpoints and writing the connector token
- * using OS-native app-managed secret protection (`0600` on POSIX, DPAPI + owner-only
- * NTFS DACL on Windows).
+ * Exchanges a one-time pairing token with a remote client server for a durable
+ * connector token, validating TLS on both endpoints and writing the connector
+ * token using OS-native app-managed secret protection.
  */
-export const executeRelayPair = async (
-  options: ExecuteRelayPairOptions,
-): Promise<Result.Result<RelayPairOutput, RelayPairFailure>> => {
-  const baseUrlCheck = validateRelayPairBaseUrl(options.baseUrl, options.profile)
+export const executeRemotePair = async (
+  options: ExecuteRemotePairOptions,
+): Promise<Result.Result<RemotePairOutput, RemotePairFailure>> => {
+  const baseUrlCheck = validateRemotePairBaseUrl(options.baseUrl, options.profile)
   if (Result.isFailure(baseUrlCheck)) {
     return Result.fail({ exitCode: 2, message: `invalid inputs\n  url: ${baseUrlCheck.failure}` })
   }
@@ -87,7 +86,7 @@ export const executeRelayPair = async (
     })
   }
 
-  const endpoint = `${options.baseUrl.replace(/\/+$/, "")}${RELAY_PAIR_PATH}`
+  const endpoint = `${options.baseUrl.replace(/\/+$/, "")}${REMOTE_PAIR_PATH}`
   const fetchFn = options.fetch ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? 15_000
 
@@ -119,7 +118,7 @@ export const executeRelayPair = async (
     return Result.fail({ exitCode: 1, message: "pairing response is not valid JSON" })
   }
 
-  const decoded = decodeRelayPairResponse(body)
+  const decoded = decodeRemotePairResponse(body)
   if (Result.isFailure(decoded)) {
     return Result.fail({ exitCode: 1, message: "pairing response does not match the pairing contract" })
   }
@@ -129,9 +128,9 @@ export const executeRelayPair = async (
     return Result.fail({ exitCode: 1, message: "pairing returned an invalid connector token" })
   }
 
-  const relayUrlCheck = validateRelayWebSocketUrl(paired.relayUrl, options.profile)
-  if (Result.isFailure(relayUrlCheck)) {
-    return Result.fail({ exitCode: 1, message: `pairing returned an invalid relayUrl: ${relayUrlCheck.failure}` })
+  const remoteUrlCheck = validateRemoteWebSocketUrl(paired.remoteUrl, options.profile)
+  if (Result.isFailure(remoteUrlCheck)) {
+    return Result.fail({ exitCode: 1, message: `pairing returned an invalid remoteUrl: ${remoteUrlCheck.failure}` })
   }
 
   const writeToken = options.writeTokenFile ?? ((path: string, content: string) => writeProtectedSecret(path, content))
@@ -145,7 +144,7 @@ export const executeRelayPair = async (
   return Result.succeed({
     harnessId: options.harnessId,
     harnessRecordId: paired.harnessRecordId,
-    relayUrl: paired.relayUrl,
+    remoteUrl: paired.remoteUrl,
     tokenFile: options.outputTokenFile,
   })
 }

@@ -275,7 +275,7 @@ export const fetchSnapshotsAndUsage = async (
   const snapshots: Array<CheckpointWindowSnapshotSummary> = []
   let cursor: string | undefined
   for (;;) {
-    const page = await client.rpc("session.checkpointWindows.snapshots", {
+    const page = await client.rpc("diagnostics.checkpointWindows.snapshots", {
       sessionId,
       limit: 200,
       ...(cursor === undefined ? {} : { cursor }),
@@ -289,7 +289,7 @@ export const fetchSnapshotsAndUsage = async (
   for (let i = 0; i < snapshots.length; i += 100) {
     const ids = snapshots.slice(i, i + 100).map((s) => s.modelCallId)
     if (ids.length === 0) continue
-    const res = await client.rpc("session.modelCalls.usage", { sessionId, modelCallIds: ids })
+    const res = await client.rpc("diagnostics.modelCalls.usage", { sessionId, modelCallIds: ids })
     for (const u of res.usage) usageByCallId[u.modelCallId] = u
   }
 
@@ -317,7 +317,7 @@ export const fetchSnapshotsAndUsage = async (
           : [sorted[0]!, sorted[Math.floor(sorted.length / 2)]!, sorted[sorted.length - 1]!]
       for (const s of picks) {
         try {
-          const full = await client.rpc("session.checkpointWindows.snapshot", { sessionId, snapshotId: s.id })
+          const full = await client.rpc("diagnostics.checkpointWindows.snapshot", { sessionId, snapshotId: s.id })
           const est = full.snapshot.measurement.knownSubtotal
           const prov = usageByCallId[s.modelCallId]?.providerUsage?.inputTokens
           if (typeof est === "number" && typeof prov === "number" && prov > 0) {

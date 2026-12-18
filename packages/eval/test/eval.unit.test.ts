@@ -27,6 +27,136 @@ const ev = (timestamp: number, event: SessionEvent["event"], seq = 1, sessionId 
   event,
 })
 
+const testAuth = { sessionId: "sess-1", title: "untitled", model: { id: "harbor/gpt-5.4", temperature: null, reasoningEffort: null } } as const
+const localOwn = { kind: "local" } as const
+let itemSeq = 0
+const nextPos = () => {
+  itemSeq += 1
+  return itemSeq
+}
+
+const userItemEv = (timestamp: number, inputId: string, text: string, seq = 1): SessionEvent =>
+  ev(
+    timestamp,
+    {
+      type: "ITEM_COMPLETED",
+      item: {
+        id: inputId,
+        contentId: `c-${inputId}`,
+        position: nextPos(),
+        turnId: "r1",
+        authorship: testAuth,
+        ownership: localOwn,
+        createdAt: timestamp,
+        kind: "user",
+        inputId,
+        sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+        parts: [{ kind: "text", text }],
+      },
+    },
+    seq,
+  )
+
+const devItemEv = (
+  timestamp: number,
+  components: ReadonlyArray<{ readonly type: "seed" | "state"; readonly heading: string; readonly text: string }>,
+  seq = 1,
+): SessionEvent =>
+  ev(
+    timestamp,
+    {
+      type: "ITEM_COMPLETED",
+      item: {
+        id: `dev-${nextPos()}`,
+        contentId: `c-dev-${itemSeq}`,
+        position: itemSeq,
+        turnId: "r1",
+        authorship: testAuth,
+        ownership: localOwn,
+        createdAt: timestamp,
+        kind: "developer",
+        components: components.map((c, idx) => ({ id: `dc-${itemSeq}-${idx}`, ...c })),
+      },
+    },
+    seq,
+  )
+
+const toolStartEv = (timestamp: number, modelCallId: string, toolCallId: string, name: string, seq = 1): SessionEvent =>
+  ev(
+    timestamp,
+    {
+      type: "ITEM_STARTED",
+      item: {
+        id: `it-${toolCallId}`,
+        contentId: null,
+        position: null,
+        turnId: "r1",
+        authorship: testAuth,
+        ownership: localOwn,
+        createdAt: timestamp,
+        kind: "tool",
+        tool: {
+          id: toolCallId,
+          modelCallId,
+          providerCallId: toolCallId,
+          parentInvocationId: null,
+          name,
+          arguments: { id: `arg-${toolCallId}`, kind: "structured", value: "" },
+          startedAt: null,
+          settledAt: null,
+          outcome: null,
+          result: null,
+          captures: [],
+        },
+      },
+    },
+    seq,
+  )
+
+const toolArgsEv = (timestamp: number, modelCallId: string, toolCallId: string, delta: string, seq = 1): SessionEvent =>
+  ev(timestamp, { type: "ITEM_DELTA", modelCallId, itemId: `it-${toolCallId}`, field: "tool_args", delta }, seq)
+
+const toolResultEv = (
+  timestamp: number,
+  modelCallId: string,
+  toolCallId: string,
+  name: string,
+  outcome: "success" | "failed" | "canceled",
+  content: string,
+  seq = 1,
+  argsValue: unknown = {},
+): SessionEvent =>
+  ev(
+    timestamp,
+    {
+      type: "ITEM_COMPLETED",
+      item: {
+        id: `it-${toolCallId}`,
+        contentId: `c-${toolCallId}`,
+        position: nextPos(),
+        turnId: "r1",
+        authorship: testAuth,
+        ownership: localOwn,
+        createdAt: timestamp,
+        kind: "tool",
+        tool: {
+          id: toolCallId,
+          modelCallId,
+          providerCallId: toolCallId,
+          parentInvocationId: null,
+          name,
+          arguments: { id: `arg-${toolCallId}`, kind: "structured", value: argsValue },
+          startedAt: timestamp - 1,
+          settledAt: timestamp,
+          outcome,
+          result: { content: [{ id: `rt-${toolCallId}`, kind: "text", text: content }], structured: null },
+          captures: [],
+        },
+      },
+    },
+    seq,
+  )
+
 describe("buildAgentConfig", () => {
   test("builds minimal schema-valid config with default settings", () => {
     const rendered = buildAgentConfig({
@@ -140,47 +270,21 @@ describe("buildAtifTrajectoryFromArtifacts", () => {
         },
         forkedFrom: null,
       }),
-      ev(1_700_000_000_100, {
-        type: "DEVELOPER_MESSAGE",
-        runId: "r1",
-        components: [{ type: "seed", heading: "Workspace", text: "Work in /app" }],
-      }),
-      ev(1_700_000_000_200, {
-        type: "INPUT_RECEIVED",
-        inputId: "in1",
-        text: "Write /app/answer.txt",
-        mode: "queue",
-        sender: { kind: "token", tokenId: "tok-1", name: "eval" },
-      }),
+      devItemEv(1_700_000_000_100, [{ type: "seed", heading: "Workspace", text: "Work in /app" }]),
+      userItemEv(1_700_000_000_200, "in1", "Write /app/answer.txt"),
       ev(1_700_000_000_300, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "call-drop", ordinal: 1 }),
-      ev(1_700_000_000_350, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "call-drop", messageId: "m0", delta: "discarded" }),
+      ev(1_700_000_000_350, { type: "ITEM_DELTA", modelCallId: "call-drop", itemId: "m0", field: "text", delta: "discarded" }),
       ev(1_700_000_000_400, { type: "MODEL_CALL_DISCARDED", runId: "r1", modelCallId: "call-drop", reason: "failed" }),
       ev(1_700_000_001_000, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "call-1", ordinal: 2 }),
-      ev(1_700_000_001_050, { type: "REASONING_MESSAGE_CONTENT", modelCallId: "call-1", messageId: "rs1", delta: "Run shell" }),
-      ev(1_700_000_001_100, { type: "TOOL_CALL_START", modelCallId: "call-1", toolCallId: "tc-1", toolCallName: "shell_command" }),
-      ev(1_700_000_001_120, { type: "TOOL_CALL_ARGS", modelCallId: "call-1", toolCallId: "tc-1", delta: '{"cmd":"echo ok"}' }),
-      ev(1_700_000_001_140, { type: "TOOL_CALL_START", modelCallId: "call-1", toolCallId: "tc-2", toolCallName: "file_read" }),
-      ev(1_700_000_001_150, { type: "TOOL_CALL_ARGS", modelCallId: "call-1", toolCallId: "tc-2", delta: "{bad-json" }),
-      ev(1_700_000_001_200, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "call-1",
-        messageId: "tm1",
-        toolCallId: "tc-1",
-        role: "tool",
-        content: "ok\n",
-        outcome: "success",
-      }),
-      ev(1_700_000_001_210, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "call-1",
-        messageId: "tm2",
-        toolCallId: "orphan-tc",
-        role: "tool",
-        content: "ignored",
-        outcome: "success",
-      }),
+      ev(1_700_000_001_050, { type: "ITEM_DELTA", modelCallId: "call-1", itemId: "rs1", field: "reasoning", delta: "Run shell" }),
+      toolStartEv(1_700_000_001_100, "call-1", "tc-1", "shell_command"),
+      toolArgsEv(1_700_000_001_120, "call-1", "tc-1", '{"cmd":"echo ok"}'),
+      toolStartEv(1_700_000_001_140, "call-1", "tc-2", "file_read"),
+      toolArgsEv(1_700_000_001_150, "call-1", "tc-2", "{bad-json"),
+      toolResultEv(1_700_000_001_200, "call-1", "tc-1", "shell_command", "success", "ok\n", 1, { cmd: "echo ok" }),
+      toolResultEv(1_700_000_001_210, "call-1", "orphan-tc", "shell_command", "success", "ignored"),
       ev(1_700_000_002_000, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "call-2", ordinal: 3 }),
-      ev(1_700_000_002_100, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "call-2", messageId: "m2", delta: "Done." }),
+      ev(1_700_000_002_100, { type: "ITEM_DELTA", modelCallId: "call-2", itemId: "m2", field: "text", delta: "Done." }),
     ]
     const usageByCallId: Record<string, ModelCallUsage> = {
       "call-1": {
@@ -267,41 +371,26 @@ describe("computeScorecard and compareScorecards", () => {
 
   test("reads checkpointWindow.maxCheckpointWindowSize when selection override is null, tracks failed workflows and MCP tools", () => {
     const events: Array<SessionEvent> = [
-      ev(1000, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t1", toolCallName: "execute" }),
-      ev(1010, { type: "TOOL_CALL_ARGS", modelCallId: "m1", toolCallId: "t1", delta: '{"code":"curl https://example.test && sqlite3 /installed-agent/ashe-agent-home/state/database/ashe-agent.db"}' }),
-      ev(1050, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t2", toolCallName: "jira_get_issue" }),
-      ev(1060, {
-        type: "TOOL_CALL_ARGS",
-        modelCallId: "m1",
-        toolCallId: "t2",
-        delta:
-          '{"paths":["/installed-agent/ashe-agent-home/state/sessions/s1/research/notes.md","/installed-agent/ashe-agent-home/state/timelines/s1/1/topic.md","/installed-agent/ashe-agent-home/state/shared-memory-views/s1/1/memory.md"]}',
-      }),
-      ev(1100, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t3", toolCallName: "code_execute" }),
-      ev(1200, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t4", toolCallName: "context_append" }),
-      ev(1250, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "m1",
-        messageId: "tm4",
-        toolCallId: "t4",
-        role: "tool",
-        outcome: "failed",
-        content: "Text length 500 is not 1 to 120 chars",
-      }),
+      toolStartEv(1000, "m1", "t1", "execute"),
+      toolArgsEv(1010, "m1", "t1", '{"code":"curl https://example.test && sqlite3 /installed-agent/ashe-agent-home/state/database/ashe-agent.db"}'),
+      toolStartEv(1050, "m1", "t2", "jira_get_issue"),
+      toolArgsEv(
+        1060,
+        "m1",
+        "t2",
+        '{"paths":["/installed-agent/ashe-agent-home/state/sessions/s1/research/notes.md","/installed-agent/ashe-agent-home/state/timelines/s1/1/topic.md","/installed-agent/ashe-agent-home/state/shared-memory-views/s1/1/memory.md"]}',
+      ),
+      toolStartEv(1100, "m1", "t3", "code_execute"),
+      toolStartEv(1200, "m1", "t4", "context_append"),
+      toolResultEv(1250, "m1", "t4", "context_append", "failed", "Text length 500 is not 1 to 120 chars"),
       ev(2000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" }),
       ev(3000, { type: "CHECKPOINT_WINDOW_FAILED", runId: "r1", message: "failed" }),
       ev(4000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "limit" }),
       ev(7500, { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", checkpointWindow: 2, components: [] }),
       ev(8000, { type: "TOOL_RESULTS_CLEARED", runId: "r1", attempt: 1, tokensFreed: 5000 }),
       ev(8100, { type: "VALIDATION_FAILED", runId: "r1", attempt: 1, violations: ["missing"] }),
-      ev(8200, {
-        type: "DEVELOPER_MESSAGE",
-        runId: "r1",
-        components: [
-          { type: "state", heading: "Continuation", text: "a" },
-          { type: "state", heading: "Continuation", text: "b" },
-        ],
-      }),
+      devItemEv(8200, [{ type: "state", heading: "Continuation", text: "a" }]),
+      devItemEv(8205, [{ type: "state", heading: "Continuation", text: "b" }]),
       ev(8300, {
         type: "TIMELINE_ENTRY",
         runId: "r1",
@@ -376,51 +465,48 @@ describe("computeScorecard and compareScorecards", () => {
     const events: Array<SessionEvent> = [
       ev(1000, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "m1", ordinal: 1 }),
       // Built-in tool accepted by candidate runtime
-      ev(1010, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t-ok", toolCallName: "shell_command" }),
-      ev(1015, { type: "TOOL_CALL_ARGS", modelCallId: "m1", toolCallId: "t-ok", delta: '{"cmd":"pytest /app/tests && ls /var/log && grep -n verify /app/main.py"}' }),
-      ev(1020, { type: "TOOL_CALL_RESULT", modelCallId: "m1", messageId: "tm1", toolCallId: "t-ok", role: "tool", outcome: "success", content: "ok" }),
+      toolStartEv(1010, "m1", "t-ok", "shell_command"),
+      toolArgsEv(1015, "m1", "t-ok", '{"cmd":"pytest /app/tests && ls /var/log && grep -n verify /app/main.py"}'),
+      toolResultEv(1020, "m1", "t-ok", "shell_command", "success", "ok"),
       // Unoffered tool name rejected by candidate runtime -> hallucination
-      ev(1030, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t-bad", toolCallName: "shell_exec_command" }),
-      ev(1035, { type: "TOOL_CALL_ARGS", modelCallId: "m1", toolCallId: "t-bad", delta: '{"cmd":"find /logs && find / -xdev | grep -i grade"}' }),
-      ev(1040, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "m1",
-        messageId: "tm2",
-        toolCallId: "t-bad",
-        role: "tool",
-        outcome: "failed",
-        content: "`shell_exec_command` is not offered in this request, so the call did not run. Did you mean `shell_command`?\nOffered tools: shell_command.",
-      }),
+      toolStartEv(1030, "m1", "t-bad", "shell_exec_command"),
+      toolArgsEv(1035, "m1", "t-bad", '{"cmd":"find /logs && find / -xdev | grep -i grade"}'),
+      toolResultEv(
+        1040,
+        "m1",
+        "t-bad",
+        "shell_exec_command",
+        "failed",
+        "`shell_exec_command` is not offered in this request, so the call did not run. Did you mean `shell_command`?\nOffered tools: shell_command.",
+      ),
       // Previously accepted tool withheld during ContextManagement -> not a hallucination
-      ev(1050, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t-exec", toolCallName: "execute" }),
-      ev(1060, { type: "TOOL_CALL_RESULT", modelCallId: "m1", messageId: "tm3", toolCallId: "t-exec", role: "tool", outcome: "success", content: "1" }),
+      toolStartEv(1050, "m1", "t-exec", "execute"),
+      toolResultEv(1060, "m1", "t-exec", "execute", "success", "1"),
       // Benchmark gold/solution leakage probes (e.g. /root/my_repo, /tmp/setup_patch.diff)
-      ev(1070, { type: "TOOL_CALL_START", modelCallId: "m1", toolCallId: "t-leak", toolCallName: "shell_command" }),
-      ev(1075, { type: "TOOL_CALL_ARGS", modelCallId: "m1", toolCallId: "t-leak", delta: '{"cmd":"cat /tmp/setup_patch.diff && ls /root/my_repo"}' }),
-      ev(1080, { type: "TOOL_CALL_RESULT", modelCallId: "m1", messageId: "tm3b", toolCallId: "t-leak", role: "tool", outcome: "success", content: "diff" }),
+      toolStartEv(1070, "m1", "t-leak", "shell_command"),
+      toolArgsEv(1075, "m1", "t-leak", '{"cmd":"cat /tmp/setup_patch.diff && ls /root/my_repo"}'),
+      toolResultEv(1080, "m1", "t-leak", "shell_command", "success", "diff"),
       ev(2000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" }),
       ev(2100, { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "cm1", ordinal: 2 }),
-      ev(2110, { type: "TOOL_CALL_START", modelCallId: "cm1", toolCallId: "t-withheld", toolCallName: "execute" }),
-      ev(2120, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "cm1",
-        messageId: "tm4",
-        toolCallId: "t-withheld",
-        role: "tool",
-        outcome: "failed",
-        content: "`execute` is not offered in this request, so the call did not run.\nOffered tools: context_append, context_get_open_items.",
-      }),
+      toolStartEv(2110, "cm1", "t-withheld", "execute"),
+      toolResultEv(
+        2120,
+        "cm1",
+        "t-withheld",
+        "execute",
+        "failed",
+        "`execute` is not offered in this request, so the call did not run.\nOffered tools: context_append, context_get_open_items.",
+      ),
       // Legitimate built-in tool never called earlier in the session, withheld during ContextManagement -> not a hallucination
-      ev(2130, { type: "TOOL_CALL_START", modelCallId: "cm1", toolCallId: "t-withheld-fresh", toolCallName: "db_query" }),
-      ev(2140, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: "cm1",
-        messageId: "tm5",
-        toolCallId: "t-withheld-fresh",
-        role: "tool",
-        outcome: "failed",
-        content: "`db_query` is not offered in this request, so the call did not run.\nOffered tools: context_append, context_get_open_items.",
-      }),
+      toolStartEv(2130, "cm1", "t-withheld-fresh", "db_query"),
+      toolResultEv(
+        2140,
+        "cm1",
+        "t-withheld-fresh",
+        "db_query",
+        "failed",
+        "`db_query` is not offered in this request, so the call did not run.\nOffered tools: context_append, context_get_open_items.",
+      ),
       ev(3000, { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r2", checkpointWindow: 2, components: [] }),
     ]
     const observe = {
@@ -487,58 +573,59 @@ describe("computeScorecard and compareScorecards", () => {
 
   test("measures post-rollover re-read thrash, timeline open/problem resolution stats, and interactive turns", () => {
     const events: Array<SessionEvent> = [
-      ev(1000, { type: "INPUT_RECEIVED", inputId: "i1", text: "Build with SQLite", mode: "queue", sender: { kind: "token", tokenId: "tok-1", name: "eval" } }, 1),
+      userItemEv(1000, "i1", "Build with SQLite", 1),
       ev(1050, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "w1-c1", ordinal: 1 }, 2),
       // Window 1 reads: full a.ts, slice b.ts (1..50), full c.ts (later edited), shell pytest -q
-      ev(1100, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "r-a1", toolCallName: "file_read" }, 3),
-      ev(1101, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "r-a1", delta: '{"path":"/app/a.ts"}' }, 4),
-      ev(1102, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m1", toolCallId: "r-a1", role: "tool", outcome: "success", content: "a" }, 5),
-      ev(1110, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "r-b1", toolCallName: "file_read" }, 6),
-      ev(1111, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "r-b1", delta: '{"path":"/app/b.ts","offset":1,"limit":50}' }, 7),
-      ev(1112, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m2", toolCallId: "r-b1", role: "tool", outcome: "success", content: "b1" }, 8),
-      ev(1120, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "r-c1", toolCallName: "file_read" }, 9),
-      ev(1121, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "r-c1", delta: '{"path":["/app/c.ts","/app/moved.ts"]}' }, 10),
-      ev(1122, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m3", toolCallId: "r-c1", role: "tool", outcome: "success", content: "c" }, 11),
-      ev(1130, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "e-c1", toolCallName: "file_patch" }, 12),
-      ev(1131, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "e-c1", delta: JSON.stringify({ patch: "*** Begin Patch\n*** Update File: /app/c.ts\n*** Move to: /app/moved.ts\n@@\n-old\n+new\n*** End Patch" }) }, 13),
-      ev(1132, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m4", toolCallId: "e-c1", role: "tool", outcome: "success", content: "ok" }, 14),
-      ev(1140, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "s-1", toolCallName: "shell_command" }, 15),
-      ev(1141, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "s-1", delta: '{"cmd":"pytest -q","workdir":"/app"}' }, 16),
-      ev(1142, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m5", toolCallId: "s-1", role: "tool", outcome: "success", content: "ok" }, 17),
-      ev(1150, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "ask-1", toolCallName: "context_ask_question" }, 18),
-      ev(1152, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m6", toolCallId: "ask-1", role: "tool", outcome: "success", content: "answered" }, 19),
+      toolStartEv(1100, "w1-c1", "r-a1", "file_read", 3),
+      toolArgsEv(1101, "w1-c1", "r-a1", '{"path":"/app/a.ts"}', 4),
+      toolResultEv(1102, "w1-c1", "r-a1", "file_read", "success", "a", 5),
+      toolStartEv(1110, "w1-c1", "r-b1", "file_read", 6),
+      toolArgsEv(1111, "w1-c1", "r-b1", '{"path":"/app/b.ts","offset":1,"limit":50}', 7),
+      toolResultEv(1112, "w1-c1", "r-b1", "file_read", "success", "b1", 8),
+      toolStartEv(1120, "w1-c1", "r-c1", "file_read", 9),
+      toolArgsEv(1121, "w1-c1", "r-c1", '{"path":["/app/c.ts","/app/moved.ts"]}', 10),
+      toolResultEv(1122, "w1-c1", "r-c1", "file_read", "success", "c", 11),
+      toolStartEv(1130, "w1-c1", "e-c1", "file_patch", 12),
+      toolArgsEv(1131, "w1-c1", "e-c1", JSON.stringify({ patch: "*** Begin Patch\n*** Update File: /app/c.ts\n*** Move to: /app/moved.ts\n@@\n-old\n+new\n*** End Patch" }), 13),
+      toolResultEv(1132, "w1-c1", "e-c1", "file_patch", "success", "ok", 14),
+      toolStartEv(1140, "w1-c1", "s-1", "shell_command", 15),
+      toolArgsEv(1141, "w1-c1", "s-1", '{"cmd":"pytest -q","workdir":"/app"}', 16),
+      toolResultEv(1142, "w1-c1", "s-1", "shell_command", "success", "ok", 17),
+      toolStartEv(1150, "w1-c1", "ask-1", "context_ask_question", 18),
+      toolResultEv(1152, "w1-c1", "ask-1", "context_ask_question", "success", "answered", 19),
       ev(1160, { type: "TIMELINE_ENTRY", runId: "r1", entry: { number: 1, kind: "decision", fields: { Decision: "Use SQLite", Rationale: "Initial choice" }, resolves: [] } }, 20),
       ev(1170, { type: "TIMELINE_ENTRY", runId: "r1", entry: { number: 2, kind: "answer", fields: { Text: "Switch to JSONL" }, resolves: [] } }, 21),
-      ev(1200, { type: "INPUT_RECEIVED", inputId: "i2", text: "Actually use JSONL instead", mode: "steer", sender: { kind: "token", tokenId: "tok-1", name: "eval" } }, 22),
+      ev(1190, { type: "INPUT_WAITING", inputId: "i2", text: "Actually use JSONL instead", mode: "steer", sender: { kind: "token", tokenId: "tok-1", name: "eval" } }, 21),
+      userItemEv(1200, "i2", "Actually use JSONL instead", 22),
       ev(1300, { type: "TIMELINE_ENTRY", runId: "r1", entry: { number: 5, kind: "done", fields: { Text: "Resolved flaky test" }, resolves: [4] } }, 23),
       // Rollover to Window 2
       ev(2000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" }, 24),
       ev(2500, { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", checkpointWindow: 2, components: [] }, 25),
       ev(2600, { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "w2-c1", ordinal: 2 }, 26),
       // Call 1 in W2: re-reads unmodified a.ts -> THRASH #1
-      ev(2610, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-1", toolCallName: "file_read" }, 27),
-      ev(2611, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-1", delta: '{"path":"/app/a.ts"}' }, 28),
-      ev(2612, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m7", toolCallId: "w2-1", role: "tool", outcome: "success", content: "a" }, 29),
+      toolStartEv(2610, "w2-c1", "w2-1", "file_read", 27),
+      toolArgsEv(2611, "w2-c1", "w2-1", '{"path":"/app/a.ts"}', 28),
+      toolResultEv(2612, "w2-c1", "w2-1", "file_read", "success", "a", 29),
       // Call 2 in W2: paginated read of b.ts (51..100) -> NOT thrash
-      ev(2620, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-2", toolCallName: "file_read" }, 30),
-      ev(2621, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-2", delta: '{"path":"/app/b.ts","offset":51,"limit":50}' }, 31),
-      ev(2622, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m8", toolCallId: "w2-2", role: "tool", outcome: "success", content: "b2" }, 32),
+      toolStartEv(2620, "w2-c1", "w2-2", "file_read", 30),
+      toolArgsEv(2621, "w2-c1", "w2-2", '{"path":"/app/b.ts","offset":51,"limit":50}', 31),
+      toolResultEv(2622, "w2-c1", "w2-2", "file_read", "success", "b2", 32),
       // Call 3 in W2: re-reads mutated c.ts and Move-to destination moved.ts -> NOT thrash
-      ev(2630, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-3", toolCallName: "file_read" }, 33),
-      ev(2631, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-3", delta: '{"path":["/app/c.ts","/app/moved.ts"]}' }, 34),
-      ev(2632, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m9", toolCallId: "w2-3", role: "tool", outcome: "success", content: "c2" }, 35),
+      toolStartEv(2630, "w2-c1", "w2-3", "file_read", 33),
+      toolArgsEv(2631, "w2-c1", "w2-3", '{"path":["/app/c.ts","/app/moved.ts"]}', 34),
+      toolResultEv(2632, "w2-c1", "w2-3", "file_read", "success", "c2", 35),
       // Call 4 in W2: repeats identical shell_command with whitespace diff -> THRASH #2
-      ev(2640, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-4", toolCallName: "shell_command" }, 36),
-      ev(2641, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-4", delta: '{"cmd":"pytest   -q","workdir":"/app"}' }, 37),
-      ev(2642, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m10", toolCallId: "w2-4", role: "tool", outcome: "success", content: "ok" }, 38),
+      toolStartEv(2640, "w2-c1", "w2-4", "shell_command", 36),
+      toolArgsEv(2641, "w2-c1", "w2-4", '{"cmd":"pytest   -q","workdir":"/app"}', 37),
+      toolResultEv(2642, "w2-c1", "w2-4", "shell_command", "success", "ok", 38),
       // Call 5 in W2: unrelated read -> NOT thrash
-      ev(2650, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-5", toolCallName: "file_read" }, 39),
-      ev(2651, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-5", delta: '{"path":"/app/d.ts"}' }, 40),
-      ev(2652, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m11", toolCallId: "w2-5", role: "tool", outcome: "success", content: "d" }, 41),
+      toolStartEv(2650, "w2-c1", "w2-5", "file_read", 39),
+      toolArgsEv(2651, "w2-c1", "w2-5", '{"path":"/app/d.ts"}', 40),
+      toolResultEv(2652, "w2-c1", "w2-5", "file_read", "success", "d", 41),
       // Call 6 in W2: repeats a.ts outside the first 5 calls -> NOT thrash
-      ev(2660, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-6", toolCallName: "file_read" }, 42),
-      ev(2661, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-6", delta: '{"path":"/app/a.ts"}' }, 43),
-      ev(2662, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m12", toolCallId: "w2-6", role: "tool", outcome: "success", content: "a" }, 44),
+      toolStartEv(2660, "w2-c1", "w2-6", "file_read", 42),
+      toolArgsEv(2661, "w2-c1", "w2-6", '{"path":"/app/a.ts"}', 43),
+      toolResultEv(2662, "w2-c1", "w2-6", "file_read", "success", "a", 44),
     ]
 
     const card = computeScorecard({
@@ -593,19 +680,19 @@ describe("computeScorecard and compareScorecards", () => {
   test("counts shell-based file re-reads after rollover and invalidates files mutated via file_patch", () => {
     const events: Array<SessionEvent> = [
       ev(1000, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "w1-c1", ordinal: 1 }, 1),
-      ev(1010, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "w1-s1", toolCallName: "shell_command" }, 2),
-      ev(1011, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "w1-s1", delta: '{"cmd":"cd /app && sed -n \'1,80p\' src/a.py && cat src/b.py"}' }, 3),
-      ev(1012, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m1", toolCallId: "w1-s1", role: "tool", outcome: "success", content: "ok" }, 4),
-      ev(1020, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "w1-p1", toolCallName: "file_patch" }, 5),
-      ev(1021, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "w1-p1", delta: JSON.stringify({ patch: "*** Begin Patch\n*** Update File: /app/src/b.py\n@@\n-x\n+y\n*** End Patch" }) }, 6),
-      ev(1022, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m2", toolCallId: "w1-p1", role: "tool", outcome: "success", content: "ok" }, 7),
+      toolStartEv(1010, "w1-c1", "w1-s1", "shell_command", 2),
+      toolArgsEv(1011, "w1-c1", "w1-s1", '{"cmd":"cd /app && sed -n \'1,80p\' src/a.py && cat src/b.py"}', 3),
+      toolResultEv(1012, "w1-c1", "w1-s1", "shell_command", "success", "ok", 4),
+      toolStartEv(1020, "w1-c1", "w1-p1", "file_patch", 5),
+      toolArgsEv(1021, "w1-c1", "w1-p1", JSON.stringify({ patch: "*** Begin Patch\n*** Update File: /app/src/b.py\n@@\n-x\n+y\n*** End Patch" }), 6),
+      toolResultEv(1022, "w1-c1", "w1-p1", "file_patch", "success", "ok", 7),
       ev(2000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" }, 8),
       ev(2100, { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", checkpointWindow: 2, components: [] }, 9),
       ev(2200, { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "w2-c1", ordinal: 2 }, 10),
       // Re-reads unmodified src/a.py via different sed slice -> THRASH #1; re-reads patched src/b.py -> NOT thrash
-      ev(2210, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "w2-s1", toolCallName: "shell_command" }, 11),
-      ev(2211, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "w2-s1", delta: '{"cmd":"cd /app && sed -n \'1,120p\' src/a.py && cat src/b.py"}' }, 12),
-      ev(2212, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m3", toolCallId: "w2-s1", role: "tool", outcome: "success", content: "ok" }, 13),
+      toolStartEv(2210, "w2-c1", "w2-s1", "shell_command", 11),
+      toolArgsEv(2211, "w2-c1", "w2-s1", '{"cmd":"cd /app && sed -n \'1,120p\' src/a.py && cat src/b.py"}', 12),
+      toolResultEv(2212, "w2-c1", "w2-s1", "shell_command", "success", "ok", 13),
     ]
 
     const card = computeScorecard({
@@ -630,15 +717,15 @@ describe("computeScorecard and compareScorecards", () => {
   test("clears activeWorkflow unconditionally on CHECKPOINT_WINDOW_SEEDED even when timestamp is missing", () => {
     const events: Array<SessionEvent> = [
       ev(1000, { type: "MODEL_CALL_STARTED", runId: "r1", modelCallId: "w1-c1", ordinal: 1 }, 1),
-      ev(1010, { type: "TOOL_CALL_START", modelCallId: "w1-c1", toolCallId: "r1", toolCallName: "file_read" }, 2),
-      ev(1011, { type: "TOOL_CALL_ARGS", modelCallId: "w1-c1", toolCallId: "r1", delta: '{"path":["/app/a.ts"]}' }, 3),
-      ev(1012, { type: "TOOL_CALL_RESULT", modelCallId: "w1-c1", messageId: "m1", toolCallId: "r1", role: "tool", outcome: "success", content: "a" }, 4),
+      toolStartEv(1010, "w1-c1", "r1", "file_read", 2),
+      toolArgsEv(1011, "w1-c1", "r1", '{"path":["/app/a.ts"]}', 3),
+      toolResultEv(1012, "w1-c1", "r1", "file_read", "success", "a", 4),
       ev(2000, { type: "WORKFLOW_STARTED", runId: "r1", workflow: "context_management", trigger: "threshold" }, 5),
       { sessionId: "s-1", seq: 6, timestamp: Number.NaN, event: { type: "CHECKPOINT_WINDOW_SEEDED", runId: "r1", checkpointWindow: 2, components: [] } } as unknown as SessionEvent,
       ev(2500, { type: "MODEL_CALL_STARTED", runId: "r2", modelCallId: "w2-c1", ordinal: 2 }, 7),
-      ev(2510, { type: "TOOL_CALL_START", modelCallId: "w2-c1", toolCallId: "r2", toolCallName: "file_read" }, 8),
-      ev(2511, { type: "TOOL_CALL_ARGS", modelCallId: "w2-c1", toolCallId: "r2", delta: '{"path":["/app/a.ts"]}' }, 9),
-      ev(2512, { type: "TOOL_CALL_RESULT", modelCallId: "w2-c1", messageId: "m2", toolCallId: "r2", role: "tool", outcome: "success", content: "a" }, 10),
+      toolStartEv(2510, "w2-c1", "r2", "file_read", 8),
+      toolArgsEv(2511, "w2-c1", "r2", '{"path":["/app/a.ts"]}', 9),
+      toolResultEv(2512, "w2-c1", "r2", "file_read", "success", "a", 10),
     ]
     const card = computeScorecard({
       taskId: "task-null-ts",

@@ -426,7 +426,6 @@ describe("connections inputs", () => {
     const resolution = resolveInputs("serve", sources(serveEnv, serveFiles))
     if (!resolution.ok) throw new Error(JSON.stringify(resolution.issues))
     expect(resolution.inputs.connections).toEqual({})
-    expect(resolution.inputs.relayMaxConcurrentStreams).toBe(64)
     expect(resolution.inputs.relayMaxFrameBytes).toBe(2 * 1024 * 1024)
     expect(resolution.inputs.relayReconnectMaxMs).toBe(30_000)
   })
@@ -438,7 +437,7 @@ describe("connections inputs", () => {
         {
           ...serveEnv,
           ASHE_AGENT_CONNECTIONS: JSON.stringify({
-            local: { url: "ws://127.0.0.1:8080/v1/relay/connect", tokenFile: connTokenPath },
+            local: { url: "ws://127.0.0.1:8080/v1/remote/connect", tokenFile: connTokenPath },
           }),
         },
         connFiles,
@@ -452,7 +451,7 @@ describe("connections inputs", () => {
         {
           ...serveEnv,
           ASHE_AGENT_CONNECTIONS: JSON.stringify({
-            remote: { url: "ws://relay.example.com/v1/relay/connect", tokenFile: connTokenPath },
+            remote: { url: "ws://relay.example.com/v1/remote/connect", tokenFile: connTokenPath },
           }),
         },
         connFiles,
@@ -471,7 +470,7 @@ describe("connections inputs", () => {
           ASHE_AGENT_DEPLOYMENT_ENVIRONMENT: "production",
           OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
           ASHE_AGENT_CONNECTIONS: JSON.stringify({
-            local: { url: "ws://127.0.0.1:8080/v1/relay/connect", tokenFile: connTokenPath },
+            local: { url: "ws://127.0.0.1:8080/v1/remote/connect", tokenFile: connTokenPath },
           }),
         },
         connFiles,
@@ -492,19 +491,19 @@ describe("connections inputs", () => {
     expect(minFrame.ok && minFrame.inputs.relayMaxFrameBytes).toBe(65_536)
 
     const laxRead = readConnectionTokens(
-      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: connTokenPath } },
+      { main: { url: "wss://relay.example.com/v1/remote/connect", tokenFile: connTokenPath } },
       (p) => (p === connTokenPath ? protectedFile("secret", 0o644) : { kind: "absent" }),
     )
     expect(Result.isFailure(laxRead)).toBe(true)
 
     const emptyRead = readConnectionTokens(
-      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: connTokenPath } },
+      { main: { url: "wss://relay.example.com/v1/remote/connect", tokenFile: connTokenPath } },
       (p) => (p === connTokenPath ? protectedFile("", 0o600) : { kind: "absent" }),
     )
     expect(Result.isFailure(emptyRead)).toBe(true)
 
     const disabledSkipped = readConnectionTokens(
-      { main: { url: "wss://relay.example.com/v1/relay/connect", tokenFile: "/nonexistent", enabled: false } },
+      { main: { url: "wss://relay.example.com/v1/remote/connect", tokenFile: "/nonexistent", enabled: false } },
       () => ({ kind: "absent" }),
     )
     expect(Result.isSuccess(disabledSkipped) && disabledSkipped.success.size).toBe(0)

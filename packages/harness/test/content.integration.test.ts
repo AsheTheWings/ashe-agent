@@ -7,7 +7,7 @@ import { PNG } from "pngjs"
 import { builtinTool } from "../src/agent/tools.ts"
 import { BoundedMediaConverter, ConversionError, type ConversionPort, type PdfConversionJob } from "../src/content/conversion.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
-import { AgentHarness, callTools, configuredModel, responsesInput, say } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, responsesInput, say, toolResults } from "./support/agent.ts"
 
 const main = join(import.meta.dir, "../src/main.ts")
 const limits = {
@@ -72,8 +72,7 @@ const imageOnly = () => {
 }
 
 
-const resultEvents = (h: AgentHarness, session: string) => h.events(session)
-  .flatMap(({ event }) => event.type === "TOOL_CALL_RESULT" ? [event as { content: unknown; outcome: string }] : [])
+const resultEvents = (h: AgentHarness, session: string) => toolResults(h.events(session))
 
   test("file_read retrieves full captured shell output from its retained reference", async () => {
     const captured = `retained-${"0".repeat(10_000)}`
@@ -171,7 +170,7 @@ const resultEvents = (h: AgentHarness, session: string) => h.events(session)
       h.model.next(callTools([{ name: "capture", args: {} }]), say("captured"))
       h.input(session, "capture")
       await h.turnsEnded(session, 1)
-      const run = h.events(session).flatMap(({ event }) => event.type === "RUN_STARTED" ? [event.runId] : [])[0]!
+      const run = h.events(session).flatMap(({ event }) => event.type === "TURN_STARTED" ? [event.runId] : [])[0]!
       const row = h.db.query<{ name: string }, [string]>(
         "SELECT name FROM content_references WHERE session_id = ?",
       ).get(session)!
@@ -218,10 +217,7 @@ const resultEvents = (h: AgentHarness, session: string) => h.events(session)
       h.model.next(callTools([{ name: "oversized", args: {} }]), say("continued"))
       h.input(session, "retain")
       await h.turnsEnded(session, 1)
-      const result = h.events(session).find(({ event }) => event.type === "TOOL_CALL_RESULT")!.event as {
-        content: unknown
-        outcome: string
-      }
+      const result = toolResults(h.events(session))[0]!
       expect(result).toMatchObject({ outcome: "success" })
       expect(String(result.content)).toContain("was not retained")
       expect(JSON.stringify(h.model.last().messages)).toContain("was not retained")
@@ -252,7 +248,7 @@ const resultEvents = (h: AgentHarness, session: string) => h.events(session)
     try {
       const session = h.create()
       h.db.run(`CREATE TRIGGER fail_result BEFORE INSERT ON events
-        WHEN json_extract(NEW.body, '$.type') = 'TOOL_CALL_RESULT'
+        WHEN json_extract(NEW.body, '$.type') = 'ITEM_COMPLETED' AND json_extract(NEW.body, '$.item.kind') = 'tool' AND json_extract(NEW.body, '$.item.tool.outcome') IS NOT NULL
         BEGIN SELECT RAISE(ABORT, 'injected canonical failure'); END`)
       h.model.next(callTools([
         { name: "first_effect", args: {} },
@@ -281,7 +277,7 @@ describe("real PDF conversion and retained content", () => {
       h.model.next(say("read it"))
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1, 60_000)
-      expect(h.events(session).some(({ event }) => event.type === "RUN_ERROR")).toBe(false)
+      expect(h.events(session).some(({ event }) => event.type === "TURN_ERROR")).toBe(false)
       const rows = h.db.query<{ transformation: string; metadata: string }, [string]>(
         "SELECT transformation, metadata FROM attachment_representations WHERE attachment_id = ? ORDER BY transformation, metadata",
       ).all(ref.attachmentId)
@@ -573,7 +569,7 @@ describe("real PDF conversion and retained content", () => {
       h.model.next(say("must not run"))
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [orchard] })
       await h.turnsEnded(session, 1, 60_000)
-      const error = h.events(session).find(({ event }) => event.type === "RUN_ERROR")!.event as { message: string }
+      const error = h.events(session).find(({ event }) => event.type === "TURN_ERROR")!.event as { message: string }
       expect(error.message).toContain("does not accept PDF input")
       expect(h.hub.attachments.attachment(orchard.attachmentId)).not.toBeNull()
 
@@ -582,7 +578,7 @@ describe("real PDF conversion and retained content", () => {
       h.model.next(say("must not run"))
       h.hub.input(mislabeledSession, "inspect", "steer", h.sender, { attachments: [mislabeled] })
       await h.turnsEnded(mislabeledSession, 1, 60_000)
-      const mislabeledError = h.events(mislabeledSession).find(({ event }) => event.type === "RUN_ERROR")!.event as { message: string }
+      const mislabeledError = h.events(mislabeledSession).find(({ event }) => event.type === "TURN_ERROR")!.event as { message: string }
       expect(mislabeledError.message).toContain("does not accept PDF input")
     } finally {
       await h.cleanup()
@@ -602,12 +598,12 @@ describe("real PDF conversion and retained content", () => {
       const ref = upload(h, "bad.pdf", readFileSync(path))
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1, 60_000)
-      expect(h.events(session).some(({ event }) => event.type === "RUN_ERROR")).toBe(true)
+      expect(h.events(session).some(({ event }) => event.type === "TURN_ERROR")).toBe(true)
       expect(h.hub.attachments.attachment(ref.attachmentId)).not.toBeNull()
       h.model.next(say("server still serves"))
       h.input(session, "continue without the attachment")
       await h.turnsEnded(session, 2, 60_000)
-      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(1)
+      expect(h.events(session).filter(({ event }) => event.type === "TURN_FINISHED")).toHaveLength(1)
     } finally {
       await h.cleanup()
       rmSync(dir, { recursive: true, force: true })

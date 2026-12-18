@@ -4,7 +4,7 @@ import { untitledTitle } from "../src/titles/registry.ts"
 import type { Permission } from "../src/inputs/shapes.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { contextHarness, filler } from "./support/context.ts"
-import { callTools, configuredModel, gate, hold, say } from "./support/agent.ts"
+import { callTools, configuredModel, gate, hold, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const ofType = (events: ReadonlyArray<SessionEvent>, type: string) =>
@@ -72,7 +72,7 @@ describe("configuration readiness on real persistence", () => {
       const id = h.create({ model: null })
       h.input(id, filler(61_000))
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
+      expect(ofType(h.events(id), "TURN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(h.model.calls).toEqual([])
       expect(aux.calls("compaction")).toEqual([])
       expect(h.hub.store.turns(id)).toMatchObject([{ model: null, status: "failed" }])
@@ -149,7 +149,7 @@ describe("configuration readiness on real persistence", () => {
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("policy"))
       h.input(id, "policy")
       await h.turnsEnded(id, 2)
-      const result = ofType(h.events(id), "TOOL_CALL_RESULT").at(-1)
+      const result = toolResults(h.events(id)).at(-1)
       expect(result?.content).toContain("not offered")
 
       const calls = h.model.calls.length
@@ -157,14 +157,14 @@ describe("configuration readiness on real persistence", () => {
         selection: { model: { id: "test/unknown" } },
       })
       await h.turnsEnded(id, 3)
-      expect(ofType(h.events(id), "RUN_ERROR").at(-1)).toMatchObject({ code: "model_unavailable" })
+      expect(ofType(h.events(id), "TURN_ERROR").at(-1)).toMatchObject({ code: "model_unavailable" })
       expect(h.model.calls).toHaveLength(calls)
 
       configured = false
       await h.restart()
       h.input(id, "removed title")
       await h.turnsEnded(id, 4)
-      expect(ofType(h.events(id), "RUN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
+      expect(ofType(h.events(id), "TURN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
       expect(h.hub.summary(id).selection.title).toBe("planner")
       expect(h.model.calls).toHaveLength(calls)
     } finally {
@@ -206,21 +206,21 @@ describe("configuration readiness on real persistence", () => {
         selection: { model: { temperature: 0.4 } },
       })
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "RUN_ERROR").at(-1)).toMatchObject({ code: "temperature_unavailable" })
+      expect(ofType(h.events(id), "TURN_ERROR").at(-1)).toMatchObject({ code: "temperature_unavailable" })
       expect(h.model.calls).toHaveLength(0)
 
       h.hub.input(id, "window over context limit", "steer", h.sender, {
         selection: { model: { temperature: null }, maxCheckpointWindowSize: 300_001 },
       })
       await h.turnsEnded(id, 2)
-      expect(ofType(h.events(id), "RUN_ERROR").at(-1)).toMatchObject({ code: "checkpoint_window_unavailable" })
+      expect(ofType(h.events(id), "TURN_ERROR").at(-1)).toMatchObject({ code: "checkpoint_window_unavailable" })
       expect(h.model.calls).toHaveLength(0)
 
       h.hub.input(id, "window below working margin", "steer", h.sender, {
         selection: { maxCheckpointWindowSize: 253_999 },
       })
       await h.turnsEnded(id, 3)
-      expect(ofType(h.events(id), "RUN_ERROR").at(-1)).toMatchObject({ code: "checkpoint_window_unavailable" })
+      expect(ofType(h.events(id), "TURN_ERROR").at(-1)).toMatchObject({ code: "checkpoint_window_unavailable" })
       expect(h.model.calls).toHaveLength(0)
     } finally {
       await h.cleanup()
@@ -265,7 +265,7 @@ describe("configuration readiness on real persistence", () => {
       })
       turn1.open()
       await h.turnsEnded(id, 2)
-      expect(ofType(h.events(id), "RUN_ERROR")).toEqual([])
+      expect(ofType(h.events(id), "TURN_ERROR")).toEqual([])
       expect(h.hub.summary(id).selection).toEqual({
         title: "untitled",
         model: { id: plain.id, temperature: null, reasoningEffort: null },
@@ -286,7 +286,7 @@ describe("configuration readiness on real persistence", () => {
       })
       turn3.open()
       await h.turnsEnded(id, 4)
-      expect(ofType(h.events(id), "RUN_ERROR")).toEqual([])
+      expect(ofType(h.events(id), "TURN_ERROR")).toEqual([])
       expect(h.hub.summary(id).selection).toEqual({
         title: "planner",
         model: { id: fancy.id, temperature: 0.3, reasoningEffort: "high" },

@@ -5,19 +5,13 @@ import { join } from "node:path"
 import { AgentDbError } from "../src/agent-dbs/sql.ts"
 import { AgentDbStore } from "../src/agent-dbs/store.ts"
 import { dumpDatabase } from "../src/store/dump.ts"
-import { AgentHarness, callTools, say } from "./support/agent.ts"
+import { AgentHarness, callTools, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 import { memoryTelemetry, offCatalog } from "./support/telemetry.ts"
 
 const callTool = (name: string, args: unknown) => callTools([{ name, args }])
 
-const toolResultsOf = (h: AgentHarness, sessionId: string) =>
-  h
-    .events(sessionId)
-    .map((entry) => entry.event)
-    .filter(
-      (event): event is Extract<typeof event, { type: "TOOL_CALL_RESULT" }> => event.type === "TOOL_CALL_RESULT",
-    )
+const toolResultsOf = (h: AgentHarness, sessionId: string) => toolResults(h.events(sessionId))
 
 const lastToolOutput = (h: AgentHarness, sessionId: string) => {
   const results = toolResultsOf(h, sessionId)
@@ -361,7 +355,7 @@ describe("agent SQLite databases and db_* tools", () => {
 
       // Asked delete:chess prompts permission before TOOL_EXECUTION_STARTED and executes only after allow.
       const startedBeforeAsk = h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED").length
-      const endedBeforeAsk = h.types(id).filter((t) => t === "RUN_FINISHED" || t === "RUN_ERROR").length
+      const endedBeforeAsk = h.types(id).filter((t) => t === "TURN_FINISHED" || t === "TURN_ERROR").length
       h.model.next(callTool("db_delete", { name: "chess" }), say("Deleted after approval"))
       h.input(id, "delete chess")
       const ask = await waitFor("db delete permission ask", () =>

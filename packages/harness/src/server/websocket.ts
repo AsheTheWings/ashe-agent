@@ -34,7 +34,7 @@ export const REVOCATION_CHECK_MS = 1_000
 /** The WebSocket close code for a connection refused by authentication or policy. */
 export const POLICY_VIOLATION = 1008
 
-/** Feature capabilities advertised by this harness in protocol v2 and relay handshakes. */
+/** Feature capabilities advertised by this harness in Protocol v3 and remote handshakes. */
 export const HARNESS_CAPABILITIES: HarnessCapabilities = {
   clientPrimitives: true,
   agentDbs: true,

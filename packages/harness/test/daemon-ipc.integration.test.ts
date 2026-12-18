@@ -48,7 +48,7 @@ describe("local daemon control IPC", () => {
             connections: [
               {
                 name: "hub",
-                url: "wss://hub.example/v1/relay/connect",
+                url: "wss://hub.example/v1/remote/connect",
                 enabled: true,
                 status: "connected",
                 rejectionCode: null,

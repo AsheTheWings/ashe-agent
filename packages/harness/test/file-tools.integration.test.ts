@@ -6,7 +6,7 @@ import { systemToolClock, type Tool, type ToolRun } from "../src/agent/tools.ts"
 import { fileTools } from "../src/tools/file/index.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, agentModels, callTools, configuredModel, messageText, responsesInput, say } from "./support/agent.ts"
+import { AgentHarness, agentModels, callTools, configuredModel, messageText, responsesInput, say, toolResults } from "./support/agent.ts"
 
 const fixtures = join(import.meta.dir, "fixtures/documents")
 const [alpha, beta] = [agentModels[0]!.id, agentModels[1]!.id]
@@ -231,7 +231,7 @@ describe("file_read images", () => {
       h.model.next(callTools([{ name: "file_read", args: { path: "red.png" } }]), say("cannot"))
       h.input(blind, "look")
       await h.turnsEnded(blind, 1)
-      expect(ofType(h.events(blind), "TOOL_CALL_RESULT")[0]).toMatchObject({
+      expect(toolResults(h.events(blind))[0]).toMatchObject({
         outcome: "failed",
         content: "red.png is an image (image/png), and the turn's model cannot view images.",
       })
@@ -283,7 +283,7 @@ describe("file tools in a turn", () => {
       expect(existsSync(join(dir, "notes"))).toBe(false)
       h.answer(id, request.requestId, "once")
       await h.turnsEnded(id, 1)
-      const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       expect(results[0]).toMatchObject({ outcome: "success", content: "Success. Updated the following files:\nA notes/new.txt\nM moved/renamed.txt" })
       expect(readFileSync(join(dir, "notes/new.txt"), "utf8")).toBe("hello\n")
       expect(readFileSync(join(dir, "moved/renamed.txt"), "utf8")).toBe("one\nTWO\n")
@@ -354,7 +354,7 @@ describe("file tools in a turn", () => {
       h.model.next(callTools([{ name: "file_patch", args: { patch: "*** Begin Patch\n*** Add File: link/../victim.txt\n+overwritten\n*** End Patch" } }]), say("done"))
       h.input(id, "edit")
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
+      expect(toolResults(h.events(id))[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
       expect(readFileSync(join(h.dir, "victim.txt"), "utf8")).toBe("keep\n")
       expect(existsSync(join(work, "victim.txt"))).toBe(false)
     })
@@ -371,7 +371,7 @@ describe("file tools in a turn", () => {
       h.model.next(callTools([{ name: "file_patch", args: { patch } }]), say("done"))
       h.input(id, "edit")
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")[0]).toMatchObject({ outcome: "success" })
+      expect(toolResults(h.events(id))[0]).toMatchObject({ outcome: "success" })
       expect(existsSync(join(work, "other"))).toBe(false)
       expect(readFileSync(join(h.dir, "a", "other"), "utf8")).toBe("made\n")
     })

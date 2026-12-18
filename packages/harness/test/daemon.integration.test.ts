@@ -4,12 +4,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Result } from "effect"
 import {
-  decodeRelayFrame,
-  decodeRelayPairRequest,
+  decodeRemoteFrame,
+  decodeRemotePairRequest,
   PROTOCOL_VERSION,
-  RELAY_CONNECT_PATH,
-  RELAY_PAIR_PATH,
-  type RelayFrame,
+  REMOTE_CONNECT_PATH,
+  REMOTE_PAIR_PATH,
+  type RemoteFrame,
 } from "@ashe-agent/protocol"
 import { removeTree } from "../src/sessions/files.ts"
 import { Client, CliRun, waitFor } from "./support/cli.ts"
@@ -18,7 +18,7 @@ describe("detached daemon lifecycle and hot-reloaded connections", () => {
   test("up, status, logs, live connect hot-reload without dropping local client, disconnect, restart, and down", async () => {
     const pairSecret = "daemon-e2e-pair-token"
     const connectorSecret = "daemon-e2e-connector-token"
-    const frames: Array<RelayFrame> = []
+    const frames: Array<RemoteFrame> = []
     let closeCode: number | null = null
 
     const hub = Bun.serve({
@@ -26,18 +26,18 @@ describe("detached daemon lifecycle and hot-reloaded connections", () => {
       port: 0,
       async fetch(request, server) {
         const url = new URL(request.url)
-        if (url.pathname === RELAY_PAIR_PATH && request.method === "POST") {
-          const decoded = decodeRelayPairRequest(await request.json())
+        if (url.pathname === REMOTE_PAIR_PATH && request.method === "POST") {
+          const decoded = decodeRemotePairRequest(await request.json())
           if (Result.isFailure(decoded) || decoded.success.pairToken !== pairSecret) {
             return new Response("unauthorized", { status: 401 })
           }
           return Response.json({
             connectorToken: connectorSecret,
             harnessRecordId: "hrec-daemon-1",
-            relayUrl: `ws://127.0.0.1:${server.port}${RELAY_CONNECT_PATH}`,
+            remoteUrl: `ws://127.0.0.1:${server.port}${REMOTE_CONNECT_PATH}`,
           })
         }
-        if (url.pathname === RELAY_CONNECT_PATH) {
+        if (url.pathname === REMOTE_CONNECT_PATH) {
           if (request.headers.get("authorization") !== `Bearer ${connectorSecret}`) {
             return new Response("unauthorized", { status: 401 })
           }
@@ -48,17 +48,16 @@ describe("detached daemon lifecycle and hot-reloaded connections", () => {
       },
       websocket: {
         message(ws, raw) {
-          const decoded = decodeRelayFrame(JSON.parse(typeof raw === "string" ? raw : raw.toString()))
+          const decoded = decodeRemoteFrame(JSON.parse(typeof raw === "string" ? raw : raw.toString()))
           if (Result.isFailure(decoded)) return
           frames.push(decoded.success)
-          if (decoded.success.type === "relay.hello") {
+          if (decoded.success.type === "remote.hello") {
             ws.send(
               JSON.stringify({
-                type: "relay.welcome",
+                type: "remote.welcome",
                 harnessRecordId: "hrec-daemon-1",
                 heartbeatIntervalMs: 30_000,
                 maxFrameBytes: 2 * 1024 * 1024,
-                maxConcurrentStreams: 16,
               }),
             )
           }
@@ -114,8 +113,8 @@ describe("detached daemon lifecycle and hot-reloaded connections", () => {
       expect(conn.code).toBe(0)
       expect(conn.stdout).toContain("reloaded running daemon")
 
-      await waitFor("hub receives relay.hello after hot-reload", () =>
-        frames.find((frame) => frame.type === "relay.hello"),
+      await waitFor("hub receives remote.hello after hot-reload", () =>
+        frames.find((frame) => frame.type === "remote.hello"),
       10_000)
 
       // Local client stayed connected across the hot-reload!

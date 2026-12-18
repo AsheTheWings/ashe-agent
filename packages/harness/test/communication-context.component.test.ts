@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { AgentHarness, callTools, gate, hold, messageText, say } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, hold, messageText, say, userItems } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 import { contextHarness, windowModel } from "./support/context.ts"
 
@@ -63,12 +63,12 @@ describe("cross-session input through context workflows", () => {
       expect(h.hub.store.conversation.waiting(id).some((entry) => entry.kind === "user" && entry.text === "peer held")).toBe(true)
       h.hub.retry(id)
       await waitFor("peer held admitted", () =>
-        ofType(h, id, "INPUT_RECEIVED").some((event) => event.text === "peer held") ? true : undefined,
+        userItems(h.events(id)).some((event) => event.text === "peer held") ? true : undefined,
       )
       await waitFor("session idle", () => !h.hub.isRunning(id) ? true : undefined)
-      expect(ofType(h, id, "INPUT_RECEIVED").filter((event) => event.text === "peer held")).toHaveLength(1)
+      expect(userItems(h.events(id)).filter((event) => event.text === "peer held")).toHaveLength(1)
       expect(h.model.calls.some(({ call }) => call.messages.map(messageText).join("\n").includes("peer held"))).toBe(true)
-      expect(ofType(h, id, "RUN_INTERRUPTED")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_INTERRUPTED")).toHaveLength(1)
       expect(existsSync(draft)).toBe(false)
     } finally {
       await h.cleanup()

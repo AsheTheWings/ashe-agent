@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { Schema } from "effect"
-import { OWNER_IDENTITY_PATH, RETAINED_CONTENT_PATH, SemanticHistory } from "@ashe-agent/protocol"
+import { OWNER_IDENTITY_PATH, PROTOCOL_VERSION, RETAINED_CONTENT_PATH, SessionItem, Turn } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
 import { EmptyArgs, builtinTool } from "../src/agent/tools.ts"
 import { revokeApiToken } from "../src/auth/credentials.ts"
@@ -27,7 +27,7 @@ const withServer = async (body: (server: TestServer, token: string) => Promise<v
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -45,12 +45,14 @@ const httpUrl = (server: TestServer, path: string) => {
 
 
 const runIds = (view: SessionView) =>
-  view.events.filter((event) => event.event.type === "RUN_STARTED").map((event) => event.event.runId as string)
+  view.events.filter((event) => event.event.type === "TURN_STARTED").map((event) => event.event.runId as string)
 
-const finishedRuns = (view: SessionView) => view.events.filter((event) => event.event.type === "RUN_FINISHED").length
+const finishedRuns = (view: SessionView) => view.events.filter((event) => event.event.type === "TURN_FINISHED").length
 
 const said = (view: SessionView) =>
-  view.events.filter((event) => event.event.type === "TEXT_MESSAGE_CONTENT").map((event) => event.event.delta as string)
+  view.events
+    .filter((event) => event.event.type === "ITEM_DELTA" && event.event.field === "text")
+    .map((event) => event.event.delta as string)
 
 /** The session's rows in the events, turns, and sessions tables, read from the database file. */
 const snapshot = (server: TestServer, id: string) => {
@@ -107,12 +109,13 @@ describe("sessions", () => {
       await client.request("session.input", { sessionId: id, text: "exercise semantics" })
       await view.waitFor("the two-request turn", (value) => finishedRuns(value) === 1)
 
-      const first = await client.request("session.semantics", { sessionId: id })
-      expect(first.error).toBeUndefined()
-      const history = first.result
-      expect(Schema.decodeUnknownExit(SemanticHistory)(history)._tag).toBe("Success")
-      expect(history.snapshots).toHaveLength(2)
-      const firstSystem = history.entries.find((entry: { kind: string }) => entry.kind === "system-message")
+      const firstItems = await client.request("session.items.list", { sessionId: id, includeContext: true, limit: 50 })
+      const firstSnaps = await client.request("diagnostics.checkpointWindows.snapshots", { sessionId: id, limit: 50 })
+      expect(firstItems.error).toBeUndefined()
+      expect(firstSnaps.error).toBeUndefined()
+      expect(Schema.decodeUnknownExit(Schema.Array(SessionItem))(firstItems.result.items)._tag).toBe("Success")
+      expect(firstSnaps.result.items).toHaveLength(2)
+      const firstSystem = firstItems.result.items.find((entry: { kind: string }) => entry.kind === "system")
       expect(firstSystem).toBeDefined()
       expect(firstSystem.ownership).toEqual({ kind: "local" })
       const runId = runIds(view)[0]!
@@ -122,17 +125,18 @@ describe("sessions", () => {
 
       await server.restart()
       const afterRestart = await connect(server.url, token)
-      const copied = await afterRestart.request("session.semantics", { sessionId: forkId })
-      expect(copied.error).toBeUndefined()
-      expect(Schema.decodeUnknownExit(SemanticHistory)(copied.result)._tag).toBe("Success")
-      const inheritedSystem = copied.result.entries.find((entry: { kind: string }) => entry.kind === "system-message")
+      const copiedItems = await afterRestart.request("session.items.list", { sessionId: forkId, includeContext: true, limit: 50 })
+      const copiedSnaps = await afterRestart.request("diagnostics.checkpointWindows.snapshots", { sessionId: forkId, limit: 50 })
+      expect(copiedItems.error).toBeUndefined()
+      expect(Schema.decodeUnknownExit(Schema.Array(SessionItem))(copiedItems.result.items)._tag).toBe("Success")
+      const inheritedSystem = copiedItems.result.items.find((entry: { kind: string }) => entry.kind === "system")
       expect(inheritedSystem.ownership).toEqual({
         kind: "inherited",
         sourceSessionId: id,
         sourceEntryId: firstSystem.id,
       })
-      expect(copied.result.snapshots.map((snapshot: { modelCallId: string }) => snapshot.modelCallId)).toEqual(
-        history.snapshots.map((snapshot: { modelCallId: string }) => snapshot.modelCallId),
+      expect(copiedSnaps.result.items.map((snapshot: { modelCallId: string }) => snapshot.modelCallId)).toEqual(
+        firstSnaps.result.items.map((snapshot: { modelCallId: string }) => snapshot.modelCallId),
       )
 
       const source = await SessionView.open(server.url, token, id)
@@ -140,10 +144,10 @@ describe("sessions", () => {
       const rewound = await rewindSession(afterRestart, { sessionId: id, runId })
       expect(rewound.error).toBeUndefined()
       await source.waitFor("the rewound turn", (value) =>
-        value.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.runId !== runId))
-      const afterRewind = await afterRestart.request("session.semantics", { sessionId: id })
-      expect(afterRewind.result.snapshots).toHaveLength(1)
-      expect((await afterRestart.request("session.semantics", { sessionId: forkId })).result.snapshots).toHaveLength(2)
+        value.events.some((event) => event.event.type === "TURN_FINISHED" && event.event.runId !== runId))
+      const afterRewindSnaps = await afterRestart.request("diagnostics.checkpointWindows.snapshots", { sessionId: id, limit: 50 })
+      expect(afterRewindSnaps.result.items).toHaveLength(1)
+      expect((await afterRestart.request("diagnostics.checkpointWindows.snapshots", { sessionId: forkId, limit: 50 })).result.items).toHaveLength(2)
 
       model.next(
         failWith(new ModelCallError("context_length_exceeded", true)),
@@ -154,17 +158,20 @@ describe("sessions", () => {
       await source.waitFor("ContextManagement workflow", (value) =>
         value.events.some((event) => event.event.type === "CHECKPOINT_WINDOW_SEEDED" && event.event.checkpointWindow === 2),
       15_000)
-      const withContext = await afterRestart.request("session.semantics", { sessionId: id })
-      expect(withContext.error).toBeUndefined()
-      expect(Schema.decodeUnknownExit(SemanticHistory)(withContext.result)._tag).toBe("Success")
+      const withContextItems = await afterRestart.request("session.items.list", { sessionId: id, includeContext: true, limit: 50 })
+      const withContextTurns = await afterRestart.request("session.turns.list", { sessionId: id, limit: 50 })
+      const withContextSnaps = await afterRestart.request("diagnostics.checkpointWindows.snapshots", { sessionId: id, limit: 50 })
+      expect(withContextItems.error).toBeUndefined()
+      expect(Schema.decodeUnknownExit(Schema.Array(SessionItem))(withContextItems.result.items)._tag).toBe("Success")
+      expect(Schema.decodeUnknownExit(Schema.Array(Turn))(withContextTurns.result.turns)._tag).toBe("Success")
       const workflowTurns = new Set<string>(
-        withContext.result.turns
+        withContextTurns.result.turns
           .filter((turn: { workflow: string | null }) => turn.workflow === "context_management")
           .map((turn: { id: string }) => turn.id),
       )
       expect(workflowTurns.size).toBeGreaterThan(0)
-      expect(withContext.result.snapshots.some((snapshot: { turnId: string }) => workflowTurns.has(snapshot.turnId))).toBe(true)
-      const systemEntries = withContext.result.entries.filter((entry: { kind: string }) => entry.kind === "system-message")
+      expect(withContextSnaps.result.items.some((snapshot: { turnId: string }) => workflowTurns.has(snapshot.turnId))).toBe(true)
+      const systemEntries = withContextItems.result.items.filter((entry: { kind: string }) => entry.kind === "system")
       expect(systemEntries).toHaveLength(2)
       expect(systemEntries[0].turnId).toBeNull()
       expect(workflowTurns.has(systemEntries[1].turnId)).toBe(true)
@@ -252,11 +259,11 @@ describe("sessions", () => {
         }],
       })
       await view.waitFor("the media turn", (value) => finishedRuns(value) === 1)
-      const semantics = await client.request("session.semantics", { sessionId: id })
-      expect(semantics.error).toBeUndefined()
-      const user = semantics.result.entries.find((entry: any) => entry.kind === "user-message")
+      const itemsRes = await client.request("session.items.list", { sessionId: id, includeContext: true, limit: 50 })
+      expect(itemsRes.error).toBeUndefined()
+      const user = itemsRes.result.items.find((entry: any) => entry.kind === "user")
       const attachment = user.parts.find((part: any) => part.kind === "attachment")
-      const tools = semantics.result.entries.filter((entry: any) => entry.kind === "agent-tool")
+      const tools = itemsRes.result.items.filter((entry: any) => entry.kind === "tool")
       const fileTool = tools.find((entry: any) => entry.tool.name === "file_read")
       const imageResultTool = tools.find((entry: any) => entry.tool.name === "image_result")
       const fileMedia = fileTool.tool.result.content.find((part: any) => part.kind === "media")
@@ -294,10 +301,16 @@ describe("sessions", () => {
         fileMedia.content.representationId,
       )
       await readReference(id, imageMedia.content.contentId, imageResultTool.id, imageBytes)
-      const snapshotReferences = semantics.result.snapshots.flatMap((snapshot: any) =>
+      const snapsRes = await client.request("diagnostics.checkpointWindows.snapshots", { sessionId: id, limit: 50 })
+      const fullSnaps = await Promise.all(
+        snapsRes.result.items.map(async (s: { id: string }) =>
+          (await client.request("diagnostics.checkpointWindows.snapshot", { sessionId: id, snapshotId: s.id })).result.snapshot,
+        ),
+      )
+      const snapshotReferences = fullSnaps.flatMap((snapshot: any) =>
         snapshot.items.flatMap((item: any) => {
-          if (item.kind === "system-message") return [{ snapshotId: snapshot.id, contentId: item.contentId }]
-          if (item.kind === "user-message") {
+          if (item.kind === "system") return [{ snapshotId: snapshot.id, contentId: item.contentId }]
+          if (item.kind === "user") {
             return item.attachments
               .filter((att: any) => att.kind === "representation")
               .map((att: any) => ({ snapshotId: snapshot.id, contentId: att.content.contentId }))
@@ -320,7 +333,7 @@ describe("sessions", () => {
         server,
         `INSERT INTO contents (sha256, data, format) VALUES ('${unrelatedContent}', cast('outside manifest' AS BLOB), 'text/plain')`,
       )
-      const manifestId = semantics.result.snapshots[0].id
+      const manifestId = fullSnaps[0].id
       expect((await client.request("content.get", {
         sessionId: id,
         contentId: unrelatedContent,
@@ -747,10 +760,10 @@ describe("sessions", () => {
       await client.request("session.input", { sessionId: id, text: "not runnable" })
       await view.waitFor("the configuration failure", (v) => {
         return v.events.some(
-          (event) => event.event.type === "RUN_ERROR" && event.event.code === "model_unavailable",
+          (event) => event.event.type === "TURN_ERROR" && event.event.code === "model_unavailable",
         )
       })
-      expect(view.events.find((event) => event.event.type === "RUN_STARTED")!.event).toMatchObject({
+      expect(view.events.find((event) => event.event.type === "TURN_STARTED")!.event).toMatchObject({
         selection: { model: { id: null } },
       })
       expect((await client.request("session.list")).result.sessions[0].agent.model.id).toBeNull()
@@ -813,7 +826,7 @@ describe("two clients on one session", () => {
       const a = await SessionView.open(server.url, token, id)
       const b = await SessionView.open(server.url, token, id)
       await a.client.request("session.input", { sessionId: id, text: "long" })
-      await a.waitFor("the turn to start", (v) => v.types().includes("RUN_STARTED"))
+      await a.waitFor("the turn to start", (v) => v.types().includes("TURN_STARTED"))
       const seenByA = a.lastSeq
       a.client.close()
       await a.client.waitClosed()
@@ -851,7 +864,12 @@ describe("input during turns", () => {
       await view.waitFor("the second queued turn", (v) => v.texts().includes("echo: queued two"))
       server.script.release("queued two")
       await view.waitFor("four finished turns", (v) => finishedRuns(v) === 4)
-      const inputs = view.events.filter((event) => event.event.type === "INPUT_RECEIVED").map((event) => event.event)
+      const inputs = view.events
+        .filter((event) => event.event.type === "ITEM_COMPLETED" && event.event.item.kind === "user")
+        .map((event) => ({
+          text: event.event.item.parts.flatMap((p: any) => (p.kind === "text" ? [p.text] : [])).join("\n"),
+          sender: event.event.item.sender,
+        }))
       expect(inputs.map((input) => input.text)).toEqual(["first", "steer", "queued one", "queued two"])
       const senders = new Map(inputs.map((input) => [input.text, input.sender]))
       expect(senders.get("first").tokenId).not.toBe(senders.get("steer").tokenId)
@@ -893,9 +911,9 @@ describe("input during turns", () => {
       await view.waitFor("the turn", (v) => finishedRuns(v) === 1)
       expect(view.types().slice(0, 4)).toEqual(["SESSION_CREATED", "CHECKPOINT_WINDOW_SEEDED", "INPUT_WAITING", "SESSION_ERROR"])
       expect(view.texts()).toEqual(["echo: never\n\nafter"])
-      const started = view.events.find((event) => event.event.type === "RUN_STARTED")!.event
+      const started = view.events.find((event) => event.event.type === "TURN_STARTED")!.event
       expect(started).toMatchObject({ cause: "user" })
-      expect(started.type === "RUN_STARTED" && started.userMessageIds).toHaveLength(1)
+      expect(started.type === "TURN_STARTED" && started.userMessageIds).toHaveLength(1)
     })
   })
 
@@ -908,7 +926,7 @@ describe("input during turns", () => {
       await view.waitFor("the turn", (v) => v.texts().includes("echo: cancel me"))
       expect((await cancelSession(control, id)).result).toMatchObject({ outcome: "cancelled" })
       await view.waitFor("the cancelled event", (v) =>
-        v.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.outcome.type === "cancelled"),
+        v.events.some((event) => event.event.type === "TURN_FINISHED" && event.event.outcome.type === "cancelled"),
       )
       expect((await cancelSession(control, id)).error.code).toBe(-32005)
     })
@@ -926,8 +944,8 @@ describe("input during turns", () => {
         "CREATE TRIGGER fail_withdraw BEFORE INSERT ON events WHEN NEW.body LIKE '%PERMISSION_WITHDRAWN%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
       )
       await cancelSession(control, id)
-      await view.waitFor("the fallback failure", (v) => v.types().includes("RUN_ERROR"))
-      expect(view.events.find((event) => event.event.type === "RUN_ERROR")!.event).toMatchObject({ code: "state_integrity_failed" })
+      await view.waitFor("the fallback failure", (v) => v.types().includes("TURN_ERROR"))
+      expect(view.events.find((event) => event.event.type === "TURN_ERROR")!.event).toMatchObject({ code: "state_integrity_failed" })
       await waitFor("the failed turn row", () => (turnStatuses(server, id).at(-1)?.status === "failed" ? true : undefined))
       expect((await control.request("session.list")).result.sessions.find((session: any) => session.id === id).activity).toBe("idle")
       execute(server, "DROP TRIGGER fail_withdraw")
@@ -958,31 +976,31 @@ describe("input during turns", () => {
     })
   })
 
-  test("a RUN_FINISHED write failure records a failed terminal turn", async () => {
+  test("a TURN_FINISHED write failure records a failed terminal turn", async () => {
     await withServer(async (server, token) => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       const view = await SessionView.open(server.url, token, id)
       execute(
         server,
-        "CREATE TRIGGER fail_finished BEFORE INSERT ON events WHEN NEW.body LIKE '%RUN_FINISHED%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        "CREATE TRIGGER fail_finished BEFORE INSERT ON events WHEN NEW.body LIKE '%TURN_FINISHED%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
       )
       await control.request("session.input", { sessionId: id, text: "finish" })
       server.script.release("finish")
-      await view.waitFor("the fallback failure", (v) => v.types().includes("RUN_ERROR"))
-      expect(view.events.find((event) => event.event.type === "RUN_ERROR")!.event).toMatchObject({ code: "state_integrity_failed" })
+      await view.waitFor("the fallback failure", (v) => v.types().includes("TURN_ERROR"))
+      expect(view.events.find((event) => event.event.type === "TURN_ERROR")!.event).toMatchObject({ code: "state_integrity_failed" })
       execute(server, "DROP TRIGGER fail_finished")
       await waitFor("the failed turn row", () => (turnStatuses(server, id).at(-1)?.status === "failed" ? true : undefined))
     })
   })
 
-  test("a RUN_ERROR write failure still settles the turn row and session", async () => {
+  test("a TURN_ERROR write failure still settles the turn row and session", async () => {
     await withServer(async (server, token) => {
       const control = await connect(server.url, token)
       const id = await createSession(control)
       execute(
         server,
-        "CREATE TRIGGER fail_error BEFORE INSERT ON events WHEN NEW.body LIKE '%RUN_ERROR%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        "CREATE TRIGGER fail_error BEFORE INSERT ON events WHEN NEW.body LIKE '%TURN_ERROR%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
       )
       await control.request("session.input", { sessionId: id, text: "fail now" })
       await waitFor("the failed turn row", () => (turnStatuses(server, id).at(-1)?.status === "failed" ? true : undefined))
@@ -1005,12 +1023,12 @@ describe("restart", () => {
       const before = view.lastSeq
       await server.restart()
       const after = await SessionView.open(server.url, token, id, before)
-      await after.waitFor("the interrupted event", (v) => v.types().includes("RUN_INTERRUPTED"))
+      await after.waitFor("the interrupted event", (v) => v.types().includes("TURN_INTERRUPTED"))
       expect(after.types()).toEqual([
         "PERMISSION_WITHDRAWN",
         "ACTION_ATTENTION",
         "ACTION_SETTLED",
-        "RUN_INTERRUPTED",
+        "TURN_INTERRUPTED",
       ])
       expect(["canceled", "restart"]).toContain(
         after.events.find((event) => event.event.type === "PERMISSION_WITHDRAWN").event.reason,
@@ -1045,7 +1063,7 @@ describe("restart", () => {
           event.event.reason === "canceled",
       )
       expect(withdrawn).toBeGreaterThan(-1)
-      expect(view.events.slice(withdrawn).map((event) => event.event.type)).toContain("RUN_FINISHED")
+      expect(view.events.slice(withdrawn).map((event) => event.event.type)).toContain("TURN_FINISHED")
       await server.restart()
       const after = await SessionView.open(server.url, token, id)
       await after.waitFor("the replay", (v) => v.lastSeq === view.lastSeq)
@@ -1120,7 +1138,7 @@ describe("fork and rewind", () => {
       })
       server.script.release("second")
       await view.waitFor("the second turn", (v) => finishedRuns(v) === 2)
-      const second = view.events.filter((event) => event.event.type === "RUN_STARTED").at(-1)!.event.runId
+      const second = view.events.filter((event) => event.event.type === "TURN_STARTED").at(-1)!.event.runId
       expect((await rewindSession(control, {
         sessionId: id,
         runId: second,
@@ -1128,7 +1146,7 @@ describe("fork and rewind", () => {
         selection: { model: { id: models[0]!.id } },
       })).error).toBeUndefined()
       await view.waitFor("the rewound selection", (v) => {
-        const start = v.events.filter((event) => event.event.type === "RUN_STARTED").at(-1)
+        const start = v.events.filter((event) => event.event.type === "TURN_STARTED").at(-1)
         return start?.event.selection.model.id === models[0]!.id
       })
       server.script.release("rewound")
@@ -1276,7 +1294,7 @@ describe("fork and rewind", () => {
       execute(server, "DROP TRIGGER fail_turn")
       await server.restart()
       const rerun = await SessionView.open(server.url, token, id)
-      await rerun.waitFor("the rerun turn", (v) => v.texts().includes("echo: t2") && v.types().filter((type) => type === "RUN_STARTED").length === 2)
+      await rerun.waitFor("the rerun turn", (v) => v.texts().includes("echo: t2") && v.types().filter((type) => type === "TURN_STARTED").length === 2)
       expect(rerun.texts()).toEqual(["echo: t1", "echo: t2"])
     } finally {
       await server.cleanup()

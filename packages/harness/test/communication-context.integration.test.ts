@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { callTools, FakeModel, hold, messageText, say, testTools } from "./support/agent.ts"
+import { callTools, FakeModel, hold, messageText, say, testTools, userItems } from "./support/agent.ts"
 import { Client, waitFor } from "./support/cli.ts"
 import { agentRunner } from "../src/agent/runner.ts"
 import { SessionView, TestServer } from "./support/server.ts"
@@ -23,7 +23,7 @@ describe("cross-session input through a context workflow restart", () => {
       await server.start()
       const token = server.token("owner")
       const client = await Client.connect(server.url)
-      const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+      const auth = await client.request("auth.authenticate", { token, protocolVersion: 3 })
       expect(auth.error).toBeUndefined()
       const create = async () => {
         const made = await client.request("session.create", {})
@@ -36,14 +36,14 @@ describe("cross-session input through a context workflow restart", () => {
       main.next(say("sender ready"))
       await client.request("session.input", { sessionId: sender, text: "sender ready" })
       await waitFor("the sender turn", () =>
-        senderView.events.some(({ event }) => event.type === "RUN_FINISHED") ? true : undefined,
+        senderView.events.some(({ event }) => event.type === "TURN_FINISHED") ? true : undefined,
       )
 
       const sourceView = await SessionView.open(server.url, token, source)
       main.next(callTools([{ name: "blob", args: { tokens: 73_500, letter: "b" } }]), say("first done"))
       await client.request("session.input", { sessionId: source, text: "first" })
       await waitFor("the first source turn", () =>
-        sourceView.events.some(({ event }) => event.type === "RUN_FINISHED") ? true : undefined,
+        sourceView.events.some(({ event }) => event.type === "TURN_FINISHED") ? true : undefined,
       )
       const hub = await server.hub()
       const peerRun = {
@@ -80,7 +80,7 @@ describe("cross-session input through a context workflow restart", () => {
       await server.restart()
       const afterRestart = await Client.connect(server.url)
       try {
-        expect((await afterRestart.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
+        expect((await afterRestart.request("auth.authenticate", { token, protocolVersion: 3 })).error).toBeUndefined()
         const restored = await SessionView.open(server.url, token, source)
         const observed = await afterRestart.request("session.observe", { sessionId: source })
         expect(observed.error).toBeUndefined()
@@ -90,11 +90,11 @@ describe("cross-session input through a context workflow restart", () => {
         const retried = await afterRestart.request("session.retry", { sessionId: source })
         expect(retried.error).toBeUndefined()
         await waitFor("the restored peer input", () =>
-          restored.events.some(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held")
+          userItems(restored.events).some((item) => item.text === "peer held")
             ? true
             : undefined,
         )
-        expect(restored.events.filter(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "peer held"))
+        expect(userItems(restored.events).filter((item) => item.text === "peer held"))
           .toHaveLength(1)
         expect(existsSync(join(server.sessionsDir, source, "timelines-draft"))).toBe(false)
       } finally {

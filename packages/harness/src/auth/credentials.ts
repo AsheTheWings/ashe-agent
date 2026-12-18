@@ -65,13 +65,13 @@ export const revokeApiToken = (db: Database, name: string, now: number): boolean
 
 /**
  * Whether a connection's principal still holds: an API token is checked
- * against `api_tokens`; a relay principal stays active while its tunnel does.
+ * against `api_tokens`; a remote principal stays active while its connection does.
  */
 export const principalActive = (db: Database, principal: Sender): boolean => {
   switch (principal.kind) {
     case "token":
       return db.query("SELECT 1 FROM api_tokens WHERE id = ? AND revoked_at IS NULL").get(principal.tokenId) !== null
-    case "relay":
+    case "remote":
       return true
   }
 }

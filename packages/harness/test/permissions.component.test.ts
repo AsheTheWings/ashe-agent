@@ -9,7 +9,7 @@ import { evaluate } from "../src/permissions/rules.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
 import { ProtocolError } from "../src/server/websocket.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools, messageText, say } from "./support/agent.ts"
+import { AgentHarness, callTools, developerItems, messageText, say, toolResults } from "./support/agent.ts"
 
 const withHarness = async (options: ConstructorParameters<typeof AgentHarness>[0], body: (harness: AgentHarness) => Promise<void>) => {
   const harness = new AgentHarness(options)
@@ -24,10 +24,10 @@ const ofType = (events: ReadonlyArray<SessionEvent>, type: string) =>
   (events.map((event) => event.event) as Array<any>).filter((event) => event.type === type)
 const requests = (h: AgentHarness, id: string) => ofType(h.events(id), "PERMISSION_REQUESTED")
 const resolutions = (h: AgentHarness, id: string) => ofType(h.events(id), "PERMISSION_RESOLVED")
-const results = (h: AgentHarness, id: string) => ofType(h.events(id), "TOOL_CALL_RESULT")
+const results = (h: AgentHarness, id: string) => toolResults(h.events(id))
 const waitRequests = (h: AgentHarness, id: string, count: number) =>
   waitFor(`${count} permission requests`, () => (requests(h, id).length >= count ? requests(h, id) : undefined), 10_000)
-const lastRunId = (h: AgentHarness, id: string) => ofType(h.events(id), "RUN_STARTED").at(-1)!.runId as string
+const lastRunId = (h: AgentHarness, id: string) => ofType(h.events(id), "TURN_STARTED").at(-1)!.runId as string
 
 const expectProtocolError = (run: () => void, code: number) => {
   try {
@@ -115,14 +115,22 @@ describe("permission paths", () => {
       h.model.next(say("writer"))
       h.hub.input(id, "writer", "steer", h.sender, { selection: { title: "writer" } })
       await h.turnsEnded(id, 1)
-      const writer = ofType(h.events(id), "DEVELOPER_MESSAGE").at(-1).components.map((component: any) => component.text).join("\n")
+      const writerTurn = lastRunId(h, id)
+      const writer = developerItems(h.events(id))
+        .filter((item) => item.turnId === writerTurn)
+        .flatMap((item) => item.components.map((component) => component.text))
+        .join("\n")
       expect(writer).toContain("catalog: writer")
       expect(writer).not.toContain("catalog: reviewer")
 
       h.model.next(say("reviewer"))
       h.hub.input(id, "reviewer", "steer", h.sender, { selection: { title: "reviewer" } })
       await h.turnsEnded(id, 2)
-      const reviewer = ofType(h.events(id), "DEVELOPER_MESSAGE").at(-1).components.map((component: any) => component.text).join("\n")
+      const reviewerTurn = lastRunId(h, id)
+      const reviewer = developerItems(h.events(id))
+        .filter((item) => item.turnId === reviewerTurn)
+        .flatMap((item) => item.components.map((component) => component.text))
+        .join("\n")
       expect(reviewer).toContain("catalog: reviewer")
       expect(reviewer).not.toContain("catalog: writer")
     })
@@ -221,7 +229,7 @@ describe("permission requests", () => {
       h.answer(id, request.requestId, "always")
       await h.turnsEnded(id, 1)
       expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)
-      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h.events(id), "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(results(h, id)).toMatchObject([{ outcome: "failed" }])
       expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toEqual([])
     })
@@ -240,7 +248,7 @@ describe("permission requests", () => {
       }
       expect(() => h.answer(id, request.requestId, "always")).toThrow("injected action settlement failure")
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h.events(id), "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)
       expect(results(h, id)).toMatchObject([{ outcome: "failed" }])
       expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toEqual([])
@@ -263,7 +271,7 @@ describe("permission requests", () => {
       expect(() => h.answer(id, request.requestId, "once")).toThrow("injected attention clear failure")
       await h.turnsEnded(id, 1)
       expect(h.hub.observe(id).pendingActions).toEqual([])
-      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h.events(id), "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)
       expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toEqual([])
     })
@@ -292,7 +300,7 @@ describe("permission requests", () => {
       }
       h.hub.actions.cancel(assignment.actionId, "canceled")
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h.events(id), "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(ofType(h.events(id), "PERMISSION_WITHDRAWN")).toHaveLength(1)
       expect(results(h, id)).toMatchObject([{ outcome: "failed" }])
       expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toEqual([])
@@ -310,8 +318,8 @@ describe("permission requests", () => {
       expect(h.model.calls).toHaveLength(1)
       expect(results(h, id).map((result) => result.outcome)).toEqual(["declined", "canceled"])
       expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED")).toHaveLength(0)
-      expect(results(h, id)[1].content).toContain("before it started")
-      expect(ofType(h.events(id), "RUN_FINISHED").at(-1)).toMatchObject({ outcome: { type: "cancelled" } })
+      expect(results(h, id)[1]!.content).toContain("before it started")
+      expect(ofType(h.events(id), "TURN_FINISHED").at(-1)).toMatchObject({ outcome: { type: "cancelled" } })
       expect(h.hub.store.turns(id)[0]!.status).toBe("cancelled")
       h.model.next(say("ok"))
       h.input(id, "next")
@@ -337,7 +345,7 @@ describe("permission requests", () => {
       await h.turnsEnded(id, 1)
       expect(results(h, id)[1]).toMatchObject({ outcome: "failed", content: "The user rejected this tool call: not a" })
       // Only `pair` ran; the rejected `touch` never started.
-      expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED").map((event) => event.toolCallId)).toEqual([results(h, id)[0].toolCallId])
+      expect(ofType(h.events(id), "TOOL_EXECUTION_STARTED").map((event) => event.toolCallId)).toEqual([results(h, id)[0]!.toolCallId])
       expect(h.model.calls).toHaveLength(2)
     })
   })
@@ -425,16 +433,16 @@ describe("session grants", () => {
       expect(requests(h, id)).toHaveLength(1)
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("done"))
       h.hub.rewind(id, lastRunId(h, id), "edited", h.sender)
-      await waitFor("the rerun", () => (ofType(h.events(id), "RUN_FINISHED").length === 2 && !h.hub.isRunning(id) ? true : undefined))
+      await waitFor("the rerun", () => (ofType(h.events(id), "TURN_FINISHED").length === 2 && !h.hub.isRunning(id) ? true : undefined))
       expect(h.hub.store.grants(id)).toEqual(grant)
       expect(requests(h, id)).toHaveLength(1)
       const fork = h.hub.fork(id, undefined).id
       expect(h.hub.store.grants(fork)).toEqual(grant)
-      const [asked, finished] = [requests(h, fork).length, ofType(h.events(fork), "RUN_FINISHED").length]
+      const [asked, finished] = [requests(h, fork).length, ofType(h.events(fork), "TURN_FINISHED").length]
       // The fork's relative paths resolve in its own directory, so it names the granted path in the source's.
       h.model.next(callTools([{ name: "touch", args: { paths: [join(h.sessionDir(id), "a")] } }]), say("done"))
       h.input(fork, "in the fork")
-      await waitFor("the fork's turn", () => (ofType(h.events(fork), "RUN_FINISHED").length > finished && !h.hub.isRunning(fork) ? true : undefined))
+      await waitFor("the fork's turn", () => (ofType(h.events(fork), "TURN_FINISHED").length > finished && !h.hub.isRunning(fork) ? true : undefined))
       expect(requests(h, fork)).toHaveLength(asked)
       expect(results(h, fork).at(-1)).toMatchObject({ outcome: "success" })
     })

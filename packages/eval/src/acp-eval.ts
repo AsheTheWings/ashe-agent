@@ -732,9 +732,14 @@ export const runAcpEval = async (opts: RunAcpEvalOptions): Promise<AcpEvalReport
             ? readEventsJsonl(join(opts.outDir, "events.jsonl"))
             : []
           const parentMaxSeq = mainParentEvents.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0)
-          const toolCalls = probeEvents.filter(
-            (ev) => ev.seq > parentMaxSeq && ev.event.type === "TOOL_CALL_START",
-          ).length
+          const toolCallIds = new Set<string>()
+          for (const ev of probeEvents) {
+            if (ev.seq <= parentMaxSeq) continue
+            if ((ev.event.type === "ITEM_STARTED" || ev.event.type === "ITEM_COMPLETED") && ev.event.item.kind === "tool") {
+              toolCallIds.add(ev.event.item.id)
+            }
+          }
+          const toolCalls = toolCallIds.size
           const check = evaluateProbeAssertions(probe, reply, exitCode, toolCalls)
           const failures = [...check.failures]
           if (exitCode !== 0 && stderrText.trim().length > 0) {

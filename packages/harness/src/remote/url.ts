@@ -16,11 +16,11 @@ export const isLoopbackHostname = (hostname: string): boolean => {
 }
 
 /**
- * Validates a relay WebSocket endpoint URL (`wss://` everywhere; `ws://` only
+ * Validates a remote WebSocket endpoint URL (`wss://` everywhere; `ws://` only
  * for loopback hosts in the `development` profile). Never embeds credentials
  * or fragments.
  */
-export const validateRelayWebSocketUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
+export const validateRemoteWebSocketUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
   if (!URL.canParse(raw)) return Result.fail("must be a valid ws:// or wss:// URL")
   const url = new URL(raw)
   if (url.protocol !== "ws:" && url.protocol !== "wss:") return Result.fail("must use ws:// or wss://")
@@ -42,7 +42,7 @@ export const validateRelayWebSocketUrl = (raw: string, profile?: Profile): Resul
  * Validates the base HTTP(S) URL passed to `ashe-agent connect` (`https://`
  * everywhere; `http://` only for loopback hosts in the `development` profile).
  */
-export const validateRelayPairBaseUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
+export const validateRemotePairBaseUrl = (raw: string, profile?: Profile): Result.Result<URL, string> => {
   if (!URL.canParse(raw)) return Result.fail("must be a valid http:// or https:// URL")
   const url = new URL(raw)
   if (url.protocol !== "http:" && url.protocol !== "https:") return Result.fail("must use http:// or https://")

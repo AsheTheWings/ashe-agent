@@ -1,10 +1,10 @@
 import {
   UNTITLED_TITLE,
-  type SemanticHistory,
-  type SemanticPage,
+  type SessionItem,
   type SessionTitleView,
   type Title,
   type TitleInstructions,
+  type Turn,
 } from "@ashe-agent/protocol"
 import type { SessionTitle } from "../titles/registry.ts"
 import { InstructionsUnreadable } from "../titles/setup.ts"
@@ -13,15 +13,7 @@ import type { ContentReferences } from "../content/retention.ts"
 import type { Permission } from "../inputs/shapes.ts"
 import { compileRules, resolveEffectiveRules } from "../permissions/rules.ts"
 import type { Conversation } from "./conversation.ts"
-import {
-  conflict,
-  effectiveSelection,
-  invalid,
-  notFound,
-  omitEntryBody,
-  SEMANTIC_INLINE_BODY_BYTES,
-  turnOutcome,
-} from "./hub-helpers.ts"
+import { conflict, effectiveSelection, invalid, notFound, turnOutcome } from "./hub-helpers.ts"
 import type { SessionRecord, SessionStore } from "./store.ts"
 
 export interface SessionQueryDeps {
@@ -42,12 +34,90 @@ export interface SessionQueryDeps {
 export class SessionQueries {
   constructor(private readonly deps: SessionQueryDeps) {}
 
-  /** Canonical semantic history and successful request boundaries for an owner client. */
-  semantics(sessionId: string): SemanticHistory {
+  /** One bounded, revision-bound page of canonical committed conversation items. */
+  itemsList(
+    sessionId: string,
+    options: {
+      readonly revision?: string | undefined
+      readonly cursor?: string | undefined
+      readonly direction?: "forward" | "backward" | undefined
+      readonly limit?: number | undefined
+      readonly includeContext?: boolean | undefined
+    } = {},
+  ): { readonly revision: string; readonly items: ReadonlyArray<SessionItem>; readonly nextCursor: string | null } {
     this.deps.session(sessionId)
+    const revision = this.deps.conversation.historyRevision(sessionId)
+    if (options.cursor !== undefined && options.revision === undefined) {
+      throw invalid("an items page cursor requires its revision")
+    }
+    if (options.revision !== undefined && options.revision !== revision) {
+      throw conflict("the items page revision is stale; restart from the current revision")
+    }
+    const cursorNumber = (() => {
+      if (options.cursor === undefined) return null
+      const match = /^items:(\d+)$/.exec(options.cursor)
+      if (match === null) throw invalid("the items page cursor is malformed")
+      return Number(match[1])
+    })()
+    const direction = options.direction ?? "forward"
+    const limit = options.limit ?? 50
+    const { items, hasMore } = this.deps.store.conversation.sessionItemsPage(sessionId, {
+      direction,
+      cursorPosition: cursorNumber,
+      limit,
+      includeContext: options.includeContext ?? false,
+    })
+    const boundary = direction === "backward" ? items[0]?.position : items.at(-1)?.position
     return {
-      sessionId,
-      turns: this.deps.store.turns(sessionId).map((turn) => ({
+      revision,
+      items: [...items],
+      nextCursor: hasMore && boundary !== undefined ? `items:${boundary}` : null,
+    }
+  }
+
+  /** One canonical committed conversation item by identity. */
+  itemGet(sessionId: string, itemId: string): { readonly item: SessionItem } {
+    this.deps.session(sessionId)
+    const item = this.deps.store.conversation.sessionItem(sessionId, itemId)
+    if (item === null) throw notFound(`retained item ${itemId}`)
+    return { item }
+  }
+
+  /** One bounded, revision-bound page of immutable session turns. */
+  turnsList(
+    sessionId: string,
+    options: {
+      readonly revision?: string | undefined
+      readonly cursor?: string | undefined
+      readonly direction?: "forward" | "backward" | undefined
+      readonly limit?: number | undefined
+    } = {},
+  ): { readonly revision: string; readonly turns: ReadonlyArray<Turn>; readonly nextCursor: string | null } {
+    this.deps.session(sessionId)
+    const revision = this.deps.conversation.historyRevision(sessionId)
+    if (options.cursor !== undefined && options.revision === undefined) {
+      throw invalid("a turns page cursor requires its revision")
+    }
+    if (options.revision !== undefined && options.revision !== revision) {
+      throw conflict("the turns page revision is stale; restart from the current revision")
+    }
+    const cursorNumber = (() => {
+      if (options.cursor === undefined) return null
+      const match = /^turns:(\d+)$/.exec(options.cursor)
+      if (match === null) throw invalid("the turns page cursor is malformed")
+      return Number(match[1])
+    })()
+    const direction = options.direction ?? "forward"
+    const limit = options.limit ?? 50
+    const { items: page, hasMore } = this.deps.store.turnsPage(sessionId, {
+      direction,
+      cursorPosition: cursorNumber,
+      limit,
+    })
+    const boundary = direction === "backward" ? page[0]?.position : page.at(-1)?.position
+    return {
+      revision,
+      turns: page.map((turn) => ({
         id: turn.runId,
         position: turn.position,
         admittedAt: turn.startedAt,
@@ -64,93 +134,8 @@ export class SessionQueries {
         outcome: turnOutcome(turn.status),
         workflow: turn.contextWorkflowId !== null ? "context_management" : null,
       })),
-      entries: this.deps.store.conversation.semanticEntries(sessionId),
-      snapshots: this.deps.store.conversation.checkpointWindowSnapshots(sessionId),
+      nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
     }
-  }
-
-  /** One bounded, revision-bound page of a semantic collection. */
-  semanticPage(
-    sessionId: string,
-    object: "turns" | "entries",
-    requestedRevision: string | undefined,
-    cursor: string | undefined,
-    limit = 50,
-    direction: "forward" | "backward" = "forward",
-  ): SemanticPage {
-    this.deps.session(sessionId)
-    const revision = this.deps.conversation.historyRevision(sessionId)
-    if (cursor !== undefined && requestedRevision === undefined) {
-      throw invalid("a semantic page cursor requires its revision")
-    }
-    if (requestedRevision !== undefined && requestedRevision !== revision) {
-      throw conflict("the semantic page revision is stale; restart from the current revision")
-    }
-    const cursorNumber = (() => {
-      if (cursor === undefined) return null
-      const match = /^(turns|entries):(\d+)$/.exec(cursor)
-      if (match === null || match[1] !== object) throw invalid("the semantic page cursor does not name this collection")
-      return Number(match[2])
-    })()
-    const latestCheckpointWindowSnapshotId = this.deps.conversation.latestSnapshotId(sessionId)
-    if (object === "turns") {
-      const { items: page, hasMore } = this.deps.store.turnsPage(sessionId, {
-        direction,
-        cursorPosition: cursorNumber,
-        limit,
-      })
-      const boundary = direction === "backward" ? page[0]?.position : page.at(-1)?.position
-      return {
-        object,
-        revision,
-        items: page.map((turn) => ({
-          id: turn.runId,
-          position: turn.position,
-          admittedAt: turn.startedAt,
-          inputEntryIds: turn.membership.map((input) => input.inputId),
-          userMessageIds: [...turn.userMessageIds],
-          selection: effectiveSelection(
-            turn.title,
-            turn.model,
-            turn.temperature,
-            turn.reasoningEffort,
-            turn.maxCheckpointWindowSize,
-          ),
-          selectionRevision: turn.selectionRevision,
-          outcome: turnOutcome(turn.status),
-          workflow: turn.contextWorkflowId !== null ? "context_management" : null,
-        })),
-        nextCursor: hasMore && boundary !== undefined ? `turns:${boundary}` : null,
-        latestCheckpointWindowSnapshotId,
-      }
-    }
-    const { items: page, hasMore } = this.deps.store.conversation.semanticEntriesPage(sessionId, {
-      direction,
-      cursorPosition: cursorNumber,
-      limit,
-    })
-    const boundary = direction === "backward" ? page[0]?.entry.position : page.at(-1)?.entry.position
-    return {
-      object,
-      revision,
-      items: page.map(({ entry, contentBytes }) =>
-        contentBytes <= SEMANTIC_INLINE_BODY_BYTES
-          ? { entry, body: null }
-          : {
-              entry: omitEntryBody(entry),
-              body: { contentId: entry.contentId, referenceId: entry.id, byteLength: contentBytes },
-            },
-      ),
-      nextCursor: hasMore && boundary !== undefined ? `entries:${boundary}` : null,
-      latestCheckpointWindowSnapshotId,
-    }
-  }
-
-  /** One full typed entry whose body a page omitted. */
-  semanticBody(sessionId: string, entryId: string, contentId: string) {
-    const entry = this.deps.store.conversation.semanticEntry(sessionId, entryId)
-    if (entry === null || entry.contentId !== contentId) throw notFound(`retained entry ${entryId}`)
-    return { entry }
   }
 
   /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */

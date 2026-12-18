@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Result } from "effect"
-import { computeRelayHttpChunkBytes, RELAY_HTTP_MAX_CHUNK_BYTES, RELAY_MIN_MAX_FRAME_BYTES } from "@ashe-agent/protocol"
+import { computeRemoteHttpChunkBytes, REMOTE_HTTP_MAX_CHUNK_BYTES, REMOTE_MIN_MAX_FRAME_BYTES } from "@ashe-agent/protocol"
 import { parseConnectArgs } from "../src/cli-commands.ts"
-import { deriveConnectionName } from "../src/relay/pair.ts"
+import { deriveConnectionName } from "../src/remote/pair.ts"
 import {
   computeReconnectDelayMs,
   isLoopbackHostname,
-  validateRelayPairBaseUrl,
-  validateRelayWebSocketUrl,
-} from "../src/relay/url.ts"
+  validateRemotePairBaseUrl,
+  validateRemoteWebSocketUrl,
+} from "../src/remote/url.ts"
 
 describe("isLoopbackHostname", () => {
   test("recognizes IPv4 loopback, IPv6 loopback, and localhost", () => {
@@ -28,52 +28,52 @@ describe("isLoopbackHostname", () => {
   })
 })
 
-describe("validateRelayWebSocketUrl", () => {
+describe("validateRemoteWebSocketUrl", () => {
   test("accepts wss:// in development and production", () => {
-    expect(Result.isSuccess(validateRelayWebSocketUrl("wss://relay.example.com/v1/relay/connect", "development"))).toBe(true)
-    expect(Result.isSuccess(validateRelayWebSocketUrl("wss://relay.example.com/v1/relay/connect", "production"))).toBe(true)
+    expect(Result.isSuccess(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect", "development"))).toBe(true)
+    expect(Result.isSuccess(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect", "production"))).toBe(true)
   })
 
   test("accepts loopback ws:// only in development", () => {
     for (const url of [
-      "ws://127.0.0.1:8080/v1/relay/connect",
-      "ws://localhost:8080/v1/relay/connect",
-      "ws://[::1]:8080/v1/relay/connect",
+      "ws://127.0.0.1:8080/v1/remote/connect",
+      "ws://localhost:8080/v1/remote/connect",
+      "ws://[::1]:8080/v1/remote/connect",
     ]) {
-      expect(Result.isSuccess(validateRelayWebSocketUrl(url, "development"))).toBe(true)
-      expect(Result.isFailure(validateRelayWebSocketUrl(url, "production"))).toBe(true)
+      expect(Result.isSuccess(validateRemoteWebSocketUrl(url, "development"))).toBe(true)
+      expect(Result.isFailure(validateRemoteWebSocketUrl(url, "production"))).toBe(true)
     }
   })
 
   test("rejects non-loopback ws://, non-WS schemes, credentials, and fragments", () => {
-    expect(Result.isFailure(validateRelayWebSocketUrl("ws://relay.example.com/v1/relay/connect", "development"))).toBe(true)
-    expect(Result.isFailure(validateRelayWebSocketUrl("ws://10.0.0.2:8080/v1/relay/connect", "development"))).toBe(true)
-    expect(Result.isFailure(validateRelayWebSocketUrl("https://relay.example.com/v1/relay/connect", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayWebSocketUrl("wss://user:pass@relay.example.com/v1/relay/connect", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayWebSocketUrl("wss://relay.example.com/v1/relay/connect#frag", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayWebSocketUrl("not-a-url", "development"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://remote.example.com/v1/remote/connect", "development"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("ws://10.0.0.2:8080/v1/remote/connect", "development"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("https://remote.example.com/v1/remote/connect", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://user:pass@remote.example.com/v1/remote/connect", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("wss://remote.example.com/v1/remote/connect#frag", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemoteWebSocketUrl("not-a-url", "development"))).toBe(true)
   })
 })
 
-describe("validateRelayPairBaseUrl", () => {
+describe("validateRemotePairBaseUrl", () => {
   test("accepts https:// in development and production", () => {
-    expect(Result.isSuccess(validateRelayPairBaseUrl("https://relay.example.com", "development"))).toBe(true)
-    expect(Result.isSuccess(validateRelayPairBaseUrl("https://relay.example.com", "production"))).toBe(true)
+    expect(Result.isSuccess(validateRemotePairBaseUrl("https://remote.example.com", "development"))).toBe(true)
+    expect(Result.isSuccess(validateRemotePairBaseUrl("https://remote.example.com", "production"))).toBe(true)
   })
 
   test("accepts loopback http:// only in development", () => {
     for (const url of ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"]) {
-      expect(Result.isSuccess(validateRelayPairBaseUrl(url, "development"))).toBe(true)
-      expect(Result.isFailure(validateRelayPairBaseUrl(url, "production"))).toBe(true)
+      expect(Result.isSuccess(validateRemotePairBaseUrl(url, "development"))).toBe(true)
+      expect(Result.isFailure(validateRemotePairBaseUrl(url, "production"))).toBe(true)
     }
   })
 
   test("rejects non-loopback http://, ws://, credentials, query, and fragments", () => {
-    expect(Result.isFailure(validateRelayPairBaseUrl("http://relay.example.com", "development"))).toBe(true)
-    expect(Result.isFailure(validateRelayPairBaseUrl("wss://relay.example.com", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayPairBaseUrl("https://user:pass@relay.example.com", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayPairBaseUrl("https://relay.example.com?a=1", "production"))).toBe(true)
-    expect(Result.isFailure(validateRelayPairBaseUrl("https://relay.example.com#x", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("http://remote.example.com", "development"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("wss://remote.example.com", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://user:pass@remote.example.com", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com?a=1", "production"))).toBe(true)
+    expect(Result.isFailure(validateRemotePairBaseUrl("https://remote.example.com#x", "production"))).toBe(true)
   })
 })
 
@@ -96,27 +96,27 @@ describe("computeReconnectDelayMs", () => {
 
 describe("maxFrameBytes floor and chunk derivation", () => {
   test("derives raw HTTP chunk ceiling from negotiated effectiveMaxFrameBytes", () => {
-    expect(computeRelayHttpChunkBytes(RELAY_MIN_MAX_FRAME_BYTES)).toBe(46_080)
-    expect(computeRelayHttpChunkBytes(2 * 1024 * 1024)).toBe(RELAY_HTTP_MAX_CHUNK_BYTES)
-    expect(() => computeRelayHttpChunkBytes(RELAY_MIN_MAX_FRAME_BYTES - 1)).toThrow(RangeError)
+    expect(computeRemoteHttpChunkBytes(REMOTE_MIN_MAX_FRAME_BYTES)).toBe(46_080)
+    expect(computeRemoteHttpChunkBytes(2 * 1024 * 1024)).toBe(REMOTE_HTTP_MAX_CHUNK_BYTES)
+    expect(() => computeRemoteHttpChunkBytes(REMOTE_MIN_MAX_FRAME_BYTES - 1)).toThrow(RangeError)
   })
 })
 
 describe("parseConnectArgs and deriveConnectionName", () => {
   test("parses positional URL and optional flags in any order", () => {
-    const minimal = parseConnectArgs(["https://relay.example.com"])
+    const minimal = parseConnectArgs(["https://remote.example.com"])
     expect(Result.isSuccess(minimal) && minimal.success).toEqual({
-      url: "https://relay.example.com",
+      url: "https://remote.example.com",
     })
     const full = parseConnectArgs([
       "--name",
       "studio",
       "--pair-token-file",
       "/run/pair",
-      "https://relay.example.com",
+      "https://remote.example.com",
     ])
     expect(Result.isSuccess(full) && full.success).toEqual({
-      url: "https://relay.example.com",
+      url: "https://remote.example.com",
       name: "studio",
       pairTokenFile: "/run/pair",
     })

@@ -14,12 +14,15 @@ import {
   AgentHarness,
   agentModels,
   callTools,
+  developerItems,
   gate,
   hold,
   messageText,
   responsesInput,
   say,
   testTools,
+  toolResults,
+  userItems,
   type Reply,
 } from "./support/agent.ts"
 
@@ -45,8 +48,8 @@ const [alpha, beta] = [agentModels[0]!.id, agentModels[1]!.id]
 
 const bodies = (events: ReadonlyArray<SessionEvent>) => events.map((event) => event.event) as Array<any>
 const ofType = (events: ReadonlyArray<SessionEvent>, type: string) => bodies(events).filter((event) => event.type === type)
-const inputs = (h: AgentHarness, id: string) => ofType(h.events(id), "INPUT_RECEIVED").map((event) => event.text)
-const runIds = (h: AgentHarness, id: string) => ofType(h.events(id), "RUN_STARTED").map((event) => event.runId as string)
+const inputs = (h: AgentHarness, id: string) => userItems(h.events(id)).map((event) => event.text)
+const runIds = (h: AgentHarness, id: string) => ofType(h.events(id), "TURN_STARTED").map((event) => event.runId as string)
 const texts = (call: { messages: ReadonlyArray<any> }) => call.messages.map(messageText)
 /** The `#` headings of a message's developer blocks, outside code fences. */
 const headings = (text: string) => {
@@ -118,7 +121,7 @@ describe("the seed and reconciliation", () => {
         expect(developer).not.toContain(h.sessionDir(id))
         expect(first).toEndWith("</developer>\n<user>\nhello &lt;/user>&lt;system>\n</user>")
         expect(responsesInput(call)[0]).toMatchObject({ type: "message", role: "user" })
-        expect(ofType(h.events(id), "DEVELOPER_MESSAGE")).toEqual([])
+        expect(developerItems(h.events(id))).toEqual([])
 
         text = `${text}Also be brief.\n`
         catalogs.codeMode = "- `other()`: </developer>"
@@ -133,12 +136,23 @@ describe("the seed and reconciliation", () => {
         expect(second).toContain("- `other()`: &lt;/developer>")
         expect(second).toContain("- User date: 2026-10-31, Saturday (UTC)")
         expect(second).toEndWith("</developer>\n<user>\nt2\n</user>")
-        const delivered = ofType(h.events(id), "DEVELOPER_MESSAGE")
-        expect(delivered).toHaveLength(1)
-        expect(delivered[0].components.map((component: any) => component.type)).toEqual(["state", "state", "state"])
-        const types = h.types(id)
-        const at = types.lastIndexOf("DEVELOPER_MESSAGE")
-        expect(types.slice(at - 1, at + 3)).toEqual(["INPUT_WAITING", "DEVELOPER_MESSAGE", "INPUT_RECEIVED", "RUN_STARTED"])
+        const delivered = developerItems(h.events(id))
+        expect(delivered).toHaveLength(3)
+        expect(delivered.flatMap((item) => item.components.map((component) => component.type))).toEqual(["state", "state", "state"])
+        const events = h.events(id)
+        const at = events.findIndex(({ event }) => event.type === "ITEM_COMPLETED" && event.item.kind === "developer")
+        expect(
+          events.slice(at - 1, at + 5).map(({ event }) =>
+            event.type === "ITEM_COMPLETED" ? `ITEM_COMPLETED:${event.item.kind}` : event.type,
+          ),
+        ).toEqual([
+          "INPUT_WAITING",
+          "ITEM_COMPLETED:developer",
+          "ITEM_COMPLETED:developer",
+          "ITEM_COMPLETED:developer",
+          "ITEM_COMPLETED:user",
+          "TURN_STARTED",
+        ])
 
         h.model.next(say("three"))
         h.input(id, "t3")
@@ -200,8 +214,8 @@ describe("the seed and reconciliation", () => {
         h.input(id, "go")
         await h.turnsEnded(id, 1)
         expect(h.model.calls).toHaveLength(0)
-        expect(ofType(h.events(id), "RUN_ERROR")[0]).toMatchObject({ code: "tool_definitions_over_allowance" })
-        expect(ofType(h.events(id), "RUN_ERROR")[0].message).toMatch(/the tool definitions is \d+ estimated tokens, over its allowance of 10000/)
+        expect(ofType(h.events(id), "TURN_ERROR")[0]).toMatchObject({ code: "tool_definitions_over_allowance" })
+        expect(ofType(h.events(id), "TURN_ERROR")[0].message).toMatch(/the tool definitions is \d+ estimated tokens, over its allowance of 10000/)
 
         wide = []
         catalogs.skills = `- \`a\`: ${"s".repeat(20_000)}`
@@ -244,7 +258,7 @@ describe("the seed and reconciliation", () => {
         await h.turnsEnded(id, 1)
         expect(ofType(h.events(id), "SESSION_ERROR")[0]).toMatchObject({ code: "user_instructions_unreadable", runId: runIds(h, id)[0] })
         expect(ofType(h.events(id), "SESSION_ERROR")[0].message).toContain("/config/AGENTS.md")
-        expect(ofType(h.events(id), "RUN_FINISHED")).toHaveLength(1)
+        expect(ofType(h.events(id), "TURN_FINISHED")).toHaveLength(1)
         expect(texts(h.model.last())[0]).toContain("KNOWN")
       },
       { setup },
@@ -288,27 +302,26 @@ describe("the agent loop", () => {
         "SESSION_CREATED",
         "CHECKPOINT_WINDOW_SEEDED",
         "INPUT_WAITING",
-        "INPUT_RECEIVED",
+        "ITEM_COMPLETED",
         "SESSION_TITLE_UPDATED",
-        "RUN_STARTED",
+        "TURN_STARTED",
         "MODEL_CALL_STARTED",
-        "TOOL_CALL_START",
-        "TOOL_CALL_ARGS",
-        "TOOL_CALL_END",
+        "ITEM_STARTED",
+        "ITEM_DELTA",
+        "ITEM_COMPLETED",
+        "ITEM_COMPLETED",
         "MODEL_CALL_COMMITTED",
         "TOOL_EXECUTION_STARTED",
-        "TOOL_CALL_RESULT",
+        "ITEM_COMPLETED",
         "MODEL_CALL_STARTED",
-        "REASONING_START",
-        "REASONING_MESSAGE_START",
-        "REASONING_MESSAGE_CONTENT",
-        "REASONING_MESSAGE_END",
-        "REASONING_END",
-        "TEXT_MESSAGE_START",
-        "TEXT_MESSAGE_CONTENT",
-        "TEXT_MESSAGE_END",
+        "ITEM_STARTED",
+        "ITEM_DELTA",
+        "ITEM_STARTED",
+        "ITEM_DELTA",
+        "ITEM_COMPLETED",
+        "ITEM_COMPLETED",
         "MODEL_CALL_COMMITTED",
-        "RUN_FINISHED",
+        "TURN_FINISHED",
       ])
       expect(ofType(h.events(id), "MODEL_CALL_STARTED").map((event) => event.ordinal)).toEqual([1, 2])
       const items = responsesInput(h.model.last())
@@ -339,7 +352,7 @@ describe("the agent loop", () => {
       expect(h.model.calls).toHaveLength(2)
       const owned = h.hub.store.conversation.turnItems(id, runIds(h, id)[0]!)
       expect(owned.map((item) => item.kind)).toEqual(["user", "assistant", "result", "assistant"])
-      expect(h.hub.store.turns(id)[0]).toMatchObject({ cause: "user", userMessageIds: [ofType(h.events(id), "INPUT_RECEIVED")[0].inputId] })
+      expect(h.hub.store.turns(id)[0]).toMatchObject({ cause: "user", userMessageIds: [userItems(h.events(id))[0]!.inputId] })
     })
   })
 
@@ -361,14 +374,14 @@ describe("the agent loop", () => {
         )
         h.input(id, "go")
         await h.turnsEnded(id, 1)
-        const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+        const results = toolResults(h.events(id))
         expect(results[0]).toMatchObject({ outcome: "failed" })
-        expect(results[0].content).toStartWith("The arguments do not match the tool's schema")
+        expect(results[0]!.content).toStartWith("The arguments do not match the tool's schema")
         expect(received).toEqual([{ a: [1, "x"], b: null }])
         expect(results[1]).toMatchObject({ outcome: "failed", content: "the server says: field x is required" })
         // A built-in tool refuses an argument its schema does not name.
         expect(results[2]).toMatchObject({ outcome: "failed" })
-        expect(results[2].content).toStartWith("The arguments do not match the tool's schema")
+        expect(results[2]!.content).toStartWith("The arguments do not match the tool's schema")
       },
       { tools: [...testTools(), raw] },
     )
@@ -386,13 +399,13 @@ describe("the agent loop", () => {
       await h.turnsEnded(id, 1)
       expect(h.types(id).slice(-5)).toEqual([
         "MODEL_CALL_STARTED",
-        "TOOL_CALL_START",
-        "TOOL_CALL_ARGS",
+        "ITEM_STARTED",
+        "ITEM_DELTA",
         "MODEL_CALL_DISCARDED",
-        "RUN_ERROR",
+        "TURN_ERROR",
       ])
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")).toEqual([])
-      expect(ofType(h.events(id), "RUN_ERROR")[0]).toMatchObject({ code: "model_failed" })
+      expect(toolResults(h.events(id))).toEqual([])
+      expect(ofType(h.events(id), "TURN_ERROR")[0]).toMatchObject({ code: "model_failed" })
       h.model.next(say("next"))
       h.input(id, "again")
       await h.turnsEnded(id, 2)
@@ -410,7 +423,7 @@ describe("the agent loop", () => {
       h.model.next(callTools([{ name: "echo", args: { text: "keep" }, id: "call_1" }]), streamThenFail)
       h.input(id, "go")
       await h.turnsEnded(id, 1)
-      const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       const discarded = ofType(h.events(id), "MODEL_CALL_DISCARDED")
       expect(results).toHaveLength(1)
       expect(results[0]).toMatchObject({ toolCallId: "call_1", content: "echoed keep", outcome: "success" })
@@ -442,11 +455,12 @@ describe("the agent loop", () => {
         },
         timestamp,
       )
+      const crashAuth = { sessionId: id, title: "untitled", model: { id: session.model, temperature: null, reasoningEffort: null } } as const
       h.hub.store.appendEvent(
         id,
         {
-          type: "RUN_STARTED",
-          threadId: id,
+          type: "TURN_STARTED",
+          sessionId: id,
           runId,
           selection: {
             title: "untitled",
@@ -463,12 +477,26 @@ describe("the agent loop", () => {
       h.hub.store.appendEvent(id, { type: "MODEL_CALL_STARTED", runId, modelCallId: "open-call", ordinal: 1 }, timestamp)
       h.hub.store.appendEvent(
         id,
-        { type: "TEXT_MESSAGE_START", modelCallId: "open-call", messageId: "partial", role: "assistant" },
+        {
+          type: "ITEM_STARTED",
+          item: {
+            id: "partial",
+            contentId: null,
+            position: null,
+            turnId: runId,
+            authorship: crashAuth,
+            ownership: { kind: "local" },
+            createdAt: timestamp,
+            kind: "assistant",
+            modelCallId: "open-call",
+            parts: [],
+          },
+        },
         timestamp,
       )
       h.hub.store.appendEvent(
         id,
-        { type: "TEXT_MESSAGE_CONTENT", modelCallId: "open-call", messageId: "partial", delta: "discarded" },
+        { type: "ITEM_DELTA", modelCallId: "open-call", itemId: "partial", field: "text", delta: "discarded" },
         timestamp,
       )
       h.hub.recover()
@@ -476,10 +504,10 @@ describe("the agent loop", () => {
       const discard = events.findIndex(
         (event) => event.type === "MODEL_CALL_DISCARDED" && event.modelCallId === "open-call" && event.reason === "interrupted",
       )
-      const interrupted = events.findIndex((event) => event.type === "RUN_INTERRUPTED" && event.runId === runId)
+      const interrupted = events.findIndex((event) => event.type === "TURN_INTERRUPTED" && event.runId === runId)
       expect(discard).toBeGreaterThan(-1)
       expect(interrupted).toBeGreaterThan(discard)
-      expect(events.some((event) => event.type === "TEXT_MESSAGE_CONTENT" && event.delta === "earlier committed")).toBe(true)
+      expect(events.some((event) => event.type === "ITEM_DELTA" && event.field === "text" && event.delta === "earlier committed")).toBe(true)
       expect(h.hub.store.getTurn(id, runId)?.status).toBe("interrupted")
     })
   })
@@ -506,10 +534,36 @@ describe("the agent loop", () => {
       )
       const window = h.hub.store.conversation.currentWindow(id)!
       const owner = { runId, model: session.model }
+      const recAuth = { sessionId: id, title: "untitled", model: { id: session.model, temperature: null, reasoningEffort: null } } as const
       h.hub.store.appendEvent(id, { type: "MODEL_CALL_STARTED", runId, modelCallId: "mc1", ordinal: 1 }, timestamp)
       h.hub.store.appendEvent(
         id,
-        { type: "TOOL_CALL_START", modelCallId: "mc1", toolCallId: "call_1", toolCallName: "echo" },
+        {
+          type: "ITEM_STARTED",
+          item: {
+            id: "it-mc1-call_1",
+            contentId: null,
+            position: null,
+            turnId: runId,
+            authorship: recAuth,
+            ownership: { kind: "local" },
+            createdAt: timestamp,
+            kind: "tool",
+            tool: {
+              id: "call_1",
+              modelCallId: "mc1",
+              providerCallId: "call_1",
+              parentInvocationId: null,
+              name: "echo",
+              arguments: { id: "a-1", kind: "structured", value: "" },
+              startedAt: null,
+              settledAt: null,
+              outcome: null,
+              result: null,
+              captures: [],
+            },
+          },
+        },
         timestamp,
       )
       h.hub.store.appendEvent(id, { type: "MODEL_CALL_COMMITTED", runId, modelCallId: "mc1", snapshotId: "b1" }, timestamp)
@@ -529,18 +583,68 @@ describe("the agent loop", () => {
       })
       h.hub.store.appendEvent(
         id,
-        { type: "TOOL_CALL_RESULT", modelCallId: "mc1", messageId: "result-1", toolCallId: "call_1", role: "tool", content: "kept result", outcome: "success" },
+        {
+          type: "ITEM_COMPLETED",
+          item: {
+            id: "result-1",
+            contentId: "c-result-1",
+            position: 1,
+            turnId: runId,
+            authorship: recAuth,
+            ownership: { kind: "local" },
+            createdAt: timestamp,
+            kind: "tool",
+            tool: {
+              id: "call_1",
+              modelCallId: "mc1",
+              providerCallId: "call_1",
+              parentInvocationId: null,
+              name: "echo",
+              arguments: { id: "a-1", kind: "structured", value: { text: "keep" } },
+              startedAt: timestamp,
+              settledAt: timestamp,
+              outcome: "success",
+              result: { content: [{ id: "rt-1", kind: "text", text: "kept result" }], structured: null },
+              captures: [],
+            },
+          },
+        },
         timestamp,
       )
       h.hub.store.appendEvent(id, { type: "MODEL_CALL_STARTED", runId, modelCallId: "mc2", ordinal: 2 }, timestamp)
       h.hub.store.appendEvent(
         id,
-        { type: "TOOL_CALL_START", modelCallId: "mc2", toolCallId: "call_1", toolCallName: "wait" },
+        {
+          type: "ITEM_STARTED",
+          item: {
+            id: "it-mc2-call_1",
+            contentId: null,
+            position: null,
+            turnId: runId,
+            authorship: recAuth,
+            ownership: { kind: "local" },
+            createdAt: timestamp,
+            kind: "tool",
+            tool: {
+              id: "call_1",
+              modelCallId: "mc2",
+              providerCallId: "call_1",
+              parentInvocationId: null,
+              name: "wait",
+              arguments: { id: "a-2", kind: "structured", value: "" },
+              startedAt: null,
+              settledAt: null,
+              outcome: null,
+              result: null,
+              captures: [],
+            },
+          },
+        },
         timestamp,
       )
       h.hub.store.appendEvent(
         id,
-        { type: "TOOL_CALL_ARGS", modelCallId: "mc2", toolCallId: "call_1", delta: "{}" },
+        { type: "ITEM_DELTA", modelCallId: "mc2", itemId: "it-mc2-call_1", field: "tool_args", delta: "{}" },
         timestamp,
       )
       h.hub.recover()
@@ -563,13 +667,13 @@ describe("the agent loop", () => {
       h.input(id, "second")
       await h.turnsEnded(id, 2)
       const events = h.events(id).map(({ event }) => event)
-      const failureAt = events.findIndex((event) => event.type === "RUN_ERROR")
+      const failureAt = events.findIndex((event) => event.type === "TURN_ERROR")
       const discard = events.findIndex(
         (event) => event.type === "MODEL_CALL_DISCARDED" && event.reason === "failed",
       )
       expect(discard).toBeGreaterThan(-1)
       expect(discard).toBeLessThan(failureAt)
-      expect(events.some((event) => event.type === "TEXT_MESSAGE_CONTENT" && event.delta === "earlier")).toBe(true)
+      expect(events.some((event) => event.type === "ITEM_DELTA" && event.field === "text" && event.delta === "earlier")).toBe(true)
       const discarded = ofType(h.events(id), "MODEL_CALL_DISCARDED").find((event) => event.reason === "failed")!
       expect(
         ofType(h.events(id), "MODEL_CALL_COMMITTED").some((event) => event.modelCallId === discarded.modelCallId),
@@ -595,7 +699,7 @@ describe("the agent loop", () => {
       expect(
         ofType(h.events(id), "MODEL_CALL_DISCARDED").some((event) => event.modelCallId === committed[0]!.modelCallId),
       ).toBe(false)
-      expect(ofType(h.events(id), "RUN_ERROR")).toHaveLength(1)
+      expect(ofType(h.events(id), "TURN_ERROR")).toHaveLength(1)
       const turn = h.hub.store.turns(id)[0]!
       expect(turn.status).toBe("failed")
       const assistant = h.hub.store.conversation.turnItems(id, turn.runId).find((item) => item.kind === "assistant")
@@ -603,7 +707,7 @@ describe("the agent loop", () => {
     })
   })
 
-  test("a call streamed by a canceled model call gets a canceled result event and no item", async () => {
+  test("a call streamed by a canceled model call is discarded cleanly and leaves no item", async () => {
     const streamThenWait: Reply = async function* (call, signal) {
       yield* callTools([{ name: "echo", args: { text: "never" }, id: "call_streamed" }])(call, signal)
       await new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
@@ -612,10 +716,13 @@ describe("the agent loop", () => {
       const id = h.create()
       h.model.next(streamThenWait)
       h.input(id, "go")
-      await sessionsWithEvent(h, id, "TOOL_CALL_ARGS")
+      await waitFor("streamed tool_args delta", () =>
+        h.events(id).some(({ event }) => event.type === "ITEM_DELTA" && event.field === "tool_args") ? true : undefined,
+      )
       h.hub.cancel(id)
       await h.turnsEnded(id, 1)
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT")).toMatchObject([{ toolCallId: "call_streamed", outcome: "canceled" }])
+      expect(ofType(h.events(id), "MODEL_CALL_DISCARDED")).toMatchObject([{ reason: "cancelled" }])
+      expect(toolResults(h.events(id))).toEqual([])
       expect(h.hub.store.conversation.turnItems(id, runIds(h, id)[0]!).map((item) => item.kind)).toEqual(["user"])
     })
   })
@@ -639,10 +746,13 @@ describe("input during turns", () => {
         const second = h.model.calls[1]!.call
         expect(responsesInput(second).map((item) => item.type)).toEqual(["message", "function_call", "function_call_output", "message"])
         expect(texts(second).at(-1)).toContain("<user>\nsteer one\n\nlate\n</user>")
-        const types = h.types(id)
-        const steered = h.events(id).findIndex(({ event }) => event.type === "INPUT_WAITING" && event.text === "steer one")
-        expect(steered).toBeLessThan(types.indexOf("TOOL_CALL_RESULT"))
-        expect(types.indexOf("INPUT_RECEIVED", types.indexOf("TOOL_CALL_RESULT"))).toBeGreaterThan(0)
+        const evs = h.events(id)
+        const steered = evs.findIndex(({ event }) => event.type === "INPUT_WAITING" && event.text === "steer one")
+        const toolSettled = evs.findIndex(({ event }) => event.type === "ITEM_COMPLETED" && event.item.kind === "tool" && event.item.tool.outcome !== null)
+        expect(steered).toBeLessThan(toolSettled)
+        expect(
+          evs.findIndex(({ event }, idx) => idx > toolSettled && event.type === "ITEM_COMPLETED" && event.item.kind === "user"),
+        ).toBeGreaterThan(0)
         // A steered message joining a running turn makes no rewind point.
         expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 1])
         expect(inputs(h, id)).toEqual(["start", "steer one\n\nlate"])
@@ -678,7 +788,7 @@ describe("input during turns", () => {
       h.hub.cancel(id)
       await h.turnsEnded(id, 4)
       expect(signal.aborted).toBe(true)
-      expect(ofType(h.events(id), "RUN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
+      expect(ofType(h.events(id), "TURN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
       expect(h.hub.store.turns(id).at(-1)!.status).toBe("cancelled")
       expect(h.model.calls).toHaveLength(4)
     })
@@ -692,7 +802,7 @@ describe("input during turns", () => {
       await sessionsWithEvent(h, id, "TOOL_EXECUTION_STARTED", 2)
       h.hub.cancel(id)
       await h.turnsEnded(id, 1)
-      const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       const canceled = [
         ["success", "echoed a"],
         ["canceled", "The tool call was canceled by the user after it started; it may have had effects."],
@@ -711,9 +821,9 @@ describe("input during turns", () => {
       h.input(id, "reject")
       await h.turnsEnded(id, 3)
       expect(h.model.calls).toHaveLength(before + 1)
-      expect(ofType(h.events(id), "RUN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT").slice(-3).map((result) => result.outcome)).toEqual(["success", "declined", "canceled"])
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT").at(-1)?.content).toBe(
+      expect(ofType(h.events(id), "TURN_FINISHED").at(-1).outcome).toEqual({ type: "cancelled" })
+      expect(toolResults(h.events(id)).slice(-3).map((result) => result.outcome)).toEqual(["success", "declined", "canceled"])
+      expect(toolResults(h.events(id)).at(-1)?.content).toBe(
         "The tool call was canceled before it started because an earlier tool call was declined.",
       )
       h.model.next(say("after reject"))
@@ -732,8 +842,8 @@ describe("input during turns", () => {
       h.input(id, "long")
       await sessionsWithEvent(h, id, "TOOL_EXECUTION_STARTED", 2)
       await h.restart()
-      expect(h.types(id).slice(-4)).toEqual(["TOOL_CALL_RESULT", "TOOL_EXECUTION_STARTED", "TOOL_CALL_RESULT", "RUN_INTERRUPTED"])
-      expect(ofType(h.events(id), "TOOL_CALL_RESULT").map((result) => result.content)).toEqual([
+      expect(h.types(id).slice(-4)).toEqual(["ITEM_COMPLETED", "TOOL_EXECUTION_STARTED", "ITEM_COMPLETED", "TURN_INTERRUPTED"])
+      expect(toolResults(h.events(id)).map((result) => result.content)).toEqual([
         "echoed z",
         "The tool call was interrupted by a server stop after it started; it may have had effects.",
       ])
@@ -748,7 +858,7 @@ describe("input during turns", () => {
       const items = responsesInput(h.model.last())
       expectOneResultPerCall(items)
       expect(items.filter((item) => item.type === "function_call_output").map((item) => item.output)).toEqual(
-        ofType(h.events(id), "TOOL_CALL_RESULT").map((result) => result.content),
+        toolResults(h.events(id)).map((result) => result.content),
       )
     })
   })
@@ -764,7 +874,7 @@ describe("input during turns", () => {
       await h.hub.stop()
       h.model.next(say("retried first"), say("one"), say("two"))
       await h.restart()
-      expect(ofType(h.events(id), "RUN_INTERRUPTED")).toHaveLength(1)
+      expect(ofType(h.events(id), "TURN_INTERRUPTED")).toHaveLength(1)
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "interrupted" })
       expect(h.hub.store.conversation.waiting(id)).toHaveLength(2)
       h.hub.retry(id)
@@ -801,9 +911,13 @@ describe("fork and rewind", () => {
       // The removed turn's input and reply are gone; the seed's random session id may hold any short text.
       expect(rerun.join("\n")).not.toContain("<user>\nt3\n</user>")
       expect(rerun).not.toContain("r3")
-      const types = h.types(id)
-      const at = types.indexOf("SESSION_REWOUND")
-      expect(types.slice(at, at + 5)).toEqual(["SESSION_REWOUND", "INPUT_WAITING", "DEVELOPER_MESSAGE", "INPUT_RECEIVED", "RUN_STARTED"])
+      const evsAfterRewind = h.events(id)
+      const at = evsAfterRewind.findIndex(({ event }) => event.type === "SESSION_REWOUND")
+      expect(
+        evsAfterRewind.slice(at, at + 5).map(({ event }) =>
+          event.type === "ITEM_COMPLETED" ? `ITEM_COMPLETED:${event.item.kind}` : event.type,
+        ),
+      ).toEqual(["SESSION_REWOUND", "INPUT_WAITING", "ITEM_COMPLETED:developer", "ITEM_COMPLETED:user", "TURN_STARTED"])
       expect(inputs(h, id)).toEqual(["t1", "t2"])
       expect(ofType(h.events(id), "INPUT_WAITING").map((event) => event.text)).toEqual(["t1", "t2"])
       expect(h.hub.store.getTurn(id, third!)).toBeNull()
@@ -903,7 +1017,7 @@ describe("fork and rewind", () => {
       expect(headings(forked)).toEqual(["# Fork", "# Scratch Lost", "# Timelines Restored"])
       expect(forked).toContain("It may hold files written later by turns no longer in your history")
       expect(forked).toContain("`timelines/` may differ from what turns in your history wrote there")
-      expect(ofType(h.events(fork), "RUN_STARTED").at(-1)).toMatchObject({ cause: "user" })
+      expect(ofType(h.events(fork), "TURN_STARTED").at(-1)).toMatchObject({ cause: "user" })
 
       const fourth = runIds(h, id)[3]!
       h.model.next(say("r4 again"))
@@ -942,7 +1056,7 @@ describe("fork and rewind", () => {
       h.model.next(say("noted"))
       h.hub.resumeWaiting()
       await h.turnsEnded(id, 2)
-      const started = ofType(h.events(id), "RUN_STARTED").at(-1)
+      const started = ofType(h.events(id), "TURN_STARTED").at(-1)
       expect(started).toMatchObject({ cause: "notification", userMessageIds: [] })
       expect(() => h.hub.rewind(id, started.runId, undefined, h.sender)).toThrow("no rewind or fork point")
       expect(() => h.hub.fork(id, started.runId)).toThrow("no rewind or fork point")
@@ -1004,7 +1118,7 @@ describe("model switching", () => {
       expect(headings(record)).toEqual(["# Session Facts", "# Transcript"])
       expect(record).toContain(`Source session: \`${id}\`; title: \`untitled\`; model: \`${alpha}\``)
       expect(record).toEndWith("</developer>\n<user>\nt2\n</user>")
-      expect(ofType(h.events(id), "DEVELOPER_MESSAGE")).toEqual([])
+      expect(developerItems(h.events(id))).toEqual([])
       expect(record).toContain("<user>\nt1\n</user>")
       expect(record).toMatch(/<tool_call name="echo" id="(call_echo_\d+)">\n\{"text":"x"\}\n<\/tool_call>\n<tool_result id="\1" outcome="success">\nechoed x\n<\/tool_result>/)
       expect(record).toContain(`<agent model_id="${alpha}">\na1\n</agent>`)

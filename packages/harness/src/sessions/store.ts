@@ -11,7 +11,7 @@ import type {
   TitleSettings,
   TurnInput,
 } from "@ashe-agent/protocol"
-import { UNTITLED_TITLE } from "@ashe-agent/protocol"
+import { SESSION_EVENT_TYPES, UNTITLED_TITLE } from "@ashe-agent/protocol"
 import type { Permission } from "../inputs/shapes.ts"
 import { effectiveReasoningEffort, effectiveTemperature, type ConfiguredModel } from "../models/registry.ts"
 import { ClientPrimitiveStore } from "./client-primitives.ts"
@@ -416,11 +416,11 @@ export class SessionStore {
     return parsed.type === "SESSION_CREATED" && parsed.forkedFrom != null ? parsed.forkedFrom : null
   }
 
-  /** The immutable selection a turn's RUN_STARTED event recorded. */
+  /** The immutable selection a turn's `TURN_STARTED` event recorded. */
   private startedSelection(sessionId: string, runId: string): SessionSelection | null {
     const row = this.db
       .query<{ body: string }, [string, string]>(
-        `SELECT body FROM events WHERE session_id = ? AND json_extract(body, '$.type') = 'RUN_STARTED'
+        `SELECT body FROM events WHERE session_id = ? AND json_extract(body, '$.type') IN ('TURN_STARTED', 'RUN_STARTED')
           AND json_extract(body, '$.runId') = ? ORDER BY seq DESC LIMIT 1`,
       )
       .get(sessionId, runId)
@@ -733,14 +733,18 @@ export class SessionStore {
     })()
   }
 
-  /** The session's persisted events after `afterSeq`, in order. */
+  /** The session's persisted events matching Protocol v3 `SessionEventBody` after `afterSeq`, in order; unrecognized rows are skipped. */
   eventsAfter(sessionId: string, afterSeq: number): ReadonlyArray<SessionEvent> {
     return this.db
       .query<{ seq: number; timestamp: number; body: string }, [string, number]>(
         "SELECT seq, timestamp, body FROM events WHERE session_id = ? AND seq > ? ORDER BY seq",
       )
       .all(sessionId, afterSeq)
-      .map((row) => ({ sessionId, seq: row.seq, timestamp: row.timestamp, event: JSON.parse(row.body) }))
+      .flatMap((row): Array<SessionEvent> => {
+        const parsed = JSON.parse(row.body) as { readonly type?: unknown }
+        if (typeof parsed?.type !== "string" || !SESSION_EVENT_TYPES.has(parsed.type)) return []
+        return [{ sessionId, seq: row.seq, timestamp: row.timestamp, event: parsed as SessionEventBody }]
+      })
   }
 
   /** The session's last persisted event number, 0 before any event. */
@@ -1126,13 +1130,25 @@ export class SessionStore {
       }
       const insert = this.db.query("INSERT INTO events (session_id, seq, timestamp, body) VALUES (?, ?, ?, ?)")
       const copied = this.eventsAfter(source.id, 0).filter((event) => event.seq < cutoff)
-      // A waiting input's event is copied only with the copied turn that took it.
-      const taken = new Set(copied.flatMap(({ event }) => (event.type === "INPUT_RECEIVED" ? [event.inputId] : [])))
+      // A waiting input's event is copied only with the copied turn that admitted it.
+      const admittedRows = this.db
+        .query<{ input_id: string }, [string, number]>(
+          `SELECT i.input_id FROM turn_inputs i
+            JOIN turns t ON t.session_id = i.session_id AND t.run_id = i.run_id
+            WHERE i.session_id = ? AND t.first_seq < ?`,
+        )
+        .all(source.id, cutoff)
+      const taken = new Set<string>(admittedRows.map((row) => row.input_id))
+      for (const { event } of copied) {
+        if (event.type === "ITEM_COMPLETED" && event.item.kind === "user" && event.item.inputId !== undefined) {
+          taken.add(event.item.inputId)
+        }
+      }
       for (const event of copied) {
         const type = event.event.type
         if (type === "SESSION_REWOUND" || type === "SELECTION_CHANGED") continue
         if (event.event.type === "INPUT_WAITING" && !taken.has(event.event.inputId)) continue
-        const body = type === "SESSION_CREATED" ? created : withThread(event.event, target.id)
+        const body = type === "SESSION_CREATED" ? created : withSession(event.event, target.id)
         insert.run(target.id, event.seq, type === "SESSION_CREATED" ? target.createdAt : event.timestamp, JSON.stringify(body))
       }
       this.db
@@ -1177,6 +1193,8 @@ export class SessionStore {
   }
 }
 
-/** An event as it reads in another session: AG-UI's threadId names the session. */
-const withThread = (body: SessionEventBody, sessionId: string): SessionEventBody =>
-  "threadId" in body ? ({ ...body, threadId: sessionId } as SessionEventBody) : body
+/** An event as it reads in another session: turn lifecycle events name their owning session. */
+const withSession = (body: SessionEventBody, sessionId: string): SessionEventBody =>
+  body.type === "TURN_STARTED" || body.type === "TURN_FINISHED" || body.type === "TURN_INTERRUPTED"
+    ? { ...body, sessionId }
+    : body

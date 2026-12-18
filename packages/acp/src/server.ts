@@ -389,11 +389,11 @@ export const createAcpAgent = (options: CreateAcpAgentOptions): AcpAgentRuntime 
 
       if (ev.type === "MODEL_CALL_COMMITTED") {
         prompt.onModelCallCommitted?.()
-      } else if (ev.type === "RUN_FINISHED") {
+      } else if (ev.type === "TURN_FINISHED") {
         enqueueSignal(prompt, { kind: "finished", outcome: ev.outcome.type })
-      } else if (ev.type === "RUN_ERROR") {
+      } else if (ev.type === "TURN_ERROR") {
         enqueueSignal(prompt, { kind: "error", message: ev.message })
-      } else if (ev.type === "RUN_INTERRUPTED") {
+      } else if (ev.type === "TURN_INTERRUPTED") {
         enqueueSignal(prompt, { kind: "interrupted" })
       }
     },

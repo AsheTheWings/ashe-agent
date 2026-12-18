@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { AIMessage, mapChatMessagesToStoredMessages, mapStoredMessagesToChatMessages, type StoredMessage } from "@langchain/core/messages"
 import type {
-  AgentTool,
   CheckpointWindowSnapshot,
   CheckpointWindowSnapshotItem,
   CheckpointWindowSnapshotSummary,
@@ -11,8 +10,9 @@ import type {
   MessageSender,
   OfferedToolDefinition,
   RepresentationRef,
-  SemanticEntry,
   SelectionPatch,
+  SessionItem,
+  ToolItem,
 } from "@ashe-agent/protocol"
 import type { RetainedAttachmentRef, RetainedContent } from "@ashe-agent/protocol"
 import { UNTITLED_TITLE } from "@ashe-agent/protocol"
@@ -255,7 +255,18 @@ const representationKind = (
   return "original"
 }
 
-const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
+const normalizeSnapshotItem = (raw: Record<string, unknown>): CheckpointWindowSnapshotItem => {
+  const kind = raw.kind
+  if (kind === "system-message") return { ...raw, kind: "system" } as CheckpointWindowSnapshotItem
+  if (kind === "developer-message") return { ...raw, kind: "developer" } as CheckpointWindowSnapshotItem
+  if (kind === "user-message") return { ...raw, kind: "user" } as CheckpointWindowSnapshotItem
+  if (kind === "agent-thought") return { ...raw, kind: "reasoning" } as CheckpointWindowSnapshotItem
+  if (kind === "agent-message") return { ...raw, kind: "assistant" } as CheckpointWindowSnapshotItem
+  if (kind === "agent-tool") return { ...raw, kind: "tool" } as CheckpointWindowSnapshotItem
+  return raw as CheckpointWindowSnapshotItem
+}
+
+const sessionItemFromRow = (row: SemanticRow): SessionItem | null => {
   const base = {
     id: row.entry_id,
     contentId: row.content_sha256,
@@ -284,7 +295,7 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
     if (component === undefined) return null
     return {
       ...base,
-      kind: "developer-message",
+      kind: "developer",
       components: [{
         id: row.entry_id,
         type: component.type,
@@ -310,7 +321,7 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
     }
     return {
       ...base,
-      kind: "user-message",
+      kind: "user",
       ...(content.inputId === undefined ? {} : { inputId: content.inputId }),
       ...(content.sender === undefined ? {} : { sender: content.sender }),
       parts: [
@@ -347,11 +358,11 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
       ...(image.metadata === undefined ? {} : { metadata: { ...image.metadata } }),
       content: image.content,
     }))
-    return { ...base, kind: "agent-message", modelCallId: row.model_call_id, parts: [...textParts, ...mediaParts] }
+    return { ...base, kind: "assistant", modelCallId: row.model_call_id, parts: [...textParts, ...mediaParts] }
   }
   if (row.kind === "agent-thought") {
     const content = decodeContent(row) as { readonly text?: string }
-    return { ...base, kind: "agent-thought", modelCallId: row.model_call_id, text: content.text ?? "" }
+    return { ...base, kind: "reasoning", modelCallId: row.model_call_id, text: content.text ?? "" }
   }
   if (row.kind === "agent-tool") {
     const argumentsValue = row.arguments === null
@@ -364,7 +375,7 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
           readonly content?: ToolContent
           readonly outcome?: ToolOutcome
         }
-    type ToolResultPart = NonNullable<AgentTool["result"]>["content"][number]
+    type ToolResultPart = NonNullable<ToolItem["result"]>["content"][number]
     const resultParts: Array<ToolResultPart> = []
     if (typeof envelope?.content === "string") {
       resultParts.push({ id: `${row.entry_id}:result:text`, kind: "text", text: envelope.content })
@@ -384,9 +395,8 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
         })
       })
     }
-    const tool: AgentTool = {
+    const tool: ToolItem = {
       id: row.entry_id,
-      kind: "agent-tool",
       modelCallId: row.model_call_id,
       providerCallId: row.provider_call_id,
       parentInvocationId: row.parent_invocation_id,
@@ -407,12 +417,12 @@ const semanticEntryFromRow = (row: SemanticRow): SemanticEntry | null => {
           },
       captures: [],
     }
-    return { ...base, kind: "agent-tool", tool }
+    return { ...base, kind: "tool", tool }
   }
   if (row.kind === "system-message") {
     return {
       ...base,
-      kind: "system-message",
+      kind: "system",
       content: { id: row.entry_id, kind: "text", text: thisText(row.content) },
     }
   }
@@ -481,10 +491,10 @@ export class Conversation {
     } | null,
     kind: "developer-message" | "user-message" | "agent-message" | "agent-thought" | "agent-tool",
     content: unknown,
-    options: { readonly format?: string; readonly modelCallId?: string | null } = {},
+    options: { readonly format?: string; readonly modelCallId?: string | null; readonly entryId?: string } = {},
   ): { readonly entryId: string; readonly position: number; readonly contentId: string } {
     const profile = this.sessionProfile(sessionId)
-    const entryId = crypto.randomUUID()
+    const entryId = options.entryId ?? crypto.randomUUID()
     const position = this.nextPosition(sessionId)
     const contentId = this.putJson(content, options.format)
     this.db
@@ -721,13 +731,14 @@ export class Conversation {
     for (const contribution of request.contributions ?? []) {
       if (contribution.rendered?.contentId !== undefined) rendered.add(contribution.rendered.contentId)
     }
-    for (const item of request.items ?? []) {
-      if (item.kind === "system-message") rendered.add(item.contentId)
-      else if (item.kind === "user-message") {
+    for (const rawItem of request.items ?? []) {
+      const item = normalizeSnapshotItem(rawItem as unknown as Record<string, unknown>)
+      if (item.kind === "system") rendered.add(item.contentId)
+      else if (item.kind === "user") {
         for (const attachment of item.attachments) {
           if (attachment.kind === "representation") rendered.add(attachment.content.contentId)
         }
-      } else if (item.kind === "agent-tool") {
+      } else if (item.kind === "tool") {
         for (const media of item.resultMedia) {
           if (media.kind === "representation") rendered.add(media.content.contentId)
         }
@@ -885,17 +896,30 @@ export class Conversation {
     )
   }
 
-  private hydrateSemanticRows(sessionId: string, rows: ReadonlyArray<SemanticRow>): ReadonlyArray<SemanticEntry> {
-    return rows.flatMap((row): Array<SemanticEntry> => {
-      const entry = semanticEntryFromRow(row)
-      if (entry === null) return []
-      if (entry.kind !== "agent-tool") return [entry]
-      return [{ ...entry, tool: { ...entry.tool, captures: this.captureReferences(sessionId, entry.id) } }]
+  private hydrateSessionItems(
+    sessionId: string,
+    rows: ReadonlyArray<SemanticRow>,
+    capturesOverride?: ReadonlyArray<{
+      readonly contentId: string
+      readonly name: string
+      readonly mediaType: string
+      readonly byteLength: number
+      readonly captureLossBytes: number
+    }>,
+  ): ReadonlyArray<SessionItem> {
+    return rows.flatMap((row): Array<SessionItem> => {
+      const item = sessionItemFromRow(row)
+      if (item === null) return []
+      if (item.kind !== "tool") return [item]
+      if (capturesOverride !== undefined) return [{ ...item, tool: { ...item.tool, captures: capturesOverride } }]
+      if (item.tool.outcome === null) return [item]
+      return [{ ...item, tool: { ...item.tool, captures: this.captureReferences(sessionId, item.id) } }]
     })
   }
 
-  /** Canonical entries in retained order, with calls and results correlated by invocation identity. */
-  semanticEntries(sessionId: string): ReadonlyArray<SemanticEntry> {
+  /** Canonical items in retained order; omits system and developer items unless `includeContext` is true. */
+  sessionItems(sessionId: string, options: { readonly includeContext?: boolean } = {}): ReadonlyArray<SessionItem> {
+    const filter = options.includeContext ? "" : " AND e.kind NOT IN ('system-message', 'developer-message')"
     const rows = this.db
       .query<SemanticRow, [string]>(
         `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
@@ -909,23 +933,28 @@ export class Conversation {
          LEFT JOIN agent_tools a ON a.session_id = e.session_id AND a.entry_id = e.entry_id
          LEFT JOIN contents ac ON ac.sha256 = a.arguments_ref
          LEFT JOIN contents rc ON rc.sha256 = a.result_ref
-         WHERE e.session_id = ? ORDER BY e.position`,
+         WHERE e.session_id = ?${filter} ORDER BY e.position`,
       )
       .all(sessionId)
-    return this.hydrateSemanticRows(sessionId, rows)
+    return this.hydrateSessionItems(sessionId, rows)
   }
 
-  /** One bounded SQL page of canonical entries in ascending position order, with each body's byte length. */
-  semanticEntriesPage(
+  /** One bounded SQL page of canonical items in ascending position order. */
+  sessionItemsPage(
     sessionId: string,
-    options: { readonly direction: "forward" | "backward"; readonly cursorPosition: number | null; readonly limit: number },
+    options: {
+      readonly direction: "forward" | "backward"
+      readonly cursorPosition: number | null
+      readonly limit: number
+      readonly includeContext?: boolean
+    },
   ): {
-    readonly items: ReadonlyArray<{ readonly entry: SemanticEntry; readonly contentBytes: number }>
+    readonly items: ReadonlyArray<SessionItem>
     readonly hasMore: boolean
   } {
-    type PagedSemanticRow = SemanticRow & { readonly content_bytes: number }
+    const filter = options.includeContext ? "" : " AND e.kind NOT IN ('system-message', 'developer-message')"
     const select = `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
-           c.data AS content, length(c.data) AS content_bytes, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
+           c.data AS content, c.format, e.title, e.model_id, e.model_temperature, e.model_reasoning_effort, e.model_call_id,
            e.authorship_session_id, e.ownership_kind, e.source_session_id, e.source_entry_id,
            e.created_at, 0 AS cleared, NULL AS cleared_ref,
            a.provider_call_id, a.parent_invocation_id, a.name AS tool_name, a.arguments_ref,
@@ -936,43 +965,46 @@ export class Conversation {
          LEFT JOIN contents ac ON ac.sha256 = a.arguments_ref
          LEFT JOIN contents rc ON rc.sha256 = a.result_ref`
     const fetchLimit = options.limit + 1
-    let rows: Array<PagedSemanticRow>
+    let rows: Array<SemanticRow>
     if (options.direction === "forward") {
       const after = options.cursorPosition ?? 0
       rows = this.db
-        .query<PagedSemanticRow, [string, number, number]>(
-          `${select} WHERE e.session_id = ? AND e.position > ? ORDER BY e.position ASC LIMIT ?`,
+        .query<SemanticRow, [string, number, number]>(
+          `${select} WHERE e.session_id = ?${filter} AND e.position > ? ORDER BY e.position ASC LIMIT ?`,
         )
         .all(sessionId, after, fetchLimit)
     } else if (options.cursorPosition === null) {
       rows = this.db
-        .query<PagedSemanticRow, [string, number]>(
-          `${select} WHERE e.session_id = ? ORDER BY e.position DESC LIMIT ?`,
+        .query<SemanticRow, [string, number]>(
+          `${select} WHERE e.session_id = ?${filter} ORDER BY e.position DESC LIMIT ?`,
         )
         .all(sessionId, fetchLimit)
     } else {
       rows = this.db
-        .query<PagedSemanticRow, [string, number, number]>(
-          `${select} WHERE e.session_id = ? AND e.position < ? ORDER BY e.position DESC LIMIT ?`,
+        .query<SemanticRow, [string, number, number]>(
+          `${select} WHERE e.session_id = ?${filter} AND e.position < ? ORDER BY e.position DESC LIMIT ?`,
         )
         .all(sessionId, options.cursorPosition, fetchLimit)
     }
     const hasMore = rows.length > options.limit
     const pageRows = options.direction === "backward" ? rows.slice(0, options.limit).reverse() : rows.slice(0, options.limit)
-    const items = pageRows.flatMap((row) => {
-      const entry = semanticEntryFromRow(row)
-      if (entry === null) return []
-      const hydrated =
-        entry.kind === "agent-tool"
-          ? { ...entry, tool: { ...entry.tool, captures: this.captureReferences(sessionId, entry.id) } }
-          : entry
-      return [{ entry: hydrated, contentBytes: row.content_bytes }]
-    })
-    return { items, hasMore }
+    return { items: this.hydrateSessionItems(sessionId, pageRows), hasMore }
   }
 
-  /** One typed entry by identity, or null when this session does not own it. */
-  semanticEntry(sessionId: string, entryId: string): SemanticEntry | null {
+  /** One canonical item by identity, or null when this session does not own it. */
+  sessionItem(
+    sessionId: string,
+    itemId: string,
+    options?: {
+      readonly captures?: ReadonlyArray<{
+        readonly contentId: string
+        readonly name: string
+        readonly mediaType: string
+        readonly byteLength: number
+        readonly captureLossBytes: number
+      }>
+    },
+  ): SessionItem | null {
     const row = this.db
       .query<SemanticRow, [string, string]>(
         `SELECT e.entry_id, e.position, e.owner_turn_id, e.kind, e.content_sha256,
@@ -988,9 +1020,9 @@ export class Conversation {
          LEFT JOIN contents rc ON rc.sha256 = a.result_ref
          WHERE e.session_id = ? AND e.entry_id = ? LIMIT 1`,
       )
-      .get(sessionId, entryId)
+      .get(sessionId, itemId)
     if (row === null) return null
-    return this.hydrateSemanticRows(sessionId, [row])[0] ?? null
+    return this.hydrateSessionItems(sessionId, [row], options?.captures)[0] ?? null
   }
 
   private parseSnapshotRow(row: {
@@ -1004,7 +1036,7 @@ export class Conversation {
     const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
       readonly measurement?: CheckpointWindowSnapshot["measurement"]
       readonly tools?: ReadonlyArray<OfferedToolDefinition>
-      readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
+      readonly items?: ReadonlyArray<Record<string, unknown>>
     }
     if (request.measurement === undefined || request.items === undefined) return null
     return {
@@ -1014,7 +1046,7 @@ export class Conversation {
       checkpointWindowPosition: row.window_position,
       committedAt: row.committed_at,
       tools: [...(request.tools ?? [])],
-      items: [...request.items],
+      items: request.items.map(normalizeSnapshotItem),
       measurement: request.measurement,
     }
   }
@@ -1097,19 +1129,20 @@ export class Conversation {
     const samples: Array<CommittedCallSample> = []
     for (const row of rows) {
       const request = JSON.parse(Buffer.from(row.body).toString("utf8")) as {
-        readonly items?: ReadonlyArray<CheckpointWindowSnapshotItem>
+        readonly items?: ReadonlyArray<Record<string, unknown>>
         readonly measurement?: {
           readonly knownSubtotal?: number
           readonly unavailable?: ReadonlyArray<unknown>
         }
       }
       if (request.measurement === undefined || request.items === undefined) continue
+      const normalizedItems = request.items.map(normalizeSnapshotItem)
       let clearedCount = 0
-      for (const item of request.items ?? []) {
-        if (item.kind === "agent-tool" && item.resultCleared) clearedCount += 1
+      for (const item of normalizedItems) {
+        if (item.kind === "tool" && item.resultCleared) clearedCount += 1
       }
       parsedById.set(row.model_call_id, {
-        ...(request.items === undefined ? {} : { items: request.items }),
+        items: normalizedItems,
         clearedCount,
       })
       samples.push({
@@ -1130,9 +1163,9 @@ export class Conversation {
     const parsed = parsedById.get(sample.modelCallId)
     const entryIds = new Set<string>()
     for (const item of parsed?.items ?? []) {
-      if (item.kind === "agent-tool") {
+      if (item.kind === "tool") {
         entryIds.add(item.sourceEntryId)
-      } else if (item.kind === "developer-message") {
+      } else if (item.kind === "developer") {
         for (const id of item.sourceEntryIds) entryIds.add(id)
       } else if (item.sourceEntryId !== null) {
         entryIds.add(item.sourceEntryId)
@@ -1294,7 +1327,7 @@ export class Conversation {
           committedAt: parsed.committedAt,
           itemCount: parsed.items.length,
           toolCount: parsed.tools.length,
-          body: { contentId: row.body_ref, referenceId: parsed.id, byteLength: row.byte_length },
+          byteLength: row.byte_length,
         },
       ]
     })
@@ -1302,18 +1335,6 @@ export class Conversation {
       nextOffset = hasMoreForward ? startOffset + sliced.length : null
     }
     return { items, nextOffset }
-  }
-
-  /** The retained body identity and size of one model call context. */
-  contextBodyRef(sessionId: string, contextId: string): { readonly contentId: string; readonly byteLength: number } | null {
-    const row = this.db
-      .query<{ body_ref: string; byte_length: number }, [string, string]>(
-        `SELECT r.body_ref, length(c.data) AS byte_length FROM request_manifests r
-          JOIN contents c ON c.sha256 = r.body_ref
-          WHERE r.session_id = ? AND r.manifest_id = ?`,
-      )
-      .get(sessionId, contextId)
-    return row === null ? null : { contentId: row.body_ref, byteLength: row.byte_length }
   }
 
   /** Retained producer captures owned by one tool entry. */
@@ -1543,7 +1564,12 @@ export class Conversation {
     message: AIMessage,
     modelCallId: string | null,
     embeddedImages: ReadonlyArray<EmbeddedAgentImage> = [],
-  ): { readonly item: Item; readonly toolInvocationIds: ReadonlyArray<string> } {
+    ids: {
+      readonly reasoningId?: string | null
+      readonly assistantId?: string | null
+      readonly toolIds?: ReadonlyArray<string | undefined>
+    } = {},
+  ): { readonly item: Item; readonly thoughtEntryId: string | null; readonly toolInvocationIds: ReadonlyArray<string> } {
     const content: AssistantContent = {
       messageId: message.id ?? null,
       text: textContent(message),
@@ -1553,11 +1579,33 @@ export class Conversation {
       ...(embeddedImages.length === 0 ? {} : { embeddedImages }),
     }
     const thought = reasoningText(message)
-    if (thought !== "") this.appendEntry(sessionId, window, owner, "agent-thought", { kind: "thought", text: thought }, { modelCallId })
-    const entry = this.appendEntry(sessionId, window, owner, "agent-message", content, { format: ASSISTANT_FORMAT, modelCallId })
+    const thoughtEntryId =
+      thought !== ""
+        ? this.appendEntry(
+            sessionId,
+            window,
+            owner,
+            "agent-thought",
+            { kind: "thought", text: thought },
+            { modelCallId, ...(ids.reasoningId ? { entryId: ids.reasoningId } : {}) },
+          ).entryId
+        : null
+    const entry = this.appendEntry(sessionId, window, owner, "agent-message", content, {
+      format: ASSISTANT_FORMAT,
+      modelCallId,
+      ...(ids.assistantId ? { entryId: ids.assistantId } : {}),
+    })
     const toolInvocationIds: Array<string> = []
-    for (const call of message.tool_calls ?? []) {
-      const tool = this.appendEntry(sessionId, window, owner, "agent-tool", { kind: "tool", arguments: call.args }, { modelCallId })
+    for (const [index, call] of (message.tool_calls ?? []).entries()) {
+      const preferredToolId = ids.toolIds?.[index]
+      const tool = this.appendEntry(
+        sessionId,
+        window,
+        owner,
+        "agent-tool",
+        { kind: "tool", arguments: call.args },
+        { modelCallId, ...(preferredToolId ? { entryId: preferredToolId } : {}) },
+      )
       toolInvocationIds.push(tool.entryId)
       this.db
         .query(
@@ -1577,6 +1625,7 @@ export class Conversation {
     }
     const profile = this.sessionProfile(sessionId)
     return {
+      thoughtEntryId,
       toolInvocationIds,
       item: {
       kind: "assistant",
@@ -2021,12 +2070,13 @@ export class Conversation {
       ) {
         return true
       }
-      return (request.items ?? []).some((item) => {
-        if (item.kind === "system-message") return item.contentId === contentId
-        if (item.kind === "user-message") {
+      return (request.items ?? []).some((rawItem) => {
+        const item = normalizeSnapshotItem(rawItem as unknown as Record<string, unknown>)
+        if (item.kind === "system") return item.contentId === contentId
+        if (item.kind === "user") {
           return item.attachments.some((att) => att.kind === "representation" && att.content.contentId === contentId)
         }
-        if (item.kind === "agent-tool") {
+        if (item.kind === "tool") {
           return item.resultMedia.some((media) => media.kind === "representation" && media.content.contentId === contentId)
         }
         return false
@@ -2103,12 +2153,13 @@ export class Conversation {
         }
       }
     }
-    for (const item of request.items ?? []) {
-      if (item.kind === "system-message" && item.contentId === contentId) {
+    for (const rawItem of request.items ?? []) {
+      const item = normalizeSnapshotItem(rawItem as unknown as Record<string, unknown>)
+      if (item.kind === "system" && item.contentId === contentId) {
         return { representationId: contentId, transformation: null, metadata: { byteLength, format } }
       }
       const mediaList: ReadonlyArray<ContextMediaProjection> =
-        item.kind === "user-message" ? item.attachments : item.kind === "agent-tool" ? item.resultMedia : []
+        item.kind === "user" ? item.attachments : item.kind === "tool" ? item.resultMedia : []
       for (const media of mediaList) {
         if (media.kind === "representation" && media.content.contentId === contentId) {
           return {

@@ -1,42 +1,25 @@
 import type { SessionEvent, SessionEventBody } from "@ashe-agent/protocol"
 
-const isProvisionalCallEvent = (
-  body: SessionEventBody,
-): body is Extract<
-  SessionEventBody,
-  {
-    readonly modelCallId: string
-  }
-> =>
-  body.type === "MODEL_CALL_STARTED" ||
-  body.type === "MODEL_CALL_DISCARDED" ||
-  body.type === "TEXT_MESSAGE_START" ||
-  body.type === "TEXT_MESSAGE_CONTENT" ||
-  body.type === "TEXT_MESSAGE_END" ||
-  body.type === "REASONING_START" ||
-  body.type === "REASONING_MESSAGE_START" ||
-  body.type === "REASONING_MESSAGE_CONTENT" ||
-  body.type === "REASONING_MESSAGE_END" ||
-  body.type === "REASONING_END" ||
-  body.type === "TOOL_CALL_START" ||
-  body.type === "TOOL_CALL_ARGS" ||
-  body.type === "TOOL_CALL_END" ||
-  body.type === "TOOL_EXECUTION_STARTED" ||
-  body.type === "TOOL_CALL_RESULT" ||
-  body.type === "PROGRAM_CALL_FINISHED"
-
-const deltaKey = (body: SessionEventBody): string | null => {
+const provisionalModelCallId = (body: SessionEventBody): string | null => {
   switch (body.type) {
-    case "TEXT_MESSAGE_CONTENT":
-      return `text:${body.modelCallId}:${body.messageId}`
-    case "REASONING_MESSAGE_CONTENT":
-      return `reasoning:${body.modelCallId}:${body.messageId}`
-    case "TOOL_CALL_ARGS":
-      return `tool:${body.modelCallId}:${body.toolCallId}`
+    case "MODEL_CALL_STARTED":
+    case "MODEL_CALL_DISCARDED":
+    case "TOOL_EXECUTION_STARTED":
+    case "PROGRAM_CALL_FINISHED":
+      return body.modelCallId
+    case "ITEM_DELTA":
+      return body.modelCallId
+    case "ITEM_STARTED":
+      if (body.item.kind === "assistant" || body.item.kind === "reasoning") return body.item.modelCallId
+      if (body.item.kind === "tool") return body.item.tool.modelCallId
+      return null
     default:
       return null
   }
 }
+
+const deltaKey = (body: SessionEventBody): string | null =>
+  body.type === "ITEM_DELTA" ? `${body.field}:${body.modelCallId ?? ""}:${body.itemId}` : null
 
 /**
  * Compacts persisted session events for fast inline replay while preserving
@@ -66,7 +49,8 @@ export const compactReplayEvents = (events: ReadonlyArray<SessionEvent>): Readon
       segment++
       continue
     }
-    if (isProvisionalCallEvent(body) && whollyDiscardedCalls.has(body.modelCallId)) {
+    const callId = provisionalModelCallId(body)
+    if (callId !== null && whollyDiscardedCalls.has(callId)) {
       continue
     }
     const baseKey = deltaKey(body)
@@ -92,7 +76,8 @@ export const compactReplayEvents = (events: ReadonlyArray<SessionEvent>): Readon
       out.push(item)
       continue
     }
-    if (isProvisionalCallEvent(body) && whollyDiscardedCalls.has(body.modelCallId)) {
+    const callId = provisionalModelCallId(body)
+    if (callId !== null && whollyDiscardedCalls.has(callId)) {
       // Keep the very last event if it is a discarded marker so the replayed lastSeq stays exact.
       if (i === lastIndex && body.type === "MODEL_CALL_DISCARDED") {
         out.push(item)

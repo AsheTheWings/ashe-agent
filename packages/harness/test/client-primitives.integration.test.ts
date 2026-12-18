@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { ErrorCode, RETAINED_CONTENT_PATH } from "@ashe-agent/protocol"
+import { ErrorCode, PROTOCOL_VERSION, RETAINED_CONTENT_PATH } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
 import { callTools, FakeModel, say } from "./support/agent.ts"
 import { Client, waitFor } from "./support/cli.ts"
@@ -12,7 +12,7 @@ const ONE_PIXEL_PNG = Buffer.from(
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -151,11 +151,11 @@ describe("Harness-Client primitives over WebSocket and HTTP", () => {
       })
       expect(okToolResp.error).toBeUndefined()
 
-      await view.waitFor("RUN_FINISHED", (v) => v.types().includes("RUN_FINISHED"))
+      await view.waitFor("TURN_FINISHED", (v) => v.types().includes("TURN_FINISHED"))
 
-      // Semantic history carries the resolved content:// image with metadata
-      const semantics = await otherClient.request("session.semantics", { sessionId: s1 })
-      const assistant = semantics.result.entries.filter((e: any) => e.kind === "agent-message").at(-1)
+      // Session items carry the resolved content:// image with metadata
+      const items = await otherClient.request("session.items.list", { sessionId: s1 })
+      const assistant = items.result.items.filter((e: any) => e.kind === "assistant").at(-1)
       expect(assistant.parts).toContainEqual(
         expect.objectContaining({
           kind: "media",

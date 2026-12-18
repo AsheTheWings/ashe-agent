@@ -7,6 +7,7 @@ import {
   type ActiveWorkflow,
   type Agent,
   type AgentSender,
+  type Authorship,
   type ClientTitleRegistration,
   type ClientToolDeclaration,
   type ClientToolOutcome,
@@ -24,11 +25,10 @@ import {
   type RepresentationRef,
   type RetainedAttachmentRef,
   type SelectionPatch,
-  type SemanticHistory,
-  type SemanticPage,
   type Sender,
   type SessionEvent,
   type SessionEventBody,
+  type SessionItem,
   type SessionSelection,
   type SessionSummary,
   type SessionTitleSource,
@@ -36,6 +36,7 @@ import {
   type StagePathResult,
   type Title,
   type TitleSettings,
+  type Turn,
   type TurnInput,
   UNTITLED_TITLE,
 } from "@ashe-agent/protocol"
@@ -159,6 +160,7 @@ export type { Catalogs } from "./store.ts"
 export interface TurnContext {
   readonly session: SessionRecord
   readonly turn: TurnRecord
+  readonly authorship: Authorship
   /** Persists an event of the turn and sends it to every subscriber. */
   readonly emit: (body: SessionEventBody) => SessionEvent
   /** The session's current checkpoint window: its harness instructions and its items. */
@@ -184,11 +186,16 @@ export interface TurnContext {
   }) => void
   /** Records a model call that ended without a retained response. */
   readonly discardModelCall: (modelCallId: string, outcome: "failed" | "cancelled" | "interrupted") => void
-  /** Records a model call's assistant message as an item, in one transaction with the events that end its streams. */
+  /** Records a model call's reasoning, assistant, and tool-call items in one transaction with `ITEM_COMPLETED` and `MODEL_CALL_COMMITTED`. */
   readonly commitAssistant: (
     message: AIMessage,
-    events: ReadonlyArray<SessionEventBody>,
+    snapshotId: string,
     modelCallId: string,
+    ids: {
+      readonly reasoningId?: string | null
+      readonly assistantId?: string | null
+      readonly toolIds?: ReadonlyArray<string | undefined>
+    },
   ) => { readonly entryId: string; readonly invocationIds: ReadonlyArray<string> }
   /** Publishes a completed non-context assistant message to matching agent subscriptions. */
   readonly publishAssistant: (
@@ -196,7 +203,7 @@ export interface TurnContext {
     text: string,
     category: "agent_intermediate" | "agent_final",
   ) => void
-  /** Records a tool result as an item, in one transaction with its `TOOL_CALL_RESULT` event. */
+  /** Records a tool result as a committed tool item in one transaction with its `ITEM_COMPLETED` event. */
   readonly commitResult: (
     result: {
       readonly callId: string
@@ -205,7 +212,6 @@ export interface TurnContext {
       readonly outcome: ToolOutcome
       readonly retentionFallback?: ToolContent
     },
-    event: SessionEventBody,
     modelCallId: string,
     invocationId?: string,
     retention?: RetainedResult,
@@ -670,7 +676,7 @@ export class SessionHub {
           const content = program === null ? unfinished : `${unfinished} ${programCallsNote(program)}`
           if (!committedCalls.has(modelCallId)) continue
           const author = this.turnAgent(sessionId, turn)
-          this.conversation.appendToolResult(
+          const settled = this.conversation.appendToolResult(
             sessionId,
             window.position,
             {
@@ -684,23 +690,13 @@ export class SessionHub {
             modelCallId,
             invocationId,
           )
-          this.store.appendEvent(
-            sessionId,
-            {
-              type: "TOOL_CALL_RESULT",
-              modelCallId,
-              messageId: crypto.randomUUID(),
-              toolCallId,
-              role: "tool",
-              content,
-              outcome: "interrupted",
-              ...(invocationId === undefined ? {} : { invocationId }),
-            },
-            this.now(),
-          )
+          const completed = this.conversation.sessionItem(sessionId, settled.entryId)
+          if (completed !== null) {
+            this.store.appendEvent(sessionId, { type: "ITEM_COMPLETED", item: completed }, this.now())
+          }
         }
         this.store.endTurn(sessionId, runId, "interrupted", this.now())
-        this.store.appendEvent(sessionId, { type: "RUN_INTERRUPTED", threadId: sessionId, runId }, this.now())
+        this.store.appendEvent(sessionId, { type: "TURN_INTERRUPTED", sessionId, runId }, this.now())
       })()
       const waiting = this.conversation.waiting(sessionId)
       const continues =
@@ -1089,17 +1085,23 @@ export class SessionHub {
       if (call.invocationId !== undefined) byInvocation.delete(call.invocationId)
     }
     for (const { event } of this.turnEvents(sessionId, runId)) {
-      if (event.type === "TOOL_CALL_START") {
-        const call = {
-          modelCallId: event.modelCallId,
-          toolCallId: event.toolCallId,
-          name: event.toolCallName,
-          ...(event.invocationId === undefined ? {} : { invocationId: event.invocationId }),
-          started: false,
-          program: event.toolCallName === "execute" ? [] : null,
+      if (event.type === "ITEM_COMPLETED" && event.item.kind === "tool") {
+        const { tool } = event.item
+        if (tool.outcome === null && tool.modelCallId !== null) {
+          const call: Call = {
+            modelCallId: tool.modelCallId,
+            toolCallId: tool.providerCallId ?? tool.id,
+            name: tool.name,
+            invocationId: tool.id,
+            started: tool.startedAt !== null,
+            program: tool.name === "execute" ? [] : null,
+          }
+          calls.push(call)
+          byInvocation.set(tool.id, call)
+        } else if (tool.outcome !== null) {
+          const call = find(tool.modelCallId ?? "", tool.providerCallId ?? tool.id, tool.id)
+          if (call !== undefined) remove(call)
         }
-        calls.push(call)
-        if (call.invocationId !== undefined) byInvocation.set(call.invocationId, call)
       }
       if (event.type === "PROGRAM_CALL_FINISHED") {
         find(event.modelCallId, event.toolCallId)?.program?.push({ tool: event.tool, outcome: event.outcome })
@@ -1107,10 +1109,6 @@ export class SessionHub {
       if (event.type === "TOOL_EXECUTION_STARTED") {
         const call = find(event.modelCallId, event.toolCallId, event.invocationId)
         if (call !== undefined) call.started = true
-      }
-      if (event.type === "TOOL_CALL_RESULT") {
-        const call = find(event.modelCallId, event.toolCallId, event.invocationId)
-        if (call !== undefined) remove(call)
       }
     }
     const used = new Set(calls.flatMap((call) => (call.invocationId === undefined ? [] : [call.invocationId])))
@@ -1387,15 +1385,14 @@ export class SessionHub {
             "INPUT_WAITING_UPDATED",
             "INPUT_WAITING_REMOVED",
             "INPUT_WAITING_REORDERED",
-            "INPUT_RECEIVED",
+            "ITEM_COMPLETED",
             "SESSION_REWOUND",
             "SELECTION_CHANGED",
-            "RUN_STARTED",
-            "RUN_FINISHED",
-            "RUN_ERROR",
-            "RUN_INTERRUPTED",
+            "TURN_STARTED",
+            "TURN_FINISHED",
+            "TURN_ERROR",
+            "TURN_INTERRUPTED",
             "SESSION_ERROR",
-            "DEVELOPER_MESSAGE",
             "WORKFLOW_STARTED",
             "CHECKPOINT_WINDOW_SEEDED",
             "OBSERVATION_CHANGED",
@@ -1480,26 +1477,36 @@ export class SessionHub {
     return this.store.summary(this.session(sessionId), this.activeTurn(sessionId), (id) => this.findModel(id))
   }
 
-  /** Canonical semantic history and successful request boundaries for an owner client. */
-  semantics(sessionId: string): SemanticHistory {
-    return this.queries.semantics(sessionId)
-  }
-
-  /** One bounded, revision-bound page of a semantic collection. */
-  semanticPage(
+  /** One bounded, revision-bound page of canonical committed conversation items. */
+  itemsList(
     sessionId: string,
-    object: "turns" | "entries",
-    requestedRevision: string | undefined,
-    cursor: string | undefined,
-    limit = 50,
-    direction: "forward" | "backward" = "forward",
-  ): SemanticPage {
-    return this.queries.semanticPage(sessionId, object, requestedRevision, cursor, limit, direction)
+    options: {
+      readonly revision?: string | undefined
+      readonly cursor?: string | undefined
+      readonly direction?: "forward" | "backward" | undefined
+      readonly limit?: number | undefined
+      readonly includeContext?: boolean | undefined
+    } = {},
+  ): { readonly revision: string; readonly items: ReadonlyArray<SessionItem>; readonly nextCursor: string | null } {
+    return this.queries.itemsList(sessionId, options)
   }
 
-  /** One full typed entry whose body a page omitted. */
-  semanticBody(sessionId: string, entryId: string, contentId: string) {
-    return this.queries.semanticBody(sessionId, entryId, contentId)
+  /** One canonical committed conversation item by identity. */
+  itemGet(sessionId: string, itemId: string): { readonly item: SessionItem } {
+    return this.queries.itemGet(sessionId, itemId)
+  }
+
+  /** One bounded, revision-bound page of immutable session turns. */
+  turnsList(
+    sessionId: string,
+    options: {
+      readonly revision?: string | undefined
+      readonly cursor?: string | undefined
+      readonly direction?: "forward" | "backward" | undefined
+      readonly limit?: number | undefined
+    } = {},
+  ): { readonly revision: string; readonly turns: ReadonlyArray<Turn>; readonly nextCursor: string | null } {
+    return this.queries.turnsList(sessionId, options)
   }
 
   /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
@@ -3308,18 +3315,17 @@ export class SessionHub {
         title: input.source.titleKey,
       }
       const component = forkComponent(input.source.id, input.branchId, input.prepared.skipped)
-      this.conversation.appendItem(input.branchId, window.position, owner, { kind: "component", component })
-      append(
-        input.branchId,
-        { type: "DEVELOPER_MESSAGE", runId: input.sourceRunId, components: [wire(component)] },
-        createdAt,
-      )
+      const forkDev = this.conversation.appendItem(input.branchId, window.position, owner, { kind: "component", component })
+      const forkDevItem = this.conversation.sessionItem(input.branchId, forkDev.entryId)
+      if (forkDevItem !== null) {
+        append(input.branchId, { type: "ITEM_COMPLETED", item: forkDevItem }, createdAt)
+      }
       const content = JSON.stringify({
         sourceSessionId: input.source.id,
         sessionId: input.branchId,
         continued: true,
       })
-      this.conversation.appendToolResult(
+      const branchTool = this.conversation.appendToolResult(
         input.branchId,
         window.position,
         owner,
@@ -3327,22 +3333,12 @@ export class SessionHub {
         input.sourceModelCallId,
         input.sourceInvocationId,
       )
-      append(
-        input.branchId,
-        {
-          type: "TOOL_CALL_RESULT",
-          modelCallId: input.sourceModelCallId,
-          messageId: crypto.randomUUID(),
-          toolCallId: input.sourceProviderCallId,
-          role: "tool",
-          content,
-          outcome: "success",
-          invocationId: input.sourceInvocationId,
-        },
-        createdAt,
-      )
+      const branchToolItem = this.conversation.sessionItem(input.branchId, branchTool.entryId)
+      if (branchToolItem !== null) {
+        append(input.branchId, { type: "ITEM_COMPLETED", item: branchToolItem }, createdAt)
+      }
       const sourceWindow = this.conversation.currentWindow(input.source.id)!
-      this.conversation.appendToolResult(
+      const sourceTool = this.conversation.appendToolResult(
         input.source.id,
         sourceWindow.position,
         {
@@ -3356,20 +3352,10 @@ export class SessionHub {
         input.sourceModelCallId,
         input.sourceInvocationId,
       )
-      append(
-        input.source.id,
-        {
-          type: "TOOL_CALL_RESULT",
-          modelCallId: input.sourceModelCallId,
-          messageId: crypto.randomUUID(),
-          toolCallId: input.sourceProviderCallId,
-          role: "tool",
-          content,
-          outcome: "success",
-          invocationId: input.sourceInvocationId,
-        },
-        createdAt,
-      )
+      const sourceToolItem = this.conversation.sessionItem(input.source.id, sourceTool.entryId)
+      if (sourceToolItem !== null) {
+        append(input.source.id, { type: "ITEM_COMPLETED", item: sourceToolItem }, createdAt)
+      }
       this.communication.forkReady(input.intentId)
     })()
     for (const [sessionId, event] of emittedEvents) {
@@ -3496,8 +3482,8 @@ export class SessionHub {
           this.fileState.recordSnapshot(sessionId, turn.runId, snapshot.refs)
           this.deliverInto(sessionId, turn, delivered, errors, [], append, published)
           append({
-            type: "RUN_STARTED",
-            threadId: sessionId,
+            type: "TURN_STARTED",
+            sessionId,
             runId: turn.runId,
             selection: effectiveSelection(
               turn.title,
@@ -3720,9 +3706,9 @@ export class SessionHub {
   }
 
   /**
-   * Records an assembled batch in the turn's current checkpoint window.
-   * Adjoining components form one developer message with its event; each
-   * user message gets its `INPUT_RECEIVED`. The taken entries stop waiting.
+   * Records an assembled batch in the turn's current checkpoint window, emitting
+   * `ITEM_COMPLETED` for each committed developer or user item. The taken
+   * entries stop waiting.
    */
   private deliverInto(
     sessionId: string,
@@ -3743,19 +3729,14 @@ export class SessionHub {
       temperature: author.model.temperature,
       reasoningEffort: author.model.reasoningEffort,
     }
-    let message: Array<Component> = []
-    const closeMessage = () => {
-      if (message.length > 0) append({ type: "DEVELOPER_MESSAGE", runId: turn.runId, components: message.map(wire) })
-      message = []
-    }
     for (const entry of delivered) {
       if (entry.kind === "component") {
-        this.conversation.appendItem(sessionId, window.position, owner, entry)
-        message.push(entry.component)
+        const stored = this.conversation.appendItem(sessionId, window.position, owner, entry)
+        const item = this.conversation.sessionItem(sessionId, stored.entryId)
+        if (item !== null) append({ type: "ITEM_COMPLETED", item })
         continue
       }
-      closeMessage()
-      this.conversation.appendItem(sessionId, window.position, owner, {
+      const stored = this.conversation.appendItem(sessionId, window.position, owner, {
         kind: "user",
         inputId: entry.entry.inputId,
         ...(entry.entry.submissionId === undefined ? {} : { submissionId: entry.entry.submissionId }),
@@ -3763,14 +3744,8 @@ export class SessionHub {
         sender: entry.entry.sender,
         ...(entry.entry.attachments === undefined ? {} : { attachments: entry.entry.attachments }),
       })
-      append({
-        type: "INPUT_RECEIVED",
-        inputId: entry.entry.inputId,
-        ...(entry.entry.submissionId === undefined ? {} : { submissionId: entry.entry.submissionId }),
-        text: entry.entry.text,
-        mode: entry.entry.mode,
-        sender: entry.entry.sender,
-      })
+      const item = this.conversation.sessionItem(sessionId, stored.entryId)
+      if (item !== null) append({ type: "ITEM_COMPLETED", item })
       const currentSession = this.store.getSession(sessionId)
       if (currentSession !== null && currentSession.title === null && currentSession.titleSource === "auto") {
         const baseTitle = deriveBaseSessionTitle(entry.entry.text)
@@ -3780,7 +3755,6 @@ export class SessionHub {
         }
       }
     }
-    closeMessage()
     for (const entry of taken) {
       if (entry.kind === "notification") {
         if (entry.reaction !== undefined) this.communication.recordReaction(sessionId, turn.runId, entry.reaction)
@@ -3854,8 +3828,8 @@ export class SessionHub {
       this.deliverInto(sessionId, turn, delivered, errors, taken, append, published)
       for (const [inputId, revision] of revisions) this.store.setInputSettingsRevision(sessionId, turn.runId, inputId, revision)
       append({
-        type: "RUN_STARTED",
-        threadId: sessionId,
+        type: "TURN_STARTED",
+        sessionId,
         runId: turn.runId,
         selection: effectiveSelection(
           turn.title,
@@ -3913,6 +3887,7 @@ export class SessionHub {
     const context: TurnContext = {
       session,
       turn,
+      authorship: author,
       emit: (body) => this.emit(sessionId, body),
       window: () => {
         const window = this.conversation.currentWindow(sessionId)!
@@ -3937,7 +3912,7 @@ export class SessionHub {
       discardModelCall: (modelCallId, outcome) => {
         this.commit(sessionId, () => this.conversation.endModelCall(sessionId, modelCallId, outcome, this.now()))
       },
-      commitAssistant: (message, events, modelCallId) => {
+      commitAssistant: (message, snapshotId, modelCallId, ids) => {
         const published: Array<string> = []
         const text = typeof message.content === "string"
           ? message.content
@@ -3993,21 +3968,19 @@ export class SessionHub {
             message,
             modelCallId,
             embeddedImages,
+            ids,
           )
-          const occurrences = new Map<string, Array<string>>()
-          for (const [index, call] of (message.tool_calls ?? []).entries()) {
-            const ids = occurrences.get(call.id!) ?? []
-            if (assistant.toolInvocationIds[index] !== undefined) ids.push(assistant.toolInvocationIds[index]!)
-            occurrences.set(call.id!, ids)
+          if (assistant.thoughtEntryId !== null) {
+            const thoughtItem = this.conversation.sessionItem(sessionId, assistant.thoughtEntryId)
+            if (thoughtItem !== null) append({ type: "ITEM_COMPLETED", item: thoughtItem })
           }
-          for (const body of events) {
-            if (body.type === "TOOL_CALL_START" || body.type === "TOOL_CALL_END") {
-              const invocationId = occurrences.get(body.toolCallId)?.shift()
-              append(invocationId === undefined ? body : { ...body, invocationId })
-            } else {
-              append(body)
-            }
+          const assistantItem = this.conversation.sessionItem(sessionId, assistant.item.entryId)
+          if (assistantItem !== null) append({ type: "ITEM_COMPLETED", item: assistantItem })
+          for (const invocationId of assistant.toolInvocationIds) {
+            const toolItem = this.conversation.sessionItem(sessionId, invocationId)
+            if (toolItem !== null) append({ type: "ITEM_COMPLETED", item: toolItem })
           }
+          append({ type: "MODEL_CALL_COMMITTED", runId: turn.runId, modelCallId, snapshotId })
           if ((message.tool_calls?.length ?? 0) > 0 && text !== "" && !this.context.isContextManagement(turn.runId)) {
             published.push(...this.publishAssistant(sessionId, turn, assistant.item.entryId, text, "agent_intermediate"))
           }
@@ -4066,31 +4039,39 @@ export class SessionHub {
         })
         this.wakePublished(published)
       },
-      commitResult: (result, event, modelCallId, invocationId, retention) => {
+      commitResult: (result, modelCallId, invocationId, retention) => {
         try {
           this.commit(sessionId, (append) => {
             const window = this.conversation.currentWindow(sessionId)!
             const item = this.conversation.appendToolResult(sessionId, window.position, owner, result, modelCallId, invocationId)
-            let observed = event
+            const attachedCaptures: Array<{
+              readonly contentId: string
+              readonly name: string
+              readonly mediaType: string
+              readonly byteLength: number
+              readonly captureLossBytes: number
+            }> = []
             if (retention !== undefined) {
               try {
                 const contentId = new Bun.CryptoHasher("sha256").update(retention.text).digest("hex")
                 this.conversation.putContent(contentId, retention.text)
                 this.contentReferences.attach(sessionId, item.entryId, retention, contentId, this.now())
+                attachedCaptures.push({
+                  contentId,
+                  name: retention.name,
+                  mediaType: retention.mediaType,
+                  byteLength: Buffer.byteLength(retention.text, "utf8"),
+                  captureLossBytes: retention.captureLossBytes,
+                })
               } catch {
                 const fallback = result.retentionFallback ?? `${toolContentText(result.content)}
 [Full captured output was not retained because the content store failed; the tool outcome remains ${result.outcome}.]`
                 const bounded = { ...result, content: fallback }
                 this.conversation.replaceToolResultContent(sessionId, item.entryId, bounded)
-                if (observed.type === "TOOL_CALL_RESULT") {
-                  observed = {
-                    ...observed,
-                    content: toolContentText(fallback),
-                  }
-                }
               }
             }
-            append(observed)
+            const completed = this.conversation.sessionItem(sessionId, item.entryId, { captures: attachedCaptures })
+            if (completed !== null) append({ type: "ITEM_COMPLETED", item: completed })
           })
         } catch (error) {
           this.contentReferences.cleanup(sessionId)
@@ -4131,7 +4112,7 @@ export class SessionHub {
   private failBeforeRun(sessionId: string, runId: string, message: string, code: string) {
     this.commit(sessionId, (append) => {
       this.store.endTurn(sessionId, runId, "failed", this.now())
-      append({ type: "RUN_ERROR", runId, message, code })
+      append({ type: "TURN_ERROR", runId, message, code })
     })
     try {
       this.context.turnEnded(sessionId, runId, "failed")
@@ -4183,7 +4164,7 @@ export class SessionHub {
       try {
         this.commit(sessionId, (append) => {
           this.store.endTurn(sessionId, runId, "failed", this.now())
-          append({ type: "RUN_ERROR", runId, message: finalizationMessage(), code: "state_integrity_failed" })
+          append({ type: "TURN_ERROR", runId, message: finalizationMessage(), code: "state_integrity_failed" })
         })
         return
       } catch (error) {
@@ -4236,10 +4217,10 @@ export class SessionHub {
           }
           if (status === "finished") {
             this.store.endTurn(sessionId, runId, "finished", this.now())
-            append({ type: "RUN_FINISHED", threadId: sessionId, runId, outcome: { type: "success" } })
+            append({ type: "TURN_FINISHED", sessionId, runId, outcome: { type: "success" } })
           } else if (status === "cancelled") {
             this.store.endTurn(sessionId, runId, "cancelled", this.now())
-            append({ type: "RUN_FINISHED", threadId: sessionId, runId, outcome: { type: "cancelled" } })
+            append({ type: "TURN_FINISHED", sessionId, runId, outcome: { type: "cancelled" } })
           } else {
             const failure =
               finalizationFailure !== null
@@ -4249,7 +4230,7 @@ export class SessionHub {
                   : { message: "the turn failed", code: "internal" }
             this.store.endTurn(sessionId, runId, "failed", this.now())
             abnormalReason = failure.message
-            append({ type: "RUN_ERROR", runId, message: failure.message, ...(failure.code === undefined ? {} : { code: failure.code }) })
+            append({ type: "TURN_ERROR", runId, message: failure.message, ...(failure.code === undefined ? {} : { code: failure.code }) })
           }
         })
       } catch (error) {

@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { Client, inspectHistory, waitFor } from "./support/cli.ts"
 import { TestServer } from "./support/server.ts"
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -30,12 +31,12 @@ const withServer = async (body: (server: TestServer, client: Client) => Promise<
 const events = async (server: TestServer, sessionId: string) => (await server.hub()).store.eventsAfter(sessionId, 0)
 
 const runs = async (server: TestServer, sessionId: string) =>
-  (await events(server, sessionId)).filter((event) => event.event.type === "RUN_STARTED").map((event) => event.event as { runId: string })
+  (await events(server, sessionId)).filter((event) => event.event.type === "TURN_STARTED").map((event) => event.event as { runId: string })
 
 const finished = async (server: TestServer, sessionId: string, runId: string) =>
   await waitFor("the run to finish", () =>
     (async () =>
-      (await events(server, sessionId)).some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === runId)
+      (await events(server, sessionId)).some((event) => event.event.type === "TURN_FINISHED" && event.event.runId === runId)
         ? true
         : undefined)(),
   )

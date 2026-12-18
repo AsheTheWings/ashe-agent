@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { agentRunner } from "../src/agent/runner.ts"
 import { responsesModelPort } from "../src/agent/model.ts"
 import { cancelSession, Client, forkSession, rewindSession, waitFor } from "./support/cli.ts"
-import { callTools, configuredModel, failWith, FakeModel, messageText, say, testTools } from "./support/agent.ts"
+import { callTools, configuredModel, failWith, FakeModel, messageText, say, testTools, toolResults, userItems } from "./support/agent.ts"
 import { SessionView, TestServer, type TestServerOptions } from "./support/server.ts"
 
 const response = (id: string) => ({
@@ -74,7 +74,7 @@ const realOptions = (baseUrl: string): TestServerOptions => {
 
 const login = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: 3 })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -87,7 +87,7 @@ const create = async (client: Client) => {
 
 const finished = (view: SessionView, count: number) =>
   waitFor(`${count} ended turns`, () =>
-    view.events.filter(({ event }) => event.type === "RUN_FINISHED" || event.type === "RUN_ERROR").length >= count
+    view.events.filter(({ event }) => event.type === "TURN_FINISHED" || event.type === "TURN_ERROR").length >= count
       ? true
       : undefined,
   )
@@ -114,9 +114,8 @@ describe("session communication through a real WebSocket and provider", () => {
       const sent = await client.request("session.input", { sessionId: source, text: "create a peer" })
       expect(sent.error).toBeUndefined()
       await finished(sourceView, 1)
-      const receipt = sourceView.events
-        .filter(({ event }) => event.type === "TOOL_CALL_RESULT")
-        .map(({ event }) => event.content as string)
+      const receipt = toolResults(sourceView.events)
+        .map((result) => result.content)
         .map((content) => { try { return JSON.parse(content) } catch { return null } })
         .find((value) => value?.created === true)
       expect(receipt).toMatchObject({ created: true })
@@ -197,10 +196,10 @@ describe("session communication through a real WebSocket and provider", () => {
       const restoredObserver = await SessionView.open(server.url, token, observer)
       await client.request("session.input", { sessionId: source, text: "publish after restart" })
       await waitFor("the source turn after restart", () =>
-        restoredSource.events.filter(({ event }) => event.type === "RUN_FINISHED").length >= 3 ? true : undefined,
+        restoredSource.events.filter(({ event }) => event.type === "TURN_FINISHED").length >= 3 ? true : undefined,
       )
       await waitFor("the observer turn after restart", () =>
-        restoredObserver.events.filter(({ event }) => event.type === "RUN_FINISHED").length >= 3 ? true : undefined,
+        restoredObserver.events.filter(({ event }) => event.type === "TURN_FINISHED").length >= 3 ? true : undefined,
       )
       const afterRestart = api.captured
         .filter((body) => JSON.stringify(body.input).includes(`Session id: \`${observer}\``))
@@ -264,10 +263,9 @@ describe("session communication through a real WebSocket and provider", () => {
       })
       expect(sent.error).toBeUndefined()
       await finished(sourceView, 1)
-      const receipt = sourceView.events
-        .filter(({ event }) => event.type === "TOOL_CALL_RESULT")
-        .map(({ event }) => {
-          try { return JSON.parse(event.content as string) } catch { return null }
+      const receipt = toolResults(sourceView.events)
+        .map((result) => {
+          try { return JSON.parse(result.content) } catch { return null }
         })
         .find((value) => value?.sessionId === target)
       expect(receipt).toMatchObject({ sessionId: target, created: false })
@@ -287,7 +285,7 @@ describe("session communication through a real WebSocket and provider", () => {
         referenceId: receipt.inputId,
       })
       expect(content.result.content).toMatchObject({ available: true })
-      const sourceRun = sourceView.events.find(({ event }) => event.type === "RUN_STARTED")!.event.runId as string
+      const sourceRun = sourceView.events.find(({ event }) => event.type === "TURN_STARTED")!.event.runId as string
       const rewound = await rewindSession(client, { sessionId: source, runId: sourceRun })
       expect(rewound.error).toBeUndefined()
       const stillThere = await client.request("content.get", {
@@ -369,7 +367,7 @@ describe("session communication through a real WebSocket and provider", () => {
         }
       }
       expect(references()).toBe(1)
-      const sourceRun = sourceView.events.find(({ event }) => event.type === "RUN_STARTED")!.event.runId
+      const sourceRun = sourceView.events.find(({ event }) => event.type === "TURN_STARTED")!.event.runId
       await rewindSession(client, { sessionId: source, runId: sourceRun })
       hub.attachments.expire(Date.now() + 365 * 24 * 60 * 60 * 1000)
       expect(references()).toBe(1)
@@ -621,7 +619,7 @@ describe("session communication through a real WebSocket and provider", () => {
       client.close()
       await server.restart()
       const restored = await SessionView.open(server.url, token, observer)
-      expect(restored.events.some(({ event }) => event.type === "INPUT_RECEIVED" && event.sender.kind === "session")).toBe(false)
+      expect(userItems(restored.events).some((item) => item.sender?.kind === "session")).toBe(false)
     } finally {
       await server.cleanup()
     }
@@ -673,7 +671,7 @@ describe("session communication through a real WebSocket and provider", () => {
           await cancelSession(client, session)
           await finished(view, 1)
         } else {
-          const runId = view.events.find(({ event }) => event.type === "RUN_STARTED")!.event.runId
+          const runId = view.events.find(({ event }) => event.type === "TURN_STARTED")!.event.runId
           const result = await rewindSession(client, { sessionId: session, runId })
           expect(result.error).toBeUndefined()
         }
@@ -685,8 +683,9 @@ describe("session communication through a real WebSocket and provider", () => {
             intents: db.query<{ n: number }, []>("SELECT count(*) AS n FROM agent_fork_intents").get()!.n,
             continued: db.query<{ n: number }, [string, string]>(
               `SELECT count(*) AS n FROM events
-                WHERE session_id IN (?, ?) AND json_extract(body, '$.type') = 'TOOL_CALL_RESULT'
-                  AND json_extract(body, '$.content') LIKE '%"continued":true%'`,
+                WHERE session_id IN (?, ?) AND json_extract(body, '$.type') = 'ITEM_COMPLETED'
+                  AND json_extract(body, '$.item.kind') = 'tool'
+                  AND json_extract(body, '$.item.tool.result.content[0].text') LIKE '%"continued":true%'`,
             ).get(cancelled, rewound)!.n,
             rewoundHistory: db.query<{ n: number }, [string]>(
               "SELECT count(*) AS n FROM session_entries WHERE session_id = ? AND kind IN ('agent', 'tool')",
@@ -771,16 +770,14 @@ describe("session communication through a real WebSocket and provider", () => {
       const targetView = await SessionView.open(server.url, token, target)
       ;(hub as unknown as { startNext(sessionId: string): void }).startNext(target)
       await finished(targetView, 1)
-      const fork = targetView.events.find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )!.event as any
+      const fork = toolResults(targetView.events).find((result) => result.content.includes('"continued":true'))!
       const branch = JSON.parse(fork.content).sessionId as string
       const branchView = await SessionView.open(server.url, token, branch)
       await finished(branchView, 1)
       await finished(observerView, 2)
-      expect(targetView.events.find(({ event }) => event.type === "RUN_STARTED")!.event.userMessageIds)
+      expect(targetView.events.find(({ event }) => event.type === "TURN_STARTED")!.event.userMessageIds)
         .toEqual([explicitId])
-      expect(branchView.events.find(({ event }) => event.type === "RUN_STARTED")!.event.userMessageIds)
+      expect(branchView.events.find(({ event }) => event.type === "TURN_STARTED")!.event.userMessageIds)
         .toEqual([explicitId])
       expect(hub.communication.reactions(target, hub.store.turns(target)[0]!.runId).map((reaction) => reaction.rootId))
         .toEqual(["root"])
@@ -854,21 +851,19 @@ describe("session communication through a real WebSocket and provider", () => {
       const sourceView = await SessionView.open(server.url, token, source)
       await client.request("session.input", { sessionId: source, text: "fork me", attachments: refs })
       await finished(sourceView, 1)
-      const result = sourceView.events
-        .filter(({ event }) => event.type === "TOOL_CALL_RESULT" && typeof event.content === "string" && event.content.includes('"continued":true'))
-        .at(-1)!.event
-      const receipt = JSON.parse(result.content as string)
+      const result = toolResults(sourceView.events)
+        .filter((entry) => entry.content.includes('"continued":true'))
+        .at(-1)!
+      const receipt = JSON.parse(result.content)
       const branch = receipt.sessionId as string
       expect(receipt).toMatchObject({ sourceSessionId: source, continued: true })
       const branchView = await SessionView.open(server.url, token, branch)
       await finished(branchView, 1)
-      const sourceRun = sourceView.events.find(({ event }) => event.type === "RUN_STARTED")!.event
-      const branchRun = branchView.events.find(({ event }) => event.type === "RUN_STARTED")!.event
+      const sourceRun = sourceView.events.find(({ event }) => event.type === "TURN_STARTED")!.event
+      const branchRun = branchView.events.find(({ event }) => event.type === "TURN_STARTED")!.event
       expect(branchRun.runId).toBe(sourceRun.runId)
-      const branchFork = branchView.events.find(
-        ({ event }) => event.type === "TOOL_CALL_RESULT" && event.content === result.content,
-      )
-      expect(branchFork?.event).toMatchObject({ invocationId: result.invocationId })
+      const branchFork = toolResults(branchView.events).find((entry) => entry.content === result.content)
+      expect(branchFork).toMatchObject({ invocationId: result.invocationId })
       const db = new Database(server.databasePath, { readonly: true })
       try {
         expect(db.query<{ status: string }, [string]>("SELECT status FROM turns WHERE session_id = ?").all(branch)).toEqual([{ status: "finished" }])

@@ -325,16 +325,7 @@
         "rejected",
         "failed"
       ],
-      "description": "How an outbound relay connection and handshake attempt ended."
-    },
-    "ashe_agent.relay.stream.action": {
-      "type": "string",
-      "values": [
-        "open",
-        "close",
-        "rejected"
-      ],
-      "description": "Lifecycle event for a multiplexed virtual relay stream."
+      "description": "How an outbound remote connection and handshake attempt ended."
     },
     "ashe_agent.relay.http.route": {
       "type": "string",
@@ -765,18 +756,10 @@
     "ashe_agent.relay.connections": {
       "kind": "counter",
       "unit": "{attempt}",
-      "description": "Outbound relay connection and handshake attempts by outcome.",
+      "description": "Outbound remote connection and handshake attempts by outcome.",
       "attributes": [
         "ashe_agent.relay.connect.outcome",
         "error.type"
-      ]
-    },
-    "ashe_agent.relay.streams": {
-      "kind": "counter",
-      "unit": "{stream}",
-      "description": "Multiplexed virtual relay stream lifecycle events.",
-      "attributes": [
-        "ashe_agent.relay.stream.action"
       ]
     },
     "ashe_agent.relay.http.requests": {

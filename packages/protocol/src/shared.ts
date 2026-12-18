@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 
 /** The protocol versions this package describes, newest last. */
-export const PROTOCOL_VERSIONS = [2] as const
+export const PROTOCOL_VERSIONS = [3] as const
 
 export const PROTOCOL_VERSION = PROTOCOL_VERSIONS[PROTOCOL_VERSIONS.length - 1]!
 
@@ -19,7 +19,7 @@ export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
-/** Feature flags advertised by a harness during authentication and relay handshakes. */
+/** Feature flags advertised by a harness during authentication and remote handshakes. */
 export const HarnessCapabilities = Schema.Struct({
   clientPrimitives: Schema.Boolean,
   agentDbs: Schema.Boolean,
@@ -33,12 +33,12 @@ export type HarnessCapabilities = typeof HarnessCapabilities.Type
 /** A sampling temperature from 0 to 2. */
 export const Temperature = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 
-/** Who sent an input or an answer: an API token or a relay-scoped principal. */
+/** Who sent an input or an answer: an API token or a remote client principal. */
 export const Sender = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("token"), tokenId: Id, name: Schema.String }),
   Schema.Struct({
-    kind: Schema.Literal("relay"),
-    relayId: Id,
+    kind: Schema.Literal("remote"),
+    remoteId: Id,
     connectionName: Schema.optionalKey(Id),
     label: Schema.String,
   }),
@@ -270,3 +270,47 @@ export const Title = Schema.Struct({
 })
 
 export type Title = typeof Title.Type
+
+/** One secondary timeline indexed for the session, exactly as shown to the agent. */
+export const SecondaryTimelineItem = Schema.Struct({
+  path: Schema.String,
+  description: Schema.String,
+})
+
+export type SecondaryTimelineItem = typeof SecondaryTimelineItem.Type
+
+/** One untrimmed primary timeline entry as shown to the agent. */
+export const PrimaryTimelineItem = Schema.Struct({
+  number: Seq,
+  kind: EntryKind,
+  rendered: Schema.String,
+  checkpointWindowPosition: Seq,
+  createdInCurrentCheckpointWindow: Schema.Boolean,
+  resolvedBy: Schema.NullOr(Seq),
+})
+
+export type PrimaryTimelineItem = typeof PrimaryTimelineItem.Type
+
+/** The secondary and primary timelines currently visible to the agent. */
+export const SessionTimelines = Schema.Struct({
+  currentCheckpointWindowPosition: Seq,
+  secondaryTimelines: Schema.Array(SecondaryTimelineItem),
+  primaryTimeline: Schema.Array(PrimaryTimelineItem),
+  trimmedOpenCount: Count,
+})
+
+export type SessionTimelines = typeof SessionTimelines.Type
+
+export const PermissionAction = Schema.Literals(["allow", "ask", "deny"])
+
+export type PermissionAction = typeof PermissionAction.Type
+
+/** One effective permission rule after base rules, title rules, and persisted grants are resolved. */
+export const ResolvedPermissionRule = Schema.Struct({
+  permission: Schema.String,
+  pattern: Schema.String,
+  action: PermissionAction,
+  granted: Schema.Boolean,
+})
+
+export type ResolvedPermissionRule = typeof ResolvedPermissionRule.Type

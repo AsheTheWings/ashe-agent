@@ -311,6 +311,7 @@ export const computeScorecard = (opts: {
   const toolCallResult = new Map<string, { readonly notOffered: boolean; readonly succeeded: boolean }>()
   const runtimeAcceptedTools = new Set<string>()
   const toolCallArgs = new Map<string, Array<string>>()
+  const waitingModes = new Map<string, string>()
   const byToolCounts = new Map<string, { calls: number; fails: number }>()
   const hallucinated: Record<string, number> = {}
   const mainToolCountByWindow = new Map<number, number>()
@@ -335,6 +336,7 @@ export const computeScorecard = (opts: {
   let validationFails = 0
   let duplicateContinuations = 0
   let singleContinuations = 0
+  const continuationByTurn = new Map<string, number>()
   let dsmlLeakChunks = 0
   let runErrors = 0
 
@@ -353,55 +355,96 @@ export const computeScorecard = (opts: {
     if (!body || typeof body !== "object") continue
     const ts = typeof envelope.timestamp === "number" && Number.isFinite(envelope.timestamp) ? envelope.timestamp : null
 
+    const registerToolCall = (toolCallId: string, name: string, modelCallId: string | null) => {
+      if (toolCallInfo.has(toolCallId)) return
+      totalToolCalls += 1
+      const inWorkflow = activeWorkflow !== null || (modelCallId !== null && workflowCalls.has(modelCallId))
+      const win = (modelCallId !== null ? snapshotWindowByCallId.get(modelCallId) : undefined) ?? runningWindow
+      let orderInWindow = 0
+      if (!inWorkflow) {
+        orderInWindow = (mainToolCountByWindow.get(win) ?? 0) + 1
+        mainToolCountByWindow.set(win, orderInWindow)
+      }
+      toolCallOrder.push(toolCallId)
+      toolCallInfo.set(toolCallId, { name, inWorkflow, window: win, orderInWindow })
+      toolCallArgs.set(toolCallId, [])
+      const stat = byToolCounts.get(name) ?? { calls: 0, fails: 0 }
+      stat.calls += 1
+      byToolCounts.set(name, stat)
+      if (name === "context_append") contextAppendCalls += 1
+      else if (name === "context_get_open_items") contextOpenItemsCalls += 1
+      else if (name === "context_ask_question") contextAskCalls += 1
+    }
+
     switch (body.type) {
-      case "INPUT_RECEIVED": {
-        userTurns += 1
-        if (body.mode === "steer") steerTurns += 1
+      case "INPUT_WAITING":
+      case "INPUT_WAITING_UPDATED": {
+        waitingModes.set(body.inputId, body.mode)
         break
       }
-      case "TOOL_CALL_START": {
-        totalToolCalls += 1
-        const name = body.toolCallName
-        const inWorkflow = activeWorkflow !== null || workflowCalls.has(body.modelCallId)
-        const win = snapshotWindowByCallId.get(body.modelCallId) ?? runningWindow
-        let orderInWindow = 0
-        if (!inWorkflow) {
-          orderInWindow = (mainToolCountByWindow.get(win) ?? 0) + 1
-          mainToolCountByWindow.set(win, orderInWindow)
+      case "ITEM_STARTED": {
+        if (body.item.kind === "tool") {
+          registerToolCall(body.item.id, body.item.tool.name, body.item.tool.modelCallId)
         }
-        toolCallOrder.push(body.toolCallId)
-        toolCallInfo.set(body.toolCallId, { name, inWorkflow, window: win, orderInWindow })
-        toolCallArgs.set(body.toolCallId, [])
-        const stat = byToolCounts.get(name) ?? { calls: 0, fails: 0 }
-        stat.calls += 1
-        byToolCounts.set(name, stat)
-        if (name === "context_append") contextAppendCalls += 1
-        else if (name === "context_get_open_items") contextOpenItemsCalls += 1
-        else if (name === "context_ask_question") contextAskCalls += 1
         break
       }
-      case "TOOL_CALL_ARGS": {
-        const parts = toolCallArgs.get(body.toolCallId)
-        if (parts) parts.push(body.delta)
+      case "ITEM_DELTA": {
+        if (body.field === "tool_args") {
+          const parts = toolCallArgs.get(body.itemId)
+          if (parts) parts.push(body.delta)
+        } else if (body.field === "text" && body.delta.includes("DSML")) {
+          dsmlLeakChunks += 1
+        }
         break
       }
-      case "TOOL_CALL_RESULT": {
-        const info = toolCallInfo.get(body.toolCallId)
-        const name = info?.name
-        const content = typeof body.content === "string" ? body.content : JSON.stringify(body.content ?? "")
-        const notOffered = body.outcome === "failed" && NOT_OFFERED_RE.test(content)
-        toolCallResult.set(body.toolCallId, { notOffered, succeeded: body.outcome === "success" })
-        if (name !== undefined && !notOffered) runtimeAcceptedTools.add(name)
-        if (name !== undefined && body.outcome === "failed") {
-          const stat = byToolCounts.get(name)
-          if (stat) stat.fails += 1
-        }
-        if (name === "context_append" && body.outcome === "failed") {
-          contextAppendFails += 1
-          if (LENGTH_FAIL_RE.test(content)) contextAppendLengthFails += 1
-        }
-        if (name === "context_ask_question" && body.outcome === "failed") {
-          contextAskFails += 1
+      case "ITEM_COMPLETED": {
+        const item = body.item
+        if (item.kind === "user") {
+          userTurns += 1
+          if (item.inputId !== undefined && waitingModes.get(item.inputId) === "steer") steerTurns += 1
+        } else if (item.kind === "developer") {
+          const conts = item.components.filter((c) => c.heading === "Continuation").length
+          if (conts > 0) {
+            if (item.turnId !== null) {
+              continuationByTurn.set(item.turnId, (continuationByTurn.get(item.turnId) ?? 0) + conts)
+            } else if (conts > 1) {
+              duplicateContinuations += 1
+            } else {
+              singleContinuations += 1
+            }
+          }
+        } else if (item.kind === "tool") {
+          const { tool } = item
+          registerToolCall(item.id, tool.name, tool.modelCallId)
+          const existingArgs = toolCallArgs.get(item.id)
+          if (
+            existingArgs !== undefined &&
+            existingArgs.length === 0 &&
+            tool.arguments.value !== null &&
+            tool.arguments.value !== undefined
+          ) {
+            existingArgs.push(JSON.stringify(tool.arguments.value))
+          }
+          if (tool.outcome !== null) {
+            const name = tool.name
+            const content = (tool.result?.content ?? [])
+              .map((part) => (part.kind === "text" ? part.text : `[media: ${part.name}]`))
+              .join("\n")
+            const notOffered = tool.outcome === "failed" && NOT_OFFERED_RE.test(content)
+            toolCallResult.set(item.id, { notOffered, succeeded: tool.outcome === "success" })
+            if (!notOffered) runtimeAcceptedTools.add(name)
+            if (tool.outcome === "failed") {
+              const stat = byToolCounts.get(name)
+              if (stat) stat.fails += 1
+            }
+            if (name === "context_append" && tool.outcome === "failed") {
+              contextAppendFails += 1
+              if (LENGTH_FAIL_RE.test(content)) contextAppendLengthFails += 1
+            }
+            if (name === "context_ask_question" && tool.outcome === "failed") {
+              contextAskFails += 1
+            }
+          }
         }
         break
       }
@@ -444,16 +487,7 @@ export const computeScorecard = (opts: {
       case "VALIDATION_FAILED":
         validationFails += 1
         break
-      case "DEVELOPER_MESSAGE": {
-        const conts = body.components.filter((c) => c.heading === "Continuation")
-        if (conts.length > 1) duplicateContinuations += 1
-        else if (conts.length === 1) singleContinuations += 1
-        break
-      }
-      case "TEXT_MESSAGE_CONTENT":
-        if (body.delta.includes("DSML")) dsmlLeakChunks += 1
-        break
-      case "RUN_ERROR":
+      case "TURN_ERROR":
         runErrors += 1
         break
       case "TIMELINE_ENTRY": {
@@ -469,6 +503,11 @@ export const computeScorecard = (opts: {
       default:
         break
     }
+  }
+
+  for (const count of continuationByTurn.values()) {
+    if (count > 1) duplicateContinuations += 1
+    else if (count === 1) singleContinuations += 1
   }
 
   if (activeWorkflow !== null) {

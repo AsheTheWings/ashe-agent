@@ -2,8 +2,8 @@ import { timingSafeEqual } from "node:crypto"
 import { chmodSync, mkdirSync, unlinkSync } from "node:fs"
 import { createConnection, createServer, type Server } from "node:net"
 import { dirname } from "node:path"
-import type { RelayRejectionCode } from "@ashe-agent/protocol"
-import type { RelayClientStatus } from "../relay/client.ts"
+import type { RemoteRejectionCode } from "@ashe-agent/protocol"
+import type { RemoteClientStatus } from "../remote/client.ts"
 
 const MAX_IPC_LINE_BYTES = 64 * 1024
 
@@ -11,9 +11,8 @@ export interface ConnectionStatusSnapshot {
   readonly name: string
   readonly url: string
   readonly enabled: boolean
-  readonly status: RelayClientStatus | "disabled"
-  readonly rejectionCode: RelayRejectionCode | "upgrade_refused" | null
-  readonly activeStreams: number
+  readonly status: RemoteClientStatus | "disabled"
+  readonly rejectionCode: RemoteRejectionCode | "upgrade_refused" | null
   readonly activeHttp: number
   readonly reconnectAttempts: number
 }

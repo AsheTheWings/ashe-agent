@@ -6,7 +6,7 @@ import { ErrorCode } from "@ashe-agent/protocol"
 import { ProtocolError } from "../src/server/websocket.ts"
 import { TitleRegistry } from "../src/titles/registry.ts"
 import { fileSetup } from "../src/titles/setup.ts"
-import { AgentHarness, callTools, say } from "./support/agent.ts"
+import { AgentHarness, callTools, developerItems, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 // Valid 1x1 PNG raster image bytes.
@@ -188,10 +188,7 @@ describe("Harness-Client primitives component behavior", () => {
       h.model.next(say("Second reply offline"))
       h.input(sid, "Continue offline")
       await h.turnsEnded(sid, 2)
-      const devMessages = h
-        .events(sid)
-        .filter((e) => e.event.type === "DEVELOPER_MESSAGE")
-        .flatMap((e) => (e.event.type === "DEVELOPER_MESSAGE" ? e.event.components : []))
+      const devMessages = developerItems(h.events(sid)).flatMap((item) => item.components)
       expect(devMessages.some((c) => c.heading === "User Instructions Changed")).toBe(false)
 
       // Fork copies session_title_snapshots so forked session works offline too
@@ -308,8 +305,8 @@ describe("Harness-Client primitives component behavior", () => {
       })
       h.hub.respondClientTool("conn-g", invokeMsg.params.invocationId, "success", "e2e4 accepted")
       await h.turnsEnded(chessSession, 1)
-      const toolResult = h.events(chessSession).find((e) => e.event.type === "TOOL_CALL_RESULT")!
-      expect(toolResult.event).toMatchObject({ outcome: "success", content: "e2e4 accepted" })
+      const toolResult = toolResults(h.events(chessSession))[0]!
+      expect(toolResult).toMatchObject({ outcome: "success", content: "e2e4 accepted" })
     } finally {
       await h.cleanup()
     }
@@ -395,10 +392,8 @@ describe("Harness-Client primitives component behavior", () => {
       expect(first.deduplicated).toBe(false)
       await h.turnsEnded(sid, 1)
 
-      const devMsg = h
-        .events(sid)
-        .filter((e) => e.event.type === "DEVELOPER_MESSAGE")
-        .flatMap((e) => (e.event.type === "DEVELOPER_MESSAGE" ? e.event.components : []))
+      const devMsg = developerItems(h.events(sid))
+        .flatMap((item) => item.components)
         .find((c) => c.text.includes("White played e4"))!
       expect(devMsg.type).toBe("notification")
       expect(devMsg.text).toContain("&lt;user>")
@@ -536,10 +531,10 @@ describe("Harness-Client primitives component behavior", () => {
       h.input(s1, "Show boards")
       await h.turnsEnded(s1, 1)
 
-      const entries = h.hub.semantics(s1).entries
-      const assistant = entries.find((e) => e.kind === "agent-message")!
-      expect(assistant.kind).toBe("agent-message")
-      if (assistant.kind === "agent-message") {
+      const entries = h.hub.itemsList(s1, { includeContext: true }).items
+      const assistant = entries.find((e) => e.kind === "assistant")!
+      expect(assistant.kind).toBe("assistant")
+      if (assistant.kind === "assistant") {
         const media = assistant.parts.filter((p) => p.kind === "media")
         expect(media).toHaveLength(2)
         expect(media[0]).toMatchObject({

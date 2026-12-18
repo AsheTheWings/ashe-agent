@@ -394,7 +394,7 @@ commands:
   rewind <sid> --turn <id>  Rewind to a user turn and rerun with optional replacement text
   cancel <sid> [--turn <id>] Cancel the active turn
   retry <sid> [opts]        Retry an idle session whose last turn ended abnormally
-  history <sid> [opts]      Inspect semantic turns or entries (--revision <rev> --cursor <id>)
+  history <sid> [opts]      Inspect turns or items (--turns | --items [--include-context] --revision <rev> --cursor <id>)
   timelines <sid>           Show primary and secondary timelines
   windows <sid>             List checkpoint windows and snapshots
   snapshot <sid> <snapId>   Fetch one full checkpoint window snapshot
