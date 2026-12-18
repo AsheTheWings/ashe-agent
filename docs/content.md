@@ -85,12 +85,11 @@ spans and fenced code blocks for two kinds of inline image references:
 - **Local or workspace paths (`![alt](path)` and `file://`):** Each target that
   passes `/dev`/`/proc` stream refusals, static `read` `deny` permission rules,
   raster magic-byte inspection (PNG, JPEG, GIF, WebP), and `maxImageBytes` is
-  snapshotted into `contents` and recorded on the committed `agent-message`
-  entry as a `media` part carrying its original `source` destination. Bytes are
-  served through `GET /v1/content/<sessionId>/<contentId>/<entryId>`, survive
-  later edits or deletion of the source file and `session.fork`, and are
-  retained by content garbage collection until no kept `agent-message`
-  references them.
+  snapshotted into `contents` and recorded on the committed `assistant` item as
+  a `media` part carrying its original `source` destination. Bytes are served
+  through `GET /v1/content/<sessionId>/<contentId>/<itemId>`, survive later
+  edits or deletion of the source file and `session.fork`, and are retained by
+  content garbage collection until no kept `assistant` item references them.
 - **Harness-Client stored images (`![alt](content://<storedContentId>)`):** An
   authenticated owner Harness Client can store a validated raster image
   (PNG, JPEG, GIF, WebP within `maxImageBytes`) with optional opaque JSON
@@ -99,18 +98,18 @@ spans and fenced code blocks for two kinds of inline image references:
   `session.fork`). Each call returns a unique `storedContentId` distinct from
   the blob SHA-256 so identical bytes can carry distinct metadata. When an
   assistant message references `content://<storedContentId>`, it resolves
-  strictly within the owning `sessionId` into an `agent-message` `media` part
+  strictly within the owning `sessionId` into an `assistant` item `media` part
   carrying `contentId`, `referenceId = storedContentId`, and `metadata`, served
   strictly to the owning session at
   `GET /v1/content/<sessionId>/<contentId>/<storedContentId>` and retained by
   content garbage collection while in `session_stored_contents` or referenced
-  by a kept `agent-message`.
+  by a kept `assistant` item.
 
 ## Measurements
 
 The shared `ashe-agent-estimator` estimates text at four characters per token
 and canonical JSON for structured input. Images default to 1,500 tokens and
-native PDFs to 2,000; the profile can set either allowance. A native PDF's
+native PDFs to 2,000; the model entry can set either allowance. A native PDF's
 provider page expansion is recorded as unavailable coverage, so a measurement
 that includes one is partial rather than pretending that expansion is zero.
 

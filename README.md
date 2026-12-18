@@ -19,24 +19,18 @@ configuration, protocol, and storage may change incompatibly at any revision.
 
 Prebuilt multi-OS binaries (`linux-x64`, `linux-arm64`, `darwin-arm64`,
 `darwin-x64`, `windows-x64`) are published to
-[GitHub Releases](https://github.com/AsheTheWings/ashe-agent/releases) with a
-`SHA256SUMS.txt` manifest. Both installers verify the archive's SHA-256 digest
-against `SHA256SUMS.txt` before extracting any files.
-
-Linux and macOS (`~/.local/bin`):
+[npm](https://www.npmjs.com/package/ashe-agent) as the `ashe-agent` wrapper
+package with pinned platform optional dependencies (`ashe-agent-<os>-<arch>`),
+zero `postinstall` scripts, and both `ashe-agent` and `aa` commands (Node.js
+`>= 18` required):
 
 ```sh
-curl -fsSL https://github.com/AsheTheWings/ashe-agent/releases/latest/download/install.sh | sh
+npm install -g ashe-agent
 ```
 
-Windows PowerShell (`%LOCALAPPDATA%\ashe-agent\bin`):
-
-```powershell
-irm https://github.com/AsheTheWings/ashe-agent/releases/latest/download/install.ps1 | iex
-```
-
-Pass `--version <tag>` (`-Version <tag>` on Windows) to install a specific
-SemVer release tag.
+Run directly without a global install using `npx ashe-agent` or
+`bunx ashe-agent`. Pass `@<version>` (for example `npm install -g ashe-agent@1.0.0`)
+to install a specific SemVer release.
 
 ## Use
 
@@ -47,8 +41,8 @@ no provider is configured):
 ashe-agent up
 ```
 
-Connect the running daemon to any compatible remote hub over an outbound WSS
-reverse tunnel (paste the one-time pairing token at the prompt, or pass
+Connect the running daemon to any compatible remote client over an outbound WSS
+connection (paste the one-time pairing token at the prompt, or pass
 `--pair-token-file <path>`):
 
 ```sh
@@ -76,21 +70,20 @@ scoped to an optional `ASHE_AGENT_HOME` directory; see
 
 - **Release entry point:** Pushing an annotated or lightweight SemVer 2.0.0 tag
   `v<version>` on a `main` commit triggers `.github/workflows/ci.yml`, which
-  validates the tag and `main` ancestry, builds and qualifies all five OS
-  archives (`<version>+<revision>` stamped into `ashe-agent --version` and
-  `aa --version`) plus `SHA256SUMS.txt`, publishes the qualified release bundle
-  to the artifact registry's `releases` area, and runs the downstream `release`
-  job to ingest that exact digest and publish the GitHub Release.
-- **Public registry:**
-  [GitHub Releases](https://github.com/AsheTheWings/ashe-agent/releases) hosts
-  the five platform archives (`ashe-agent-{linux-x64,linux-arm64,darwin-arm64,darwin-x64}.tar.gz`,
-  `ashe-agent-windows-x64.zip`), `SHA256SUMS.txt`, `install.sh`, and
-  `install.ps1`.
-- **Consumer upgrade path:** Re-run `install.sh` (Linux/macOS) or `install.ps1`
-  (Windows) with no `--version` for the latest release—or with
-  `--version <tag>` / `-Version <tag>` for a pinned release—and run
-  `ashe-agent restart` so the daemon applies any new migrations and starts the
-  upgraded binary.
+  validates the tag and `main` ancestry, builds and qualifies the six
+  deterministic npm tarballs (`<version>+<revision>` stamped into
+  `ashe-agent --version` and `aa --version`) plus `SHA256SUMS.txt`, publishes
+  the qualified release bundle to the artifact registry's `releases` area, and
+  runs the downstream `release` job to ingest that exact digest, publish the
+  packages to npm via OIDC Trusted Publishing with Sigstore SLSA provenance,
+  and create a notes-only GitHub Release.
+- **Public registry:** [npm](https://www.npmjs.com/package/ashe-agent) hosts
+  the wrapper package `ashe-agent` and the five platform packages
+  (`ashe-agent-linux-x64`, `ashe-agent-linux-arm64`, `ashe-agent-darwin-arm64`,
+  `ashe-agent-darwin-x64`, `ashe-agent-windows-x64`).
+- **Consumer upgrade path:** Run `npm install -g ashe-agent@latest` (or pin
+  `ashe-agent@<version>`), then run `ashe-agent restart` so the daemon applies
+  any new migrations and starts the upgraded binary.
 
 ## Repository
 
@@ -98,13 +91,14 @@ The repository is a Bun workspace of seven packages. `packages/platform` holds
 the shared cross-OS input-layering primitives, isolated Win32 FFI bindings, and
 app-managed protected secret storage; `packages/harness` holds the harness
 input slice, OpenTelemetry SDK and signal catalog, SQLite store, WebSocket
-server, daemon lifecycle and local control IPC, multi-connection outbound relay
-manager, turn loop, and the `ashe-agent` command; `packages/protocol` holds the
-protocol v2 and relay wire schemas; `packages/codemode` holds the interpreter
-that runs code mode programs; `packages/acp` holds the stable ACP v1 adapter
-over the harness protocol; `packages/cli` holds the stateless `aa` CLI client
-and ACP entry point; and `packages/eval` holds the development-only evaluation
-core and Harbor adapter (excluded from shipped artifacts).
+server, daemon lifecycle and local control IPC, multi-connection outbound
+remote client manager, turn loop, and the `ashe-agent` command;
+`packages/protocol` holds the Protocol v3 and remote wire schemas;
+`packages/codemode` holds the interpreter that runs code mode programs;
+`packages/acp` holds the stable ACP v1 adapter over the harness protocol;
+`packages/cli` holds the stateless `aa` CLI client and ACP entry point; and
+`packages/eval` holds the development-only evaluation core and Harbor adapter
+(excluded from shipped artifacts).
 
 ## Set up
 
@@ -125,24 +119,26 @@ resolved path and availability. Bundle qualification requires the executable on
 
 `bun run bundle` builds, from a commit with no uncommitted changes,
 `dist/ashe-agent-linux-x64.tar` (or another `--target <os-arch>`, with optional
-`--version <semver>` and `--vendor-telemetry-endpoint <url>`): the harness
-executable `bin/ashe-agent`, the CLI client `bin/aa`, and the bundled harness
-and codemode license/notice files. `bun run release-bundle` packages all five
-platform archives plus `SHA256SUMS.txt` into `dist/release/` and
-`dist/ashe-agent-release.tar`. `bun run release-gate` tests and qualifies the
-exact bundle; see [testing](docs/testing.md).
+`--version <semver>` and `--vendor-telemetry-endpoint <url>`): the unified
+multi-call executable `bin/ashe-agent` (dispatching `ashe-agent`, `aa` via
+`__cli`, and `conversion-worker`) and the bundled harness and codemode
+license/notice files. `bun run release-bundle -- --version <semver>` packs all
+five platform npm tarballs (`ashe-agent-<target>-<semver>.tgz`), the wrapper
+npm tarball (`ashe-agent-<semver>.tgz`), and `SHA256SUMS.txt` into
+`dist/release/` and `dist/ashe-agent-release.tar`. `bun run release-gate` tests
+and qualifies the exact bundle; see [testing](docs/testing.md).
 
 ## Documentation
 
 - [Glossary](docs/glossary.md): the terms these docs use.
 - [Commands](docs/commands.md): what each `ashe-agent` and `aa` command does.
 - [Configuration](docs/configuration.md): how inputs reach the server, the
-  config file, profiles, OS directories, remote connections, and protected
-  files.
+  config file, OS directories, remote connections, and protected files.
 - [Authentication](docs/authentication.md): API tokens, owner identity, origin
   rejection, and outbound remote connection authentication.
-- [Protocol](docs/protocol.md): protocol v2 capability negotiation, JSON-RPC
-  methods, session events, and the multiplexed outbound WSS relay contract.
+- [Protocol](docs/protocol.md): Protocol v3 capability negotiation, unified
+  items and turns, JSON-RPC methods, session events, diagnostics, and the
+  single-client outbound remote wire contract.
 - [Sessions](docs/sessions.md): history, input during turns, fork, rewind, and
   restarts.
 - [Permissions](docs/permissions.md): how permission rules decide tool calls,

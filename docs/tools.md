@@ -88,7 +88,7 @@ through permission collection, execution, and settlement. It does not
 pause while a person decides a request. The configured tool-timeout
 overrides map exact registered tool names to a positive limit or to
 `null`, which removes only that tool's local limit. The schema owns the
-global timeout, override names, shapes, and profile defaults, as
+global timeout, override names, shapes, and defaults, as
 [configuration](configuration.md#finite-execution-budgets) explains.
 
 A code mode child is bounded by the earlier of its own deadline and its

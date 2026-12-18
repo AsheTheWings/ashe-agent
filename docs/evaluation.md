@@ -18,15 +18,15 @@ custom agent adapter and offline Unix-socket LLM bridge (`harbor/`).
 
 ## Binaries under test
 
-By default, `AsheAgent` uploads `ashe-agent` and `aa` from
-`~/.local/share/ashe-agent/current/bin/`. To evaluate a checked-out commit
-without installing it, build its standalone Linux x64 binaries and pass
-`--ak bin_dir=<repo>/dist/bundle/bin`:
+By default, `AsheAgent` uploads the unified `ashe-agent` executable from
+`~/.local/share/ashe-agent/current/bin/` (and installs a thin `/usr/local/bin/aa`
+wrapper inside the container forwarding `exec /installed-agent/bin/ashe-agent __cli "$@"`).
+To evaluate a checked-out commit without installing it, build its standalone
+Linux x64 binary and pass `--ak bin_dir=<repo>/dist/bundle/bin`:
 
 ```sh
 bun install --frozen-lockfile
 bun run build:binary
-bun run build:cli
 ```
 
 ## Running Harbor trials
@@ -110,7 +110,7 @@ the `0600` `apiKeyFile`.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `bin_dir` | `~/.local/share/ashe-agent/current/bin` | Host directory holding compiled `ashe-agent` and `aa` |
+| `bin_dir` | `~/.local/share/ashe-agent/current/bin` | Host directory holding the compiled unified `ashe-agent` binary |
 | `bun_bin` | `bun` on `PATH` | Bun executable invoked for `@ashe-agent/eval` helpers |
 | `context_limit` | `400000` | Model context window limit written to `config.json` |
 | `max_checkpoint_window_size` | unset | Checkpoint rollover cap written to `config.json` and passed to `aa exec --max-window` (must satisfy the binary's working margin) |
@@ -172,7 +172,7 @@ bun packages/eval/src/cli.ts acp-run \
   --scenario /path/to/scenario.json \
   --out-dir /tmp/acp-eval-out \
   --home /tmp/ashe-eval-home \
-  --aa-bin dist/bundle/bin/aa \
+  --harness-bin dist/bundle/bin/ashe-agent \
   --max-window 256000
 ```
 

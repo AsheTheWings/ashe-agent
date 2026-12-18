@@ -262,7 +262,8 @@ and refusing a scratch over 2 GiB.
 database, and `api_tokens` stores active and revoked API tokens as SHA-256
 hashes with their names, creation times, and last-use timestamps. Persisted
 user senders in `events`, `contents`, and `waiting_input` carry either
-`{ kind: "token", tokenId, name }` or `{ kind: "relay", relayId, label }`.
+`{ kind: "token", tokenId, name }` or
+`{ kind: "remote", remoteId, connectionName?, label }`.
 
 ## Migrations
 

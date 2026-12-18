@@ -27,16 +27,15 @@ signal names.
   without exporting response bodies, messages, prompts, or credentials. A tool call
   records whether its execution budget expired.
   A code mode program's tool calls are child spans of their `execute` call.
-- WebSocket authentication and virtual relay JSON-RPC requests are covered by
+- WebSocket authentication and remote JSON-RPC requests are covered by
   `ashe_agent.request` spans and protocol error classes. Loopback owner
   identity and retained content HTTP responses have no separate signal; their
   only output is the product response.
-- Outbound relay lifecycle emits bounded low-cardinality signals:
+- Outbound remote connection lifecycle emits bounded low-cardinality signals:
   `ashe_agent.relay.connect` spans and `ashe_agent.relay.connections` counters
-  for tunnel connection and handshake attempts, `ashe_agent.relay.streams`
-  counters for virtual stream opens/closes/rejections, `ashe_agent.relay.http`
-  spans and `ashe_agent.relay.http.requests` counters keyed strictly by route
-  template (`identity`, `content`, `upload`, `other`) and outcome, and
+  for connection and handshake attempts, `ashe_agent.relay.http` spans and
+  `ashe_agent.relay.http.requests` counters keyed strictly by route template
+  (`identity`, `content`, `upload`, `other`) and outcome, and
   `ashe_agent.relay.rejected` (ERROR) / `ashe_agent.relay.disconnected` (WARN)
   logs using stable error classes (`relay_unauthorized`, `relay_revoked`,
   `relay_harness_mismatch`, `relay_unsupported_version`, `relay_protocol_error`,

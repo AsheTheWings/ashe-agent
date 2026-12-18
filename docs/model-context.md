@@ -19,9 +19,8 @@ user message, an assistant message, or a tool result. A session's first
 checkpoint window is built when the session is created: its harness
 instructions, from `packages/harness/src/context/prompts/harness.md`, and its
 seed, the developer components that open it. Each checkpoint window also
-retains its harness instructions as a canonical `system-message` semantic
-entry, referenced by each snapshot's leading `system-message`
-item.
+retains its harness instructions as a canonical `system` item, referenced by
+each snapshot's leading `system` item.
 Every model call of a turn sends the whole window, rendered for the
 turn's model. A context management workflow builds each later checkpoint window, as
 [later checkpoint windows](#later-checkpoint-windows) explains.
@@ -51,9 +50,9 @@ tool calls, the turn ends when nothing is eligible; a plain reject also
 ends it.
 
 The loop records the conversation as it goes. An assistant message is
-committed as an item in one transaction with the events that end its
-model call's streams, each tool result with its `TOOL_CALL_RESULT` event,
-and each user message with its `INPUT_RECEIVED` event. A model call that
+committed as an item in one transaction with its `ITEM_COMPLETED` event,
+each settled tool call with its `ITEM_COMPLETED` (`kind: "tool"`) event,
+and each user message with its `ITEM_COMPLETED` (`kind: "user"`) event. A model call that
 the provider fails as exceeding the context window reaches the
 [context limit](#the-context-limit).
 
@@ -70,7 +69,7 @@ turn without a result a canceled result saying whether it had started.
 A turn that fails gives each of its tool calls without a result a failed
 result the same way. At server start, each tool call of a turn left
 running without a result gets an interrupted result, in one transaction
-with the turn's `RUN_INTERRUPTED` event. A result is recorded as an item
+with the turn's `TURN_INTERRUPTED` event. A result is recorded as an item
 for each call a committed assistant message holds; a call that a model
 call streamed before it failed or was canceled gets its result event
 only, since the model never receives that call.
@@ -104,15 +103,14 @@ describing what was loaded or omitted for the active model.
 [Content](content.md) owns the routing, derived representations, and failure
 behavior.
 
-Each model call records its request payload and semantic
-`CheckpointWindowSnapshot` (ordered `system-message`, `developer-message`,
-`user-message`, `agent-thought`, `agent-message`, and `agent-tool` items plus
-offered tool definitions). Adjoining developer components that form one
-`<developer>` block appear as one `developer-message` item holding its ordered
-`parts` (persisted `entry` references and synthesized `component` parts for
-foreign-owner `transcript` and call-time `attachments` briefs), while the fixed
-one-line provider `instructions` field and auxiliary calls stay internal to
-harness wire storage.
+Each model call records its request payload and
+`CheckpointWindowSnapshot` (ordered `system`, `developer`, `user`, `reasoning`,
+`assistant`, and `tool` items plus offered tool definitions). Adjoining
+developer components that form one `<developer>` block appear as one `developer`
+item holding its ordered `parts` (persisted `entry` references and synthesized
+`component` parts for foreign-owner `transcript` and call-time `attachments`
+briefs), while the fixed one-line provider `instructions` field and auxiliary
+calls stay internal to harness wire storage.
 Only a successfully committed session call's snapshot is exposed to clients; a
 failed, cancelled, or interrupted attempt cannot replace the last successful
 snapshot. Every completed session model call must report provider input and
@@ -184,8 +182,8 @@ A developer component is typed by how it is injected:
   memory writes validate that the unfiltered `# Memory` seed stays within its
   5,000-token allowance before committing. The session facts give the
   session id, the agent's display title, the server's date in its own time zone
-  and the user's date in the configured user time zone, UTC by default, and no
-  path.
+  and the user's date in the configured user time zone (the host's resolved
+  IANA time zone, falling back to `UTC`), and no path.
 - A state component rides on a delivery of user messages or notification
   components, and never starts a turn.
 - A notification component, such as the one a rewind queues, starts the

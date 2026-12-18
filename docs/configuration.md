@@ -6,8 +6,8 @@ and bounded-worker primitives in `packages/platform/src/inputs/`), and
 `scripts/generated-files.ts` composes them into one repository-wide schema
 and `.env` (failing closed on duplicate keys or environment variables):
 
-- [`.env`](../.env) lists every process input with its development
-  default, for reading. No process or tool loads it.
+- [`.env`](../.env) lists every process input with its default, for reading.
+  No process or tool loads it.
 - [`schemas/config.schema.json`](../schemas/config.schema.json) describes
   the composed config-file keys across binaries (each binary validates its
   own config file against only its own slice).
@@ -18,23 +18,22 @@ explain how the inputs behave.
 Run `bun run generate` after changing the schema; a conformance test fails
 while either file differs from what the schema gives.
 
-## Profiles
+## Defaults and required inputs
 
-The profile selector chooses `production` (default) or `development`. Each
-input's default applies only to the profiles it is safe for. An input with no
-default in the selected profile is required, and a process refuses to start
-without it. `production` provides safe personal-harness defaults (loopback
-`127.0.0.1:7430`, system IANA time zone with `UTC` fallback, dormant unconfigured
-operator OTLP, and TLS-required remote connections) while keeping `providers`
-and `defaultModel` required when serving. The `cli` entry point (`aa`) resolves
-only CLI-scoped inputs and requires no profile selector.
+Every `ashe-agent` process resolves one unified set of safe personal-harness
+defaults (loopback `127.0.0.1:7430`, the host's IANA time zone falling back to
+`UTC`, dormant unconfigured operator OTLP, `deploymentEnvironment: "local"`,
+and TLS-required non-loopback remote connections). An input with no default is
+required, such as `providers` and `defaultModel` when serving, and a process
+refuses to start without it. The `cli` entry point (`aa`) resolves only
+CLI-scoped inputs.
 
 ## Layers
 
 A process merges its inputs from these layers, each overriding the ones
 before it:
 
-1. the schema's defaults for the selected profile;
+1. the schema's defaults;
 2. the config file;
 3. protected files;
 4. process input, the environment variables the `.env` names.
@@ -45,11 +44,6 @@ only the inputs it uses, after merging, and reports every invalid or
 missing input by name before doing any other work. A report never
 contains a protected value.
 
-An invalid profile stops the process too, and the other layers are still
-checked so that their problems are reported with it. Without a valid profile,
-an input falls back only to a default every profile shares, and no input is
-reported missing.
-
 ## The config file
 
 The config file is a JSON object whose keys are input names for that binary
@@ -57,9 +51,9 @@ The config file is a JSON object whose keys are input names for that binary
 config-file input names its path, which lies under the OS configuration
 directory by default. A missing file is skipped. A key that is not an input
 of that binary or names a protected input makes the file invalid, and so does
-a value the input's shape refuses. The profile, `ASHE_AGENT_HOME`, and the
-config file's own path come only from process input or their defaults, so the
-file cannot set them either.
+a value the input's shape refuses. `ASHE_AGENT_HOME` and the config file's own
+path come only from process input or their defaults, so the file cannot set
+them either.
 
 Values that are structured, such as the providers or the permission
 rules, are JSON in process input too.
@@ -115,8 +109,8 @@ explains both.
 The user's time zone is an IANA zone name. The session facts and each
 dates changed component give the user's date in it beside the server's
 date in the server's own zone, as [model context](model-context.md#developer-components)
-explains. Development defaults it to `UTC`; production defaults it to the
-host's resolved IANA time zone (falling back to `UTC`).
+explains. It defaults to the host's resolved IANA time zone (falling back to
+`UTC`).
 
 ## Providers and models
 
@@ -233,19 +227,20 @@ reaps the worker without an unrestricted fallback.
 
 `serve` accepts an optional `connections` map (declared in
 [`schemas/config.schema.json`](../schemas/config.schema.json)) mapping each
-connection name to `{ url, tokenFile, enabled? }` alongside shared tunnel
-limits: maximum concurrent virtual streams, maximum relay frame byte size
-(floor `65536`), and maximum reconnect backoff delay. Each enabled entry opens
-an independent outbound WebSocket reverse tunnel alongside local loopback
-clients.
+connection name to `{ url, tokenFile, enabled? }` alongside shared remote
+connection limits: maximum frame byte size (`relayMaxFrameBytes`, floor
+`65536`) and maximum reconnect backoff delay (`relayReconnectMaxMs`). Each
+enabled entry opens one independent outbound WebSocket connection to a remote
+client alongside local loopback clients.
 
 Validation fails closed when any connection's protected token file is
-group/other-accessible, empty, or multi-line, or when a non-TLS `ws://` URL is
-used in `production` or against a non-loopback host in `development`.
+group/other-accessible, empty, or multi-line, or when a non-TLS `ws://` URL
+targets any non-loopback host (`ws://` is permitted strictly on loopback hosts
+`127.0.0.1`, `::1`, `localhost`, and `127.0.0.0/8`).
 `ashe-agent connect` and `ashe-agent disconnect` update `connections` and
-hot-reload active tunnels over the daemon control endpoint without dropping
-active sessions. [Protocol](protocol.md#outbound-relay-protocol) and
-[authentication](authentication.md#outbound-relay-authentication) own the wire
+hot-reload active connections over the daemon control endpoint without dropping
+active sessions. [Protocol](protocol.md#outbound-remote-protocol) and
+[authentication](authentication.md#outbound-remote-authentication) own the wire
 contract and pairing lifecycle.
 
 ## Changing configuration
@@ -258,7 +253,7 @@ Title files, the global instructions file, and the skills are read when a
 session is created and again with each delivery into a turn, as
 [titles and skills](titles-and-skills.md#title-files-and-user-instructions)
 explains. Their changes reach a running session only at a UserTurn
-boundary; they do not replace the active AgentTurn's profile.
+boundary; they do not replace the active AgentTurn's selection.
 
 ## Finite execution budgets
 
@@ -267,8 +262,7 @@ invocation. A global limit is a positive duration in milliseconds. Exact
 overrides are keyed by registered tool name, with each value a positive
 duration or `null`. An exact override replaces the global limit, and
 `null` removes only that local limit, not an ancestor's deadline or
-cancellation. The schema owns the input names, shapes, and profile
-defaults.
+cancellation. The schema owns the input names, shapes, and defaults.
 
 The budget runs from before validation through permission collection,
 execution, and settlement. A code mode child inherits the earlier of its
