@@ -409,7 +409,7 @@ describe("aa CLI integration", () => {
     expect(sentWithAttach.code).toBe(0)
     expect(sentWithAttach.stdout).toContain("hello from mock model")
 
-    const entries = await aa([...common, "--json", "history", sessionId, "--entries"])
+    const entries = await aa([...common, "--json", "history", sessionId, "--items"])
     expect(entries.code).toBe(0)
     expect(entries.stdout).toContain("note.txt")
 
@@ -473,8 +473,8 @@ describe("aa CLI integration", () => {
 
     const turnsRes = await aa([...common, "--json", "history", sessionId])
     expect(turnsRes.code).toBe(0)
-    const turnsPage = JSON.parse(turnsRes.stdout) as { revision: string; items: ReadonlyArray<{ id: string }> }
-    const turns = turnsPage.items
+    const turnsPage = JSON.parse(turnsRes.stdout) as { revision: string; turns: ReadonlyArray<{ id: string }> }
+    const turns = turnsPage.turns
     expect(turns.length).toBeGreaterThanOrEqual(3)
 
     // Paginated history requires --revision alongside --cursor and returns subsequent pages cleanly.
@@ -482,8 +482,8 @@ describe("aa CLI integration", () => {
     expect(cursorMissingRev.code).toBe(64)
     const firstTurnPage = await aa([...common, "--json", "history", sessionId, "--limit", "1"])
     expect(firstTurnPage.code).toBe(0)
-    const firstParsed = JSON.parse(firstTurnPage.stdout) as { revision: string; nextCursor: string | null; items: Array<{ id: string }> }
-    expect(firstParsed.items).toHaveLength(1)
+    const firstParsed = JSON.parse(firstTurnPage.stdout) as { revision: string; nextCursor: string | null; turns: Array<{ id: string }> }
+    expect(firstParsed.turns).toHaveLength(1)
     expect(firstParsed.nextCursor).not.toBeNull()
     const secondTurnPage = await aa([
       ...common,
@@ -498,7 +498,7 @@ describe("aa CLI integration", () => {
       firstParsed.nextCursor!,
     ])
     expect(secondTurnPage.code).toBe(0)
-    expect((JSON.parse(secondTurnPage.stdout) as { items: Array<{ id: string }> }).items[0]!.id).not.toBe(firstParsed.items[0]!.id)
+    expect((JSON.parse(secondTurnPage.stdout) as { turns: Array<{ id: string }> }).turns[0]!.id).not.toBe(firstParsed.turns[0]!.id)
 
     // Invalid --until values fail closed with exit 64.
     const badWait = await aa([...common, "wait", sessionId, "--until", "bogus"])

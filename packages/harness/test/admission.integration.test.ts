@@ -100,7 +100,7 @@ const temporaryDir = () => mkdtempSync(join(tmpdir(), "ashe-agent-admission-"))
 
 const login = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const response = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const response = await client.request("auth.authenticate", { token, protocolVersion: 3 })
   if (response.error !== undefined) throw new Error(response.error.message)
   return client
 }
@@ -108,11 +108,11 @@ const login = async (url: string, token: string) => {
 const ended = (view: SessionView, count: number) =>
   waitFor(
     `${count} ended turns`,
-    () => view.events.map((event) => event.event).filter((event) => event.type === "RUN_FINISHED" || event.type === "RUN_ERROR").length >= count ? true : undefined,
+    () => view.events.map((event) => event.event).filter((event) => event.type === "TURN_FINISHED" || event.type === "TURN_ERROR").length >= count ? true : undefined,
   )
 
 const errors = (view: SessionView) =>
-  view.events.map((event) => event.event).filter((event) => event.type === "RUN_ERROR") as Array<any>
+  view.events.map((event) => event.event).filter((event) => event.type === "TURN_ERROR") as Array<any>
 
 describe("admission through a real WebSocket and loopback provider", () => {
   test("a null final model fails before configured compaction work reaches the provider", async () => {
@@ -270,9 +270,11 @@ describe("admission through a real WebSocket and loopback provider", () => {
       const firstCall = api.captured[0]!.body
       expect(JSON.stringify(firstCall.input)).toContain("WRITER POLICY")
       expect((firstCall.tools as Array<any>).map((tool) => tool.name)).not.toContain("touch")
-      const result = view.events.map((event) => event.event).find((event) => event.type === "TOOL_CALL_RESULT") as any
-      expect(result).toMatchObject({ outcome: "failed" })
-      expect(result.content).toContain("not offered")
+      const result = view.events
+        .map((event) => event.event)
+        .find((event) => event.type === "ITEM_COMPLETED" && event.item.kind === "tool" && event.item.tool.outcome !== null) as any
+      expect(result.item.tool).toMatchObject({ outcome: "failed" })
+      expect(result.item.tool.result.content[0].text).toContain("not offered")
       view.client.close()
       owner.close()
     } finally {

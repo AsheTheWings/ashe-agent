@@ -8,7 +8,7 @@ import { skillTool } from "../src/titles/skill-tool.ts"
 import { fileSetup } from "../src/titles/setup.ts"
 import type { Permission, Titles } from "../src/inputs/shapes.ts"
 import type { ConfiguredModel } from "../src/models/registry.ts"
-import { AgentHarness, agentModels, callTools, configuredModel, messageText, say, testTools } from "./support/agent.ts"
+import { AgentHarness, agentModels, callTools, configuredModel, messageText, say, testTools, toolResults } from "./support/agent.ts"
 
 const skillText = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\nallowed-tools: touch\n---\nHow to ${name}.\n`
 
@@ -84,7 +84,7 @@ describe("instructions and skills", () => {
         )
         h.input(id, "use skills")
         await h.turnsEnded(id, 1)
-        const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+        const results = toolResults(h.events(id))
         expect(results[0]).toMatchObject({ outcome: "success", content: `Skill directory: ${join(config, "skills", "brew-tea")}\n\nHow to brew-tea.\n` })
         expect(results[1]).toMatchObject({ outcome: "failed", content: "There is no skill named nope." })
         expect(results[2]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
@@ -117,7 +117,7 @@ describe("titles", () => {
         expect(firstText(h)).not.toContain("GLOBAL")
         // The edit before the first input reaches the model as a diff after the seed's version.
         expect(firstText(h)).toContain("-HELPER BODY\n\\ No newline at end of file\n+EDITED BODY")
-        expect(ofType(h.events(id), "TOOL_CALL_RESULT")[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
+        expect(toolResults(h.events(id))[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("denied by configuration") })
         expect(() => h.create({ title: "missing" })).toThrow("no title missing")
       },
       undefined,
@@ -354,7 +354,7 @@ describe("titles", () => {
         expect(error).toMatchObject({ code: "user_instructions_unreadable" })
         expect(error.message).toContain(join(config, "AGENTS.md"))
         expect(lastInput()).toBe("<user>\nt6\n</user>")
-        expect(ofType(h.events(id), "RUN_FINISHED")).toHaveLength(6)
+        expect(ofType(h.events(id), "TURN_FINISHED")).toHaveLength(6)
         rmSync(join(config, "AGENTS.md"), { recursive: true })
         writeFileSync(join(config, "AGENTS.md"), "GLOBAL RULE, LONGER NOW")
 

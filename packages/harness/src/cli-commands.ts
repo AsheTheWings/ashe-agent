@@ -4,7 +4,7 @@ import { Result } from "effect"
 import { isAbsolutePath, type ExporterSelection, type Profile, type Sources } from "@ashe-agent/platform/inputs"
 import { deleteProtectedSecret, secretsDir, writeProtectedSecret } from "@ashe-agent/platform/secrets"
 import { isConnectionName } from "./inputs/shapes.ts"
-import { deriveConnectionName, executeRelayPair } from "./relay/pair.ts"
+import { deriveConnectionName, executeRemotePair } from "./remote/pair.ts"
 import { defaultSetupIO, readConfigObject, writeConfigObject, type SetupPromptIO } from "./setup/index.ts"
 
 /** Returns true iff `child` lies strictly inside `parent` on the same drive/root. */
@@ -292,7 +292,7 @@ export interface ExecuteConnectOptions {
  */
 export const executeConnectConfig = async (
   options: ExecuteConnectOptions,
-): Promise<Result.Result<{ readonly name: string; readonly relayUrl: string; readonly tokenFile: string; readonly harnessRecordId: string }, { readonly exitCode: 1 | 2; readonly message: string }>> => {
+): Promise<Result.Result<{ readonly name: string; readonly remoteUrl: string; readonly tokenFile: string; readonly harnessRecordId: string }, { readonly exitCode: 1 | 2; readonly message: string }>> => {
   const name = options.name ?? deriveConnectionName(options.url)
   if (!isConnectionName(name)) {
     return Result.fail({
@@ -314,7 +314,7 @@ export const executeConnectConfig = async (
   }
 
   const tokenFile = join(secretsDir(options.stateDir), `connection-${name}`)
-  const paired = await executeRelayPair({
+  const paired = await executeRemotePair({
     baseUrl: options.url,
     ...(pairToken === undefined ? {} : { pairToken }),
     ...(options.pairTokenFile === undefined ? {} : { pairTokenFile: resolve(options.pairTokenFile) }),
@@ -331,7 +331,7 @@ export const executeConnectConfig = async (
   const connections = { ...asRecord(config.connections) }
   const previous = asRecord(connections[name])
   connections[name] = {
-    url: paired.success.relayUrl,
+    url: paired.success.remoteUrl,
     tokenFile,
     enabled: true,
   }
@@ -347,7 +347,7 @@ export const executeConnectConfig = async (
 
   return Result.succeed({
     name,
-    relayUrl: paired.success.relayUrl,
+    remoteUrl: paired.success.remoteUrl,
     tokenFile,
     harnessRecordId: paired.success.harnessRecordId,
   })

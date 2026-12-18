@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { toolPolicy } from "../src/agent/tools.ts"
-import { AgentHarness, callTools, failWith, gate, hold, ManualClock, messageText, say } from "./support/agent.ts"
+import { AgentHarness, callTools, developerItems, failWith, gate, hold, ManualClock, messageText, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const ofType = (h: AgentHarness, id: string, type: string) =>
@@ -69,7 +69,7 @@ describe("session communication tools", () => {
           sender: { kind: "session", sessionId: sender, title: "untitled", model: { id: "test/alpha", temperature: null, reasoningEffort: null } },
         },
       ])
-      expect(ofType(h, sender, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
+      expect(toolResults(h.events(sender)).at(-1)).toMatchObject({
         outcome: "success",
         content: expect.stringContaining(`"sessionId":"${target}"`),
       })
@@ -269,20 +269,16 @@ describe("session communication tools", () => {
       expect(h.hub.store.grants(branch, "untitled")).toEqual(h.hub.store.grants(source, "untitled"))
       h.hub.store.clearGrants(branch, "untitled")
       expect(h.hub.store.grants(source, "untitled")).toHaveLength(1)
-      const results = h.events(source).flatMap(({ event }) => event.type === "TOOL_CALL_RESULT" ? [event.content] : [])
+      const results = toolResults(h.events(source)).map((result) => result.content)
       expect(results.findIndex((content) => content.includes("echoed a"))).toBeLessThan(
         results.findIndex((content) => content.includes('"continued":true')),
       )
       expect(results.filter((content) => content.includes("Only the first agent fork request"))).toHaveLength(1)
-      const sourceFork = h.events(source).find(
-        ({ event }) => event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      ) as any
-      const branchFork = h.events(branch).find(
-        ({ event }) => event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      ) as any
-      expect(sourceFork?.event).toMatchObject({ invocationId: branchFork?.event.invocationId })
+      const sourceFork = toolResults(h.events(source)).find((result) => result.content.includes('"continued":true'))
+      const branchFork = toolResults(h.events(branch)).find((result) => result.content.includes('"continued":true'))
+      expect(sourceFork).toMatchObject({ invocationId: branchFork?.invocationId })
       const branchText = h.events(branch).flatMap(({ event }) =>
-        event.type === "TEXT_MESSAGE_CONTENT" ? [event.delta] : [],
+        event.type === "ITEM_DELTA" && event.field === "text" ? [event.delta] : [],
       ).join("")
       expect(branchText).toContain("branch continued")
     } finally {
@@ -308,9 +304,7 @@ describe("session communication tools", () => {
       )
       h.input(source, "fork with future selection")
       await h.turnsEnded(source, 1)
-      const fork = h.events(source).find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )!.event as any
+      const fork = toolResults(h.events(source)).find((result) => result.content.includes('"continued":true'))!
       const branch = JSON.parse(fork.content).sessionId as string
       await h.turnsEnded(branch, 1)
       expect(h.hub.store.turns(source)[0]).toMatchObject({ title: "untitled", model: "test/alpha", reasoningEffort: null })
@@ -333,9 +327,7 @@ describe("session communication tools", () => {
       h.hub.cancel(source)
       await h.turnsEnded(source, 1)
       expect(h.hub.list()).toHaveLength(1)
-      expect(h.events(source).some(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )).toBe(false)
+      expect(toolResults(h.events(source)).some((result) => result.content.includes('"continued":true'))).toBe(false)
     } finally {
       await h.cleanup()
     }
@@ -348,9 +340,7 @@ describe("session communication tools", () => {
       h.model.next(callTools([{ name: "echo", args: { text: "before fork" } }, { name: "session_fork", args: {} }]), say("source continuation"))
       h.input(source, "fork and recover")
       await h.turnsEnded(source, 1)
-      const firstFork = h.events(source).find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )!.event as any
+      const firstFork = toolResults(h.events(source)).find((result) => result.content.includes('"continued":true'))!
       const firstBranch = JSON.parse(firstFork.content).sessionId as string
       const callsBeforeRecovery = h.model.calls.length
       const intent = h.hub.store.db.query<{
@@ -395,12 +385,8 @@ describe("session communication tools", () => {
       expect(h.hub.store.turns(recoveredBranch)).toMatchObject([{ runId: intent.source_run_id, status: "interrupted" }])
       expect(h.hub.store.turns(source)[0]!.status).toBe("interrupted")
       expect(h.model.calls).toHaveLength(callsBeforeRecovery)
-      expect(h.events(recoveredBranch).filter(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content === "echoed before fork",
-      )).toHaveLength(1)
-      expect(h.events(recoveredBranch).some(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )).toBe(true)
+      expect(toolResults(h.events(recoveredBranch)).filter((result) => result.content === "echoed before fork")).toHaveLength(1)
+      expect(toolResults(h.events(recoveredBranch)).some((result) => result.content.includes('"continued":true'))).toBe(true)
     } finally {
       await h.cleanup()
     }
@@ -423,17 +409,11 @@ describe("session communication tools", () => {
       h.model.next(callTools([{ name: "session_fork", args: {} }]), say("source continued"), say("branch continued"))
       h.input(source, "fork without contradictory receipts")
       await h.turnsEnded(source, 1)
-      const fork = h.events(source).find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'),
-      )!.event as any
+      const fork = toolResults(h.events(source)).find((result) => result.content.includes('"continued":true'))!
       const branch = JSON.parse(fork.content).sessionId as string
       await h.turnsEnded(branch, 1)
-      const sourceResult = h.events(source).find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content === fork.content,
-      )!.event as any
-      const branchResult = h.events(branch).find(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content === fork.content,
-      )!.event as any
+      const sourceResult = toolResults(h.events(source)).find((result) => result.content === fork.content)!
+      const branchResult = toolResults(h.events(branch)).find((result) => result.content === fork.content)!
       expect(sourceResult).toMatchObject({ outcome: "success", invocationId: branchResult.invocationId })
       expect(h.hub.communication.pendingForkIntents()).toEqual([])
       expect(h.hub.store.db.query<{ status: string }, []>("SELECT status FROM agent_fork_intents").all())
@@ -441,12 +421,8 @@ describe("session communication tools", () => {
       await h.restart()
       expect(h.hub.store.turns(source)[0]!.status).toBe("finished")
       expect(h.hub.store.turns(branch)[0]!.status).toBe("finished")
-      expect(h.events(source).filter(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content === fork.content,
-      )).toHaveLength(1)
-      expect(h.events(branch).filter(({ event }) =>
-        event.type === "TOOL_CALL_RESULT" && event.content === fork.content,
-      )).toHaveLength(1)
+      expect(toolResults(h.events(source)).filter((result) => result.content === fork.content)).toHaveLength(1)
+      expect(toolResults(h.events(branch)).filter((result) => result.content === fork.content)).toHaveLength(1)
     } finally {
       await h.cleanup()
     }
@@ -468,7 +444,7 @@ describe("session communication tools", () => {
       )
       h.input(sender, "try another title")
       await h.turnsEnded(sender, 1)
-      expect(ofType(h, sender, "TOOL_CALL_RESULT")[0]).toMatchObject({
+      expect(toolResults(h.events(sender))[0]).toMatchObject({
         outcome: "failed",
         content: expect.stringContaining("denied by configuration"),
       })
@@ -494,7 +470,7 @@ describe("session communication tools", () => {
       await h.turnsEnded(sender, 1)
       expect(h.hub.store.turns(sender)[0]!.status).toBe("cancelled")
       expect(h.hub.store.conversation.waiting(target)).toEqual([])
-      expect(h.events(sender).some(({ event }) => event.type === "RUN_FINISHED" && event.outcome.type === "cancelled")).toBe(true)
+      expect(h.events(sender).some(({ event }) => event.type === "TURN_FINISHED" && event.outcome.type === "cancelled")).toBe(true)
     } finally {
       await h.cleanup()
     }
@@ -1041,7 +1017,7 @@ describe("session communication tools", () => {
       h.model.next(callTools([{ name: "session_subscription", args: { action: "list" } }]), say("listed"))
       h.input(a, "list")
       await h.turnsEnded(a, 2)
-      const listed = JSON.parse(ofType(h, a, "TOOL_CALL_RESULT").at(-1)!.content)
+      const listed = JSON.parse(toolResults(h.events(a)).at(-1)!.content)
       expect(listed).toEqual({
         subscribedTo: [{ sourceSessionId: b, intermediateMessages: true, notificationTimeoutAt: expect.any(Number) }],
         subscribers: [{ receiverSessionId: c, intermediateMessages: false, notificationTimeoutAt: null }],
@@ -1065,7 +1041,7 @@ describe("session communication tools", () => {
       h.input(receiver, "watch source")
       await h.turnsEnded(receiver, 1)
 
-      const subResult = JSON.parse(ofType(h, receiver, "TOOL_CALL_RESULT")[0]!.content)
+      const subResult = JSON.parse(toolResults(h.events(receiver))[0]!.content)
       expect(subResult).toMatchObject({
         sourceSessionId: source,
         subscribed: true,
@@ -1095,7 +1071,7 @@ describe("session communication tools", () => {
       )
       h.input(receiver, "too long")
       await h.turnsEnded(receiver, 1)
-      expect(ofType(h, receiver, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
+      expect(toolResults(h.events(receiver)).at(-1)).toMatchObject({
         outcome: "failed",
         content: expect.stringContaining("exceeds the maximum 3600000 ms"),
       })
@@ -1134,7 +1110,7 @@ describe("session communication tools", () => {
       )
       h.input(receiver, "missing source")
       await h.turnsEnded(receiver, 1)
-      const results = ofType(h, receiver, "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(receiver))
       expect(results[0]).toMatchObject({ outcome: "failed", content: expect.stringContaining("sourceSessionId is required") })
       expect(results[1]).toMatchObject({ outcome: "failed", content: expect.stringContaining("sourceSessionId is required") })
 
@@ -1188,7 +1164,7 @@ describe("session communication tools", () => {
       )
       h.input(caller, "send bad")
       await h.turnsEnded(caller, 1)
-      expect(ofType(h, caller, "TOOL_CALL_RESULT").at(-1)).toMatchObject({
+      expect(toolResults(h.events(caller)).at(-1)).toMatchObject({
         outcome: "failed",
         content: expect.stringContaining("exceeds the maximum 3600000 ms"),
       })
@@ -1220,7 +1196,7 @@ describe("session communication tools", () => {
       h.model.next(callTools([{ name: "session_list", args: {} }]), say("listed"))
       h.input(id, "list")
       await h.turnsEnded(id, 1)
-      const listed = JSON.parse(ofType(h, id, "TOOL_CALL_RESULT")[0].content)
+      const listed = JSON.parse(toolResults(h.events(id))[0]!.content)
       expect(listed.sessions.find((session: any) => session.id === id)).toMatchObject({
         agent: { sessionId: id, title: "untitled", model: { id: "test/alpha" } },
         activity: "working",
@@ -1541,9 +1517,7 @@ describe("session communication tools", () => {
       h.input(source, "first")
       await h.turnsEnded(source, 1)
       await h.turnsEnded(observer, 2)
-      expect(h.events(observer).some(({ event }) =>
-        event.type === "DEVELOPER_MESSAGE" && JSON.stringify(event.components).includes("first final"),
-      )).toBe(true)
+      expect(developerItems(h.events(observer)).some((item) => JSON.stringify(item.components).includes("first final"))).toBe(true)
       await h.hub.subscription(toolRun(h, observer), {
         sourceSessionId: source,
         action: "subscribe",
@@ -1572,9 +1546,7 @@ describe("session communication tools", () => {
       h.input(source, "later")
       await h.turnsEnded(source, 3)
       expect(h.hub.store.conversation.waiting(observer)).toEqual([])
-      expect(h.events(observer).some(({ event }) =>
-        event.type === "DEVELOPER_MESSAGE" && JSON.stringify(event.components).includes("first final"),
-      )).toBe(true)
+      expect(developerItems(h.events(observer)).some((item) => JSON.stringify(item.components).includes("first final"))).toBe(true)
       held.open()
       await h.turnsEnded(observer, 3)
       await h.restart()
@@ -1852,7 +1824,7 @@ describe("session communication tools", () => {
       h.model.next(callTools([{ name: "session_fork", args: {} }]), routed, routed, say("observer noticed"))
       ;(h.hub as any).startNext(target)
       await h.turnsEnded(target, 2)
-      const fork = h.events(target).find(({ event }) => event.type === "TOOL_CALL_RESULT" && event.content.includes('"continued":true'))!.event as any
+      const fork = toolResults(h.events(target)).find((result) => result.content.includes('"continued":true'))!
       const branch = JSON.parse(fork.content).sessionId as string
       await h.turnsEnded(branch, 1)
       expect(h.hub.store.turns(target)[1]!.userMessageIds).toEqual([explicitId])

@@ -95,7 +95,6 @@ export const CLIENT_PRIMITIVE_OUTCOMES = [
 export const MEMORY_COHERENCE_TRIGGERS = ["compaction", "idle"] as const
 export const MEMORY_COHERENCE_OUTCOMES = ["clean", "updated", "max_steps", "failed", "canceled"] as const
 export const RELAY_CONNECT_OUTCOMES = ["connected", "rejected", "failed"] as const
-export const RELAY_STREAM_ACTIONS = ["open", "close", "rejected"] as const
 export const RELAY_HTTP_ROUTES = ["identity", "content", "upload", "other"] as const
 export const RELAY_HTTP_OUTCOMES = ["ok", "not_found", "conflict", "overloaded", "canceled", "failed"] as const
 export const CRASH_KINDS = ["uncaught_exception", "unhandled_rejection", "serve_failed"] as const
@@ -208,12 +207,7 @@ export const ATTRIBUTES = {
   "ashe_agent.relay.connect.outcome": {
     type: "string",
     values: RELAY_CONNECT_OUTCOMES,
-    description: "How an outbound relay connection and handshake attempt ended.",
-  },
-  "ashe_agent.relay.stream.action": {
-    type: "string",
-    values: RELAY_STREAM_ACTIONS,
-    description: "Lifecycle event for a multiplexed virtual relay stream.",
+    description: "How an outbound remote connection and handshake attempt ended.",
   },
   "ashe_agent.relay.http.route": {
     type: "string",
@@ -411,14 +405,8 @@ export const METRICS = {
   "ashe_agent.relay.connections": {
     kind: "counter",
     unit: "{attempt}",
-    description: "Outbound relay connection and handshake attempts by outcome.",
+    description: "Outbound remote connection and handshake attempts by outcome.",
     attributes: ["ashe_agent.relay.connect.outcome", "error.type"],
-  },
-  "ashe_agent.relay.streams": {
-    kind: "counter",
-    unit: "{stream}",
-    description: "Multiplexed virtual relay stream lifecycle events.",
-    attributes: ["ashe_agent.relay.stream.action"],
   },
   "ashe_agent.relay.http.requests": {
     kind: "counter",

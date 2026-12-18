@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  PROTOCOL_VERSION,
   RETAINED_CONTENT_PATH,
   STAGED_UPLOAD_CONTENT_PATH,
   type PathCompletionResult,
@@ -28,7 +29,7 @@ const httpBase = (wsUrl: string) => wsUrl.replace(/^ws:/, "http:").replace(/\/v1
 const authenticateToken = async (run: CliRun, url: string, name: string) => {
   const token = (await run.run(["token", "create", name])).stdout.trim()
   const client = await Client.connect(url)
-  const response = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const response = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   expect(response.error).toBeUndefined()
   return { client, token }
 }
@@ -299,12 +300,11 @@ describe("Agent inline Markdown local image snapshotting and lifecycle", () => {
       expect(sentModelPrompt).toContain("sourcePath=")
       expect(sentModelPrompt).toContain("chart.png")
 
-      // 2. Committed agent-message semantic entry has ONLY the allowed raster image as a media part with `source`.
-      const page = h.hub.semanticPage(sessionId, "entries", undefined, undefined, 20)
-      const entries = page.object === "entries" ? page.items.map((item) => item.entry) : []
-      const agentEntry = entries.find((entry) => entry.kind === "agent-message")
+      // 2. Committed assistant SessionItem has ONLY the allowed raster image as a media part with `source`.
+      const page = h.hub.itemsList(sessionId, { includeContext: true, limit: 20 })
+      const agentEntry = page.items.find((entry) => entry.kind === "assistant")
       expect(agentEntry).toBeDefined()
-      if (agentEntry === undefined || agentEntry.kind !== "agent-message") throw new Error("expected agent-message")
+      if (agentEntry === undefined || agentEntry.kind !== "assistant") throw new Error("expected assistant")
       const mediaParts = agentEntry.parts.filter((part) => part.kind === "media")
       expect(mediaParts).toHaveLength(1)
       expect(mediaParts[0]).toMatchObject({
@@ -348,10 +348,9 @@ describe("Agent inline Markdown local image snapshotting and lifecycle", () => {
       h.input(s2, "second")
       await h.turnsEnded(s2, 2)
 
-      const s2Page = h.hub.semanticPage(s2, "entries", undefined, undefined, 20)
-      const s2Entries = s2Page.object === "entries" ? s2Page.items.map((item) => item.entry) : []
-      const s2Agent2 = s2Entries.filter((e) => e.kind === "agent-message")[1]!
-      if (s2Agent2.kind !== "agent-message") throw new Error("expected agent-message")
+      const s2Page = h.hub.itemsList(s2, { includeContext: true, limit: 20 })
+      const s2Agent2 = s2Page.items.filter((e) => e.kind === "assistant")[1]!
+      if (s2Agent2.kind !== "assistant") throw new Error("expected assistant")
       const s2Media = s2Agent2.parts.find((p) => p.kind === "media")
       expect(s2Media).toBeDefined()
       if (s2Media === undefined || s2Media.kind !== "media") throw new Error("expected media part")
@@ -368,9 +367,8 @@ describe("Agent inline Markdown local image snapshotting and lifecycle", () => {
       h.model.next(say("Turn 2 rewritten without image"))
       h.hub.rewind(s2, turn2Id, "second rewritten", h.sender)
       await h.turnsEnded(s2, 2)
-      const rewrittenPage = h.hub.semanticPage(s2, "entries", undefined, undefined, 20)
-      const rewrittenEntries = rewrittenPage.object === "entries" ? rewrittenPage.items.map((item) => item.entry) : []
-      expect(JSON.stringify(rewrittenEntries)).toContain("Turn 2 rewritten without image")
+      const rewrittenPage = h.hub.itemsList(s2, { includeContext: true, limit: 20 })
+      expect(JSON.stringify(rewrittenPage.items)).toContain("Turn 2 rewritten without image")
 
       h.hub.store.files.deleteUnreferencedContents()
       expect(

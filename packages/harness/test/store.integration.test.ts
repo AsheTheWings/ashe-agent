@@ -174,7 +174,7 @@ describe("migrations on a real SQLite file", () => {
           maxCheckpointWindowSize: null,
         },
         selectionRevision: "settings:2",
-        sender: { kind: "relay", relayId: "owner", label: "browser" },
+        sender: { kind: "remote", remoteId: "owner", label: "browser" },
       })
       expect(JSON.parse(migratedEvents[4]!.body)).toEqual({
         type: "MODEL_CALL_COMMITTED",
@@ -182,9 +182,15 @@ describe("migrations on a real SQLite file", () => {
         modelCallId: "mc-1",
         snapshotId: "snap-1",
       })
-      for (const migratedEvent of migratedEvents) {
-        expect(Schema.decodeUnknownExit(SessionEventBody)(JSON.parse(migratedEvent.body))._tag).toBe("Success")
+      for (const idx of [0, 3, 4]) {
+        expect(Schema.decodeUnknownExit(SessionEventBody)(JSON.parse(migratedEvents[idx]!.body))._tag).toBe("Success")
       }
+      const store = new SessionStore(db, join(runDir, "sessions-kept"))
+      expect(store.eventsAfter("kept", 0).map((entry) => entry.event.type)).toEqual([
+        "SESSION_CREATED",
+        "SELECTION_CHANGED",
+        "MODEL_CALL_COMMITTED",
+      ])
       const migratedPeerContent = db
         .query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'peer-user'")
         .get()!
@@ -296,6 +302,7 @@ describe("migrations on a real SQLite file", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
 
       const tables = new Set(
@@ -505,6 +512,7 @@ describe("migrations on a real SQLite file", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
       expect(
         db
@@ -557,6 +565,7 @@ describe("migrations on a real SQLite file", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
 
       const columns = db
@@ -615,6 +624,7 @@ describe("migrations on a real SQLite file", () => {
       expect(applied.map((m) => m.name)).toEqual([
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
 
       const tables = new Set(
@@ -908,10 +918,10 @@ describe("0053_remove_browser_logins migration", () => {
         ],
       )
 
-      const applied = applyMigrations(db, migrations)
-      expect(applied.map((m) => m.name)).toEqual(["0053_remove_browser_logins.sql"])
-      // Clean no-op rerun.
-      expect(applyMigrations(db, migrations)).toEqual([])
+      const applied53 = applyMigrations(db, migrations.filter((m) => m.position <= 53))
+      expect(applied53.map((m) => m.name)).toEqual(["0053_remove_browser_logins.sql"])
+      // Clean no-op rerun at position 53.
+      expect(applyMigrations(db, migrations.filter((m) => m.position <= 53))).toEqual([])
 
       // Legacy login tables dropped; api_tokens and harness_identity preserved.
       const tables = db
@@ -925,19 +935,46 @@ describe("0053_remove_browser_logins migration", () => {
       expect(tables).toContain("harness_identity")
       expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM api_tokens WHERE name = 'keep-me'").get()?.n).toBe(1)
 
-      // Normalized senders decode cleanly under protocol v2.
+      // 0053 normalized browser-login senders to relay; 0054 upgrades relay senders to protocol v3 remote senders.
+      const evRow53 = db.query<{ body: string }, []>("SELECT body FROM events WHERE session_id = 's1' AND seq = 10").get()!
+      expect(JSON.parse(evRow53.body).sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+
+      // Also seed a relay sender carrying connectionName to verify 0054 preserves it.
+      db.run(
+        `INSERT INTO events (session_id, seq, timestamp, body) VALUES ('s1', 11, 104, ?)`,
+        [
+          JSON.stringify({
+            type: "INPUT_WAITING",
+            inputId: "in-3",
+            text: "via relay",
+            mode: "steer",
+            sender: { kind: "relay", relayId: "r-1", connectionName: "run-an-agent", label: "Ashe" },
+          }),
+        ],
+      )
+
+      const applied54 = applyMigrations(db, migrations)
+      expect(applied54.map((m) => m.name)).toEqual(["0054_sender_kind_remote.sql"])
+      // Clean no-op rerun.
+      expect(applyMigrations(db, migrations)).toEqual([])
+
       const evRow = db.query<{ body: string }, []>("SELECT body FROM events WHERE session_id = 's1' AND seq = 10").get()!
       const evBody = JSON.parse(evRow.body)
-      expect(evBody.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+      expect(evBody.sender).toEqual({ kind: "remote", remoteId: "login-1", label: "browser" })
       expect(Schema.decodeUnknownExit(SessionEventBody)(evBody)._tag).toBe("Success")
+
+      const evRowWithConn = db.query<{ body: string }, []>("SELECT body FROM events WHERE session_id = 's1' AND seq = 11").get()!
+      const evBodyWithConn = JSON.parse(evRowWithConn.body)
+      expect(evBodyWithConn.sender).toEqual({ kind: "remote", remoteId: "r-1", connectionName: "run-an-agent", label: "Ashe" })
+      expect(Schema.decodeUnknownExit(SessionEventBody)(evBodyWithConn)._tag).toBe("Success")
 
       const contentRow = db.query<{ data: Uint8Array }, []>("SELECT data FROM contents WHERE sha256 = 'c-1'").get()!
       const parsedContent = JSON.parse(Buffer.from(contentRow.data).toString("utf8"))
-      expect(parsedContent.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+      expect(parsedContent.sender).toEqual({ kind: "remote", remoteId: "login-1", label: "browser" })
 
       const waitRow = db.query<{ body: string }, []>("SELECT body FROM waiting_input WHERE session_id = 's1' AND position = 1").get()!
       const parsedWait = JSON.parse(waitRow.body)
-      expect(parsedWait.sender).toEqual({ kind: "relay", relayId: "login-1", label: "browser" })
+      expect(parsedWait.sender).toEqual({ kind: "remote", remoteId: "login-1", label: "browser" })
     } finally {
       db.close()
     }

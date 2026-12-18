@@ -4,7 +4,7 @@ import type { SessionEvent } from "@ashe-agent/protocol"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { McpRegistry } from "../src/tools/mcp/servers.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools } from "./support/agent.ts"
+import { AgentHarness, callTools, toolResults } from "./support/agent.ts"
 
 const fixture = join(import.meta.dir, "fixtures", "mcp-server.ts")
 
@@ -27,10 +27,10 @@ describe("code mode across a restart", () => {
       h.input(id, "go")
       await waitFor("two finished program calls", () => (ofType(h.events(id), "PROGRAM_CALL_FINISHED").length >= 2 ? true : undefined), 10_000)
       await h.restart()
-      const results = ofType(h.events(id), "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       expect(results.map((result) => [result.toolCallId, result.outcome])).toEqual([["call_program", "interrupted"]])
-      expect(results[0].content).toContain("Its program had finished these tool calls, in order: srv_echo (success), srv_fail (failed).")
-      expect(ofType(h.events(id), "RUN_INTERRUPTED")).toHaveLength(1)
+      expect(results[0]!.content).toContain("Its program had finished these tool calls, in order: srv_echo (success), srv_fail (failed).")
+      expect(ofType(h.events(id), "TURN_INTERRUPTED")).toHaveLength(1)
     } finally {
       await h.cleanup()
       await mcp.stop()

@@ -127,8 +127,8 @@ describe("windows", () => {
     expect(groups[0]!.rendered).toContain("<user>\nforeign\n</user>")
     expect(groups[0]!.rendered).toContain('<agent model_id="b">\nforeign reply\n</agent>')
     expect(contextItems).toHaveLength(1)
-    expect(contextItems[0]!.kind).toBe("developer-message")
-    if (contextItems[0]!.kind === "developer-message") {
+    expect(contextItems[0]!.kind).toBe("developer")
+    if (contextItems[0]!.kind === "developer") {
       expect(contextItems[0]!.sourceEntryIds).toEqual(items.map((value) => value.entryId))
       expect(contextItems[0]!.parts.map((part) => part.kind)).toEqual(["entry", "entry", "component"])
       expect(contextItems[0]!.byteLength).toBe(Buffer.byteLength(groups[0]!.rendered))

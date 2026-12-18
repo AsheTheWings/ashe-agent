@@ -20,7 +20,7 @@ const withRun = async (
   }
 }
 
-const authenticateWith = async (url: string, token: string, protocolVersion = 2) => {
+const authenticateWith = async (url: string, token: string, protocolVersion = 3) => {
   const client = await Client.connect(url)
   return { client, response: await client.request("auth.authenticate", { token, protocolVersion }) }
 }
@@ -172,15 +172,15 @@ describe("authentication over a real WebSocket", () => {
     await withRun(async (_run, url) => expect(url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/v1\/ws$/))
   })
 
-  test("an API token authenticates and returns protocol v2 handshake capabilities and harnessId", async () => {
+  test("an API token authenticates and returns protocol v3 handshake capabilities and harnessId", async () => {
     await withRun(async (run, url) => {
       const token = (await run.run(["token", "create", "auth-test"])).stdout.trim()
       const api = await authenticateWith(url, token)
       expect(api.response.error).toBeUndefined()
       expect(api.response.result).toEqual({
         principal: { kind: "token", tokenId: expect.any(String), name: "auth-test" },
-        protocolVersion: 2,
-        supportedVersions: [2],
+        protocolVersion: 3,
+        supportedVersions: [3],
         harnessId: expect.any(String),
         serverRevision: expect.any(String),
         capabilities: {
@@ -199,7 +199,7 @@ describe("authentication over a real WebSocket", () => {
   test("missing, malformed, and revoked tokens are refused and close the connection", async () => {
     await withRun(async (run, url) => {
       const missing = await Client.connect(url)
-      expect((await missing.request("auth.authenticate", { protocolVersion: 2 })).error.code).toBe(-32602)
+      expect((await missing.request("auth.authenticate", { protocolVersion: 3 })).error.code).toBe(-32602)
       await missing.waitClosed()
 
       const malformed = await authenticateWith(url, "not-a-token")
@@ -248,16 +248,16 @@ describe("authentication over a real WebSocket", () => {
     })
   })
 
-  test("protocol v2 authenticates and v1 or unknown versions are refused naming [2]", async () => {
+  test("protocol v3 authenticates and v1, v2, or unknown versions are refused naming [3]", async () => {
     await withRun(async (run, url) => {
       const token = (await run.run(["token", "create", "versions"])).stdout.trim()
-      const ok = await authenticateWith(url, token, 2)
+      const ok = await authenticateWith(url, token, 3)
       expect(ok.response.result.principal.kind).toBe("token")
       ok.client.close()
-      for (const version of [1, 99]) {
+      for (const version of [1, 2, 99]) {
         const unsupported = await authenticateWith(url, token, version)
         expect(unsupported.response.error.code).toBe(-32000)
-        expect(unsupported.response.error.data.supportedVersions).toEqual([2])
+        expect(unsupported.response.error.data.supportedVersions).toEqual([3])
         expect(unsupported.response.result).toBeUndefined()
         expect((await unsupported.client.waitClosed()).code).toBe(1008)
       }

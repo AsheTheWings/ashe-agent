@@ -48,7 +48,7 @@ import {
   writeDaemonMetadata,
   type ControlServer,
 } from "./daemon/index.ts"
-import type { ManagedConnectionConfig } from "./relay/manager.ts"
+import type { ManagedConnectionConfig } from "./remote/manager.ts"
 import {
   addProviderCommand,
   executeConnectConfig,
@@ -316,7 +316,6 @@ const makeCommands = (
       serverRevision: revision,
       connections: initialConnections,
       relayLimits: {
-        maxConcurrentStreams: inputs.relayMaxConcurrentStreams,
         maxFrameBytes: inputs.relayMaxFrameBytes,
         reconnectMaxMs: inputs.relayReconnectMaxMs,
       },
@@ -559,7 +558,7 @@ const makeCommands = (
       process.stdout.write("connections:\n")
       for (const conn of status.connections) {
         const detail = conn.rejectionCode ? ` (${conn.rejectionCode})` : ""
-        process.stdout.write(`  ${conn.name}\t${conn.status}${detail}\t${conn.url}\tstreams=${conn.activeStreams}\n`)
+        process.stdout.write(`  ${conn.name}\t${conn.status}${detail}\t${conn.url}\n`)
       }
     }
   },
@@ -655,12 +654,12 @@ const makeCommands = (
       fail(`connected ${outcome.success.name} in config, but running daemon failed to reload: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (reloaded !== null) {
-      process.stdout.write(`connected ${outcome.success.name} (${outcome.success.relayUrl}); reloaded running daemon\n`)
+      process.stdout.write(`connected ${outcome.success.name} (${outcome.success.remoteUrl}); reloaded running daemon\n`)
       return
     }
     try {
       const { status } = await startDaemon({ stateDir: inputs.stateDir })
-      process.stdout.write(`connected ${outcome.success.name} (${outcome.success.relayUrl}); daemon listening on ${status.listenUrl}\n`)
+      process.stdout.write(`connected ${outcome.success.name} (${outcome.success.remoteUrl}); daemon listening on ${status.listenUrl}\n`)
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error))
     }
@@ -785,7 +784,7 @@ const makeCommands = (
       }
       for (const conn of status.connections) {
         const detail = conn.rejectionCode ? ` (${conn.rejectionCode})` : ""
-        process.stdout.write(`${conn.name}\t${conn.status}${detail}\t${conn.url}\tstreams=${conn.activeStreams}\n`)
+        process.stdout.write(`${conn.name}\t${conn.status}${detail}\t${conn.url}\n`)
       }
       return
     }

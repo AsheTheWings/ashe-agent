@@ -4,7 +4,7 @@ import type { SessionEvent } from "@ashe-agent/protocol"
 import { IntegrityFailure } from "../src/agent/failure.ts"
 import { builtinTool, EmptyArgs, toolPolicy, toolTimeout } from "../src/agent/tools.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
-import { AgentHarness, callTools, gate, ManualClock, responsesInput, say } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, ManualClock, responsesInput, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const ofType = <T extends SessionEvent["event"]["type"]>(h: AgentHarness, id: string, type: T) =>
@@ -38,7 +38,7 @@ describe("shared tool execution budgets", () => {
       await waitFor("the started call", () => (ofType(h, id, "TOOL_EXECUTION_STARTED").length === 1 ? true : undefined))
       await clock.advance(100)
       await h.turnsEnded(id, 1)
-      const [result] = ofType(h, id, "TOOL_CALL_RESULT")
+      const [result] = toolResults(h.events(id))
       expect(result).toMatchObject({ outcome: "failed" })
       expect(result!.content).toContain("timed out after 100 ms")
       expect(result!.content).toContain("Execution had started")
@@ -49,7 +49,7 @@ describe("shared tool execution budgets", () => {
           (item) => item.type === "function_call_output" && item.output.includes("timed out"),
         ),
       ).toBe(true)
-      expect(ofType(h, id, "TOOL_CALL_RESULT")).toHaveLength(1)
+      expect(toolResults(h.events(id))).toHaveLength(1)
     } finally {
       await h.cleanup()
     }
@@ -78,13 +78,13 @@ describe("shared tool execution budgets", () => {
       await waitFor("the permission request", () => (ofType(h, id, "PERMISSION_REQUESTED").length === 1 ? true : undefined))
       await clock.advance(200)
       await h.turnsEnded(id, 1)
-      const [result] = ofType(h, id, "TOOL_CALL_RESULT")
+      const [result] = toolResults(h.events(id))
       expect(result!.content).toContain("Execution had not started")
       expect(ran).toBe(0)
       expect(ofType(h, id, "TOOL_EXECUTION_STARTED")).toEqual([])
       expect(ofType(h, id, "PERMISSION_WITHDRAWN")).toHaveLength(1)
       expect(ofType(h, id, "ACTION_SETTLED")).toMatchObject([{ outcome: "timedOut" }])
-      expect(ofType(h, id, "RUN_FINISHED")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_FINISHED")).toHaveLength(1)
     } finally {
       await h.cleanup()
     }
@@ -111,7 +111,7 @@ describe("shared tool execution budgets", () => {
       await waitFor("the child start", () => (ofType(h, id, "TOOL_EXECUTION_STARTED").length === 1 ? true : undefined))
       await clock.advance(60)
       await h.turnsEnded(id, 1)
-      const [result] = ofType(h, id, "TOOL_CALL_RESULT")
+      const [result] = toolResults(h.events(id))
       expect(result!.outcome).toBe("success")
       expect(result!.content).toContain("timed out after 60 ms")
       expect(ofType(h, id, "PROGRAM_CALL_FINISHED")).toMatchObject([{ tool: "nested", outcome: "failed" }])
@@ -143,9 +143,9 @@ describe("shared tool execution budgets", () => {
       h.model.next(callTools([{ name: "corrupt", args: {} }]), say("must not run"))
       h.input(id, "go")
       await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(h.model.calls).toHaveLength(1)
-      expect(ofType(h, id, "TOOL_CALL_RESULT")).toMatchObject([{ outcome: "failed" }])
+      expect(toolResults(h.events(id))).toMatchObject([{ outcome: "failed" }])
     } finally {
       await h.cleanup()
     }
@@ -176,10 +176,10 @@ describe("shared tool execution budgets", () => {
       )
       h.hub.cancel(id)
       await waitFor("the canceled turn", () => (h.hub.isRunning(id) ? undefined : true), 1_500)
-      expect(ofType(h, id, "TOOL_CALL_RESULT")).toMatchObject([{ outcome: "canceled" }])
+      expect(toolResults(h.events(id))).toMatchObject([{ outcome: "canceled" }])
       stops[0]!.open()
       await Bun.sleep(0)
-      expect(ofType(h, id, "TOOL_CALL_RESULT")).toHaveLength(1)
+      expect(toolResults(h.events(id))).toHaveLength(1)
 
       h.model.next(callTools([{ name: "stubborn", args: {} }]))
       h.input(id, "stop")

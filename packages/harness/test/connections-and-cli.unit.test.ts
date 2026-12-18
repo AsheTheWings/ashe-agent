@@ -6,8 +6,8 @@ import { senderOwner } from "../src/sessions/hub-helpers.ts"
 
 describe("connection isolation, path containment, and telemetry input validation", () => {
   test("senderOwner isolates distinct remote connections with identical harnessRecordId", () => {
-    const ownerA = senderOwner({ kind: "relay", connectionName: "hub-a", relayId: "hr-42", label: "web" })
-    const ownerB = senderOwner({ kind: "relay", connectionName: "hub-b", relayId: "hr-42", label: "web" })
+    const ownerA = senderOwner({ kind: "remote", connectionName: "hub-a", remoteId: "hr-42", label: "web" })
+    const ownerB = senderOwner({ kind: "remote", connectionName: "hub-b", remoteId: "hr-42", label: "web" })
     expect(ownerA).toBe("remote:hub-a:hr-42")
     expect(ownerB).toBe("remote:hub-b:hr-42")
     expect(ownerA).not.toBe(ownerB)

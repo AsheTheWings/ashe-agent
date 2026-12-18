@@ -211,25 +211,37 @@ export const sessionHandlers = (hub: SessionHub) => {
       return {}
     },
     "session.cancel": async (params) => hub.cancel(params.sessionId, params.expectedTurnId),
-    "session.semantics": async (params) => hub.semantics(params.sessionId),
-    "session.semantics.page": async (params) =>
-      hub.semanticPage(params.sessionId, params.object, params.revision, params.cursor, params.limit, params.direction),
-    "session.semantics.body": async (params) => hub.semanticBody(params.sessionId, params.entryId, params.contentId),
-    "session.checkpointWindows.list": async (params) => hub.checkpointWindowsList(params.sessionId),
-    "session.checkpointWindows.snapshots": async (params) =>
+    "session.items.list": async (params) =>
+      hub.itemsList(params.sessionId, {
+        revision: params.revision,
+        cursor: params.cursor,
+        direction: params.direction,
+        limit: params.limit,
+        includeContext: params.includeContext,
+      }),
+    "session.items.get": async (params) => hub.itemGet(params.sessionId, params.itemId),
+    "session.turns.list": async (params) =>
+      hub.turnsList(params.sessionId, {
+        revision: params.revision,
+        cursor: params.cursor,
+        direction: params.direction,
+        limit: params.limit,
+      }),
+    "diagnostics.checkpointWindows.list": async (params) => hub.checkpointWindowsList(params.sessionId),
+    "diagnostics.checkpointWindows.snapshots": async (params) =>
       hub.checkpointWindowSnapshots(params.sessionId, {
         checkpointWindowPosition: params.checkpointWindowPosition,
         cursor: params.cursor,
         direction: params.direction,
         limit: params.limit,
       }),
-    "session.checkpointWindows.snapshot": async (params) =>
+    "diagnostics.checkpointWindows.snapshot": async (params) =>
       hub.checkpointWindowSnapshot(
         params.sessionId,
         "snapshotId" in params ? { snapshotId: params.snapshotId } : { modelCallId: params.modelCallId },
       ),
     "session.timelines.get": async (params) => hub.timelines(params.sessionId),
-    "session.modelCalls.usage": async (params) => hub.modelCallUsage(params.sessionId, params.modelCallIds),
+    "diagnostics.modelCalls.usage": async (params) => hub.modelCallUsage(params.sessionId, params.modelCallIds),
     "session.observe": async (params) => hub.observe(params.sessionId),
     "session.title.get": async (params) => hub.titleView(params.sessionId, params.title),
     "session.grants.list": async (params) => ({ grants: hub.listGrants(params.sessionId) }),

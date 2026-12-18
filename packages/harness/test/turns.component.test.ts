@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { untitledTitle } from "../src/titles/registry.ts"
 import type { SessionSetup } from "../src/sessions/hub.ts"
-import { AgentHarness, agentModels, callTools, configuredModel, failWith, gate, hold, messageText, say } from "./support/agent.ts"
+import { AgentHarness, agentModels, callTools, configuredModel, developerItems, failWith, gate, hold, messageText, say, userItems } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const ofType = <T extends SessionEvent["event"]["type"]>(h: AgentHarness, id: string, type: T) =>
@@ -19,7 +19,7 @@ describe("turn admission ownership", () => {
       h.input(id, "not runnable yet")
       await h.turnsEnded(id, 1)
       expect(h.hub.store.turns(id)).toMatchObject([{ model: null, status: "failed" }])
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(h.model.calls).toHaveLength(0)
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
 
@@ -78,7 +78,7 @@ describe("turn admission ownership", () => {
         model: agentModels[0]!.id,
         status: "failed",
       })
-      expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
+      expect(ofType(h, id, "TURN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
       expect(h.model.calls).toHaveLength(calls)
       expect(h.hub.summary(id).selection).toMatchObject({ title: "reviewer", model: { id: agentModels[0]!.id } })
     } finally {
@@ -130,17 +130,17 @@ describe("turn admission ownership", () => {
       ])
       first.open()
       await h.calls(2)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toEqual([steerOne.inputId])
+      expect(ofType(h, id, "TURN_STARTED").at(-1)!.userMessageIds).toEqual([steerOne.inputId])
       steered.open()
       await h.calls(3)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
+      expect(ofType(h, id, "TURN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
       queuedOne.open()
       await h.calls(4)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
+      expect(ofType(h, id, "TURN_STARTED").at(-1)!.userMessageIds).toHaveLength(1)
       queuedTwo.open()
       await h.turnsEnded(id, 4)
       expect(h.hub.store.turns(id).map((turn) => turn.userMessageIds.length)).toEqual([1, 1, 1, 1])
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual([
         "first",
         "steer one\n\nsteer two",
         "queued one",
@@ -188,7 +188,7 @@ describe("turn admission ownership", () => {
       ])
       first.open()
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual([
         "first",
         "human steer",
         "peer steer",
@@ -272,7 +272,7 @@ describe("turn admission ownership", () => {
       const failed = h.hub.store.turns(id)[2]!
       expect(failed).toMatchObject({ model: "test/missing", status: "failed" })
       expect(failed.selectionRevision).not.toBe(turns[1]!.selectionRevision)
-      expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "model_unavailable" })
+      expect(ofType(h, id, "TURN_ERROR").at(-1)).toMatchObject({ code: "model_unavailable" })
     } finally {
       await h.cleanup()
     }
@@ -295,7 +295,7 @@ describe("turn admission ownership", () => {
       })
       first.open()
       await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
       expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
       expect(h.hub.summary(id).activity).toBe("idle")
@@ -339,7 +339,7 @@ describe("turn admission ownership", () => {
       })
       first.open()
       await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(ofType(h, id, "SESSION_ERROR")).toMatchObject([{ code: "context_workflow_failed" }])
       expect(h.hub.store.conversation.waiting(id)).toHaveLength(1)
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
@@ -378,14 +378,14 @@ describe("turn admission ownership", () => {
       expect(turns).toHaveLength(2)
       expect(turns[1]).toMatchObject({ model: alpha!.id })
       expect(turns[1]!.userMessageIds).toHaveLength(1)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)!.selection).toMatchObject({ model: { id: alpha!.id } })
+      expect(ofType(h, id, "TURN_STARTED").at(-1)!.selection).toMatchObject({ model: { id: alpha!.id } })
 
       h.hub.input(id, "three", "steer", h.sender, {
         selection: { model: { id: alpha!.id, reasoningEffort: "unsupported" } },
       })
       await h.turnsEnded(id, 3)
       expect(h.hub.store.turns(id).at(-1)).toMatchObject({ model: alpha!.id, status: "failed" })
-      expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "reasoning_effort_unavailable" })
+      expect(ofType(h, id, "TURN_ERROR").at(-1)).toMatchObject({ code: "reasoning_effort_unavailable" })
 
       h.hub.input(id, "four", "steer", h.sender, {
         selection: { title: "missing-title", model: { id: beta!.id } },
@@ -396,7 +396,7 @@ describe("turn admission ownership", () => {
         model: beta!.id,
         status: "failed",
       })
-      expect(ofType(h, id, "RUN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
+      expect(ofType(h, id, "TURN_ERROR").at(-1)).toMatchObject({ code: "title_unavailable" })
       expect(h.hub.summary(id)).toMatchObject({
         selection: { title: "missing-title", model: { id: beta!.id } },
       })
@@ -422,17 +422,17 @@ describe("turn admission ownership", () => {
       await waitFor("the admission failure", () =>
         ofType(h, id, "SESSION_ERROR").some((event) => event.code === "turn_start_failed") ? true : undefined,
       )
-      expect(ofType(h, id, "RUN_STARTED")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_STARTED")).toHaveLength(1)
       expect(h.hub.store.conversation.waiting(id).filter((entry) => entry.kind === "user")).toHaveLength(1)
       expect(h.hub.isRunning(id)).toBe(false)
       store.insertTurn = insert
       h.model.next(say("retried reply"))
       h.input(id, "retry")
       await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "RUN_STARTED")).toHaveLength(2)
-      expect(ofType(h, id, "RUN_FINISHED")).toHaveLength(2)
+      expect(ofType(h, id, "TURN_STARTED")).toHaveLength(2)
+      expect(ofType(h, id, "TURN_FINISHED")).toHaveLength(2)
       expect(h.hub.store.turns(id)[1]!.userMessageIds).toHaveLength(1)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["before", "after\n\nretry"])
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual(["before", "after\n\nretry"])
     } finally {
       await h.cleanup()
     }
@@ -459,16 +459,16 @@ describe("turn admission ownership", () => {
       await h.turnsEnded(id, 2)
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
 
-      const devBefore = ofType(h, id, "DEVELOPER_MESSAGE").length
+      const devBefore = developerItems(h.events(id)).length
       h.hub.retry(id, { model: { id: beta!.id } })
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "RUN_STARTED").at(-1)).toMatchObject({
+      expect(ofType(h, id, "TURN_STARTED").at(-1)).toMatchObject({
         cause: "retry",
         userMessageIds: [],
         selection: { model: { id: beta!.id } },
       })
       // No continuation developer component is injected on retry.
-      expect(ofType(h, id, "DEVELOPER_MESSAGE")).toHaveLength(devBefore)
+      expect(developerItems(h.events(id))).toHaveLength(devBefore)
       expect(h.model.calls.at(-1)!.call.messages.map(messageText).join("\n")).not.toContain("continues the session after ContextManagement")
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: false, retryReason: null })
     } finally {
@@ -498,11 +498,11 @@ describe("turn admission ownership", () => {
 
       h.hub.retry(id)
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["cancel me", "after cancel"])
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual(["cancel me", "after cancel"])
 
       h.input(id, "fail me")
       await h.turnsEnded(id, 4)
-      expect(ofType(h, id, "RUN_ERROR")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_ERROR")).toHaveLength(1)
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
 
       const firstQueued = h.hub.input(id, "skip retry first", "queue", h.sender, { deferStart: true })
@@ -512,7 +512,7 @@ describe("turn admission ownership", () => {
       const sent = h.hub.sendNowWaitingInput(id, firstQueued.inputId)
       expect(sent).toEqual({ inputId: firstQueued.inputId, disposition: "started" })
       await h.turnsEnded(id, 6)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual([
         "cancel me",
         "after cancel",
         "fail me",
@@ -544,7 +544,7 @@ describe("turn admission ownership", () => {
       expect(ofType(h, id, "INPUT_WAITING_UPDATED").at(-1)).toMatchObject({ inputId: q1.inputId, mode: "steer" })
       first.open()
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["start", "promote me", "stay queued"])
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual(["start", "promote me", "stay queued"])
     } finally {
       first.open()
       await h.cleanup()
@@ -628,7 +628,7 @@ describe("turn admission ownership", () => {
       first.open()
       await h.turnsEnded(id, 3)
       expect(h.model.calls[1]!.call).toMatchObject({ reasoning: { effort: "high" } })
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual([
         "start",
         "first steer\n\npromote into steer",
         "stay queued",
@@ -672,7 +672,7 @@ describe("turn admission ownership", () => {
 
       first.open()
       await h.turnsEnded(id, 4)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual([
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual([
         "start",
         "queued 3",
         "queued 1",
@@ -692,7 +692,7 @@ describe("turn admission ownership", () => {
       h.model.next(hold(running.promise, say("done")))
       h.input(id, "first")
       await h.calls(1)
-      const active = ofType(h, id, "RUN_STARTED")[0]!.runId
+      const active = ofType(h, id, "TURN_STARTED")[0]!.runId
       expect(() => h.hub.fork(id, active)).toThrow("has not settled")
       expect(() => h.hub.fork(id, undefined)).toThrow("no settled turn")
       running.open()
@@ -717,7 +717,7 @@ describe("turn admission ownership", () => {
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
       expect(h.model.calls).toHaveLength(0)
       expect(h.hub.summary(id)).toMatchObject({ activity: "idle", activeSelection: null })
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "turn_start_failed" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "turn_start_failed" }])
     } finally {
       await h.cleanup()
     }

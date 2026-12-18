@@ -225,19 +225,26 @@ export const mapPermissionOutcome = (response: RequestPermissionResponse): Permi
 export interface ToolStreamTracker {
   readonly names: Map<string, string>
   readonly argBuffers: Map<string, string>
+  readonly announcedStart: Set<string>
   readonly announcedArgs: Set<string>
+  readonly itemToCallId: Map<string, string>
+  readonly streamedItems: Set<string>
 }
 
 export const createToolStreamTracker = (): ToolStreamTracker => ({
   names: new Map(),
   argBuffers: new Map(),
+  announcedStart: new Set(),
   announcedArgs: new Set(),
+  itemToCallId: new Map(),
+  streamedItems: new Set(),
 })
 
 /**
- * Translates one AsheAgent `SessionEvent` into zero or more ACP `SessionUpdate`
- * notifications. When `includeUserMessages` is true (used during `session/load`
- * replay), `INPUT_RECEIVED` also emits `user_message_chunk`.
+ * Translates one AsheAgent Protocol v3 `SessionEvent` into zero or more ACP
+ * `SessionUpdate` notifications. When `includeUserMessages` is true (used
+ * during `session/load` replay), committed `user` items also emit
+ * `user_message_chunk`.
  */
 export const mapSessionEventToUpdates = (
   envelope: SessionEvent,
@@ -246,56 +253,57 @@ export const mapSessionEventToUpdates = (
 ): Array<SessionUpdate> => {
   const ev = envelope.event
   switch (ev.type) {
-    case "INPUT_RECEIVED": {
-      if (!opts.includeUserMessages || ev.text.length === 0) return []
-      return [
-        {
-          sessionUpdate: "user_message_chunk",
-          content: { type: "text", text: ev.text },
-          messageId: ev.inputId,
-        },
-      ]
-    }
-    case "TEXT_MESSAGE_CONTENT": {
-      if (ev.delta.length === 0) return []
-      return [
-        {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: ev.delta },
-          messageId: ev.messageId,
-        },
-      ]
-    }
-    case "REASONING_MESSAGE_CONTENT": {
-      if (ev.delta.length === 0) return []
-      return [
-        {
-          sessionUpdate: "agent_thought_chunk",
-          content: { type: "text", text: ev.delta },
-          messageId: ev.messageId,
-        },
-      ]
-    }
-    case "TOOL_CALL_START": {
-      tracker.names.set(ev.toolCallId, ev.toolCallName)
-      tracker.argBuffers.set(ev.toolCallId, "")
-      return [
-        {
-          sessionUpdate: "tool_call",
-          toolCallId: ev.toolCallId,
-          title: ev.toolCallName,
-          name: ev.toolCallName,
-          kind: toolKindForName(ev.toolCallName),
-          status: "pending",
-        },
-      ]
-    }
-    case "TOOL_CALL_ARGS": {
-      const prev = tracker.argBuffers.get(ev.toolCallId) ?? ""
-      tracker.argBuffers.set(ev.toolCallId, prev + ev.delta)
+    case "ITEM_STARTED": {
+      if (ev.item.kind === "assistant" || ev.item.kind === "reasoning") {
+        tracker.streamedItems.add(ev.item.id)
+        return []
+      }
+      if (ev.item.kind === "tool") {
+        const toolCallId = ev.item.tool.providerCallId ?? ev.item.id
+        tracker.itemToCallId.set(ev.item.id, toolCallId)
+        tracker.names.set(toolCallId, ev.item.tool.name)
+        tracker.argBuffers.set(toolCallId, "")
+        tracker.announcedStart.add(toolCallId)
+        return [
+          {
+            sessionUpdate: "tool_call",
+            toolCallId,
+            title: ev.item.tool.name,
+            name: ev.item.tool.name,
+            kind: toolKindForName(ev.item.tool.name),
+            status: "pending",
+          },
+        ]
+      }
       return []
     }
-    case "TOOL_CALL_END":
+    case "ITEM_DELTA": {
+      if (ev.delta.length === 0) return []
+      if (ev.field === "text") {
+        tracker.streamedItems.add(ev.itemId)
+        return [
+          {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: ev.delta },
+            messageId: ev.itemId,
+          },
+        ]
+      }
+      if (ev.field === "reasoning") {
+        tracker.streamedItems.add(ev.itemId)
+        return [
+          {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: ev.delta },
+            messageId: ev.itemId,
+          },
+        ]
+      }
+      const toolCallId = tracker.itemToCallId.get(ev.itemId) ?? ev.itemId
+      const prev = tracker.argBuffers.get(toolCallId) ?? ""
+      tracker.argBuffers.set(toolCallId, prev + ev.delta)
+      return []
+    }
     case "TOOL_EXECUTION_STARTED": {
       if (tracker.announcedArgs.has(ev.toolCallId)) return []
       tracker.announcedArgs.add(ev.toolCallId)
@@ -311,24 +319,102 @@ export const mapSessionEventToUpdates = (
         },
       ]
     }
-    case "TOOL_CALL_RESULT": {
-      const toolName = tracker.names.get(ev.toolCallId) ?? "tool"
-      const rawInput = tracker.announcedArgs.has(ev.toolCallId)
-        ? undefined
-        : parseToolArgs(tracker.argBuffers.get(ev.toolCallId) ?? "")
-      const status = ev.outcome === "success" ? "completed" : "failed"
-      const update: SessionUpdate = {
-        sessionUpdate: "tool_call_update",
-        toolCallId: ev.toolCallId,
-        status,
-        ...(rawInput === undefined ? {} : { title: formatToolTitle(toolName, rawInput), rawInput }),
-        content: [{ type: "content", content: { type: "text", text: ev.content } }],
-        rawOutput: { outcome: ev.outcome, content: ev.content },
+    case "ITEM_COMPLETED": {
+      const item = ev.item
+      if (item.kind === "user") {
+        if (!opts.includeUserMessages) return []
+        const text = item.parts
+          .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+          .join("\n")
+        if (text.length === 0) return []
+        return [
+          {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text },
+            messageId: item.inputId ?? item.id,
+          },
+        ]
       }
-      tracker.names.delete(ev.toolCallId)
-      tracker.argBuffers.delete(ev.toolCallId)
-      tracker.announcedArgs.delete(ev.toolCallId)
-      return [update]
+      if (item.kind === "assistant") {
+        const wasStreamed = tracker.streamedItems.delete(item.id)
+        if (wasStreamed) return []
+        const text = item.parts
+          .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+          .join("")
+        if (text.length === 0) return []
+        return [
+          {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text },
+            messageId: item.id,
+          },
+        ]
+      }
+      if (item.kind === "reasoning") {
+        const wasStreamed = tracker.streamedItems.delete(item.id)
+        if (wasStreamed || item.text.length === 0) return []
+        return [
+          {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: item.text },
+            messageId: item.id,
+          },
+        ]
+      }
+      if (item.kind === "tool") {
+        const { tool } = item
+        const toolCallId = tool.providerCallId ?? tool.id
+        tracker.itemToCallId.set(item.id, toolCallId)
+        tracker.names.set(toolCallId, tool.name)
+        const updates: Array<SessionUpdate> = []
+        if (tool.outcome === null) {
+          if (!tracker.announcedStart.has(toolCallId)) {
+            tracker.announcedStart.add(toolCallId)
+            updates.push({
+              sessionUpdate: "tool_call",
+              toolCallId,
+              title: tool.name,
+              name: tool.name,
+              kind: toolKindForName(tool.name),
+              status: "pending",
+            })
+          }
+          if (!tracker.announcedArgs.has(toolCallId)) {
+            tracker.announcedArgs.add(toolCallId)
+            const rawInput = tool.arguments.value ?? parseToolArgs(tracker.argBuffers.get(toolCallId) ?? "")
+            updates.push({
+              sessionUpdate: "tool_call_update",
+              toolCallId,
+              title: formatToolTitle(tool.name, rawInput),
+              status: "in_progress",
+              rawInput,
+            })
+          }
+          return updates
+        }
+        const rawInput = tracker.announcedArgs.has(toolCallId)
+          ? undefined
+          : (tool.arguments.value ?? parseToolArgs(tracker.argBuffers.get(toolCallId) ?? ""))
+        const text = (tool.result?.content ?? [])
+          .map((part) => (part.kind === "text" ? part.text : `[media: ${part.name}]`))
+          .join("\n")
+        const status = tool.outcome === "success" ? "completed" : "failed"
+        updates.push({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status,
+          ...(rawInput === undefined ? {} : { title: formatToolTitle(tool.name, rawInput), rawInput }),
+          content: [{ type: "content", content: { type: "text", text } }],
+          rawOutput: { outcome: tool.outcome, content: text },
+        })
+        tracker.names.delete(toolCallId)
+        tracker.argBuffers.delete(toolCallId)
+        tracker.announcedStart.delete(toolCallId)
+        tracker.announcedArgs.delete(toolCallId)
+        tracker.itemToCallId.delete(item.id)
+        return updates
+      }
+      return []
     }
     default:
       return []

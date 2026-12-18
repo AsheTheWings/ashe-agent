@@ -125,20 +125,40 @@ export const formatEventLine = (envelope: SessionEvent): string | null => {
       return `[${ts}] #${envelope.seq} SESSION_CREATED model=${e.selection.model.id ?? "none"} maxWin=${e.selection.maxCheckpointWindowSize ?? "default"}`
     case "CHECKPOINT_WINDOW_SEEDED":
       return `[${ts}] #${envelope.seq} CHECKPOINT_WINDOW_SEEDED win=${e.checkpointWindow} comps=[${e.components.map((c) => c.heading).join(", ")}]`
-    case "RUN_STARTED":
-      return `[${ts}] #${envelope.seq} RUN_STARTED run=${e.runId.slice(0, 8)} cause=${e.cause}`
-    case "RUN_FINISHED":
-      return `[${ts}] #${envelope.seq} RUN_FINISHED run=${e.runId.slice(0, 8)} outcome=${e.outcome.type}`
-    case "RUN_ERROR":
-      return `[${ts}] #${envelope.seq} RUN_ERROR run=${e.runId.slice(0, 8)} code=${e.code ?? ""} msg=${e.message}`
-    case "RUN_INTERRUPTED":
-      return `[${ts}] #${envelope.seq} RUN_INTERRUPTED run=${e.runId.slice(0, 8)}`
-    case "INPUT_RECEIVED":
-      return `[${ts}] #${envelope.seq} INPUT_RECEIVED mode=${e.mode} text=${clip(e.text, 160)}`
-    case "TOOL_CALL_START":
-      return `[${ts}] #${envelope.seq} TOOL_CALL ${e.toolCallName} (${e.toolCallId})`
-    case "TOOL_CALL_RESULT":
-      return `[${ts}] #${envelope.seq} TOOL_RESULT outcome=${e.outcome}: ${clip(e.content, 160)}`
+    case "TURN_STARTED":
+      return `[${ts}] #${envelope.seq} TURN_STARTED run=${e.runId.slice(0, 8)} cause=${e.cause}`
+    case "TURN_FINISHED":
+      return `[${ts}] #${envelope.seq} TURN_FINISHED run=${e.runId.slice(0, 8)} outcome=${e.outcome.type}`
+    case "TURN_ERROR":
+      return `[${ts}] #${envelope.seq} TURN_ERROR run=${e.runId.slice(0, 8)} code=${e.code ?? ""} msg=${e.message}`
+    case "TURN_INTERRUPTED":
+      return `[${ts}] #${envelope.seq} TURN_INTERRUPTED run=${e.runId.slice(0, 8)}`
+    case "ITEM_STARTED":
+      if (e.item.kind === "tool") {
+        return `[${ts}] #${envelope.seq} TOOL_CALL ${e.item.tool.name} (${e.item.tool.providerCallId ?? e.item.id})`
+      }
+      return null
+    case "ITEM_DELTA":
+      if (e.field === "text") return `[${ts}] #${envelope.seq} TEXT ${clip(e.delta, 180)}`
+      return null
+    case "ITEM_COMPLETED": {
+      if (e.item.kind === "user") {
+        const text = e.item.parts
+          .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+          .join("\n")
+        return `[${ts}] #${envelope.seq} USER ${clip(text, 160)}`
+      }
+      if (e.item.kind === "tool") {
+        if (e.item.tool.outcome === null) {
+          return `[${ts}] #${envelope.seq} TOOL_CALL ${e.item.tool.name} (${e.item.tool.providerCallId ?? e.item.id})`
+        }
+        const content = (e.item.tool.result?.content ?? [])
+          .map((part) => (part.kind === "text" ? part.text : `[media: ${part.name}]`))
+          .join("\n")
+        return `[${ts}] #${envelope.seq} TOOL_RESULT outcome=${e.item.tool.outcome}: ${clip(content, 160)}`
+      }
+      return null
+    }
     case "TIMELINE_ENTRY":
       return `[${ts}] #${envelope.seq} TIMELINE #${e.entry.number} [${e.entry.kind.toUpperCase()}] ${clip(JSON.stringify(e.entry.fields), 160)}`
     case "WORKFLOW_STARTED":
@@ -161,8 +181,6 @@ export const formatEventLine = (envelope: SessionEvent): string | null => {
       return `[${ts}] #${envelope.seq} ACTION_ASSIGNED ${e.name} actionId=${e.actionId}`
     case "ACTION_SETTLED":
       return `[${ts}] #${envelope.seq} ACTION_SETTLED ${e.name} actionId=${e.actionId} outcome=${e.outcome}`
-    case "TEXT_MESSAGE_CONTENT":
-      return `[${ts}] #${envelope.seq} TEXT ${clip(e.delta, 180)}`
     default:
       return null
   }

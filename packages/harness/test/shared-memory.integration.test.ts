@@ -4,14 +4,14 @@ import { join } from "node:path"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { fileTools } from "../src/tools/file/index.ts"
 import { ShellProcesses, shellTools } from "../src/tools/shell/index.ts"
-import { AgentHarness, callTools, messageText, say } from "./support/agent.ts"
+import { AgentHarness, callTools, messageText, say, toolResults as settledToolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 import { contextHarness, blobTool, windowModel } from "./support/context.ts"
 
 const ofType = (events: ReadonlyArray<SessionEvent>, type: string) =>
   (events.map((event) => event.event) as Array<any>).filter((event) => event.type === type)
 
-const toolResults = (h: AgentHarness, id: string) => ofType(h.events(id), "TOOL_CALL_RESULT")
+const toolResults = (h: AgentHarness, id: string) => settledToolResults(h.events(id))
 
 const USER_DESC = " description: Durable facts, preferences, and standing context about the user"
 
@@ -392,7 +392,7 @@ describe("shared memory integration", () => {
       )
       h.input(parent, "remember this")
       await h.turnsEnded(parent, 1)
-      const runId = ofType(h.events(parent), "RUN_STARTED")[0]!.runId as string
+      const runId = ofType(h.events(parent), "TURN_STARTED")[0]!.runId as string
 
       // Fork inherits parent's view baseline and gets its own read-only memory/ view.
       const forked = h.hub.fork(parent, undefined).id

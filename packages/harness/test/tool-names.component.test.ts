@@ -11,7 +11,7 @@ import { executeTool } from "../src/tools/codemode/execute.ts"
 import { sessionTools } from "../src/tools/session/index.ts"
 import { dbTools } from "../src/tools/db/index.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
-import { AgentHarness, callTools, configuredModel, say, testTools } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, say, testTools, toolResults } from "./support/agent.ts"
 
 const processes = () => new ShellProcesses({ shell: "/bin/sh", envFile: null, env: {}, maxProcesses: 4 })
 
@@ -281,10 +281,7 @@ describe("tool names", () => {
       )
       h.input(id, "run")
       await h.turnsEnded(id, 1)
-      const results = h
-        .events(id)
-        .map((entry) => entry.event)
-        .filter((event): event is Extract<typeof event, { type: "TOOL_CALL_RESULT" }> => event.type === "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       expect(results[0]).toMatchObject({
         outcome: "failed",
         content: expect.stringContaining("`shell_exec_command` is not offered in this request, so the call did not run. Did you mean `shell_command`?"),

@@ -499,7 +499,7 @@ export class AgentHarness {
   async turnsEnded(sessionId: string, count: number, timeoutMs = 10_000) {
     await waitFor(
       `${count} ended turns`,
-      () => (this.types(sessionId).filter((type) => type === "RUN_FINISHED" || type === "RUN_ERROR").length >= count && !this.hub.isRunning(sessionId) ? true : undefined),
+      () => (this.types(sessionId).filter((type) => type === "TURN_FINISHED" || type === "TURN_ERROR").length >= count && !this.hub.isRunning(sessionId) ? true : undefined),
       timeoutMs,
     )
   }
@@ -515,3 +515,49 @@ export class AgentHarness {
     removeTree(this.dir)
   }
 }
+
+/** Extracts settled tool call items from Protocol v3 `ITEM_COMPLETED` events. */
+export const toolResults = (events: ReadonlyArray<SessionEvent>) =>
+  events.flatMap(({ event }) => {
+    if (event.type !== "ITEM_COMPLETED" || event.item.kind !== "tool" || event.item.tool.outcome === null) return []
+    const { tool } = event.item
+    const content = (tool.result?.content ?? [])
+      .map((part) => (part.kind === "text" ? part.text : `[media: ${part.name}]`))
+      .join("\n")
+    return [
+      {
+        itemId: event.item.id,
+        modelCallId: tool.modelCallId,
+        toolCallId: tool.providerCallId ?? tool.id,
+        invocationId: tool.id,
+        name: tool.name,
+        outcome: tool.outcome,
+        content,
+        tool,
+        item: event.item,
+      },
+    ]
+  })
+
+/** Extracts committed user items from Protocol v3 `ITEM_COMPLETED` events. */
+export const userItems = (events: ReadonlyArray<SessionEvent>) =>
+  events.flatMap(({ event }) => {
+    if (event.type !== "ITEM_COMPLETED" || event.item.kind !== "user") return []
+    const text = event.item.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n")
+    return [
+      {
+        itemId: event.item.id,
+        inputId: event.item.inputId ?? event.item.id,
+        text,
+        sender: event.item.sender,
+        parts: event.item.parts,
+        item: event.item,
+      },
+    ]
+  })
+
+/** Extracts committed developer items from Protocol v3 `ITEM_COMPLETED` events. */
+export const developerItems = (events: ReadonlyArray<SessionEvent>) =>
+  events.flatMap(({ event }) =>
+    event.type === "ITEM_COMPLETED" && event.item.kind === "developer" ? [event.item] : [],
+  )

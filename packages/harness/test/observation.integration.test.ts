@@ -3,6 +3,7 @@ import { copyFileSync, mkdtempSync } from "node:fs"
 import { Database } from "bun:sqlite"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { harnessIdentity } from "../src/store/identity.ts"
 import { ModelCallError } from "../src/agent/model.ts"
 import { agentRunner } from "../src/agent/runner.ts"
@@ -12,7 +13,7 @@ import { models, SessionView, TestServer } from "./support/server.ts"
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -29,7 +30,9 @@ const expectedPending = (events: ReadonlyArray<{ seq: number; event: { type: str
   for (const entry of events) {
     if (entry.seq > cursor) break
     if (entry.event.type === "INPUT_WAITING") waiting.add(entry.event.inputId)
-    if (entry.event.type === "INPUT_RECEIVED") waiting.delete(entry.event.inputId)
+    if (entry.event.type === "ITEM_COMPLETED" && entry.event.item.kind === "user" && entry.event.item.inputId !== undefined) {
+      waiting.delete(entry.event.item.inputId)
+    }
     if (entry.event.type === "SESSION_REWOUND") {
       waiting.clear()
     }
@@ -159,7 +162,7 @@ describe("harness identity and owner observation", () => {
         selection: { model: { id: "test/first" } },
       })
       const retryEvents = (await server.hub()).store.eventsAfter(retrySession, beforeRetryObs.cursor)
-      expect(retryEvents.some((event) => event.event.type === "RUN_STARTED" && event.event.cause === "retry")).toBe(true)
+      expect(retryEvents.some((event) => event.event.type === "TURN_STARTED" && event.event.cause === "retry")).toBe(true)
       const afterRetryObs = (await client.request("session.observe", { sessionId: retrySession })).result
       expect(afterRetryObs.revision).not.toBe(beforeRetryObs.revision)
       expect(afterRetryObs.execution).toMatchObject({ canRetry: false, retryReason: null })
@@ -193,7 +196,7 @@ describe("harness identity and owner observation", () => {
       server.script.release("hold restore")
       server.script.release("hold restore end")
 
-      const firstRun = view.events.find((event) => event.event.type === "RUN_STARTED")!.event.runId as string
+      const firstRun = view.events.find((event) => event.event.type === "TURN_STARTED")!.event.runId as string
       const scope = await inspectHistory(client, sessionId, firstRun)
       const revisionBefore = idle.result.revision
       await client.request("session.rewind", {
@@ -213,10 +216,10 @@ describe("harness identity and owner observation", () => {
       )
       expect(afterRewind.result.pending.filter((entry: { kind: string }) => entry.kind === "user").map((entry: { inputId: string }) => entry.inputId))
         .toEqual(expectedPending(view.events, afterRewind.result.cursor))
-      const runsBeforeObserving = view.events.filter((event) => event.event.type === "RUN_STARTED").length
+      const runsBeforeObserving = view.events.filter((event) => event.event.type === "TURN_STARTED").length
       await client.request("session.observe", { sessionId })
       await client.request("session.observe", { sessionId })
-      expect(view.events.filter((event) => event.event.type === "RUN_STARTED")).toHaveLength(runsBeforeObserving)
+      expect(view.events.filter((event) => event.event.type === "TURN_STARTED")).toHaveLength(runsBeforeObserving)
       server.script.release("hold observation")
       server.script.release("hold observation end")
     } finally {
@@ -262,7 +265,7 @@ describe("harness identity and owner observation", () => {
       const workflowRunId = workflowEvent.event.runId
       paused.open()
       await view.waitFor("ContextManagement completion", (value) =>
-        value.events.some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === workflowRunId),
+        value.events.some((event) => event.event.type === "TURN_FINISHED" && event.event.runId === workflowRunId),
       )
       const after = await client.request("session.observe", { sessionId })
       expect(after.result.execution.activeWorkflow).toBe("none")

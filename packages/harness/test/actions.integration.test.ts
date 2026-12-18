@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { ErrorCode } from "@ashe-agent/protocol"
+import { ErrorCode, PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { cancelSession, Client, waitFor } from "./support/cli.ts"
 import { agentRunner } from "../src/agent/runner.ts"
 import { callTools, FakeModel, say } from "./support/agent.ts"
@@ -25,7 +25,7 @@ const withServer = async (body: (server: TestServer, token: string) => Promise<v
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }

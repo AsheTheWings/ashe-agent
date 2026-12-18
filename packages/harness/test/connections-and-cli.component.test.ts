@@ -8,8 +8,8 @@ import type { LogRecordExporter, ReadableLogRecord } from "@opentelemetry/sdk-lo
 import { Redacted, Result } from "effect"
 import { readDiskFile } from "@ashe-agent/platform/inputs"
 import { secretsDir } from "@ashe-agent/platform/secrets"
-import { ConnectionManager } from "../src/relay/manager.ts"
-import type { RelaySocket, RelaySocketFactory } from "../src/relay/client.ts"
+import { ConnectionManager } from "../src/remote/manager.ts"
+import type { RemoteSocket, RemoteSocketFactory } from "../src/remote/client.ts"
 import { openMigratedTestDatabase } from "./support/database.ts"
 import {
   addProviderCommand,
@@ -26,11 +26,11 @@ import { startTelemetry } from "../src/telemetry/sdk.ts"
 
 const createFakeSocketFactory = () => {
   const created: Array<{ url: string; token: string; closed: boolean; sent: Array<string> }> = []
-  const factory: RelaySocketFactory = (url, options) => {
+  const factory: RemoteSocketFactory = (url, options) => {
     const rec = { url, token: options.headers.Authorization ?? "", closed: false, sent: [] as Array<string> }
     created.push(rec)
     const openListeners: Array<() => void> = []
-    const socket: RelaySocket = {
+    const socket: RemoteSocket = {
       readyState: 1,
       bufferedAmount: 0,
       send(data) {
@@ -61,24 +61,23 @@ describe("ConnectionManager multi-connection reconciliation", () => {
       db,
       serverRevision: "rev-test",
       handlers: {},
-      maxConcurrentStreams: 16,
       maxFrameBytes: 65_536,
       reconnectMaxMs: 5_000,
       connectSocket: fake.factory,
     })
     try {
       await manager.reconcile([
-        { name: "hub-a", url: "wss://a.example/v1/relay/connect", token: Redacted.make("tok-a"), enabled: true },
-        { name: "hub-b", url: "wss://b.example/v1/relay/connect", token: Redacted.make("tok-b"), enabled: true },
+        { name: "hub-a", url: "wss://a.example/v1/remote/connect", token: Redacted.make("tok-a"), enabled: true },
+        { name: "hub-b", url: "wss://b.example/v1/remote/connect", token: Redacted.make("tok-b"), enabled: true },
       ])
       expect(fake.created).toHaveLength(2)
       expect(manager.status().map((s) => s.name)).toEqual(["hub-a", "hub-b"])
 
       // Reconcile adding hub-c and updating hub-b token: hub-a must NOT be closed or recreated.
       await manager.reconcile([
-        { name: "hub-a", url: "wss://a.example/v1/relay/connect", token: Redacted.make("tok-a"), enabled: true },
-        { name: "hub-b", url: "wss://b.example/v1/relay/connect", token: Redacted.make("tok-b-new"), enabled: true },
-        { name: "hub-c", url: "wss://c.example/v1/relay/connect", token: Redacted.make("tok-c"), enabled: false },
+        { name: "hub-a", url: "wss://a.example/v1/remote/connect", token: Redacted.make("tok-a"), enabled: true },
+        { name: "hub-b", url: "wss://b.example/v1/remote/connect", token: Redacted.make("tok-b-new"), enabled: true },
+        { name: "hub-c", url: "wss://c.example/v1/remote/connect", token: Redacted.make("tok-c"), enabled: false },
       ])
       expect(fake.created[0]!.closed).toBe(false) // hub-a untouched
       expect(fake.created[1]!.closed).toBe(true) // old hub-b stopped
@@ -99,7 +98,6 @@ describe("ConnectionManager multi-connection reconciliation", () => {
       db,
       serverRevision: "rev-test",
       handlers: {},
-      maxConcurrentStreams: 16,
       maxFrameBytes: 65_536,
       reconnectMaxMs: 5_000,
       connectSocket: fake.factory,
@@ -107,17 +105,17 @@ describe("ConnectionManager multi-connection reconciliation", () => {
     try {
       await Promise.all([
         manager.reconcile([
-          { name: "hub", url: "wss://a.example/v1/relay/connect", token: Redacted.make("tok-1"), enabled: true },
+          { name: "hub", url: "wss://a.example/v1/remote/connect", token: Redacted.make("tok-1"), enabled: true },
         ]),
         manager.reconcile([
-          { name: "hub", url: "wss://b.example/v1/relay/connect", token: Redacted.make("tok-2"), enabled: true },
+          { name: "hub", url: "wss://b.example/v1/remote/connect", token: Redacted.make("tok-2"), enabled: true },
         ]),
       ])
       expect(manager.status()).toHaveLength(1)
-      expect(manager.status()[0]?.url).toBe("wss://b.example/v1/relay/connect")
+      expect(manager.status()[0]?.url).toBe("wss://b.example/v1/remote/connect")
 
       const reconcilePromise = manager.reconcile([
-        { name: "hub2", url: "wss://c.example/v1/relay/connect", token: Redacted.make("tok-3"), enabled: true },
+        { name: "hub2", url: "wss://c.example/v1/remote/connect", token: Redacted.make("tok-3"), enabled: true },
       ])
       const stopPromise = manager.stop()
       await Promise.all([reconcilePromise, stopPromise])
@@ -174,7 +172,7 @@ describe("connect, disconnect, provider, and telemetry CLI helpers", () => {
         return Response.json({
           connectorToken: `conn-tok-${tokenCounter}`,
           harnessRecordId: `hr-${tokenCounter}`,
-          relayUrl: "wss://hub.example.com/v1/relay/connect",
+          remoteUrl: "wss://hub.example.com/v1/remote/connect",
         })
       }) as unknown as typeof globalThis.fetch
 
@@ -200,7 +198,7 @@ describe("connect, disconnect, provider, and telemetry CLI helpers", () => {
       expect(statSync(first.success.tokenFile).mode & 0o777).toBe(0o600)
       expect(readFileSync(first.success.tokenFile, "utf8")).toBe("conn-tok-1")
       expect(listConnectionsCommand(configPath)).toEqual([
-        { name: "hub.example.com", url: "wss://hub.example.com/v1/relay/connect", enabled: true },
+        { name: "hub.example.com", url: "wss://hub.example.com/v1/remote/connect", enabled: true },
       ])
 
       // Re-pair same connection name replaces secret and entry cleanly.

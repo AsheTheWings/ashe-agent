@@ -5,7 +5,7 @@ import type { SessionEvent } from "@ashe-agent/protocol"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
 import { entryRenderer } from "../src/context/entries.ts"
 import { waitFor } from "./support/cli.ts"
-import { callTools, messageText, say, type AgentHarness, type Reply } from "./support/agent.ts"
+import { callTools, messageText, say, userItems, type AgentHarness, type Reply } from "./support/agent.ts"
 import { contextHarness, filler, windowModel } from "./support/context.ts"
 
 /** A checkpoint window of 120,000 tokens: ContextManagement starts past 80,000, and the limit is at 120,000. */
@@ -13,7 +13,7 @@ const mid = windowModel("test/mid", 120_000)
 
 const bodies = (events: ReadonlyArray<SessionEvent>) => events.map((event) => event.event) as Array<any>
 const ofType = (h: AgentHarness, id: string, type: string) => bodies(h.events(id)).filter((event) => event.type === type)
-const runIds = (h: AgentHarness, id: string) => ofType(h, id, "RUN_STARTED").map((event) => event.runId as string)
+const runIds = (h: AgentHarness, id: string) => ofType(h, id, "TURN_STARTED").map((event) => event.runId as string)
 const callText = (call: { messages: ReadonlyArray<any> }) => call.messages.map(messageText).join("\n")
 const blob = (tokens: number, letter = "b") => callTools([{ name: "blob", args: { tokens, letter } }])
 const doing =
@@ -24,7 +24,7 @@ const doing =
   }
 
 const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array<Reply>) => {
-  const ended = ofType(h, id, "RUN_FINISHED").length + ofType(h, id, "RUN_ERROR").length
+  const ended = ofType(h, id, "TURN_FINISHED").length + ofType(h, id, "TURN_ERROR").length
   h.model.next(...replies)
   h.input(id, text)
   await h.turnsEnded(id, ended + 1)
@@ -95,8 +95,8 @@ describe("conversation state rows on a real SQLite database", () => {
 
       // A fork through the fifth turn copies its rows and none of the later turns'.
       const runOf = (text: string) => {
-        const input = ofType(h, id, "INPUT_RECEIVED").find((event) => event.text === text)!
-        return ofType(h, id, "RUN_STARTED").find((event) => event.userMessageIds.includes(input.inputId))!.runId
+        const input = userItems(h.events(id)).find((item) => item.text === text)!
+        return ofType(h, id, "TURN_STARTED").find((event) => event.userMessageIds.includes(input.inputId))!.runId
       }
       const fork = h.hub.fork(id, runOf("five")).id
       expect(h.hub.store.conversation.successfulManifests(fork).length).toBeGreaterThan(0)
@@ -148,7 +148,7 @@ describe("conversation state rows on a real SQLite database", () => {
       await h.turnsEnded(id, 3)
       const waitingTexts = () => ofType(h, id, "INPUT_WAITING").map((event) => event.text)
       const held = ofType(h, id, "INPUT_WAITING").filter((event) => event.text.startsWith("held"))
-      const continuation = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
+      const continuation = ofType(h, id, "TURN_STARTED").find((event) => event.cause === "continuation")!
       expect(continuation.userMessageIds).toEqual(held.map((event) => event.inputId))
 
       h.model.next(say("rerun reply"))
@@ -160,9 +160,9 @@ describe("conversation state rows on a real SQLite database", () => {
       expect(after.map((event) => event.text)).toEqual(["held one\n\nheld two"])
       expect(waitingTexts()).toEqual(["first", "second", "held one\n\nheld two"])
       expect(after.map((event) => event.inputId)).not.toEqual(held.map((event) => event.inputId))
-      const rerun = ofType(h, id, "RUN_STARTED").filter((event) => event.cause === "continuation").at(-1)!
+      const rerun = ofType(h, id, "TURN_STARTED").filter((event) => event.cause === "continuation").at(-1)!
       expect(rerun.userMessageIds).toEqual(after.map((event) => event.inputId))
-      expect(ofType(h, id, "INPUT_RECEIVED").slice(-1).map((event) => event.inputId)).toEqual(after.map((event) => event.inputId))
+      expect(userItems(h.events(id)).slice(-1).map((item) => item.inputId)).toEqual(after.map((event) => event.inputId))
 
       h.model.next(say("edited reply"))
       h.hub.rewind(id, rerun.runId, "edited", h.sender)

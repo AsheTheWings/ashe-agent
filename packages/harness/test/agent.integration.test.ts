@@ -65,8 +65,8 @@ describe("the Responses model port", () => {
       const id = harness.create()
       harness.input(id, "hello")
       await harness.turnsEnded(id, 1)
-      expect(harness.types(id).at(-1)).toBe("RUN_FINISHED")
-      const deltas = harness.events(id).flatMap((event) => (event.event.type === "TEXT_MESSAGE_CONTENT" ? [event.event.delta] : []))
+      expect(harness.types(id).at(-1)).toBe("TURN_FINISHED")
+      const deltas = harness.events(id).flatMap((event) => (event.event.type === "ITEM_DELTA" && event.event.field === "text" ? [event.event.delta] : []))
       expect(deltas).toEqual(["Hel", "lo", "done"])
       expect(api.captured.map((request) => request.path)).toEqual(["/v1/responses", "/v1/responses"])
       for (const { authorization, body } of api.captured) {

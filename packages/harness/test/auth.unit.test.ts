@@ -18,8 +18,8 @@ describe("tokens", () => {
 
   test("senderOwner maps token and named remote principals to distinct owner scopes", () => {
     expect(senderOwner({ kind: "token", tokenId: "tok-1", name: "cli" })).toBe("token:tok-1")
-    expect(senderOwner({ kind: "relay", relayId: "hr-1", label: "web" })).toBe("remote:default:hr-1")
-    expect(senderOwner({ kind: "relay", relayId: "hr-1", connectionName: "hub-a", label: "web" })).toBe("remote:hub-a:hr-1")
-    expect(senderOwner({ kind: "relay", relayId: "hr-1", connectionName: "hub-b", label: "web" })).toBe("remote:hub-b:hr-1")
+    expect(senderOwner({ kind: "remote", remoteId: "hr-1", label: "web" })).toBe("remote:default:hr-1")
+    expect(senderOwner({ kind: "remote", remoteId: "hr-1", connectionName: "hub-a", label: "web" })).toBe("remote:hub-a:hr-1")
+    expect(senderOwner({ kind: "remote", remoteId: "hr-1", connectionName: "hub-b", label: "web" })).toBe("remote:hub-b:hr-1")
   })
 })

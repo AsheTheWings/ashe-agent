@@ -8,7 +8,7 @@ import type { Permission } from "../src/inputs/shapes.ts"
 import { builtinTool, EmptyArgs } from "../src/agent/tools.ts"
 import { catalogTools, executeTool, type CodeModeLimits } from "../src/tools/codemode/execute.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools, say, testTools } from "./support/agent.ts"
+import { AgentHarness, callTools, say, testTools, toolResults } from "./support/agent.ts"
 
 /**
  * The test tools in the namespace `srv` as an MCP server's would be: named
@@ -57,7 +57,7 @@ const withHarness = async (
 
 const ofType = (events: ReadonlyArray<SessionEvent>, type: string) =>
   (events.map((event) => event.event) as Array<any>).filter((event) => event.type === type)
-const results = (h: AgentHarness, id: string) => ofType(h.events(id), "TOOL_CALL_RESULT")
+const results = (h: AgentHarness, id: string): Array<any> => toolResults(h.events(id))
 
 /** Runs one turn whose model calls `execute` with `code`, then says "done". */
 const program = (h: AgentHarness, code: string) => {
@@ -262,7 +262,7 @@ describe("permissions and limits inside programs", () => {
       const [result] = results(h, id)
       expect(result.outcome).toBe("declined")
       expect(JSON.stringify(result.content)).toContain("srv_refuse")
-      expect(h.events(id).some(({ event }) => event.type === "TOOL_CALL_RESULT" && JSON.stringify(event).includes("shot.png"))).toBe(true)
+      expect(toolResults(h.events(id)).some((entry) => JSON.stringify(entry.tool).includes("shot.png"))).toBe(true)
     })
   })
 

@@ -2,9 +2,9 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langcha
 import type {
   CheckpointWindowDeveloperPart,
   CheckpointWindowSnapshotItem,
+  ContextComponent,
   ContextMediaProjection,
   RepresentationRef,
-  SemanticDeveloperComponent,
 } from "@ashe-agent/protocol"
 import { developerBlock, systemBlock } from "../context/components.ts"
 import type { Item } from "../sessions/conversation.ts"
@@ -129,7 +129,7 @@ const attachmentsBriefComponent = (
   heading: "User Attachments" | "Retained Attachments",
   entries: ReadonlyArray<AttachmentBriefEntry>,
   sourceEntryIds: ReadonlyArray<string>,
-): SemanticDeveloperComponent | null => {
+): ContextComponent | null => {
   if (entries.length === 0) return null
   const lines = entries.map(
     (entry) =>
@@ -461,7 +461,7 @@ export const renderWindow = (
       observe?.(sourceEntryIds, rendered)
       if (contextParts.length > 0) {
         observeContext?.({
-          kind: "developer-message",
+          kind: "developer",
           sourceEntryIds,
           parts: contextParts,
           byteLength: Buffer.byteLength(rendered),
@@ -607,7 +607,7 @@ export const renderWindow = (
           ? null
           : attachmentsBriefComponent("User Attachments", projected.brief, [item.entryId])
         observeContext?.({
-          kind: "user-message",
+          kind: "user",
           sourceEntryId: item.entryId,
           byteLength: Buffer.byteLength(item.text),
           attachments: userAttachmentsProjection(item, projected),
@@ -678,7 +678,7 @@ export const renderWindow = (
         const reasoning = inspectReplayedReasoning(native)
         if (reasoning.present) {
           observeContext?.({
-            kind: "agent-thought",
+            kind: "reasoning",
             sourceEntryId: item.modelCallId !== null ? (thoughtEntryIds?.get(item.modelCallId) ?? null) : null,
             modelCallId: item.modelCallId,
             opaque: reasoning.opaque,
@@ -688,7 +688,7 @@ export const renderWindow = (
         const visibleText = messageText(native)
         if (visibleText !== "" || (!reasoning.present && (native.tool_calls?.length ?? 0) === 0)) {
           observeContext?.({
-            kind: "agent-message",
+            kind: "assistant",
             sourceEntryId: item.entryId,
             modelCallId: item.modelCallId,
             byteLength: Buffer.byteLength(visibleText),
@@ -712,7 +712,7 @@ export const renderWindow = (
           projectedResults?.get(item.entryId),
         )
         observeContext?.({
-          kind: "agent-tool",
+          kind: "tool",
           sourceEntryId: item.entryId,
           modelCallId: item.modelCallId,
           resultCleared: item.cleared === true,

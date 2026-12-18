@@ -61,7 +61,7 @@ describe("OTLP export", () => {
       const token = (await run.run(["token", "create", "telemetry"])).stdout.trim()
       const url = await run.serve()
       const client = await Client.connect(url)
-      expect((await client.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
+      expect((await client.request("auth.authenticate", { token, protocolVersion: 3 })).error).toBeUndefined()
       expect((await client.request("models.list")).error).toBeUndefined()
       client.close()
       // Stopping the server flushes every signal it holds.

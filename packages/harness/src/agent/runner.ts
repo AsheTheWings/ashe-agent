@@ -128,6 +128,7 @@ const omitResultMedia = (content: ReadonlyArray<ToolContentPart>): ReadonlyArray
   })
 
 interface Call {
+  readonly itemId: string
   readonly name: string
   readonly modelCallId: string
   readonly providerCallId: string
@@ -140,15 +141,15 @@ interface Call {
 }
 
 /**
- * Streams a model call's events as they arrive and tracks what a cancel
- * must close: open text and reasoning messages, and tool calls without a
- * result. After `close`, nothing more is emitted or committed.
+ * Streams a model call's Protocol v3 item events as they arrive and tracks
+ * committed tool calls that a cancel or failure must settle. After `close`,
+ * nothing more is emitted or committed.
  */
 class TurnEvents {
-  private text: string | null = null
-  private reasoning: string | null = null
-  private readonly streaming = new Map<number, string>()
-  /** Streamed calls before their assistant item supplies owned invocation ids. */
+  private textItemId: string | null = null
+  private reasoningItemId: string | null = null
+  private readonly streaming = new Map<number, { readonly itemId: string; readonly providerCallId: string }>()
+  /** Streamed calls before their assistant item commits them. */
   private readonly streamingCalls = new Map<string, Call>()
   /** Committed calls, keyed by their owned invocation id. */
   private readonly ownedCalls = new Map<string, Call>()
@@ -165,27 +166,23 @@ class TurnEvents {
     if (!this.closed) this.context.emit(body)
   }
 
-  private endText(into: Array<SessionEventBody>) {
-    if (this.text !== null && this.modelCallId !== null) {
-      into.push({ type: "TEXT_MESSAGE_END", modelCallId: this.modelCallId, messageId: this.text })
+  private provisionalBase(id: string) {
+    return {
+      id,
+      contentId: null,
+      position: null,
+      turnId: this.context.turn.runId,
+      authorship: this.context.authorship,
+      ownership: { kind: "local" as const },
+      createdAt: Date.now(),
     }
-    this.text = null
-  }
-
-  private endReasoning(into: Array<SessionEventBody>) {
-    if (this.reasoning === null || this.modelCallId === null) return
-    into.push({ type: "REASONING_MESSAGE_END", modelCallId: this.modelCallId, messageId: this.reasoning })
-    into.push({ type: "REASONING_END", modelCallId: this.modelCallId, messageId: this.reasoning })
-    this.reasoning = null
-  }
-
-  private emitAll(bodies: ReadonlyArray<SessionEventBody>) {
-    for (const body of bodies) this.emit(body)
   }
 
   startCall(modelCallId: string, ordinal: number) {
     this.modelCallId = modelCallId
     this.committed = false
+    this.textItemId = null
+    this.reasoningItemId = null
     this.streaming.clear()
     this.streamingCalls.clear()
     this.ownedCalls.clear()
@@ -204,107 +201,141 @@ class TurnEvents {
     const parts = typeof chunk.content === "string" ? [{ type: "text", text: chunk.content }] : chunk.content
     for (const part of parts) {
       if (part.type === "reasoning" && typeof part.reasoning === "string" && part.reasoning !== "") {
-        const ended: Array<SessionEventBody> = []
-        this.endText(ended)
-        this.emitAll(ended)
-        if (this.reasoning === null) {
-          this.reasoning = crypto.randomUUID()
-          this.emit({ type: "REASONING_START", modelCallId: this.modelCallId, messageId: this.reasoning })
-          this.emit({ type: "REASONING_MESSAGE_START", modelCallId: this.modelCallId, messageId: this.reasoning, role: "reasoning" })
+        if (this.reasoningItemId === null) {
+          this.reasoningItemId = crypto.randomUUID()
+          this.emit({
+            type: "ITEM_STARTED",
+            item: {
+              ...this.provisionalBase(this.reasoningItemId),
+              kind: "reasoning",
+              modelCallId: this.modelCallId,
+              text: "",
+            },
+          })
         }
-        this.emit({ type: "REASONING_MESSAGE_CONTENT", modelCallId: this.modelCallId, messageId: this.reasoning, delta: part.reasoning })
+        this.emit({
+          type: "ITEM_DELTA",
+          itemId: this.reasoningItemId,
+          modelCallId: this.modelCallId,
+          field: "reasoning",
+          delta: part.reasoning,
+        })
       } else if (part.type === "text" && typeof part.text === "string" && part.text !== "") {
-        const ended: Array<SessionEventBody> = []
-        this.endReasoning(ended)
-        this.emitAll(ended)
-        if (this.text === null) {
-          this.text = crypto.randomUUID()
-          this.emit({ type: "TEXT_MESSAGE_START", modelCallId: this.modelCallId, messageId: this.text, role: "assistant" })
+        if (this.textItemId === null) {
+          this.textItemId = crypto.randomUUID()
+          this.emit({
+            type: "ITEM_STARTED",
+            item: {
+              ...this.provisionalBase(this.textItemId),
+              kind: "assistant",
+              modelCallId: this.modelCallId,
+              parts: [],
+            },
+          })
         }
-        this.emit({ type: "TEXT_MESSAGE_CONTENT", modelCallId: this.modelCallId, messageId: this.text, delta: part.text })
+        this.emit({
+          type: "ITEM_DELTA",
+          itemId: this.textItemId,
+          modelCallId: this.modelCallId,
+          field: "text",
+          delta: part.text,
+        })
       }
     }
     for (const call of chunk.tool_call_chunks ?? []) {
       const index = call.index ?? 0
-      let id = this.streaming.get(index)
-      if (id === undefined && call.id !== undefined && call.name !== undefined) {
-        const ended: Array<SessionEventBody> = []
-        this.endText(ended)
-        this.endReasoning(ended)
-        this.emitAll(ended)
-        id = call.id
-        this.streaming.set(index, id)
-        this.streamingCalls.set(this.callKey(id), {
+      let entry = this.streaming.get(index)
+      if (entry === undefined && call.id !== undefined && call.name !== undefined) {
+        const itemId = crypto.randomUUID()
+        entry = { itemId, providerCallId: call.id }
+        this.streaming.set(index, entry)
+        this.streamingCalls.set(this.callKey(call.id), {
+          itemId,
           name: call.name,
           modelCallId: this.modelCallId,
-          providerCallId: id,
+          providerCallId: call.id,
           started: false,
           answered: false,
           committed: false,
         })
-        this.emit({ type: "TOOL_CALL_START", modelCallId: this.modelCallId, toolCallId: id, toolCallName: call.name })
-      }
-      if (id !== undefined && call.args !== undefined && call.args !== "") {
-        this.emit({ type: "TOOL_CALL_ARGS", modelCallId: this.modelCallId, toolCallId: id, delta: call.args })
-      }
-    }
-  }
-
-  /** The events that end the open messages and tool call streams of a model call, which the caller commits. */
-  endEvents(): Array<SessionEventBody> {
-    const ended: Array<SessionEventBody> = []
-    this.endText(ended)
-    this.endReasoning(ended)
-    for (const id of this.streaming.values()) {
-      ended.push({ type: "TOOL_CALL_END", modelCallId: this.modelCallId!, toolCallId: id })
-    }
-    this.streaming.clear()
-    return ended
-  }
-
-  /** Ends the open messages and tool call streams of a model call that produced no message. */
-  endCall() {
-    this.emitAll(this.endEvents())
-  }
-
-  /**
-   * Commits the model call's message as an item with the events that end
-   * its streams, and the start of each call the message holds that
-   * streamed none, such as one with unparsable arguments.
-   */
-  commitMessage(message: AIMessage, snapshotId: string) {
-    const events = this.endEvents()
-    for (const call of message.tool_calls ?? []) {
-      if (this.streamingCalls.has(this.callKey(call.id!))) continue
-      events.push(
-        { type: "TOOL_CALL_START", modelCallId: this.modelCallId!, toolCallId: call.id!, toolCallName: call.name },
-        { type: "TOOL_CALL_END", modelCallId: this.modelCallId!, toolCallId: call.id! },
-      )
-    }
-    events.push({ type: "MODEL_CALL_COMMITTED", runId: this.context.turn.runId, modelCallId: this.modelCallId!, snapshotId })
-    if (!this.closed) {
-      this.committedCalls = message.tool_calls ?? []
-      const committed = this.context.commitAssistant(message, events, this.modelCallId!)
-      this.assistantEntryId = committed.entryId
-      this.invocationIds = committed.invocationIds
-      for (const [index, call] of this.committedCalls.entries()) {
-        const invocationId = this.invocationIds[index]
-        if (invocationId === undefined) continue
-        const streamed = this.streamingCalls.get(this.callKey(call.id!))
-        this.ownedCalls.set(invocationId, {
-          name: call.name,
-          modelCallId: this.modelCallId!,
-          providerCallId: call.id!,
-          invocationId,
-          started: streamed?.started === true,
-          answered: false,
-          committed: true,
-          ...(streamed?.cancelNote === undefined ? {} : { cancelNote: streamed.cancelNote }),
+        this.emit({
+          type: "ITEM_STARTED",
+          item: {
+            ...this.provisionalBase(itemId),
+            kind: "tool",
+            tool: {
+              id: itemId,
+              modelCallId: this.modelCallId,
+              providerCallId: call.id,
+              parentInvocationId: null,
+              name: call.name,
+              arguments: { id: `${itemId}:arguments`, kind: "structured", value: null },
+              startedAt: null,
+              settledAt: null,
+              outcome: null,
+              result: null,
+              captures: [],
+            },
+          },
         })
       }
-      this.streamingCalls.clear()
-      this.committed = true
+      if (entry !== undefined && call.args !== undefined && call.args !== "") {
+        this.emit({
+          type: "ITEM_DELTA",
+          itemId: entry.itemId,
+          modelCallId: this.modelCallId,
+          field: "tool_args",
+          delta: call.args,
+        })
+      }
     }
+  }
+
+  /** Commits the model call's reasoning, assistant, and tool-call items atomically with `MODEL_CALL_COMMITTED`. */
+  commitMessage(message: AIMessage, snapshotId: string) {
+    if (this.closed) return
+    const calls = message.tool_calls ?? []
+    const usedIds = new Set<string>()
+    const toolIds = calls.map((call) => {
+      const streamed = call.id === undefined ? undefined : this.streamingCalls.get(this.callKey(call.id))
+      if (streamed !== undefined && !usedIds.has(streamed.itemId)) {
+        usedIds.add(streamed.itemId)
+        return streamed.itemId
+      }
+      return undefined
+    })
+    const reasoningId = this.reasoningItemId
+    const assistantId = this.textItemId
+    this.textItemId = null
+    this.reasoningItemId = null
+    this.streaming.clear()
+
+    this.committedCalls = calls
+    const committed = this.context.commitAssistant(message, snapshotId, this.modelCallId!, {
+      reasoningId,
+      assistantId,
+      toolIds,
+    })
+    this.assistantEntryId = committed.entryId
+    this.invocationIds = committed.invocationIds
+    for (const [index, call] of this.committedCalls.entries()) {
+      const invocationId = this.invocationIds[index]
+      if (invocationId === undefined) continue
+      const streamed = call.id === undefined ? undefined : this.streamingCalls.get(this.callKey(call.id))
+      this.ownedCalls.set(invocationId, {
+        itemId: invocationId,
+        name: call.name,
+        modelCallId: this.modelCallId!,
+        providerCallId: call.id!,
+        invocationId,
+        started: streamed?.started === true,
+        answered: false,
+        committed: true,
+        ...(streamed?.cancelNote === undefined ? {} : { cancelNote: streamed.cancelNote }),
+      })
+    }
+    this.streamingCalls.clear()
+    this.committed = true
   }
 
   invocationFor(call: NonNullable<AIMessage["tool_calls"]>[number]): string | undefined {
@@ -336,7 +367,7 @@ class TurnEvents {
     return invocationId === undefined ? undefined : this.ownedCalls.get(invocationId)?.cancelNote
   }
 
-  /** Records the call's result: an item with its event for a committed call, else the event alone. */
+  /** Records the call's result as its committed tool `SessionItem` and emits `ITEM_COMPLETED`. */
   result(
     invocationId: string,
     name: string,
@@ -349,28 +380,16 @@ class TurnEvents {
     if (call === undefined || this.closed) return
     call.answered = true
     const id = call.providerCallId
-    const event: SessionEventBody = {
-      type: "TOOL_CALL_RESULT",
-      modelCallId: call.modelCallId,
-      messageId: crypto.randomUUID(),
-      toolCallId: id,
-      role: "tool",
-      content: toolContentText(content),
-      outcome,
-      invocationId,
-    }
     this.context.commitResult(
       { callId: id, name, content, outcome, ...(retentionFallback === undefined ? {} : { retentionFallback }) },
-      event,
       call.modelCallId,
       invocationId,
       retention,
     )
   }
 
-  /** Ends open streams and gives each of the turn's calls without a result a failed result of `outcome`. */
+  /** Gives each committed tool call without a result a settled result of `outcome`. */
   settle(outcome: "canceled" | "failed") {
-    this.endCall()
     for (const call of this.ownedCalls.values()) {
       if (call.answered || call.invocationId === undefined) continue
       const content = unfinishedResult(outcome, call.started)
@@ -381,29 +400,19 @@ class TurnEvents {
         outcome,
       )
     }
-    for (const call of this.streamingCalls.values()) {
-      if (call.answered) continue
-      const content = unfinishedResult(outcome, call.started)
-      this.emit({
-        type: "TOOL_CALL_RESULT",
-        modelCallId: call.modelCallId,
-        messageId: crypto.randomUUID(),
-        toolCallId: call.providerCallId,
-        role: "tool",
-        content,
-        outcome,
-      })
-    }
   }
 
-  /** On an interruption: settles the turn's calls as canceled when a cancel ended it, then stops emitting. */
+  /** On an interruption: settles committed calls as canceled when a cancel ended it, discards uncommitted calls, then stops emitting. */
   close(cancelled: boolean) {
     if (cancelled) this.settle("canceled")
-    else this.endCall()
     if (this.modelCallId !== null && !this.committed) {
       this.context.discardModelCall(this.modelCallId, cancelled ? "cancelled" : "interrupted")
       this.emit({ type: "MODEL_CALL_DISCARDED", runId: this.context.turn.runId, modelCallId: this.modelCallId, reason: cancelled ? "cancelled" : "interrupted" })
     }
+    this.textItemId = null
+    this.reasoningItemId = null
+    this.streaming.clear()
+    this.streamingCalls.clear()
     this.closed = true
   }
 
@@ -412,8 +421,8 @@ class TurnEvents {
       this.context.discardModelCall(this.modelCallId, reason)
       this.emit({ type: "MODEL_CALL_DISCARDED", runId: this.context.turn.runId, modelCallId: this.modelCallId, reason })
     }
-    this.text = null
-    this.reasoning = null
+    this.textItemId = null
+    this.reasoningItemId = null
     this.streaming.clear()
     const modelCallId = this.modelCallId
     for (const [key, call] of this.streamingCalls) if (call.modelCallId === modelCallId) this.streamingCalls.delete(key)
@@ -756,7 +765,7 @@ const loop = async (options: AgentOptions, context: TurnContext, events: TurnEve
     context.storeContent(harnessDigest, window.harness)
     const contextItems: Array<CheckpointWindowSnapshotItem> = [
       {
-        kind: "system-message",
+        kind: "system",
         sourceEntryId: window.systemEntryId ?? null,
         contentId: harnessDigest,
         byteLength: Buffer.byteLength(window.harness),

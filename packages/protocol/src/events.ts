@@ -1,4 +1,6 @@
 import { Schema } from "effect"
+import { ProvisionalSessionItem, SessionItem } from "./items.ts"
+import { RetainedAttachmentRef } from "./owner.ts"
 import {
   Count,
   EntryKind,
@@ -14,14 +16,6 @@ import {
   ToolOutcome,
   WorkflowKind,
 } from "./shared.ts"
-import { RetainedAttachmentRef } from "./owner.ts"
-
-/*
- * Session events. Events for text, reasoning, tool calls, and run lifecycle
- * carry the AG-UI 1.0 event type and fields for the same purpose; a run is
- * a turn, and AG-UI's threadId is the session id. The other events are this
- * protocol's own.
- */
 
 const event = <const T extends string, F extends Schema.Struct.Fields>(type: T, fields: F) =>
   Schema.Struct({ type: Schema.Literal(type), ...fields })
@@ -41,8 +35,8 @@ export const TurnInput = Schema.Union([
 
 export type TurnInput = typeof TurnInput.Type
 
-export const RunStarted = event("RUN_STARTED", {
-  threadId: Id,
+export const TurnStarted = event("TURN_STARTED", {
+  sessionId: Id,
   /** The stable identifier of this UserTurn and its following AgentTurn. */
   runId: Id,
   /** The full effective selection established at this UserTurn boundary. */
@@ -50,14 +44,14 @@ export const RunStarted = event("RUN_STARTED", {
   /** The immutable applied selection revision used for attribution. */
   selectionRevision: Id,
   cause: TurnCause,
-  /** The user messages the run's starting input holds, none or several, in order. */
+  /** The user messages the turn's starting input holds, none or several, in order. */
   userMessageIds: Schema.Array(Id),
   /** The full ordered membership of the admitted UserTurn. */
   membership: Schema.Array(TurnInput),
 })
 
-export const RunFinished = event("RUN_FINISHED", {
-  threadId: Id,
+export const TurnFinished = event("TURN_FINISHED", {
+  sessionId: Id,
   runId: Id,
   outcome: Schema.Union([
     Schema.Struct({ type: Schema.Literal("success") }),
@@ -65,15 +59,15 @@ export const RunFinished = event("RUN_FINISHED", {
   ]),
 })
 
-export const RunError = event("RUN_ERROR", {
+export const TurnError = event("TURN_ERROR", {
   runId: Id,
   message: Schema.String,
   code: Schema.optionalKey(Schema.String),
 })
 
-/** A run that was still running when the server stopped, ended at the next start. */
-export const RunInterrupted = event("RUN_INTERRUPTED", {
-  threadId: Id,
+/** A turn that was still running when the server stopped, ended at the next start. */
+export const TurnInterrupted = event("TURN_INTERRUPTED", {
+  sessionId: Id,
   runId: Id,
 })
 
@@ -98,68 +92,32 @@ export const ModelCallDiscarded = event("MODEL_CALL_DISCARDED", {
   reason: Schema.Literals(["failed", "cancelled", "interrupted"]),
 })
 
-export const TextMessageStart = event("TEXT_MESSAGE_START", {
-  modelCallId: Id,
-  messageId: Id,
-  role: Schema.Literal("assistant"),
+/** A provisional item began streaming prior to commitment. */
+export const ItemStarted = event("ITEM_STARTED", {
+  item: ProvisionalSessionItem,
 })
 
-export const TextMessageContent = event("TEXT_MESSAGE_CONTENT", {
-  modelCallId: Id,
-  messageId: Id,
+export const ItemDeltaField = Schema.Literals(["text", "reasoning", "tool_args"])
+
+export type ItemDeltaField = typeof ItemDeltaField.Type
+
+/** An incremental text, reasoning, or tool-argument delta for an in-flight item. */
+export const ItemDelta = event("ITEM_DELTA", {
+  itemId: Id,
+  modelCallId: Schema.NullOr(Id),
+  field: ItemDeltaField,
   delta: Schema.String,
 })
 
-export const TextMessageEnd = event("TEXT_MESSAGE_END", { modelCallId: Id, messageId: Id })
-
-export const ReasoningStart = event("REASONING_START", { modelCallId: Id, messageId: Id })
-
-export const ReasoningMessageStart = event("REASONING_MESSAGE_START", {
-  modelCallId: Id,
-  messageId: Id,
-  role: Schema.Literal("reasoning"),
+/** A canonical item committed to session history (identical shape to `session.items.*`). */
+export const ItemCompleted = event("ITEM_COMPLETED", {
+  item: SessionItem,
 })
-
-export const ReasoningMessageContent = event("REASONING_MESSAGE_CONTENT", {
-  modelCallId: Id,
-  messageId: Id,
-  delta: Schema.String,
-})
-
-export const ReasoningMessageEnd = event("REASONING_MESSAGE_END", { modelCallId: Id, messageId: Id })
-
-export const ReasoningEnd = event("REASONING_END", { modelCallId: Id, messageId: Id })
-
-export const ToolCallStart = event("TOOL_CALL_START", {
-  modelCallId: Id,
-  toolCallId: Id,
-  toolCallName: Schema.String,
-  parentMessageId: Schema.optionalKey(Id),
-  invocationId: Schema.optionalKey(Id),
-})
-
-export const ToolCallArgs = event("TOOL_CALL_ARGS", {
-  modelCallId: Id,
-  toolCallId: Id,
-  delta: Schema.String,
-})
-
-export const ToolCallEnd = event("TOOL_CALL_END", { modelCallId: Id, toolCallId: Id, invocationId: Schema.optionalKey(Id) })
 
 /** The server started running a tool call; a call with no such event never ran. */
 export const ToolExecutionStarted = event("TOOL_EXECUTION_STARTED", {
   modelCallId: Id,
   toolCallId: Id,
-  invocationId: Schema.optionalKey(Id),
-})
-
-export const ToolCallResult = event("TOOL_CALL_RESULT", {
-  modelCallId: Id,
-  messageId: Id,
-  toolCallId: Id,
-  role: Schema.Literal("tool"),
-  content: Schema.String,
-  outcome: ToolOutcome,
   invocationId: Schema.optionalKey(Id),
 })
 
@@ -188,7 +146,7 @@ export const SessionCreated = event("SESSION_CREATED", {
   ),
 })
 
-/** A user message stored to wait for a turn; its `INPUT_RECEIVED` follows when a turn takes it. */
+/** A user message stored to wait for a turn; its `ITEM_COMPLETED` (`user`) follows when a turn admits it. */
 export const InputWaiting = event("INPUT_WAITING", {
   inputId: Id,
   /** The caller-owned submission that produced this input, when the sender named one. */
@@ -218,16 +176,6 @@ export const InputWaitingReordered = event("INPUT_WAITING_REORDERED", {
   inputIds: Schema.Array(Id),
 })
 
-/** A user message entering an admitted UserTurn. Inputs of each mode enter in arrival order. */
-export const InputReceived = event("INPUT_RECEIVED", {
-  inputId: Id,
-  /** The caller-owned submission that produced this input, when the sender named one. */
-  submissionId: Schema.optionalKey(Id),
-  text: Schema.String,
-  mode: InputMode,
-  sender: MessageSender,
-})
-
 /** The session's applied title, model, and checkpoint window selection changed. */
 export const SelectionChanged = event("SELECTION_CHANGED", {
   selection: SessionSelection,
@@ -246,20 +194,11 @@ export const SessionRewound = event("SESSION_REWOUND", {
   clearedInputIds: Schema.Array(Id),
 })
 
-/**
- * One developer component as the model receives it: how it was injected,
- * its heading, and its text, the heading line included.
- */
+/** One developer component as the model receives it: how it was injected, its heading, and its text. */
 export const DeveloperComponent = Schema.Struct({
   type: Schema.Literals(["seed", "state", "notification"]),
   heading: Schema.String,
   text: Schema.String,
-})
-
-/** A developer message entering the conversation: adjoining components the run's model receives together. */
-export const DeveloperMessage = event("DEVELOPER_MESSAGE", {
-  runId: Id,
-  components: Schema.Array(DeveloperComponent),
 })
 
 /**
@@ -414,36 +353,25 @@ export const SessionTitleUpdated = event("SESSION_TITLE_UPDATED", {
 })
 
 export const SessionEventBody = Schema.Union([
-  RunStarted,
-  RunFinished,
-  RunError,
-  RunInterrupted,
+  TurnStarted,
+  TurnFinished,
+  TurnError,
+  TurnInterrupted,
   ModelCallStarted,
   ModelCallCommitted,
   ModelCallDiscarded,
-  TextMessageStart,
-  TextMessageContent,
-  TextMessageEnd,
-  ReasoningStart,
-  ReasoningMessageStart,
-  ReasoningMessageContent,
-  ReasoningMessageEnd,
-  ReasoningEnd,
-  ToolCallStart,
-  ToolCallArgs,
-  ToolCallEnd,
+  ItemStarted,
+  ItemDelta,
+  ItemCompleted,
   ToolExecutionStarted,
-  ToolCallResult,
   ProgramCallFinished,
   SessionCreated,
   InputWaiting,
   InputWaitingUpdated,
   InputWaitingRemoved,
   InputWaitingReordered,
-  InputReceived,
   SelectionChanged,
   SessionRewound,
-  DeveloperMessage,
   CheckpointWindowSeeded,
   SessionError,
   TimelineEntryRecorded,
@@ -464,6 +392,46 @@ export const SessionEventBody = Schema.Union([
 ])
 
 export type SessionEventBody = typeof SessionEventBody.Type
+
+/** Closed set of recognized Protocol v3 `SessionEventBody` type tags. */
+export const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "TURN_STARTED",
+  "TURN_FINISHED",
+  "TURN_ERROR",
+  "TURN_INTERRUPTED",
+  "MODEL_CALL_STARTED",
+  "MODEL_CALL_COMMITTED",
+  "MODEL_CALL_DISCARDED",
+  "ITEM_STARTED",
+  "ITEM_DELTA",
+  "ITEM_COMPLETED",
+  "TOOL_EXECUTION_STARTED",
+  "PROGRAM_CALL_FINISHED",
+  "SESSION_CREATED",
+  "INPUT_WAITING",
+  "INPUT_WAITING_UPDATED",
+  "INPUT_WAITING_REMOVED",
+  "INPUT_WAITING_REORDERED",
+  "SELECTION_CHANGED",
+  "SESSION_REWOUND",
+  "CHECKPOINT_WINDOW_SEEDED",
+  "SESSION_ERROR",
+  "TIMELINE_ENTRY",
+  "WORKFLOW_STARTED",
+  "TOOL_RESULTS_CLEARED",
+  "CHECKPOINT_WINDOW_FAILED",
+  "VALIDATION_FAILED",
+  "QUESTIONS_ASKED",
+  "QUESTIONS_ANSWERED",
+  "PERMISSION_REQUESTED",
+  "PERMISSION_RESOLVED",
+  "PERMISSION_WITHDRAWN",
+  "ACTION_ASSIGNED",
+  "ACTION_SETTLED",
+  "ACTION_ATTENTION",
+  "OBSERVATION_CHANGED",
+  "SESSION_TITLE_UPDATED",
+])
 
 /** One persisted event of a session, numbered by the session's sequence counter. */
 export const SessionEvent = Schema.Struct({

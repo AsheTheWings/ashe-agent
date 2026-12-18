@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 import { Redacted } from "effect"
 import { Schema } from "effect"
+import { PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { ModelCallError } from "../src/agent/model.ts"
 import { IntegrityFailure } from "../src/agent/failure.ts"
 import { builtinTool, EmptyArgs, toolPolicy, type Tool } from "../src/agent/tools.ts"
@@ -17,7 +18,7 @@ import { fileTools } from "../src/tools/file/index.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { McpRegistry } from "../src/tools/mcp/servers.ts"
 import { ShellProcesses } from "../src/tools/shell/index.ts"
-import { AgentHarness, callTools, failWith, hold, ManualClock, say, testTools, type Reply } from "./support/agent.ts"
+import { AgentHarness, callTools, failWith, hold, ManualClock, say, testTools, toolResults, type Reply } from "./support/agent.ts"
 import { Client, waitFor } from "./support/cli.ts"
 import { contextHarness, publishTimelines, windowModel } from "./support/context.ts"
 import { TestServer } from "./support/server.ts"
@@ -81,7 +82,7 @@ const runTurnWithTools = async () => {
     )
     h.input(id, marker.prompt)
     await h.turnsEnded(id, 1)
-    const results = h.events(id).flatMap(({ event }) => (event.type === "TOOL_CALL_RESULT" ? [event] : []))
+    const results = toolResults(h.events(id))
     // Each call ran, so its content passed through the instrumented paths.
     expect(results.map((result) => result.outcome)).toEqual(["success", "success", "success", "success", "success"])
     expect(JSON.stringify(results)).toContain(marker.commandOutput)
@@ -99,11 +100,11 @@ const runProtocolRequests = async () => {
   await server.start()
   try {
     const wrong = await Client.connect(server.url)
-    expect((await wrong.request("auth.authenticate", { token: marker.password, protocolVersion: 2 })).error).toBeDefined()
+    expect((await wrong.request("auth.authenticate", { token: marker.password, protocolVersion: PROTOCOL_VERSION })).error).toBeDefined()
     const owner = await Client.connect(server.url)
-    expect((await owner.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
+    expect((await owner.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })).error).toBeUndefined()
     const tokenClient = await Client.connect(server.url)
-    expect((await tokenClient.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
+    expect((await tokenClient.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })).error).toBeUndefined()
     const created = await tokenClient.request("session.create", {})
     const sessionId = created.result.session.id as string
     expect((await tokenClient.request("session.input", { sessionId, text: marker.input })).error).toBeUndefined()
@@ -451,7 +452,7 @@ describe("telemetry", () => {
       h.input(limited, `go ${marker.handoff}`)
       await h.turnsEnded(limited, 2)
       expect(aux.calls("handoff")).toHaveLength(1)
-      const [rewound] = h.events(limited).flatMap(({ event }) => (event.type === "RUN_STARTED" ? [event.runId] : []))
+      const [rewound] = h.events(limited).flatMap(({ event }) => (event.type === "TURN_STARTED" ? [event.runId] : []))
       h.model.next(say("again"))
       h.hub.rewind(limited, rewound!, "again", h.sender)
       await h.turnsEnded(limited, 1)
@@ -638,7 +639,7 @@ describe("telemetry", () => {
     try {
       const client = await Client.connect(server.url)
       try {
-        expect((await client.request("auth.authenticate", { token, protocolVersion: 2 })).error).toBeUndefined()
+        expect((await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })).error).toBeUndefined()
         const created = await client.request("session.create", {})
         const sessionId = created.result.session.id as string
         expect((await client.request("session.input", { sessionId, text: "first", mode: "steer" })).error).toBeUndefined()

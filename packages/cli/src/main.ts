@@ -2,7 +2,7 @@
 /**
  * The `aa` stateless CLI client for AsheAgent.
  *
- * Connects directly to a running `ashe-agent serve` over WebSocket JSON-RPC 2.0 (protocol v2),
+ * Connects directly to a running `ashe-agent serve` over WebSocket JSON-RPC 2.0 (protocol v3),
  * or spawns an ephemeral loopback `ashe-agent serve` for `aa exec --local`.
  * Inputs resolve through the shared repository input schema with optional
  * `ASHE_AGENT_HOME` scoping and owner-only protected token files.
@@ -310,24 +310,31 @@ const createSessionDriver = (opts: {
     if (opts.jsonMode && !isReplay) process.stdout.write(`${JSON.stringify(env)}\n`)
 
     const e = env.event
-    if (e.type === "TEXT_MESSAGE_START") textBuffers.set(e.messageId, "")
-    else if (e.type === "TEXT_MESSAGE_CONTENT") {
-      textBuffers.set(e.messageId, (textBuffers.get(e.messageId) ?? "") + e.delta)
+    if (e.type === "ITEM_STARTED" && e.item.kind === "assistant") {
+      textBuffers.set(e.item.id, "")
+    } else if (e.type === "ITEM_DELTA" && e.field === "text") {
+      textBuffers.set(e.itemId, (textBuffers.get(e.itemId) ?? "") + e.delta)
       if (!opts.jsonMode && !isReplay) process.stdout.write(e.delta)
-    } else if (e.type === "TEXT_MESSAGE_END") {
-      const full = textBuffers.get(e.messageId) ?? ""
-      textBuffers.delete(e.messageId)
+    } else if (e.type === "ITEM_COMPLETED" && e.item.kind === "assistant") {
+      const streamed = textBuffers.get(e.item.id)
+      textBuffers.delete(e.item.id)
+      const full = e.item.parts
+        .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+        .join("")
       if (full.trim() !== "") {
         lastAssistantText = full
-        if (!opts.jsonMode && !isReplay && !full.endsWith("\n")) process.stdout.write("\n")
+        if (!opts.jsonMode && !isReplay) {
+          if (streamed === undefined) process.stdout.write(full)
+          if (!full.endsWith("\n")) process.stdout.write("\n")
+        }
       }
     } else if (e.type === "MODEL_CALL_COMMITTED" && !isReplay) {
       onModelCallCommitted?.()
-    } else if (e.type === "RUN_FINISHED" && !isReplay) {
+    } else if (e.type === "TURN_FINISHED" && !isReplay) {
       pushSignal({ kind: "finished", detail: e })
-    } else if (e.type === "RUN_ERROR" && !isReplay) {
+    } else if (e.type === "TURN_ERROR" && !isReplay) {
       pushSignal({ kind: "error", detail: e })
-    } else if (e.type === "RUN_INTERRUPTED" && !isReplay) {
+    } else if (e.type === "TURN_INTERRUPTED" && !isReplay) {
       pushSignal({ kind: "interrupted", detail: e })
     }
   }
@@ -534,7 +541,7 @@ const createSessionDriver = (opts: {
       if (opts.outDir !== undefined) {
         const [timelines, windows, snapUsage] = await Promise.all([
           client.rpc("session.timelines.get", { sessionId }).catch(() => null),
-          client.rpc("session.checkpointWindows.list", { sessionId }).catch(() => null),
+          client.rpc("diagnostics.checkpointWindows.list", { sessionId }).catch(() => null),
           fetchSnapshotsAndUsage(client, sessionId, { includeSamples: true }).catch(() => null),
         ])
         if (observe !== null) writeFileSync(join(opts.outDir, "observe.json"), `${JSON.stringify(observe, null, 2)}\n`)
@@ -1010,9 +1017,9 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
             if (e.type === "ACTION_ASSIGNED") trigger("action", e)
             else if (e.type === "WORKFLOW_STARTED") trigger("workflow", e)
             else if (e.type === "CHECKPOINT_WINDOW_SEEDED") trigger("window_seeded", e)
-            else if (e.type === "RUN_ERROR") trigger("error", e)
-            else if (e.type === "RUN_INTERRUPTED") trigger("idle", e)
-            else if (e.type === "RUN_FINISHED") {
+            else if (e.type === "TURN_ERROR") trigger("error", e)
+            else if (e.type === "TURN_INTERRUPTED") trigger("idle", e)
+            else if (e.type === "TURN_FINISHED") {
               void client
                 .rpc("session.observe", { sessionId })
                 .then((obs) => {
@@ -1153,11 +1160,12 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
     case "history": {
       const f = parseCommandFlags(args, {
         valueFlags: ["--limit", "--cursor", "--revision", "--direction"],
-        boolFlags: ["--turns", "--entries"],
+        boolFlags: ["--turns", "--items", "--include-context"],
       })
       requirePositionals(f, 1, 1, "history requires <sessionId>")
       const sessionId = f.positionals[0]!
-      const object: "turns" | "entries" = f.booleans.has("--entries") ? "entries" : "turns"
+      const showItems = f.booleans.has("--items")
+      const includeContext = f.booleans.has("--include-context")
       const limit = parseIntFlag(f, "--limit", { min: 1, max: 200 }) ?? 50
       const cursor = oneValue(f, "--cursor")
       const revision = oneValue(f, "--revision")
@@ -1170,24 +1178,36 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       }
       const client = await openRemoteClient(inputs)
       try {
-        const page = await client.rpc("session.semantics.page", {
+        if (showItems) {
+          const page = await client.rpc("session.items.list", {
+            sessionId,
+            limit,
+            ...(includeContext ? { includeContext: true } : {}),
+            ...(revision === undefined ? {} : { revision }),
+            ...(cursor === undefined ? {} : { cursor }),
+            ...(directionRaw === undefined ? {} : { direction: directionRaw }),
+          })
+          if (json) outJson(page)
+          else {
+            for (const item of page.items) {
+              out(`#${item.position}  ${item.kind}  turn=${item.turnId ?? "-"}`)
+            }
+          }
+          return 0
+        }
+        const page = await client.rpc("session.turns.list", {
           sessionId,
-          object,
           limit,
           ...(revision === undefined ? {} : { revision }),
           ...(cursor === undefined ? {} : { cursor }),
           ...(directionRaw === undefined ? {} : { direction: directionRaw }),
         })
         if (json) outJson(page)
-        else if (page.object === "turns") {
-          for (const t of page.items) {
+        else {
+          for (const t of page.turns) {
             out(
               `${t.id}  #${t.position}  outcome=${t.outcome ?? "running"}  workflow=${t.workflow ?? "none"}  model=${t.selection.model.id ?? "none"}`,
             )
-          }
-        } else {
-          for (const item of page.items) {
-            out(`#${item.entry.position}  ${item.entry.kind}  turn=${item.entry.turnId ?? "-"}`)
           }
         }
         return 0
@@ -1217,8 +1237,8 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       const sessionId = f.positionals[0]!
       const client = await openRemoteClient(inputs)
       try {
-        const list = await client.rpc("session.checkpointWindows.list", { sessionId })
-        const snaps = await client.rpc("session.checkpointWindows.snapshots", { sessionId, limit: 200 })
+        const list = await client.rpc("diagnostics.checkpointWindows.list", { sessionId })
+        const snaps = await client.rpc("diagnostics.checkpointWindows.snapshots", { sessionId, limit: 200 })
         if (json) outJson({ list, snapshots: snaps })
         else {
           for (const w of list.checkpointWindows) {
@@ -1237,7 +1257,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
       const [sessionId, snapshotId] = f.positionals as [string, string]
       const client = await openRemoteClient(inputs)
       try {
-        const res = await client.rpc("session.checkpointWindows.snapshot", { sessionId, snapshotId })
+        const res = await client.rpc("diagnostics.checkpointWindows.snapshot", { sessionId, snapshotId })
         outJson(res)
         return 0
       } finally {
@@ -1644,7 +1664,7 @@ const runCommand = async (argv: ReadonlyArray<string>): Promise<number> => {
                     const [observe, timelines, windows, snapUsage] = await Promise.all([
                       activeClient.rpc("session.observe", { sessionId }).catch(() => null),
                       activeClient.rpc("session.timelines.get", { sessionId }).catch(() => null),
-                      activeClient.rpc("session.checkpointWindows.list", { sessionId }).catch(() => null),
+                      activeClient.rpc("diagnostics.checkpointWindows.list", { sessionId }).catch(() => null),
                       fetchSnapshotsAndUsage(activeClient, sessionId, { includeSamples: true }).catch(() => null),
                     ])
                     if (observe !== null) writeFileSync(join(targetDir, "observe.json"), `${JSON.stringify(observe, null, 2)}\n`)

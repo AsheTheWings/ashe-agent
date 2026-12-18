@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import {
-  AgentTool,
   CheckpointWindowSnapshot,
   Measurement,
   ModelCallDiscarded,
@@ -12,6 +11,7 @@ import {
   Sender,
   SessionProviderUsage,
   SessionSummary,
+  ToolItem,
   UploadStatus,
   methods,
   renderProtocolJsonSchema,
@@ -60,8 +60,12 @@ describe("selection contracts", () => {
     expect(input.properties?.selection.properties.model.properties).toHaveProperty("temperature")
     expect(input.properties?.selection.properties.model.properties).toHaveProperty("reasoningEffort")
     expect(input.properties?.selection.properties.model.properties).not.toHaveProperty("maxCheckpointWindowSize")
-    expect(schema.$defs["session.semantics.params"]?.additionalProperties).toBe(false)
-    expect(schema.$defs["session.semantics.result"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["session.items.list.params"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["session.items.list.result"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["session.items.get.params"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["session.turns.list.params"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["diagnostics.checkpointWindows.list.params"]?.additionalProperties).toBe(false)
+    expect(schema.$defs["session.semantics.params"]).toBeUndefined()
   })
 
   test("an unconfigured model stays null in summaries and agent identity", () => {
@@ -88,11 +92,10 @@ describe("selection contracts", () => {
   })
 })
 
-describe("owned semantic content", () => {
+describe("owned canonical item content", () => {
   test("one tool identity owns structured arguments, lifecycle, and its structured result", () => {
     const tool = {
       id: "tool-1",
-      kind: "agent-tool",
       modelCallId: "mc-1",
       providerCallId: "call_1",
       parentInvocationId: null,
@@ -107,11 +110,11 @@ describe("owned semantic content", () => {
       },
       captures: [],
     }
-    expect(decodes(AgentTool, tool)).toBe(true)
-    expect(decodes(AgentTool, { ...tool, providerCallId: null })).toBe(true)
+    expect(decodes(ToolItem, tool)).toBe(true)
+    expect(decodes(ToolItem, { ...tool, providerCallId: null })).toBe(true)
   })
 
-  test("a successful checkpoint window snapshot retains ordered semantic items and offered definitions", () => {
+  test("a successful checkpoint window snapshot retains ordered diagnostic items and offered definitions", () => {
     const snapshot = {
       id: "snapshot-1",
       modelCallId: "mc-1",
@@ -127,19 +130,19 @@ describe("owned semantic content", () => {
       ],
       items: [
         {
-          kind: "system-message",
+          kind: "system",
           sourceEntryId: "entry-sys",
           contentId: "content-sys",
           byteLength: 40,
         },
         {
-          kind: "developer-message",
+          kind: "developer",
           sourceEntryIds: ["entry-dev"],
           parts: [{ kind: "entry", sourceEntryId: "entry-dev", byteLength: 80 }],
           byteLength: 80,
         },
         {
-          kind: "user-message",
+          kind: "user",
           sourceEntryId: "entry-user",
           byteLength: 12,
           attachments: [],
@@ -227,19 +230,20 @@ describe("owner contracts", () => {
     expect(decodes(OwnerIdentity, { principal, credentialExpiresAt: 10, harnessId: "h1" })).toBe(true)
   })
 
-  test("protocol v2 narrows Sender to token and relay and returns handshake capabilities", () => {
-    expect(PROTOCOL_VERSION).toBe(2)
-    expect(PROTOCOL_VERSIONS).toEqual([2])
+  test("protocol v3 narrows Sender to token and remote and returns handshake capabilities", () => {
+    expect(PROTOCOL_VERSION).toBe(3)
+    expect(PROTOCOL_VERSIONS).toEqual([3])
     expect("auth.exchange" in methods).toBe(false)
     expect("auth.refresh" in methods).toBe(false)
     expect(decodes(Sender, { kind: "token", tokenId: "t1", name: "cli" })).toBe(true)
-    expect(decodes(Sender, { kind: "relay", relayId: "r1", label: "web" })).toBe(true)
+    expect(decodes(Sender, { kind: "remote", remoteId: "r1", label: "web" })).toBe(true)
+    expect(decodes(Sender, { kind: "relay", relayId: "r1", label: "web" })).toBe(false)
     expect(decodes(Sender, { kind: "login", loginId: "l1" })).toBe(false)
     expect(
       decodes(methods["auth.authenticate"].result, {
         principal: { kind: "token", tokenId: "t1", name: "cli" },
-        protocolVersion: 2,
-        supportedVersions: [2],
+        protocolVersion: 3,
+        supportedVersions: [3],
         harnessId: "h-1",
         serverRevision: "rev-1",
         capabilities: {
@@ -254,8 +258,8 @@ describe("owner contracts", () => {
     expect(
       decodes(methods["auth.authenticate"].result, {
         principal: { kind: "token", tokenId: "t1", name: "cli" },
-        protocolVersion: 2,
-        supportedVersions: [2],
+        protocolVersion: 3,
+        supportedVersions: [3],
         harnessId: "h-1",
         serverRevision: "rev-1",
         capabilities: {

@@ -722,23 +722,17 @@
       },
       "description": "Named outbound remote hub connections, each with its WebSocket endpoint URL, protected connector token file, and optional enabled flag."
     },
-    "relayMaxConcurrentStreams": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991,
-      "description": "Maximum concurrent multiplexed virtual JSON-RPC streams over the outbound relay tunnel."
-    },
     "relayMaxFrameBytes": {
       "type": "integer",
       "minimum": 65536,
       "maximum": 9007199254740991,
-      "description": "Maximum UTF-8 byte length of one outbound or inbound relay frame (at least 65536)."
+      "description": "Maximum UTF-8 byte length of one outbound or inbound remote frame (at least 65536)."
     },
     "relayReconnectMaxMs": {
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Maximum backoff delay in milliseconds between transient relay reconnect attempts."
+      "description": "Maximum backoff delay in milliseconds between transient remote reconnect attempts."
     },
     "vendorTelemetryOptIn": {
       "type": "boolean",

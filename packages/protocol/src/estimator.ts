@@ -1,4 +1,4 @@
-import type { ContributionMeasurement, Measurement } from "./semantic.ts"
+import type { ContributionMeasurement, Measurement } from "./diagnostics.ts"
 
 export const ESTIMATOR_METHOD_VERSION = 1
 /** Characters per estimated text token. */

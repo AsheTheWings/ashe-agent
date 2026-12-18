@@ -4,13 +4,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AIMessage, AIMessageChunk, mapChatMessagesToStoredMessages } from "@langchain/core/messages"
 import { Schema } from "effect"
-import { SemanticHistory, SessionEventBody } from "@ashe-agent/protocol"
+import { SessionEventBody, SessionItem, Turn } from "@ashe-agent/protocol"
 import { AttachmentError, AttachmentStore, type UploadLimits } from "../src/content/attachments.ts"
 import { SessionStore } from "../src/sessions/store.ts"
 import { openDatabase } from "../src/store/database.ts"
 import { migrationFiles } from "../src/store/migration-files.ts"
 import { applyMigrations, discoverMigrations, readLedger } from "../src/store/migrations.ts"
-import { AgentHarness, callTools, failWith, gate, hold, say } from "./support/agent.ts"
+import { AgentHarness, callTools, failWith, gate, hold, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const runDir = mkdtempSync(join(tmpdir(), "ashe-agent-semantic-"))
@@ -147,6 +147,7 @@ describe("semantic history migrations", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -240,6 +241,7 @@ describe("semantic history migrations", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -352,6 +354,7 @@ describe("semantic history migrations", () => {
         "0051_session_lifetime_usage.sql",
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
+        "0054_sender_kind_remote.sql",
       ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
@@ -590,7 +593,7 @@ describe("retained attachments and uploads", () => {
       expect(
         manifest.items.some(
           (item: any) =>
-            item.kind === "user-message" &&
+            item.kind === "user" &&
             item.attachments.some((att: any) => att.kind === "representation" && att.content.contentId === digest),
         ),
       ).toBe(true)
@@ -693,29 +696,33 @@ describe("model request boundaries on real persistence", () => {
       h.input(id, "read semantics")
       await h.turnsEnded(id, 1)
       const run = h.hub.store.turns(id)[0]!.runId
-      const original = h.hub.semantics(id)
-      expect(Schema.decodeUnknownExit(SemanticHistory)(original)._tag).toBe("Success")
-      expect(original.snapshots).toHaveLength(2)
-      expect(original.turns).toHaveLength(1)
-      expect(original.entries.some((entry) =>
-        entry.kind === "agent-tool" &&
+      const originalItems = h.hub.itemsList(id, { includeContext: true }).items
+      const originalTurns = h.hub.turnsList(id).turns
+      const originalSnapshots = h.hub.store.conversation.checkpointWindowSnapshots(id)
+      expect(Schema.decodeUnknownExit(Schema.Array(SessionItem))(originalItems)._tag).toBe("Success")
+      expect(Schema.decodeUnknownExit(Schema.Array(Turn))(originalTurns)._tag).toBe("Success")
+      expect(originalSnapshots).toHaveLength(2)
+      expect(originalTurns).toHaveLength(1)
+      expect(originalItems.some((entry) =>
+        entry.kind === "tool" &&
         entry.tool.result?.content.some((part) => part.kind === "text" && part.text === "echoed boundary")
       )).toBe(true)
-      expect(original.snapshots.every((snapshot) => snapshot.items[0]?.kind === "system-message")).toBe(true)
+      expect(originalSnapshots.every((snapshot) => snapshot.items[0]?.kind === "system")).toBe(true)
 
       const fork = h.hub.fork(id, run).id
       await h.restart()
-      const copied = h.hub.semantics(fork)
-      expect(Schema.decodeUnknownExit(SemanticHistory)(copied)._tag).toBe("Success")
-      expect(copied.snapshots.map((snapshot) => snapshot.modelCallId)).toEqual(
-        original.snapshots.map((snapshot) => snapshot.modelCallId),
+      const copiedItems = h.hub.itemsList(fork, { includeContext: true }).items
+      const copiedSnapshots = h.hub.store.conversation.checkpointWindowSnapshots(fork)
+      expect(Schema.decodeUnknownExit(Schema.Array(SessionItem))(copiedItems)._tag).toBe("Success")
+      expect(copiedSnapshots.map((snapshot) => snapshot.modelCallId)).toEqual(
+        originalSnapshots.map((snapshot) => snapshot.modelCallId),
       )
 
       h.model.next(say("rewound"))
       await h.hub.rewind(id, run, undefined, h.sender)
       await waitFor("the rewound turn to settle", () => (!h.hub.isRunning(id) ? true : undefined))
-      expect(h.hub.semantics(id).snapshots).toHaveLength(1)
-      expect(h.hub.semantics(fork).snapshots).toHaveLength(2)
+      expect(h.hub.store.conversation.checkpointWindowSnapshots(id)).toHaveLength(1)
+      expect(h.hub.store.conversation.checkpointWindowSnapshots(fork)).toHaveLength(2)
     } finally {
       await h.cleanup()
     }
@@ -733,8 +740,8 @@ describe("model request boundaries on real persistence", () => {
       h.input(id, "stream then fail")
       await h.turnsEnded(id, 1)
       const events = h.events(id).map((event) => event.event)
-      const partialEvent = events.find((event) => event.type === "TEXT_MESSAGE_CONTENT" && event.delta === "discard this thought")
-      expect(partialEvent?.type).toBe("TEXT_MESSAGE_CONTENT")
+      const partialEvent = events.find((event) => event.type === "ITEM_DELTA" && event.field === "text" && event.delta === "discard this thought")
+      expect(partialEvent?.type).toBe("ITEM_DELTA")
       expect(
         events.some(
           (event) =>
@@ -773,7 +780,7 @@ describe("model request boundaries on real persistence", () => {
           items: Array<Record<string, any>>
         }
         expect(manifest.version).toBe(2)
-        expect(manifest.items[0]).toMatchObject({ kind: "system-message" })
+        expect(manifest.items[0]).toMatchObject({ kind: "system" })
         expect(manifest.tools.some((tool) => tool.name === "echo")).toBe(true)
         expect(manifest).not.toHaveProperty("messages")
         expect(manifest).not.toHaveProperty("contributions")
@@ -799,7 +806,7 @@ describe("model request boundaries on real persistence", () => {
         )
       }
       const firstUser = h.hub.store.conversation.items(id, 1).find((item) => item.kind === "user")!
-      expect((successful[0]!.manifest as any).items.some((item: any) => item.kind === "user-message" && item.sourceEntryId === firstUser.entryId)).toBe(true)
+      expect((successful[0]!.manifest as any).items.some((item: any) => item.kind === "user" && item.sourceEntryId === firstUser.entryId)).toBe(true)
       const boundaries = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ? ORDER BY rowid")
         .all(id)
@@ -874,7 +881,7 @@ describe("model request boundaries on real persistence", () => {
       const users = h.hub.store.conversation.turnItems(id, turn.runId).filter((item) => item.kind === "user")
       expect(users).toHaveLength(2)
       const manifest = h.hub.store.conversation.latestSuccessfulManifest(id)!.manifest as any
-      const systemItem = manifest.items.find((item: any) => item.kind === "system-message")
+      const systemItem = manifest.items.find((item: any) => item.kind === "system")
       expect(systemItem).toBeDefined()
       const message = manifest.measurement.contributions.find(
         (part: any) =>
@@ -883,7 +890,7 @@ describe("model request boundaries on real persistence", () => {
       )
       expect(message).toBeDefined()
       expect(manifest.measurement.contributions.some((part: any) => part.representationIds?.includes(systemItem.contentId))).toBe(true)
-      expect(users.every((user) => manifest.items.some((item: any) => item.kind === "user-message" && item.sourceEntryId === user.entryId))).toBe(true)
+      expect(users.every((user) => manifest.items.some((item: any) => item.kind === "user" && item.sourceEntryId === user.entryId))).toBe(true)
     } finally {
       await h.cleanup()
     }
@@ -951,12 +958,9 @@ describe("model request boundaries on real persistence", () => {
           return JSON.parse(data) as { name: string }
         }),
       ).toMatchObject([{ name: "echo" }, { name: "refuse" }])
-      const results = h
-        .events(id)
-        .map((event) => event.event)
-        .filter((event) => event.type === "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       expect(results).toHaveLength(2)
-      expect(new Set(results.map((event) => (event as { invocationId?: string }).invocationId)).size).toBe(2)
+      expect(new Set(results.map((event) => event.invocationId)).size).toBe(2)
     } finally {
       await h.cleanup()
     }
@@ -992,21 +996,8 @@ describe("model request boundaries on real persistence", () => {
       expect(cancelledRows.every((row) => row.settled_at !== null && row.result_ref !== null)).toBe(true)
       const cancelledPayloads = cancelledRows.map((row) => JSON.parse(h.hub.store.conversation.content(row.result_ref!)!))
       expect(cancelledPayloads).toMatchObject([{ name: "wait", content: expect.stringContaining("after it started") }, { name: "echo", content: expect.stringContaining("before it started") }])
-      expect(
-        new Set(
-          h
-            .events(cancelled)
-            .map((event) => event.event)
-            .filter((event) => event.type === "TOOL_CALL_RESULT")
-            .map((event) => event.invocationId),
-        ).size,
-      ).toBe(2)
-      expect(
-        h.events(cancelled)
-          .map((event) => event.event)
-          .filter((event) => event.type === "TOOL_CALL_RESULT")
-          .every((event) => event.invocationId !== undefined),
-      ).toBe(true)
+      expect(new Set(toolResults(h.events(cancelled)).map((event) => event.invocationId)).size).toBe(2)
+      expect(toolResults(h.events(cancelled)).every((event) => event.invocationId !== undefined)).toBe(true)
 
       const restarted = h.create()
       h.model.next(
@@ -1028,10 +1019,7 @@ describe("model request boundaries on real persistence", () => {
       expect(restartedRows.map((row) => row.name)).toEqual(["wait", "echo"])
       const restartedPayloads = restartedRows.map((row) => JSON.parse(h.hub.store.conversation.content(row.result_ref!)!))
       expect(restartedPayloads).toMatchObject([{ name: "wait", content: expect.stringContaining("after it started") }, { name: "echo", content: expect.stringContaining("before it started") }])
-      const restartedResults = h
-        .events(restarted)
-        .map((event) => event.event)
-        .filter((event) => event.type === "TOOL_CALL_RESULT")
+      const restartedResults = toolResults(h.events(restarted))
       expect(restartedResults).toHaveLength(2)
       expect(new Set(restartedResults.map((event) => event.invocationId)).size).toBe(2)
     } finally {

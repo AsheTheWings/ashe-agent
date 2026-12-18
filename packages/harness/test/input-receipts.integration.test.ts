@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Schema } from "effect"
-import { InputReceiptLookup } from "@ashe-agent/protocol"
+import { InputReceiptLookup, PROTOCOL_VERSION } from "@ashe-agent/protocol"
 import { Client, rewindSession, waitFor } from "./support/cli.ts"
 import { TestServer } from "./support/server.ts"
 
 const connect = async (url: string, token: string) => {
   const client = await Client.connect(url)
-  const auth = await client.request("auth.authenticate", { token, protocolVersion: 2 })
+  const auth = await client.request("auth.authenticate", { token, protocolVersion: PROTOCOL_VERSION })
   if (auth.error !== undefined) throw new Error(auth.error.message)
   return client
 }
@@ -63,12 +63,12 @@ describe("input receipts", () => {
       expect(different.error?.code).toBe(-32005)
       expect(hub.store.eventsAfter(sessionId, 0).filter((event) => event.event.type === "INPUT_WAITING")).toHaveLength(1)
 
-      const started = hub.store.eventsAfter(sessionId, 0).find((event) => event.event.type === "RUN_STARTED")
-      if (started === undefined || started.event.type !== "RUN_STARTED") throw new Error("the turn did not start")
+      const started = hub.store.eventsAfter(sessionId, 0).find((event) => event.event.type === "TURN_STARTED")
+      if (started === undefined || started.event.type !== "TURN_STARTED") throw new Error("the turn did not start")
       const runId = started.event.runId
       server.script.release("hold receipt")
       await waitFor("the held turn", () =>
-        hub.store.eventsAfter(sessionId, 0).some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === runId),
+        hub.store.eventsAfter(sessionId, 0).some((event) => event.event.type === "TURN_FINISHED" && event.event.runId === runId),
       )
 
       await rewindSession(client, { sessionId, runId })
@@ -145,13 +145,13 @@ describe("input receipts", () => {
       check.close()
 
       const hub = await server.hub()
-      const started = hub.store.eventsAfter(sessionId, 0).find((event) => event.event.type === "RUN_STARTED")
-      if (started === undefined || started.event.type !== "RUN_STARTED") throw new Error("the attached turn did not start")
+      const started = hub.store.eventsAfter(sessionId, 0).find((event) => event.event.type === "TURN_STARTED")
+      if (started === undefined || started.event.type !== "TURN_STARTED") throw new Error("the attached turn did not start")
       const runId = started.event.runId
       server.script.release("hold attached")
       server.script.release("hold attached end")
       await waitFor("the attached turn", () =>
-        hub.store.eventsAfter(sessionId, 0).some((event) => event.event.type === "RUN_FINISHED" && event.event.runId === runId)
+        hub.store.eventsAfter(sessionId, 0).some((event) => event.event.type === "TURN_FINISHED" && event.event.runId === runId)
           ? true
           : undefined,
       )

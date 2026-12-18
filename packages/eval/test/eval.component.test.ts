@@ -20,6 +20,9 @@ import {
   runAcpEval,
 } from "../src/index.ts"
 
+const compAuth = (sessionId: string) =>
+  ({ sessionId, title: "untitled", model: { id: "harbor/m1", temperature: null, reasoningEffort: null } }) as const
+
 const writeTrial = (trialDir: string, opts: { readonly taskName: string; readonly reward: number; readonly sessionId: string }) => {
   const outDir = join(trialDir, "agent", "ashe-agent")
   mkdirSync(outDir, { recursive: true })
@@ -30,7 +33,22 @@ const writeTrial = (trialDir: string, opts: { readonly taskName: string; readonl
         sessionId: opts.sessionId,
         seq: 1,
         timestamp: 1_700_000_000_000,
-        event: { type: "INPUT_RECEIVED", inputId: "i1", text: "solve", mode: "queue", sender: { kind: "token", tokenId: "tok-1", name: "eval" } },
+        event: {
+          type: "ITEM_COMPLETED",
+          item: {
+            id: "i1",
+            contentId: "c-i1",
+            position: 1,
+            turnId: "r1",
+            authorship: compAuth(opts.sessionId),
+            ownership: { kind: "local" },
+            createdAt: 1_700_000_000_000,
+            kind: "user",
+            inputId: "i1",
+            sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+            parts: [{ kind: "text", text: "solve" }],
+          },
+        },
       }),
       JSON.stringify({
         sessionId: opts.sessionId,
@@ -42,7 +60,7 @@ const writeTrial = (trialDir: string, opts: { readonly taskName: string; readonl
         sessionId: opts.sessionId,
         seq: 3,
         timestamp: 1_700_000_001_100,
-        event: { type: "TEXT_MESSAGE_CONTENT", modelCallId: "c1", messageId: "m1", delta: "ok" },
+        event: { type: "ITEM_DELTA", modelCallId: "c1", itemId: "m1", field: "text", delta: "ok" },
       }),
     ].join("\n") + "\n",
   )
@@ -168,7 +186,22 @@ describe("@ashe-agent/eval CLI and Harbor directory loaders", () => {
             sessionId: "s-m2",
             seq: 4,
             timestamp: 1_700_000_002_000,
-            event: { type: "INPUT_RECEIVED", inputId: "i2", text: "turn 2", mode: "queue", sender: { kind: "token", tokenId: "tok-1", name: "eval" } },
+            event: {
+              type: "ITEM_COMPLETED",
+              item: {
+                id: "i2",
+                contentId: "c-i2",
+                position: 2,
+                turnId: "r2",
+                authorship: compAuth("s-m2"),
+                ownership: { kind: "local" },
+                createdAt: 1_700_000_002_000,
+                kind: "user",
+                inputId: "i2",
+                sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+                parts: [{ kind: "text", text: "turn 2" }],
+              },
+            },
           }) +
           "\n",
       )
@@ -273,12 +306,31 @@ describe("@ashe-agent/eval CLI and Harbor directory loaders", () => {
           }
           if (method === "session.input") {
             inputCount += 1
+            const mode = (params.mode as "queue" | "steer") ?? "queue"
+            if (mode === "steer") {
+              emit({
+                type: "INPUT_WAITING",
+                inputId: `in-${inputCount}`,
+                text: String(params.text ?? ""),
+                mode: "steer",
+                sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+              })
+            }
             emit({
-              type: "INPUT_RECEIVED",
-              inputId: `in-${inputCount}`,
-              text: String(params.text ?? ""),
-              mode: (params.mode as "queue" | "steer") ?? "queue",
-              sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+              type: "ITEM_COMPLETED",
+              item: {
+                id: `in-${inputCount}`,
+                contentId: `c-in-${inputCount}`,
+                position: inputCount,
+                turnId: `r${inputCount}`,
+                authorship: compAuth(sessionId),
+                ownership: { kind: "local" },
+                createdAt: 1_700_000_000_000 + inputCount,
+                kind: "user",
+                inputId: `in-${inputCount}`,
+                sender: { kind: "token", tokenId: "tok-1", name: "eval" },
+                parts: [{ kind: "text", text: String(params.text ?? "") }],
+              },
             })
             if (inputCount === 1) {
               // Turn 1 asks a clarifying question via QUESTIONS_ACTION
@@ -295,20 +347,96 @@ describe("@ashe-agent/eval CLI and Harbor directory loaders", () => {
             } else if (inputCount === 2) {
               // Clarification answer triggers steered completion
               queueMicrotask(() => {
-                emit({ type: "TEXT_MESSAGE_START", modelCallId: "c1", messageId: "m1", role: "assistant" })
-                emit({ type: "TEXT_MESSAGE_CONTENT", modelCallId: "c1", messageId: "m1", delta: "Implemented JSONL in src/format.ts." })
-                emit({ type: "TEXT_MESSAGE_END", modelCallId: "c1", messageId: "m1" })
-                emit({ type: "RUN_FINISHED", threadId: sessionId, runId: "r1", outcome: { type: "success" } })
+                emit({
+                  type: "ITEM_STARTED",
+                  item: {
+                    id: "m1",
+                    contentId: null,
+                    position: null,
+                    turnId: "r1",
+                    authorship: compAuth(sessionId),
+                    ownership: { kind: "local" },
+                    createdAt: 1_700_000_001_000,
+                    kind: "assistant",
+                    modelCallId: "c1",
+                    parts: [],
+                  },
+                })
+                emit({ type: "ITEM_DELTA", modelCallId: "c1", itemId: "m1", field: "text", delta: "Implemented JSONL in src/format.ts." })
+                emit({ type: "TURN_FINISHED", sessionId, runId: "r1", outcome: { type: "success" } })
               })
             } else {
               // Turn 2 runs a tool call and finishes
               queueMicrotask(() => {
-                emit({ type: "TOOL_CALL_START", modelCallId: "c2", toolCallId: "tc1", toolCallName: "shell_command" })
-                emit({ type: "TOOL_CALL_RESULT", modelCallId: "c2", messageId: "tm1", toolCallId: "tc1", role: "tool", content: "ok", outcome: "success" })
-                emit({ type: "TEXT_MESSAGE_START", modelCallId: "c2", messageId: "m2", role: "assistant" })
-                emit({ type: "TEXT_MESSAGE_CONTENT", modelCallId: "c2", messageId: "m2", delta: "Verified tests pass." })
-                emit({ type: "TEXT_MESSAGE_END", modelCallId: "c2", messageId: "m2" })
-                emit({ type: "RUN_FINISHED", threadId: sessionId, runId: "r2", outcome: { type: "success" } })
+                emit({
+                  type: "ITEM_STARTED",
+                  item: {
+                    id: "it-tc1",
+                    contentId: null,
+                    position: null,
+                    turnId: "r2",
+                    authorship: compAuth(sessionId),
+                    ownership: { kind: "local" },
+                    createdAt: 1_700_000_002_000,
+                    kind: "tool",
+                    tool: {
+                      id: "tc1",
+                      modelCallId: "c2",
+                      providerCallId: "tc1",
+                      parentInvocationId: null,
+                      name: "shell_command",
+                      arguments: { id: "a-tc1", kind: "structured", value: "" },
+                      startedAt: null,
+                      settledAt: null,
+                      outcome: null,
+                      result: null,
+                      captures: [],
+                    },
+                  },
+                })
+                emit({
+                  type: "ITEM_COMPLETED",
+                  item: {
+                    id: "it-tc1",
+                    contentId: "c-tc1",
+                    position: 4,
+                    turnId: "r2",
+                    authorship: compAuth(sessionId),
+                    ownership: { kind: "local" },
+                    createdAt: 1_700_000_002_100,
+                    kind: "tool",
+                    tool: {
+                      id: "tc1",
+                      modelCallId: "c2",
+                      providerCallId: "tc1",
+                      parentInvocationId: null,
+                      name: "shell_command",
+                      arguments: { id: "a-tc1", kind: "structured", value: {} },
+                      startedAt: 1_700_000_002_000,
+                      settledAt: 1_700_000_002_100,
+                      outcome: "success",
+                      result: { content: [{ id: "rt-1", kind: "text", text: "ok" }], structured: null },
+                      captures: [],
+                    },
+                  },
+                })
+                emit({
+                  type: "ITEM_STARTED",
+                  item: {
+                    id: "m2",
+                    contentId: null,
+                    position: null,
+                    turnId: "r2",
+                    authorship: compAuth(sessionId),
+                    ownership: { kind: "local" },
+                    createdAt: 1_700_000_002_200,
+                    kind: "assistant",
+                    modelCallId: "c2",
+                    parts: [],
+                  },
+                })
+                emit({ type: "ITEM_DELTA", modelCallId: "c2", itemId: "m2", field: "text", delta: "Verified tests pass." })
+                emit({ type: "TURN_FINISHED", sessionId, runId: "r2", outcome: { type: "success" } })
               })
             }
             return { inputId: `in-${inputCount}`, receipt: { disposition: "admitted" } }

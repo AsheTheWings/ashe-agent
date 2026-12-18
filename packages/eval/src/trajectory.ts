@@ -248,7 +248,7 @@ interface CallAccumulator {
   readonly reasoningOrder: Array<string>
   readonly reasoningParts: Record<string, Array<string>>
   readonly toolOrder: Array<string>
-  readonly tools: Record<string, { readonly name: string; readonly args: Array<string> }>
+  readonly tools: Record<string, { readonly name: string; readonly args: Array<string>; committedArgs?: unknown }>
   readonly results: Record<string, { readonly content: string; readonly outcome: string | null }>
   discarded: boolean
 }
@@ -297,6 +297,7 @@ export const buildAtifTrajectoryFromArtifacts = (opts: {
   const modelByCallId: Record<string, string> = {}
   const rawItems: Array<RawTimelineItem> = []
   const calls = new Map<string, CallAccumulator>()
+  const itemToToolCall = new Map<string, { readonly callId: string; readonly tcId: string }>()
 
   const ensureCall = (callId: string, timestamp: string | null): CallAccumulator => {
     let call = calls.get(callId)
@@ -332,7 +333,7 @@ export const buildAtifTrajectoryFromArtifacts = (opts: {
 
     switch (body.type) {
       case "SESSION_CREATED":
-      case "RUN_STARTED":
+      case "TURN_STARTED":
       case "SELECTION_CHANGED": {
         const model = body.selection?.model
         if (model) {
@@ -341,24 +342,6 @@ export const buildAtifTrajectoryFromArtifacts = (opts: {
             typeof model.reasoningEffort === "string" && model.reasoningEffort.length > 0
               ? model.reasoningEffort
               : null
-        }
-        break
-      }
-      case "INPUT_RECEIVED": {
-        if (typeof body.text === "string") {
-          rawItems.push({ kind: "user", timestamp: ts, message: body.text })
-        }
-        break
-      }
-      case "DEVELOPER_MESSAGE": {
-        if (Array.isArray(body.components)) {
-          const joined = body.components
-            .map((comp) => (typeof comp?.text === "string" ? comp.text.trim() : ""))
-            .filter((text) => text.length > 0)
-            .join("\n\n")
-          if (joined.length > 0) {
-            rawItems.push({ kind: "system", timestamp: ts, message: joined })
-          }
         }
         break
       }
@@ -373,59 +356,100 @@ export const buildAtifTrajectoryFromArtifacts = (opts: {
         if (call) call.discarded = true
         break
       }
-      case "TEXT_MESSAGE_START": {
-        const call = ensureCall(body.modelCallId, ts)
-        if (!Object.hasOwn(call.textParts, body.messageId)) {
-          call.textOrder.push(body.messageId)
-          call.textParts[body.messageId] = []
+      case "ITEM_STARTED": {
+        const item = body.item
+        if (item.kind === "assistant" && item.modelCallId !== null) {
+          const call = ensureCall(item.modelCallId, ts)
+          if (!Object.hasOwn(call.textParts, item.id)) {
+            call.textOrder.push(item.id)
+            call.textParts[item.id] = []
+          }
+        } else if (item.kind === "reasoning" && item.modelCallId !== null) {
+          const call = ensureCall(item.modelCallId, ts)
+          if (!Object.hasOwn(call.reasoningParts, item.id)) {
+            call.reasoningOrder.push(item.id)
+            call.reasoningParts[item.id] = []
+          }
+        } else if (item.kind === "tool" && item.tool.modelCallId !== null) {
+          const call = ensureCall(item.tool.modelCallId, ts)
+          const tcId = item.tool.providerCallId ?? item.id
+          itemToToolCall.set(item.id, { callId: item.tool.modelCallId, tcId })
+          if (!Object.hasOwn(call.tools, tcId)) {
+            call.toolOrder.push(tcId)
+            call.tools[tcId] = { name: item.tool.name, args: [] }
+          }
         }
         break
       }
-      case "TEXT_MESSAGE_CONTENT": {
+      case "ITEM_DELTA": {
+        if (body.modelCallId === null) break
         const call = ensureCall(body.modelCallId, ts)
-        if (!Object.hasOwn(call.textParts, body.messageId)) {
-          call.textOrder.push(body.messageId)
-          call.textParts[body.messageId] = []
-        }
-        call.textParts[body.messageId]!.push(body.delta)
-        break
-      }
-      case "REASONING_MESSAGE_START": {
-        const call = ensureCall(body.modelCallId, ts)
-        if (!Object.hasOwn(call.reasoningParts, body.messageId)) {
-          call.reasoningOrder.push(body.messageId)
-          call.reasoningParts[body.messageId] = []
-        }
-        break
-      }
-      case "REASONING_MESSAGE_CONTENT": {
-        const call = ensureCall(body.modelCallId, ts)
-        if (!Object.hasOwn(call.reasoningParts, body.messageId)) {
-          call.reasoningOrder.push(body.messageId)
-          call.reasoningParts[body.messageId] = []
-        }
-        call.reasoningParts[body.messageId]!.push(body.delta)
-        break
-      }
-      case "TOOL_CALL_START": {
-        const call = ensureCall(body.modelCallId, ts)
-        if (!Object.hasOwn(call.tools, body.toolCallId)) {
-          call.toolOrder.push(body.toolCallId)
-          call.tools[body.toolCallId] = { name: body.toolCallName, args: [] }
+        if (body.field === "text") {
+          if (!Object.hasOwn(call.textParts, body.itemId)) {
+            call.textOrder.push(body.itemId)
+            call.textParts[body.itemId] = []
+          }
+          call.textParts[body.itemId]!.push(body.delta)
+        } else if (body.field === "reasoning") {
+          if (!Object.hasOwn(call.reasoningParts, body.itemId)) {
+            call.reasoningOrder.push(body.itemId)
+            call.reasoningParts[body.itemId] = []
+          }
+          call.reasoningParts[body.itemId]!.push(body.delta)
+        } else if (body.field === "tool_args") {
+          const mapped = itemToToolCall.get(body.itemId)
+          const tcId = mapped?.tcId ?? body.itemId
+          const tool = call.tools[tcId]
+          if (tool) tool.args.push(body.delta)
         }
         break
       }
-      case "TOOL_CALL_ARGS": {
-        const call = ensureCall(body.modelCallId, ts)
-        const tool = call.tools[body.toolCallId]
-        if (tool) tool.args.push(body.delta)
-        break
-      }
-      case "TOOL_CALL_RESULT": {
-        const call = ensureCall(body.modelCallId, ts)
-        call.results[body.toolCallId] = {
-          content: typeof body.content === "string" ? body.content : JSON.stringify(body.content),
-          outcome: typeof body.outcome === "string" ? body.outcome : null,
+      case "ITEM_COMPLETED": {
+        const item = body.item
+        if (item.kind === "user") {
+          const text = item.parts
+            .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+            .join("\n")
+          rawItems.push({ kind: "user", timestamp: ts, message: text })
+        } else if (item.kind === "developer") {
+          const joined = item.components
+            .map((comp) => (typeof comp?.text === "string" ? comp.text.trim() : ""))
+            .filter((text) => text.length > 0)
+            .join("\n\n")
+          if (joined.length > 0) {
+            rawItems.push({ kind: "system", timestamp: ts, message: joined })
+          }
+        } else if (item.kind === "assistant" && item.modelCallId !== null) {
+          const call = ensureCall(item.modelCallId, ts)
+          const text = item.parts
+            .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+            .join("")
+          if (!Object.hasOwn(call.textParts, item.id)) call.textOrder.push(item.id)
+          call.textParts[item.id] = text.length > 0 ? [text] : []
+        } else if (item.kind === "reasoning" && item.modelCallId !== null) {
+          const call = ensureCall(item.modelCallId, ts)
+          if (!Object.hasOwn(call.reasoningParts, item.id)) call.reasoningOrder.push(item.id)
+          call.reasoningParts[item.id] = item.text.length > 0 ? [item.text] : []
+        } else if (item.kind === "tool" && item.tool.modelCallId !== null) {
+          const call = ensureCall(item.tool.modelCallId, ts)
+          const tcId = item.tool.providerCallId ?? item.id
+          itemToToolCall.set(item.id, { callId: item.tool.modelCallId, tcId })
+          // Register only tool invocations observed before settlement; ignore orphan settled tool results.
+          if (item.tool.outcome === null && !Object.hasOwn(call.tools, tcId)) {
+            call.toolOrder.push(tcId)
+            call.tools[tcId] = { name: item.tool.name, args: [] }
+          }
+          if (Object.hasOwn(call.tools, tcId)) {
+            if (item.tool.arguments.value !== null && item.tool.arguments.value !== undefined) {
+              call.tools[tcId]!.committedArgs = item.tool.arguments.value
+            }
+            if (item.tool.outcome !== null) {
+              const content = (item.tool.result?.content ?? [])
+                .map((part) => (part.kind === "text" ? part.text : `[media: ${part.name}]`))
+                .join("\n")
+              call.results[tcId] = { content, outcome: item.tool.outcome }
+            }
+          }
         }
         break
       }
@@ -469,10 +493,22 @@ export const buildAtifTrajectoryFromArtifacts = (opts: {
       .join("\n\n")
     const toolCalls = call.toolOrder.map((tcId) => {
       const tool = call.tools[tcId]!
+      const rawJoined = tool.args.join("")
+      const resolvedArgs =
+        rawJoined.trim().length > 0
+          ? parseToolArguments(rawJoined)
+          : tool.committedArgs !== undefined &&
+              typeof tool.committedArgs === "object" &&
+              tool.committedArgs !== null &&
+              !Array.isArray(tool.committedArgs)
+            ? (tool.committedArgs as Record<string, unknown>)
+            : tool.committedArgs !== undefined
+              ? { value: tool.committedArgs }
+              : {}
       return {
         tool_call_id: tcId,
         function_name: tool.name,
-        arguments: parseToolArguments(tool.args.join("")),
+        arguments: resolvedArgs,
       }
     })
     const obsResults: Array<Record<string, unknown>> = []

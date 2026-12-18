@@ -3,7 +3,6 @@ import {
   type InputMode,
   type RetainedAttachmentRef,
   type SelectionPatch,
-  type SemanticEntry,
   type Sender,
   type SessionSelection,
 } from "@ashe-agent/protocol"
@@ -20,8 +19,8 @@ export const senderOwner = (sender: Sender): string => {
   switch (sender.kind) {
     case "token":
       return `token:${sender.tokenId}`
-    case "relay":
-      return `remote:${sender.connectionName ?? "default"}:${sender.relayId}`
+    case "remote":
+      return `remote:${sender.connectionName ?? "default"}:${sender.remoteId}`
   }
 }
 
@@ -96,36 +95,6 @@ export const historyFingerprint = (
       }),
     )
     .digest("hex")
-
-/** Bodies larger than this are returned by reference instead of inline in a page. */
-export const SEMANTIC_INLINE_BODY_BYTES = 64 * 1024
-
-export const omitEntryBody = (entry: SemanticEntry): SemanticEntry => {
-  switch (entry.kind) {
-    case "system-message":
-      return { ...entry, content: { ...entry.content, text: "" } }
-    case "developer-message":
-      return { ...entry, components: entry.components.map((component) => ({ ...component, text: "" })) }
-    case "user-message":
-      return { ...entry, parts: [] }
-    case "agent-message":
-      return { ...entry, parts: [] }
-    case "agent-thought":
-      return { ...entry, text: "" }
-    case "agent-tool":
-      return {
-        ...entry,
-        tool: {
-          ...entry.tool,
-          arguments: { ...entry.tool.arguments, value: null },
-          result:
-            entry.tool.result === null
-              ? null
-              : { ...entry.tool.result, content: [], structured: null },
-        },
-      }
-  }
-}
 
 export const turnOutcome = (status: string): "completed" | "failed" | "cancelled" | "interrupted" | null =>
   status === "running" ? null : status === "finished" ? "completed" : (status as "failed" | "cancelled" | "interrupted")

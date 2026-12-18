@@ -10,11 +10,13 @@ import {
   Model,
   PreferredSettings,
   ProtocolVersion,
+  ResolvedPermissionRule,
   SelectionPatch,
   Sender,
   Seq,
   SessionSelection,
   SessionSummary,
+  SessionTimelines,
   Timestamp,
   Title,
   TitleSettings,
@@ -25,7 +27,14 @@ import {
   ClientToolDeclaration,
   ClientToolOutcome,
 } from "./client-primitives.ts"
+import {
+  CheckpointWindowSnapshot,
+  CheckpointWindowSnapshotSummary,
+  CheckpointWindowSummary,
+  ModelCallUsage,
+} from "./diagnostics.ts"
 import { SessionEvent } from "./events.ts"
+import { SessionItem, Turn } from "./items.ts"
 import {
   ApprovalGrant,
   PathCompletionResult,
@@ -34,18 +43,6 @@ import {
   StagePathResult,
   UploadStatus,
 } from "./owner.ts"
-import {
-  CheckpointWindowSnapshot,
-  CheckpointWindowSnapshotSummary,
-  CheckpointWindowSummary,
-  ModelCallUsage,
-  ResolvedPermissionRule,
-  SemanticEntry,
-  SemanticHistory,
-  SemanticPageEntry,
-  SessionTimelines,
-  Turn,
-} from "./semantic.ts"
 
 /** An object with no fields this protocol defines; unknown fields are ignored. */
 const Empty = Schema.Record(Schema.String, Schema.Unknown)
@@ -267,31 +264,6 @@ export const SessionTitleView = Schema.Struct({
 
 export type SessionTitleView = typeof SessionTitleView.Type
 
-/** The bounded semantic collection a page request selects. */
-export const SemanticPageObject = Schema.Literals(["turns", "entries"])
-
-export type SemanticPageObject = typeof SemanticPageObject.Type
-
-/** A bounded revision-bound page of one semantic collection. */
-export const SemanticPage = Schema.Union([
-  Schema.Struct({
-    object: Schema.Literal("turns"),
-    revision: Id,
-    items: Schema.Array(Turn),
-    nextCursor: Schema.NullOr(Id),
-    latestCheckpointWindowSnapshotId: Schema.NullOr(Id),
-  }),
-  Schema.Struct({
-    object: Schema.Literal("entries"),
-    revision: Id,
-    items: Schema.Array(SemanticPageEntry),
-    nextCursor: Schema.NullOr(Id),
-    latestCheckpointWindowSnapshotId: Schema.NullOr(Id),
-  }),
-])
-
-export type SemanticPage = typeof SemanticPage.Type
-
 /** One authenticated chunk of a retained producer capture. */
 export const RetainedCapture = Schema.Struct({
   sessionId: Id,
@@ -499,35 +471,52 @@ export const methods = {
       currentTurnId: Schema.NullOr(Id),
     }),
   ),
-  /** Canonical semantic content and successful checkpoint window snapshots for owner analysis. */
-  "session.semantics": method(Schema.Struct({ sessionId: Id }), SemanticHistory),
-  /** One bounded page of turns or typed entries. */
-  "session.semantics.page": method(
+  /** Bounded page of canonical committed conversation items; omits system and developer items unless `includeContext` is true. */
+  "session.items.list": method(
     Schema.Struct({
       sessionId: Id,
-      object: SemanticPageObject,
+      revision: Schema.optionalKey(Id),
+      cursor: Schema.optionalKey(Id),
+      direction: Schema.optionalKey(Schema.Literals(["forward", "backward"])),
+      limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+      includeContext: Schema.optionalKey(Schema.Boolean),
+    }),
+    Schema.Struct({
+      revision: Id,
+      items: Schema.Array(SessionItem),
+      nextCursor: Schema.NullOr(Id),
+    }),
+  ),
+  /** Reads one canonical committed conversation item by its stable `itemId`. */
+  "session.items.get": method(
+    Schema.Struct({ sessionId: Id, itemId: Id }),
+    Schema.Struct({ item: SessionItem }),
+  ),
+  /** Bounded page of immutable session turns. */
+  "session.turns.list": method(
+    Schema.Struct({
+      sessionId: Id,
       revision: Schema.optionalKey(Id),
       cursor: Schema.optionalKey(Id),
       direction: Schema.optionalKey(Schema.Literals(["forward", "backward"])),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
     }),
-    SemanticPage,
+    Schema.Struct({
+      revision: Id,
+      turns: Schema.Array(Turn),
+      nextCursor: Schema.NullOr(Id),
+    }),
   ),
-  /** Reads one typed entry body a page omitted. */
-  "session.semantics.body": method(
-    Schema.Struct({ sessionId: Id, entryId: Id, contentId: Id }),
-    Schema.Struct({ entry: SemanticEntry }),
-  ),
-  /** Lists all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
-  "session.checkpointWindows.list": method(
+  /** Diagnostic list of all checkpoint windows of a session with snapshot counts and latest snapshot ids. */
+  "diagnostics.checkpointWindows.list": method(
     Schema.Struct({ sessionId: Id }),
     Schema.Struct({
       checkpointWindows: Schema.Array(CheckpointWindowSummary),
       latestSnapshotId: Schema.NullOr(Id),
     }),
   ),
-  /** Lists bounded checkpoint window snapshot summaries, optionally scoped to one checkpoint window. */
-  "session.checkpointWindows.snapshots": method(
+  /** Diagnostic list of bounded checkpoint window snapshot summaries, optionally scoped to one checkpoint window. */
+  "diagnostics.checkpointWindows.snapshots": method(
     Schema.Struct({
       sessionId: Id,
       checkpointWindowPosition: Schema.optionalKey(Seq),
@@ -541,8 +530,8 @@ export const methods = {
       latestSnapshotId: Schema.NullOr(Id),
     }),
   ),
-  /** Reads one successful checkpoint window snapshot by snapshot identity or generating model call identity. */
-  "session.checkpointWindows.snapshot": method(
+  /** Diagnostic read of one successful checkpoint window snapshot by snapshot id or generating model call id. */
+  "diagnostics.checkpointWindows.snapshot": method(
     Schema.Union([
       Schema.Struct({ sessionId: Id, snapshotId: Id }),
       Schema.Struct({ sessionId: Id, modelCallId: Id }),
@@ -554,8 +543,8 @@ export const methods = {
     Schema.Struct({ sessionId: Id }),
     SessionTimelines,
   ),
-  /** Stored provider usage for one bounded set of model calls. */
-  "session.modelCalls.usage": method(
+  /** Diagnostic read of stored provider usage for one bounded set of model calls. */
+  "diagnostics.modelCalls.usage": method(
     Schema.Struct({
       sessionId: Id,
       modelCallIds: Schema.Array(Id).check(Schema.isMaxLength(100)),

@@ -13,7 +13,7 @@ import { AttachmentMedia } from "../src/content/media.ts"
 import { boundedPreview, observeToolResult, type ContentPolicy } from "../src/content/retention.ts"
 import type { Item } from "../src/sessions/conversation.ts"
 import { fileReadTool } from "../src/tools/file/read-tool.ts"
-import { AgentHarness, callTools, configuredModel, say } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, say, toolResults, userItems } from "./support/agent.ts"
 
 const policy: ContentPolicy = { collectionBytes: 1_024, previewLines: 2, previewBytes: 32 }
 
@@ -519,10 +519,7 @@ describe("content measurement and retention", () => {
       )
       h.input(session, "read it")
       await h.turnsEnded(session, 2)
-      const result = h.events(session)
-        .map((event) => event.event)
-        .filter((event) => event.type === "TOOL_CALL_RESULT")
-        .at(-1)
+      const result = toolResults(h.events(session)).at(-1)
       expect(String(result?.content)).toContain("TAIL-RETAINED")
     } finally {
       await h.cleanup()
@@ -596,10 +593,7 @@ describe("content measurement and retention", () => {
       h.model.next(callTools([{ name: "oversized", args: {} }]), say("done"))
       h.input(session, "retain")
       await h.turnsEnded(session, 1)
-      const result = h.events(session).find(({ event }) => event.type === "TOOL_CALL_RESULT")!.event as {
-        content: unknown
-        outcome: string
-      }
+      const result = toolResults(h.events(session))[0]!
       expect(result).toMatchObject({ outcome: "success" })
       expect(String(result.content)).toContain("Full captured text is retained at references/")
       const reference = h.db.query<{ name: string; content_sha256: string }, [string]>(
@@ -627,7 +621,7 @@ describe("content measurement and retention", () => {
       h.model.next(callTools([{ name: "write", args: {} }]), say("done"))
       h.input(session, "produce retained output")
       await h.turnsEnded(session, 1)
-      const run = h.events(session).flatMap((event) => event.event.type === "RUN_STARTED" ? [event.event.runId] : [])[0]!
+      const run = h.events(session).flatMap((event) => event.event.type === "TURN_STARTED" ? [event.event.runId] : [])[0]!
       const row = h.db.query<{ entry_id: string; name: string }, [string]>(
         "SELECT entry_id, name FROM content_references WHERE session_id = ?",
       ).get(session)!
@@ -654,7 +648,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("first"), say("second"))
       h.hub.input(session, "inspect diagram", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1)
-      const firstRun = h.events(session).flatMap((event) => (event.event.type === "RUN_STARTED" ? [event.event.runId] : []))[0]!
+      const firstRun = h.events(session).flatMap((event) => (event.event.type === "TURN_STARTED" ? [event.event.runId] : []))[0]!
       await h.hub.rewind(session, firstRun, undefined, h.sender)
       await h.turnsEnded(session, 1)
       const waitingAfterRewind = h
@@ -730,11 +724,11 @@ describe("content measurement and retention", () => {
         metadata: { renderer: "pdfium-wasm" },
       })
 
-      const snapshot = h.hub.semantics(session).snapshots[0]!
+      const snapshot = h.hub.store.conversation.checkpointWindowSnapshots(session)[0]!
       expect(
         snapshot.items.some(
           (item) =>
-            item.kind === "developer-message" &&
+            item.kind === "developer" &&
             item.parts.some((part) => part.kind === "component" && part.component.type === "attachments"),
         ),
       ).toBe(true)
@@ -874,7 +868,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("must not run"))
       h.hub.input(session, "inspect", "steer", h.sender, { attachments: [ref] })
       await h.turnsEnded(session, 1)
-      expect(h.events(session).some(({ event }) => event.type === "RUN_ERROR")).toBe(true)
+      expect(h.events(session).some(({ event }) => event.type === "TURN_ERROR")).toBe(true)
       expect(h.db.query<{ n: number }, [string]>( "SELECT count(*) AS n FROM attachment_references WHERE session_id = ?" ).get(session)).toEqual({ n: 1 })
       expect(h.hub.attachments.attachment(ref.attachmentId)).not.toBeNull()
     } finally {
@@ -1040,7 +1034,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("done"))
       h.hub.input(session, "read orchard", "steer", h.sender)
       await h.turnsEnded(session, 1)
-      const resultEvent = h.events(session).find(({ event }) => event.type === "TOOL_CALL_RESULT")
+      const resultEvent = toolResults(h.events(session))[0]
       expect(JSON.stringify(resultEvent)).toContain("base64-byte media limit")
     } finally {
       await h.cleanup()
@@ -1112,7 +1106,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("tightened without omission"))
       h.hub.input(session, "third screenshot", "steer", h.sender, { attachments: [img2] })
       await h.turnsEnded(session, 3)
-      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(3)
+      expect(h.events(session).filter(({ event }) => event.type === "TURN_FINISHED")).toHaveLength(3)
       expect(converter.imageCalls.some((call) => call.policy.maxBytes < 96 * 1024)).toBe(true)
       expect(JSON.stringify(h.model.last().messages)).not.toContain("omitted to stay within the request media byte budget")
 
@@ -1279,7 +1273,7 @@ describe("content measurement and retention", () => {
       h.model.next(callTools([{ id: "pair-1", name: "two_images", args: {} }]), say("turn 2"))
       h.hub.input(session, "turn 2", "steer", h.sender)
       await h.turnsEnded(session, 2)
-      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(2)
+      expect(h.events(session).filter(({ event }) => event.type === "TURN_FINISHED")).toHaveLength(2)
 
       // Turn 3: attach a 100 KiB current image (compresses to 60 KiB); combined with Turn 2's historical tool image (60 KiB) = 120 KiB > 90 KiB.
       // Pass 1 tightens or Pass 2 omits Turn 2's historical tool image with a text/plain image-omitted ref (never corrupting contents[imgBDigest]).
@@ -1288,7 +1282,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("turn 3 succeeded"))
       h.hub.input(session, "turn 3", "steer", h.sender, { attachments: [currImg] })
       await h.turnsEnded(session, 3)
-      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(3)
+      expect(h.events(session).filter(({ event }) => event.type === "TURN_FINISHED")).toHaveLength(3)
       const turn3Payload = JSON.stringify(h.model.last().messages)
       expect(turn3Payload).toContain("omitted to stay within the request media byte budget")
       // Verify imgB's original digest in contents was never overwritten with text/plain placeholder bytes.
@@ -1307,7 +1301,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("must not run"))
       h.hub.input(session, "too large alone", "steer", h.sender, { attachments: [c1, c2, c3] })
       await h.turnsEnded(session, 4)
-      const errorEvent = h.events(session).find(({ event }) => event.type === "RUN_ERROR")?.event as { message: string } | undefined
+      const errorEvent = h.events(session).find(({ event }) => event.type === "TURN_ERROR")?.event as { message: string } | undefined
       expect(errorEvent?.message).toContain("request media limit")
     } finally {
       await h.cleanup()
@@ -1364,7 +1358,7 @@ describe("content measurement and retention", () => {
       h.model.next(say("read tightened pdf pages"))
       h.hub.input(session, "inspect pages", "steer", h.sender, { attachments: [pdfRef] })
       await h.turnsEnded(session, 1)
-      expect(h.events(session).filter(({ event }) => event.type === "RUN_FINISHED")).toHaveLength(1)
+      expect(h.events(session).filter(({ event }) => event.type === "TURN_FINISHED")).toHaveLength(1)
       expect(optimizeCalls).toBe(2)
       const payload = JSON.stringify(h.model.last().messages)
       expect(payload).toContain("image/webp")
@@ -1387,7 +1381,7 @@ describe("content measurement and retention", () => {
       expect(firstMeta.renderer).toBe("bun-image")
       expect(firstMeta.rendererVersion).toBeUndefined()
 
-      const inputId = (h.events(session).find(({ event }) => event.type === "INPUT_RECEIVED")!.event as { inputId: string }).inputId
+      const inputId = userItems(h.events(session))[0]!.inputId
       const retained = h.hub.store.conversation.retainedContent(session, firstTightened.content_sha256, inputId)!
       expect(retained.representations[0]).toMatchObject({
         representationId: firstTightened.representation_id,

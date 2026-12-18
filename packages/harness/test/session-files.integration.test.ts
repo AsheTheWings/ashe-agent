@@ -23,7 +23,7 @@ import { join } from "node:path"
 import type { SessionEvent } from "@ashe-agent/protocol"
 import { SCRATCH_FORK_MAX_BYTES } from "../src/context/constants.ts"
 import { removeTree, sha256 } from "../src/sessions/files.ts"
-import { AgentHarness, callTools, gate, hold, messageText, say, type Reply } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, hold, messageText, say, userItems, type Reply } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 import { contextHarness, windowModel } from "./support/context.ts"
 
@@ -44,7 +44,7 @@ const withHarness = async (body: (h: AgentHarness) => Promise<void>) => {
 
 const ofType = (events: ReadonlyArray<SessionEvent>, type: string) =>
   (events.map((event) => event.event) as Array<any>).filter((event) => event.type === type)
-const runIds = (h: AgentHarness, id: string) => ofType(h.events(id), "RUN_STARTED").map((event) => event.runId as string)
+const runIds = (h: AgentHarness, id: string) => ofType(h.events(id), "TURN_STARTED").map((event) => event.runId as string)
 const lastText = (h: AgentHarness) => h.model.last().messages.map(messageText).join("\n")
 
 /** A reply that runs `act` when the model call arrives, as the turn's own tool work would, then says `text`. */
@@ -57,7 +57,7 @@ const doing =
 
 /** Runs one turn of `text` in `id`, doing `act` during it. */
 const turn = async (h: AgentHarness, id: string, text: string, act: () => void = () => {}) => {
-  const ended = ofType(h.events(id), "RUN_FINISHED").length + ofType(h.events(id), "RUN_ERROR").length
+  const ended = ofType(h.events(id), "TURN_FINISHED").length + ofType(h.events(id), "TURN_ERROR").length
   h.model.next(doing(act))
   h.input(id, text)
   await h.turnsEnded(id, ended + 1)
@@ -110,7 +110,7 @@ describe("snapshots and restores", () => {
       h.model.next(hold(running.promise, say("first")), say("rerun"))
       h.input(id, "first")
       await h.calls(1)
-      const firstRun = (h.events(id).find(({ event }) => event.type === "RUN_STARTED")!.event as any).runId
+      const firstRun = (h.events(id).find(({ event }) => event.type === "TURN_STARTED")!.event as any).runId
       await expect(h.hub.rewind(id, "missing-run", undefined, h.sender)).rejects.toThrow("no turn missing-run")
       expect(h.hub.isRunning(id)).toBe(true)
 
@@ -122,8 +122,8 @@ describe("snapshots and restores", () => {
       await h.turnsEnded(id, 1)
       const rewound = h.events(id).find(({ event }) => event.type === "SESSION_REWOUND")!.event as any
       expect(rewound.clearedInputIds).toHaveLength(1)
-      expect(h.events(id).some(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "queued")).toBe(false)
-      expect(h.events(id).some(({ event }) => event.type === "INPUT_RECEIVED" && event.text === "late")).toBe(false)
+      expect(userItems(h.events(id)).some((item) => item.text === "queued")).toBe(false)
+      expect(userItems(h.events(id)).some((item) => item.text === "late")).toBe(false)
     })
   })
 
@@ -134,7 +134,7 @@ describe("snapshots and restores", () => {
       h.model.next(hold(running.promise, say("first")))
       h.input(id, "first")
       await h.calls(1)
-      const firstRun = (h.events(id).find(({ event }) => event.type === "RUN_STARTED")!.event as any).runId
+      const firstRun = (h.events(id).find(({ event }) => event.type === "TURN_STARTED")!.event as any).runId
       const files = h.hub.store.files as any
       const snapshot = files.snapshot
       files.snapshot = () => {
@@ -162,11 +162,11 @@ describe("snapshots and restores", () => {
       h.input(steering, "steer")
       first.open()
       await h.turnsEnded(steering, 2)
-      const steeringRun = (h.events(steering).filter(({ event }) => event.type === "RUN_STARTED")[1]!.event as any).runId
+      const steeringRun = (h.events(steering).filter(({ event }) => event.type === "TURN_STARTED")[1]!.event as any).runId
       expect(readResearch(h, steering)).toEqual({ "a.md": "A2" })
       h.hub.rewind(steering, steeringRun, undefined, h.sender)
       await waitFor("the steering rerun", () =>
-        h.events(steering).some(({ event }) => event.type === "RUN_STARTED" && event.runId !== steeringRun) &&
+        h.events(steering).some(({ event }) => event.type === "TURN_STARTED" && event.runId !== steeringRun) &&
         !h.hub.isRunning(steering)
           ? true
           : undefined,
@@ -226,7 +226,7 @@ describe("snapshots and restores", () => {
       } finally {
         socket.stop(true)
       }
-      expect(ofType(h.events(id), "RUN_FINISHED")).toHaveLength(1)
+      expect(ofType(h.events(id), "TURN_FINISHED")).toHaveLength(1)
       expect(h.hub.store.files.snapshot(id, runIds(h, id)[0]!)).toEqual([])
       removeTree(join(research(h, id), "locked.md"))
       rmSync(join(research(h, id), "socket.md"), { force: true })
@@ -319,7 +319,7 @@ describe("snapshots and restores", () => {
       h.input(id, "later", "queue")
       await h.turnsEnded(id, 4)
       expect(seen).toEqual({ "a.md": "A1" })
-      expect(ofType(h.events(id), "INPUT_RECEIVED").map((event) => event.text)).toEqual(["t1", "t2 edited", "meanwhile", "later"])
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual(["t1", "t2 edited", "meanwhile", "later"])
     })
   })
 
@@ -359,7 +359,7 @@ describe("snapshots and restores", () => {
       h.model.next(say("rerun"), say("later"))
       h.input(id, "later", "queue")
       await h.turnsEnded(id, 3)
-      expect(ofType(h.events(id), "INPUT_RECEIVED").map((event) => event.text)).toEqual(["t1", "t2", "later"])
+      expect(userItems(h.events(id)).map((event) => event.text)).toEqual(["t1", "t2", "later"])
       expect(h.model.calls.slice(-2).map(({ call }) => call.messages.map(messageText).join("\n")).join("\n")).not.toContain("Timelines Restored")
       expect(h.hub.store.files.generations(id).timelinesRestore).toBe(0)
     })
@@ -408,11 +408,11 @@ describe("snapshots and restores", () => {
       h.hub.sendNowWaitingInput(running, heldInput.inputId)
       await h.turnsEnded(running, 3)
       const types = h.types(running)
-      expect(types.indexOf("RUN_STARTED", types.indexOf("RUN_INTERRUPTED"))).toBeGreaterThan(types.indexOf("RUN_INTERRUPTED"))
+      expect(types.indexOf("TURN_STARTED", types.indexOf("TURN_INTERRUPTED"))).toBeGreaterThan(types.indexOf("TURN_INTERRUPTED"))
       expect(h.hub.store.files.pendingRestore(restoring)).toBeNull()
       const restored = h.model.calls.map(({ call }) => call.messages.map(messageText).join("\n")).find((text) => text.includes("# Timelines Restored"))!
       expect(restored).toContain("These files in `timelines/` changed outside ContextManagement: `timelines/stray.md`.")
-      expect(ofType(h.events(mismatched), "RUN_STARTED").at(-1)).toMatchObject({ cause: "notification", userMessageIds: [] })
+      expect(ofType(h.events(mismatched), "TURN_STARTED").at(-1)).toMatchObject({ cause: "notification", userMessageIds: [] })
       expect(readdirSync(join(h.sessionDir(mismatched), "timelines"))).toEqual(["timeline.md"])
     })
   })

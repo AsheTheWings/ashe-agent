@@ -251,8 +251,8 @@ class FakeHarnessPort implements AcpHarnessPort {
           rec.activeTurnId = null
           if (wasBusy && prevTurn !== null) {
             this.emitEvent(p.sessionId, {
-              type: "RUN_FINISHED",
-              threadId: p.sessionId,
+              type: "TURN_FINISHED",
+              sessionId: p.sessionId,
               runId: prevTurn,
               outcome: { type: "cancelled" },
             })
@@ -302,26 +302,69 @@ describe("@ashe-agent/acp component tests", () => {
     port.onInput = (params) => {
       turn += 1
       const rec = port.sessions.get(params.sessionId)!
-      port.emitEvent(params.sessionId, { type: "REASONING_MESSAGE_CONTENT", modelCallId: `m${turn}`, messageId: `r${turn}`, delta: "checking" })
-      port.emitEvent(params.sessionId, { type: "TOOL_CALL_START", modelCallId: `m${turn}`, toolCallId: `tc-${turn}`, toolCallName: "shell_command" })
-      port.emitEvent(params.sessionId, { type: "TOOL_CALL_ARGS", modelCallId: `m${turn}`, toolCallId: `tc-${turn}`, delta: '{"cmd":"pwd"}' })
-      port.emitEvent(params.sessionId, { type: "TOOL_CALL_END", modelCallId: `m${turn}`, toolCallId: `tc-${turn}` })
+      const auth = { sessionId: params.sessionId, title: "untitled", model: { id: "m", temperature: null, reasoningEffort: null } } as const
+      const own = { kind: "local" } as const
+      port.emitEvent(params.sessionId, { type: "ITEM_DELTA", modelCallId: `m${turn}`, itemId: `r${turn}`, field: "reasoning", delta: "checking" })
       port.emitEvent(params.sessionId, {
-        type: "TOOL_CALL_RESULT",
-        modelCallId: `m${turn}`,
-        messageId: `tm-${turn}`,
-        toolCallId: `tc-${turn}`,
-        role: "tool",
-        content: "/workspace\n",
-        outcome: "success",
+        type: "ITEM_STARTED",
+        item: {
+          id: `it-tc-${turn}`,
+          contentId: null,
+          position: null,
+          turnId: `turn-${turn}`,
+          authorship: auth,
+          ownership: own,
+          createdAt: 1,
+          kind: "tool",
+          tool: {
+            id: `tc-${turn}`,
+            modelCallId: `m${turn}`,
+            providerCallId: `tc-${turn}`,
+            parentInvocationId: null,
+            name: "shell_command",
+            arguments: { id: `arg-${turn}`, kind: "structured", value: "" },
+            startedAt: null,
+            settledAt: null,
+            outcome: null,
+            result: null,
+            captures: [],
+          },
+        },
       })
-      port.emitEvent(params.sessionId, { type: "TEXT_MESSAGE_CONTENT", modelCallId: `m${turn}`, messageId: `a${turn}`, delta: `Reply ${turn}: ${params.text}` })
+      port.emitEvent(params.sessionId, { type: "ITEM_DELTA", modelCallId: `m${turn}`, itemId: `it-tc-${turn}`, field: "tool_args", delta: '{"cmd":"pwd"}' })
+      port.emitEvent(params.sessionId, {
+        type: "ITEM_COMPLETED",
+        item: {
+          id: `it-tc-${turn}`,
+          contentId: `c-tc-${turn}`,
+          position: 1,
+          turnId: `turn-${turn}`,
+          authorship: auth,
+          ownership: own,
+          createdAt: 2,
+          kind: "tool",
+          tool: {
+            id: `tc-${turn}`,
+            modelCallId: `m${turn}`,
+            providerCallId: `tc-${turn}`,
+            parentInvocationId: null,
+            name: "shell_command",
+            arguments: { id: `arg-${turn}`, kind: "structured", value: { cmd: "pwd" } },
+            startedAt: 1,
+            settledAt: 2,
+            outcome: "success",
+            result: { content: [{ id: `rt-${turn}`, kind: "text", text: "/workspace\n" }], structured: null },
+            captures: [],
+          },
+        },
+      })
+      port.emitEvent(params.sessionId, { type: "ITEM_DELTA", modelCallId: `m${turn}`, itemId: `a${turn}`, field: "text", delta: `Reply ${turn}: ${params.text}` })
       port.emitEvent(params.sessionId, { type: "MODEL_CALL_COMMITTED", runId: `turn-${turn}`, modelCallId: `m${turn}`, snapshotId: `snap-${turn}` })
       rec.busy = false
       rec.activeTurnId = null
       rec.inputTokens = 1_500 * turn
       rec.outputTokens = 250 * turn
-      port.emitEvent(params.sessionId, { type: "RUN_FINISHED", threadId: params.sessionId, runId: `turn-${turn}`, outcome: { type: "success" } })
+      port.emitEvent(params.sessionId, { type: "TURN_FINISHED", sessionId: params.sessionId, runId: `turn-${turn}`, outcome: { type: "success" } })
     }
 
     const runtime = createAcpAgent({ port, version: "rev-test", permissionPolicy: "always" })
@@ -409,24 +452,35 @@ describe("@ashe-agent/acp component tests", () => {
 
   test("forwards permission requests, surfaces questions for next-turn repliedByMessage, and supports session/load replay", async () => {
     const port = new FakeHarnessPort()
+    const preAuth = { sessionId: "pre-existing", title: "untitled", model: { id: "m", temperature: null, reasoningEffort: null } } as const
+    const localOwn = { kind: "local" } as const
     port.seedSession("pre-existing", "/repo", [
       {
         sessionId: "pre-existing",
         seq: 1,
         timestamp: 1_700_000_000_001,
         event: {
-          type: "INPUT_RECEIVED",
-          inputId: "in-old",
-          text: "Old question",
-          mode: "queue",
-          sender: { kind: "token", tokenId: "t", name: "acp" },
+          type: "ITEM_COMPLETED",
+          item: {
+            id: "in-old",
+            contentId: "c-in-old",
+            position: 1,
+            turnId: "t0",
+            authorship: preAuth,
+            ownership: localOwn,
+            createdAt: 1_700_000_000_001,
+            kind: "user",
+            inputId: "in-old",
+            sender: { kind: "token", tokenId: "t", name: "acp" },
+            parts: [{ kind: "text", text: "Old question" }],
+          },
         },
       },
       {
         sessionId: "pre-existing",
         seq: 2,
         timestamp: 1_700_000_000_002,
-        event: { type: "TEXT_MESSAGE_CONTENT", modelCallId: "m0", messageId: "a0", delta: "Old answer" },
+        event: { type: "ITEM_DELTA", modelCallId: "m0", itemId: "a0", field: "text", delta: "Old answer" },
       },
     ])
 
@@ -435,10 +489,30 @@ describe("@ashe-agent/acp component tests", () => {
       stage += 1
       if (stage === 1) {
         port.emitEvent(params.sessionId, {
-          type: "TOOL_CALL_START",
-          modelCallId: "m1",
-          toolCallId: "tc-perm-1",
-          toolCallName: "shell_command",
+          type: "ITEM_STARTED",
+          item: {
+            id: "it-tc-perm-1",
+            contentId: null,
+            position: null,
+            turnId: "turn-1",
+            authorship: preAuth,
+            ownership: localOwn,
+            createdAt: 1,
+            kind: "tool",
+            tool: {
+              id: "tc-perm-1",
+              modelCallId: "m1",
+              providerCallId: "tc-perm-1",
+              parentInvocationId: null,
+              name: "shell_command",
+              arguments: { id: "a-perm-1", kind: "structured", value: "" },
+              startedAt: null,
+              settledAt: null,
+              outcome: null,
+              result: null,
+              captures: [],
+            },
+          },
         })
         port.emitEvent(params.sessionId, {
           type: "PERMISSION_REQUESTED",
@@ -480,10 +554,10 @@ describe("@ashe-agent/acp component tests", () => {
           },
         })
       } else if (params.actionId === "act-q") {
-        port.emitEvent(params.sessionId, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "m2", messageId: "a2", delta: "Using YAML." })
+        port.emitEvent(params.sessionId, { type: "ITEM_DELTA", modelCallId: "m2", itemId: "a2", field: "text", delta: "Using YAML." })
         rec.busy = false
         rec.activeTurnId = null
-        port.emitEvent(params.sessionId, { type: "RUN_FINISHED", threadId: params.sessionId, runId: "turn-2", outcome: { type: "success" } })
+        port.emitEvent(params.sessionId, { type: "TURN_FINISHED", sessionId: params.sessionId, runId: "turn-2", outcome: { type: "success" } })
       }
     }
 
@@ -551,18 +625,18 @@ describe("@ashe-agent/acp component tests", () => {
       if (mode === "retry") {
         rec.busy = false
         rec.canRetry = true
-        port.emitEvent(params.sessionId, { type: "RUN_ERROR", runId: "turn-1", message: "transient upstream reset" })
+        port.emitEvent(params.sessionId, { type: "TURN_ERROR", runId: "turn-1", message: "transient upstream reset" })
       } else {
         cancelTurnStartedResolve?.()
       }
     }
     port.onRetry = (sessionId) => {
       const rec = port.sessions.get(sessionId)!
-      port.emitEvent(sessionId, { type: "TEXT_MESSAGE_CONTENT", modelCallId: "m-retry", messageId: "a-retry", delta: "Recovered" })
+      port.emitEvent(sessionId, { type: "ITEM_DELTA", modelCallId: "m-retry", itemId: "a-retry", field: "text", delta: "Recovered" })
       port.emitEvent(sessionId, { type: "MODEL_CALL_COMMITTED", runId: "turn-1", modelCallId: "m-retry", snapshotId: "s-retry" })
       rec.busy = false
       rec.activeTurnId = null
-      port.emitEvent(sessionId, { type: "RUN_FINISHED", threadId: sessionId, runId: "turn-1", outcome: { type: "success" } })
+      port.emitEvent(sessionId, { type: "TURN_FINISHED", sessionId, runId: "turn-1", outcome: { type: "success" } })
     }
 
     const runtime = createAcpAgent({
@@ -589,7 +663,7 @@ describe("@ashe-agent/acp component tests", () => {
       await ctx.request(methods.agent.initialize, { protocolVersion: 1 })
       const { sessionId } = await ctx.request(methods.agent.session.new, { cwd: "/app", mcpServers: [] })
 
-      // Transient RUN_ERROR recovers via retry
+      // Transient TURN_ERROR recovers via retry
       const res1 = await ctx.request(methods.agent.session.prompt, {
         sessionId,
         prompt: [{ type: "text", text: "Retry test" }],
@@ -688,7 +762,7 @@ describe("@ashe-agent/acp component tests", () => {
     await runtime.dispose()
   })
 
-  test("processes queued RUN_ERROR arriving while post-RUN_FINISHED session.observe is in flight", async () => {
+  test("processes queued TURN_ERROR arriving while post-TURN_FINISHED session.observe is in flight", async () => {
     const port = new FakeHarnessPort()
     let observeCalls = 0
     port.onInput = (params) => {
@@ -696,8 +770,8 @@ describe("@ashe-agent/acp component tests", () => {
       rec.busy = false
       rec.activeTurnId = null
       port.emitEvent(params.sessionId, {
-        type: "RUN_FINISHED",
-        threadId: params.sessionId,
+        type: "TURN_FINISHED",
+        sessionId: params.sessionId,
         runId: "turn-1",
         outcome: { type: "success" },
       })
@@ -709,8 +783,8 @@ describe("@ashe-agent/acp component tests", () => {
         return { ...obs, execution: { ...obs.execution, activity: "working", activeTurnId: "turn-1" } }
       }
       if (observeCalls === 2) {
-        // While post-RUN_FINISHED observe is in flight, a follow-up turn fails with RUN_ERROR.
-        port.emitEvent(sessionId, { type: "RUN_ERROR", runId: "turn-2", message: "turn-2 fatal error" })
+        // While post-TURN_FINISHED observe is in flight, a follow-up turn fails with TURN_ERROR.
+        port.emitEvent(sessionId, { type: "TURN_ERROR", runId: "turn-2", message: "turn-2 fatal error" })
       }
       return obs
     }
@@ -801,8 +875,8 @@ describe("@ashe-agent/acp component tests", () => {
       rec.busy = false
       rec.activeTurnId = null
       port.emitEvent(params.sessionId, {
-        type: "RUN_FINISHED",
-        threadId: params.sessionId,
+        type: "TURN_FINISHED",
+        sessionId: params.sessionId,
         runId: "turn-1",
         outcome: { type: "success" },
       })
@@ -867,7 +941,7 @@ describe("@ashe-agent/acp component tests", () => {
       const rec = port.sessions.get(params.sessionId)!
       rec.busy = false
       rec.canRetry = true
-      port.emitEvent(params.sessionId, { type: "RUN_ERROR", runId: "turn-1", message: "transient" })
+      port.emitEvent(params.sessionId, { type: "TURN_ERROR", runId: "turn-1", message: "transient" })
     }
 
     const runtime = createAcpAgent({

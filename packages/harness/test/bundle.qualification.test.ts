@@ -5,11 +5,12 @@ import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Result } from "effect"
 import {
-  decodeRelayFrame,
-  decodeRelayPairRequest,
-  RELAY_CONNECT_PATH,
-  RELAY_PAIR_PATH,
-  type RelayFrame,
+  decodeRemoteFrame,
+  decodeRemotePairRequest,
+  PROTOCOL_VERSION,
+  REMOTE_CONNECT_PATH,
+  REMOTE_PAIR_PATH,
+  type RemoteFrame,
 } from "@ashe-agent/protocol"
 import { removeTree } from "../src/sessions/files.ts"
 import { CliRun, Client, waitFor } from "./support/cli.ts"
@@ -210,7 +211,7 @@ describe("the bundle", () => {
       expect(token.code).toBe(0)
       const url = await run.serve()
       const client = await Client.connect(url)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: PROTOCOL_VERSION })
       expect(login.error).toBeUndefined()
       return { run, client }
     }
@@ -269,7 +270,7 @@ describe("the bundle", () => {
         await made.client.request("session.input", { sessionId, text: "convert", attachments: [ref] })
         const failure = await waitFor(
           `${expected} failure`,
-          () => events.find((event) => event.type === "RUN_ERROR"),
+          () => events.find((event) => event.type === "TURN_ERROR"),
           30_000,
         )
         expect(failure.message).toContain(expected)
@@ -280,7 +281,7 @@ describe("the bundle", () => {
         }, 10_000)
         await made.client.request("session.input", { sessionId, text: "survive" })
         await waitFor("the harness to serve after a conversion failure", () =>
-          events.some((event) => event.type === "RUN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
+          events.some((event) => event.type === "TURN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
         30_000)
         made.client.close()
       }
@@ -300,7 +301,7 @@ describe("the bundle", () => {
         queued.client.request("session.input", { sessionId: id, text: "convert", attachments: [ref] }),
       ))
       await waitFor("a full conversion queue to fail explicitly", () =>
-        events.some((event) => event.type === "RUN_ERROR" && event.message.includes("queue is full")) ? true : undefined,
+        events.some((event) => event.type === "TURN_ERROR" && event.message.includes("queue is full")) ? true : undefined,
       30_000)
       await waitFor("every queued worker to be reaped", () => {
         const pid = queued.run.serverPids[0]!
@@ -308,7 +309,7 @@ describe("the bundle", () => {
       }, 30_000)
       await queued.client.request("session.input", { sessionId: sessions[0]!.id, text: "survive" })
       await waitFor("the harness to serve after queue overflow", () =>
-        events.some((event) => event.type === "RUN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
+        events.some((event) => event.type === "TURN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
       30_000)
       queued.client.close()
     } finally {
@@ -359,7 +360,7 @@ describe("the bundle", () => {
       expect(token.code).toBe(0)
       const url = await run.serve()
       client = await Client.connect(url)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: PROTOCOL_VERSION })
       expect(login.error).toBeUndefined()
       const events: Array<any> = []
       client.onNotification = (message) => events.push(message.params.event)
@@ -367,23 +368,21 @@ describe("the bundle", () => {
       await client.request("session.subscribe", { sessionId: caller })
       await client.request("session.input", { sessionId: caller, text: "qualify peer" })
       const results = await waitFor("message and wait tool results", () => {
-        const names = new Map(
-          events
-            .filter((event) => event.type === "TOOL_CALL_START")
-            .map((event) => [event.toolCallId, event.toolCallName]),
-        )
         const values = events
-          .filter((event) => event.type === "TOOL_CALL_RESULT")
+          .filter((event) => event.type === "ITEM_COMPLETED" && event.item?.kind === "tool" && event.item.tool.outcome !== null)
           .map((event) => {
+            const text = (event.item.tool.result?.content ?? [])
+              .map((p: any) => (p.kind === "text" ? p.text : ""))
+              .join("\n")
             try {
-              return { name: names.get(event.toolCallId), value: JSON.parse(event.content) }
+              return { name: event.item.tool.name, value: JSON.parse(text) }
             } catch {
-              return { name: names.get(event.toolCallId), value: event.content }
+              return { name: event.item.tool.name, value: text }
             }
           })
         const message = values.find(({ name, value }) => name === "session_message" && value?.created === true)
         const observed = events.some(
-          (event) => event.type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string" && event.delta.includes("observed peer"),
+          (event) => event.type === "ITEM_DELTA" && event.field === "text" && typeof event.delta === "string" && event.delta.includes("observed peer"),
         )
         return message !== undefined && observed ? { message } : undefined
       }, 15_000).catch((error) => {
@@ -391,7 +390,7 @@ describe("the bundle", () => {
       })
       expect(results.message.value.sessionId).not.toBe(caller)
       await waitFor("the peer and caller turns to settle", () =>
-        events.some((event) => event.type === "RUN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
+        events.some((event) => event.type === "TURN_FINISHED" && event.outcome?.type === "success") ? true : undefined,
       60_000,
       )
     } finally {
@@ -458,7 +457,7 @@ describe("the bundle", () => {
       const actions: Array<any> = []
       client.onNotification = (message) => events.push(message.params.event)
       client.onActionExecute = (action) => actions.push(action)
-      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: 2 })
+      const login = await client.request("auth.authenticate", { token: token.stdout.trim(), protocolVersion: PROTOCOL_VERSION })
       expect(login.result.principal.kind).toBe("token")
       const { result } = await client.request("session.create", {})
       const sessionId = result.session.id
@@ -476,20 +475,25 @@ describe("the bundle", () => {
       await client.request("session.input", { sessionId, text: "steer" })
       await waitFor(
         "both turns to end",
-        () => (events.filter((event) => event.type === "RUN_FINISHED").length >= 2 ? true : undefined),
+        () => (events.filter((event) => event.type === "TURN_FINISHED").length >= 2 ? true : undefined),
         60_000,
       )
 
-      const results = events.filter((event) => event.type === "TOOL_CALL_RESULT")
+      const results = events
+        .filter((event) => event.type === "ITEM_COMPLETED" && event.item?.kind === "tool" && event.item.tool.outcome !== null)
+        .map((event) => ({
+          outcome: event.item.tool.outcome,
+          content: (event.item.tool.result?.content ?? []).map((p: any) => (p.kind === "text" ? p.text : "")).join("\n"),
+        }))
       expect(results.map((event) => event.outcome)).toEqual(["failed", "success"])
-      expect(results[0].content).toContain("timed out")
-      expect(results[1].content).toContain("Fixture Title")
+      expect(results[0]!.content).toContain("timed out")
+      expect(results[1]!.content).toContain("Fixture Title")
       expect(events.filter((event) => event.type === "ACTION_ASSIGNED")).toHaveLength(1)
       expect(events.filter((event) => event.type === "ACTION_SETTLED")).toMatchObject([{ outcome: "completed" }])
-      const starts = events.filter((event) => event.type === "RUN_STARTED")
+      const starts = events.filter((event) => event.type === "TURN_STARTED")
       expect(starts.map((event) => event.cause)).toEqual(["user", "user"])
       expect(starts[1]!.userMessageIds).toHaveLength(1)
-      for (const event of events.filter((candidate) => candidate.type === "RUN_FINISHED")) {
+      for (const event of events.filter((candidate) => candidate.type === "TURN_FINISHED")) {
         expect(event.outcome).toMatchObject({ type: "success" })
       }
       client.close()
@@ -662,11 +666,11 @@ describe("the bundle", () => {
     }
   }, 60_000)
 
-  test("the exact standalone binary runs connect and serves multiplexed virtual streams over outbound relay", async () => {
+  test("the exact standalone binary runs connect and serves remote.rpc over outbound remote connection", async () => {
     const pairSecret = "qual-pair-token-secret"
     const connectorSecret = "qual-connector-token-secret"
-    const frames: Array<RelayFrame> = []
-    let relaySocket: { send(data: string): void } | null = null
+    const frames: Array<RemoteFrame> = []
+    let remoteSocket: { send(data: string): void } | null = null
     let closeCode: number | null = null
 
     const hub = Bun.serve({
@@ -674,18 +678,18 @@ describe("the bundle", () => {
       port: 0,
       async fetch(request, server) {
         const url = new URL(request.url)
-        if (url.pathname === RELAY_PAIR_PATH && request.method === "POST") {
-          const decoded = decodeRelayPairRequest(await request.json())
+        if (url.pathname === REMOTE_PAIR_PATH && request.method === "POST") {
+          const decoded = decodeRemotePairRequest(await request.json())
           if (Result.isFailure(decoded) || decoded.success.pairToken !== pairSecret) {
             return new Response("unauthorized", { status: 401 })
           }
           return Response.json({
             connectorToken: connectorSecret,
             harnessRecordId: "hrec-qual-1",
-            relayUrl: `ws://127.0.0.1:${server.port}${RELAY_CONNECT_PATH}`,
+            remoteUrl: `ws://127.0.0.1:${server.port}${REMOTE_CONNECT_PATH}`,
           })
         }
-        if (url.pathname === RELAY_CONNECT_PATH) {
+        if (url.pathname === REMOTE_CONNECT_PATH) {
           if (request.headers.get("authorization") !== `Bearer ${connectorSecret}`) {
             return new Response("unauthorized", { status: 401 })
           }
@@ -696,20 +700,19 @@ describe("the bundle", () => {
       },
       websocket: {
         open(ws) {
-          relaySocket = ws
+          remoteSocket = ws
         },
         message(ws, raw) {
-          const decoded = decodeRelayFrame(JSON.parse(typeof raw === "string" ? raw : raw.toString()))
+          const decoded = decodeRemoteFrame(JSON.parse(typeof raw === "string" ? raw : raw.toString()))
           if (Result.isFailure(decoded)) return
           frames.push(decoded.success)
-          if (decoded.success.type === "relay.hello") {
+          if (decoded.success.type === "remote.hello") {
             ws.send(
               JSON.stringify({
-                type: "relay.welcome",
+                type: "remote.welcome",
                 harnessRecordId: "hrec-qual-1",
                 heartbeatIntervalMs: 30_000,
                 maxFrameBytes: 2 * 1024 * 1024,
-                maxConcurrentStreams: 16,
               }),
             )
           }
@@ -720,7 +723,7 @@ describe("the bundle", () => {
       },
     })
 
-    const temp = mkdtempSync(join(tmpdir(), "ashe-agent-qual-relay-"))
+    const temp = mkdtempSync(join(tmpdir(), "ashe-agent-qual-remote-"))
     const pairFile = join(temp, "pair-token")
     writeFileSync(pairFile, pairSecret, { mode: 0o600 })
     chmodSync(pairFile, 0o600)
@@ -742,29 +745,27 @@ describe("the bundle", () => {
       expect(readFileSync(tokenOut, "utf8")).toBe(connectorSecret)
       expect(statSync(tokenOut).mode & 0o777).toBe(0o600)
 
-      await waitFor("qualified binary connects over relay", () =>
-        frames.find((frame) => frame.type === "relay.hello"),
+      await waitFor("qualified binary connects over remote protocol", () =>
+        frames.find((frame) => frame.type === "remote.hello"),
       15_000)
 
-      relaySocket!.send(JSON.stringify({ type: "relay.stream.open", streamId: "q-1", principalLabel: "qual" }))
-      relaySocket!.send(
+      remoteSocket!.send(
         JSON.stringify({
-          type: "relay.stream.data",
-          streamId: "q-1",
+          type: "remote.rpc",
           payload: { jsonrpc: "2.0", id: "qm1", method: "models.list", params: {} },
         }),
       )
-      const reply = await waitFor("qualified relay models.list reply", () =>
+      const reply = await waitFor("qualified remote models.list reply", () =>
         frames.find(
-          (frame): frame is Extract<RelayFrame, { type: "relay.stream.data" }> =>
-            frame.type === "relay.stream.data" && frame.streamId === "q-1",
+          (frame): frame is Extract<RemoteFrame, { type: "remote.rpc" }> =>
+            frame.type === "remote.rpc" && (frame.payload as { id?: string })?.id === "qm1",
         ),
       15_000)
       expect((reply.payload as { id: string; result: { models: unknown[] } }).id).toBe("qm1")
       expect((reply.payload as { result: { models: unknown[] } }).result.models.length).toBeGreaterThan(0)
 
       await run.run(["down"])
-      await waitFor("qualified binary closes relay tunnel with 1001", () => (closeCode === 1001 ? true : undefined), 10_000)
+      await waitFor("qualified binary closes remote connection with 1001", () => (closeCode === 1001 ? true : undefined), 10_000)
     } finally {
       await run.run(["down"])
       await run.cleanup()

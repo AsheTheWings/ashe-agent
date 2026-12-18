@@ -6,7 +6,7 @@ import { systemToolClock, toolPolicy, type Tool, type ToolRun } from "../src/age
 import type { McpServers } from "../src/inputs/shapes.ts"
 import { McpRegistry, type Collision } from "../src/tools/mcp/servers.ts"
 import { mcpHandler } from "./fixtures/mcp-server.ts"
-import { AgentHarness, callTools, gate, ManualClock, say } from "./support/agent.ts"
+import { AgentHarness, callTools, gate, ManualClock, say, toolResults } from "./support/agent.ts"
 import { waitFor } from "./support/cli.ts"
 
 const fixture = join(import.meta.dir, "fixtures", "mcp-server.ts")
@@ -240,7 +240,7 @@ describe("MCP servers", () => {
           h.model.next(callTools([{ name: "remote_search", args: { text: "q" } }]), say("denied"))
           h.input(id, "search")
           await h.turnsEnded(id, 1)
-          const results = h.events(id).map((event) => event.event as Record<string, unknown>).filter((event) => event.type === "TOOL_CALL_RESULT")
+          const results = toolResults(h.events(id))
           expect(results.map((result) => result.content)).toEqual(["This tool call was denied by configuration and did not run."])
           expect(remote.authorizations.length).toBe(before)
         } finally {
@@ -446,7 +446,7 @@ describe("MCP servers", () => {
       await waitFor("the slow MCP call to reach the server", () => (slowStarted ? true : undefined))
       await clock.advance(80)
       await h.turnsEnded(id, 1)
-      const results = h.events(id).map((event) => event.event as Record<string, unknown>).filter((event) => event.type === "TOOL_CALL_RESULT")
+      const results = toolResults(h.events(id))
       expect(results).toHaveLength(1)
       expect(results[0]).toMatchObject({ outcome: "failed" })
       expect(String(results[0]!.content)).toContain("timed out after 80 ms")

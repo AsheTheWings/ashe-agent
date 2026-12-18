@@ -6,7 +6,7 @@ import { AIMessageChunk } from "@langchain/core/messages"
 import { ModelCallError } from "../src/agent/model.ts"
 import type { Component } from "../src/context/components.ts"
 import { waitFor } from "./support/cli.ts"
-import { AgentHarness, callTools, configuredModel, failWith, gate, hold, messageText, say, sayWithoutUsage, type Reply } from "./support/agent.ts"
+import { AgentHarness, callTools, configuredModel, developerItems, failWith, gate, hold, messageText, say, sayWithoutUsage, toolResults, userItems, type Reply } from "./support/agent.ts"
 import { untitledTitle } from "../src/titles/registry.ts"
 import { InstructionsUnreadable } from "../src/titles/setup.ts"
 import { timelinesOverhead } from "../src/context/checkpoint.ts"
@@ -24,9 +24,9 @@ const large = windowModel("test/large", 200_000)
 
 const bodies = (events: ReadonlyArray<SessionEvent>) => events.map((event) => event.event) as Array<any>
 const ofType = (h: AgentHarness, id: string, type: string) => bodies(h.events(id)).filter((event) => event.type === type)
-const runIds = (h: AgentHarness, id: string) => ofType(h, id, "RUN_STARTED").map((event) => event.runId as string)
+const runIds = (h: AgentHarness, id: string) => ofType(h, id, "TURN_STARTED").map((event) => event.runId as string)
 const userRunIds = (h: AgentHarness, id: string) =>
-  ofType(h, id, "RUN_STARTED").filter((event) => event.userMessageIds.length > 0).map((event) => event.runId as string)
+  ofType(h, id, "TURN_STARTED").filter((event) => event.userMessageIds.length > 0).map((event) => event.runId as string)
 const callText = (call: { messages: ReadonlyArray<any> }) => call.messages.map(messageText).join("\n")
 const eventually = (h: AgentHarness, id: string, type: string, count = 1) =>
   waitFor(`${count} ${type}`, () => (ofType(h, id, type).length >= count ? true : undefined), 10_000)
@@ -55,7 +55,7 @@ const note = (name: string, text: string): Component => ({ type: "notification",
 
 /** Runs one turn of `text` in `id` on `replies`, waiting for it to end. */
 const turn = async (h: AgentHarness, id: string, text: string, ...replies: Array<Reply>) => {
-  const ended = ofType(h, id, "RUN_FINISHED").length + ofType(h, id, "RUN_ERROR").length
+  const ended = ofType(h, id, "TURN_FINISHED").length + ofType(h, id, "TURN_ERROR").length
   h.model.next(...replies)
   h.input(id, text)
   await h.turnsEnded(id, ended + 1)
@@ -74,7 +74,7 @@ const timelinesFiles = (h: AgentHarness, id: string) => {
 }
 const draftPath = (h: AgentHarness, id: string, name: string) => join(h.sessionDir(id), "timelines-draft", name)
 const components = (h: AgentHarness, id: string, heading: string) =>
-  ofType(h, id, "DEVELOPER_MESSAGE").flatMap((event) => event.components).filter((component: any) => component.heading === heading)
+  developerItems(h.events(id)).flatMap((item) => item.components).filter((component) => component.heading === heading)
 
 const windows = (h: AgentHarness, id: string) =>
   h.db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM checkpoint_windows WHERE session_id = ?").get(id)!.n
@@ -95,7 +95,7 @@ describe("ContextManagement workflows", () => {
       const id = h.create({ model: null })
       h.input(id, filler(61_000))
       await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "model_unavailable" }])
       expect(h.model.calls).toEqual([])
       expect(aux.calls("compaction")).toEqual([])
       expect(h.hub.store.turns(id)).toMatchObject([{ model: null, status: "failed" }])
@@ -167,13 +167,18 @@ describe("ContextManagement workflows", () => {
       const [compacted] = aux.calls("compaction").map(callText)
       expect(aux.calls("compaction")).toHaveLength(1)
       expect(compacted).toContain("<conversation>\n<user>first</user>\n<agent>first done</agent>\n<user>second</user>\n</conversation>")
-      expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "user", "notification", "continuation"])
+      expect(ofType(h, id, "TURN_STARTED").map((event) => event.cause)).toEqual(["user", "user", "notification", "continuation"])
       const seeded = ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)
       expect(seeded[0]).toBeNull()
       expect(runIds(h, id)).toContain(seeded[1])
       const types = h.types(id)
       expect(types.indexOf("CHECKPOINT_WINDOW_SEEDED", types.indexOf("WORKFLOW_STARTED"))).toBeLessThan(
-        bodies(h.events(id)).findIndex((event) => event.type === "INPUT_RECEIVED" && event.text === "held message"),
+        bodies(h.events(id)).findIndex(
+          (event) =>
+            event.type === "ITEM_COMPLETED" &&
+            event.item.kind === "user" &&
+            event.item.parts.some((part: any) => part.kind === "text" && part.text === "held message"),
+        ),
       )
 
       const continuation = callText(h.model.last())
@@ -239,7 +244,7 @@ describe("ContextManagement workflows", () => {
       )
       await h.turnsEnded(id, 4)
 
-      const trimmed = ofType(h, id, "DEVELOPER_MESSAGE").flatMap((event) => event.components).find((component: any) => component.heading === "Timelines Trimmed")
+      const trimmed = developerItems(h.events(id)).flatMap((item) => item.components).find((component) => component.heading === "Timelines Trimmed")!
       expect(trimmed.text).toContain("trimmed entries #1 to #2")
       expect(trimmed.text).toContain(`[COMPACTION #2]\n<user>\n${summary}\n</user>`)
       expect(trimmed.text).not.toContain("&lt;user>")
@@ -289,21 +294,21 @@ describe("ContextManagement workflows", () => {
             say("continued"),
           )
           h.input(id, "second")
-          await waitFor("workflow error", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
+          await waitFor("workflow error", () => ofType(h, id, "TURN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
           expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
           h.hub.sendNowWaitingInput(id, heldId)
           await h.turnsEnded(id, 5)
-          expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: failure.code }])
-          expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "user" && event.runId !== runIds(h, id)[0])).toBe(true)
-          expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
-          expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["first", "second", "held"])
+          expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: failure.code }])
+          expect(ofType(h, id, "TURN_STARTED").some((event) => event.cause === "user" && event.runId !== runIds(h, id)[0])).toBe(true)
+          expect(ofType(h, id, "TURN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
+          expect(userItems(h.events(id)).map((item) => item.text)).toEqual(["first", "second", "held"])
           expect(callText(h.model.calls[4]!.call)).toContain("<user>\nheld\n</user>")
           // The failed workflow added no checkpoint window; the held input's workflow added the second.
           expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)[0]).toBeNull()
           expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
           expect(windows(h, id)).toBe(2)
           if (failure.code === "compaction_failed") {
-            expect(ofType(h, id, "RUN_ERROR")[0].message).toBe("the compaction call for this checkpoint window failed twice")
+            expect(ofType(h, id, "TURN_ERROR")[0].message).toBe("the compaction call for this checkpoint window failed twice")
             const outcomes = h.db
               .query<{ outcome: string }, [string]>(
                 `SELECT m.outcome FROM model_calls m
@@ -322,7 +327,7 @@ describe("ContextManagement workflows", () => {
           if (failure.code === "checkpoint_window_failed") {
             expect(ofType(h, id, "CHECKPOINT_WINDOW_FAILED")).toHaveLength(1)
             expect(runIds(h, id)).toContain(ofType(h, id, "CHECKPOINT_WINDOW_FAILED")[0].runId)
-            expect(ofType(h, id, "RUN_ERROR")[0].message).toMatch(/^the next checkpoint window cannot be built: the skill catalog component is \d+ estimated tokens, over its allowance of 4000$/)
+            expect(ofType(h, id, "TURN_ERROR")[0].message).toMatch(/^the next checkpoint window cannot be built: the skill catalog component is \d+ estimated tokens, over its allowance of 4000$/)
           }
         },
         { setup: { ...noTitles, catalogs: () => catalogs } },
@@ -352,8 +357,8 @@ describe("ContextManagement workflows", () => {
       h.hub.sendNowWaitingInput(id, heldId)
       // The interrupted turn ends with neither a finished nor an error event.
       await h.turnsEnded(id, 3)
-      expect(ofType(h, id, "RUN_INTERRUPTED")).toHaveLength(1)
-      expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual([
+      expect(ofType(h, id, "TURN_INTERRUPTED")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_STARTED").map((event) => event.cause)).toEqual([
         "user",
         "user",
         "notification",
@@ -384,7 +389,7 @@ describe("ContextManagement workflows", () => {
       h.model.next(say("one"))
       await h.restart()
       await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["waiting"])
+      expect(userItems(h.events(id)).map((item) => item.text)).toEqual(["waiting"])
       expectInOrder(h.model.calls.slice(-2).map((entry) => callText(entry.call)).join("\n"), [
         "a later notification",
         "<user>\nwaiting\n</user>",
@@ -395,13 +400,13 @@ describe("ContextManagement workflows", () => {
       h.input(id, "taken")
       await h.calls(before + 1)
       await h.restart()
-      expect(ofType(h, id, "RUN_INTERRUPTED")).toHaveLength(1)
+      expect(ofType(h, id, "TURN_INTERRUPTED")).toHaveLength(1)
       expect(h.hub.store.conversation.waiting(id)).toEqual([])
       h.model.next(say("three"))
       h.input(id, "next")
       await h.turnsEnded(id, 2)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["waiting", "taken", "next"])
-      expect(ofType(h, id, "RUN_STARTED")).toHaveLength(4)
+      expect(userItems(h.events(id)).map((item) => item.text)).toEqual(["waiting", "taken", "next"])
+      expect(ofType(h, id, "TURN_STARTED")).toHaveLength(4)
     })
   })
 })
@@ -432,7 +437,7 @@ describe("validation", () => {
       h.input(id, "fourth")
       await waitFor("window 3 settled", () => (windows(h, id) === 3 && !h.hub.isRunning(id) ? true : undefined), 10_000)
       expect(components(h, id, "Timelines Trimmed")).toHaveLength(1)
-      expect(components(h, id, "Timelines Trimmed")[0].text).toContain("trimmed entries #1 to #1")
+      expect(components(h, id, "Timelines Trimmed")[0]!.text).toContain("trimmed entries #1 to #1")
       const failures = ofType(h, id, "VALIDATION_FAILED")
       expect(failures.map((event) => event.attempt)).toEqual([1, 2, 3])
       expect(failures[0].violations).toEqual([
@@ -441,7 +446,7 @@ describe("validation", () => {
       ])
       const checks = components(h, id, "Context Check Failed")
       expect(checks.map((component: any) => component.text.match(/failed check (\d) of 3/)[1])).toEqual(["1", "2"])
-      expect(checks[0].text).toContain("- Entry #1 is in no secondary timeline.")
+      expect(checks[0]!.text).toContain("- Entry #1 is in no secondary timeline.")
       const timelines = timelinesFiles(h, id)
       expect(Object.keys(timelines)).toEqual(["keep.md", "unsorted-1-1.md"])
       expect(timelines["keep.md"]).toBe(KEEP)
@@ -536,16 +541,16 @@ describe("validation", () => {
         h.model.next(say("in order"), say("continued"))
         h.hub.cancel(id)
         await waitFor("context cancel", () =>
-          ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
+          ofType(h, id, "TURN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
         )
         expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
         h.hub.sendNowWaitingInput(id, heldInput.inputId)
         await h.turnsEnded(id, 4)
-        expect(ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
+        expect(ofType(h, id, "TURN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
         expect(timelinesFiles(h, id)).toEqual(valid ? { "keep.md": KEEP, "new.md": "---\ndescription: New notes\n---\n" } : { "keep.md": KEEP })
         expect(existsSync(join(h.sessionDir(id), "timelines-draft"))).toBe(false)
-        expect(ofType(h, id, "RUN_STARTED").filter((event) => event.cause === "user").length).toBeGreaterThanOrEqual(3)
-        expect(ofType(h, id, "RUN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
+        expect(ofType(h, id, "TURN_STARTED").filter((event) => event.cause === "user").length).toBeGreaterThanOrEqual(3)
+        expect(ofType(h, id, "TURN_STARTED").some((event) => event.cause === "continuation")).toBe(true)
         expect(h.model.calls.some((call) => callText(call.call).includes("<user>\nheld\n</user>"))).toBe(true)
         expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
       })
@@ -562,22 +567,24 @@ describe("validation", () => {
       h.model.next(blob(5_000), say("in order"))
       h.input(id, "second")
       // The idle after "in order" waits for the held open-boundary call.
-      await waitFor("the idle", () => (ofType(h, id, "TEXT_MESSAGE_END").length >= 2 ? true : undefined))
+      await waitFor("the idle", () =>
+        ofType(h, id, "ITEM_COMPLETED").filter((event) => event.item.kind === "assistant").length >= 3 ? true : undefined,
+      )
       const heldInput = h.hub.input(id, "held", "steer", h.sender)
       h.model.next(say("in order"), say("continued"))
       await waitFor("the workflow", () => (h.hub.isRunning(id) ? true : undefined))
       h.hub.cancel(id)
       await waitFor("the cancel", () =>
-        ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
+        ofType(h, id, "TURN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
       )
-      expect(ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
+      expect(ofType(h, id, "TURN_FINISHED").some((event) => event.outcome.type === "cancelled")).toBe(true)
       slow.open()
       expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
       h.hub.sendNowWaitingInput(id, heldInput.inputId)
       await h.turnsEnded(id, 4)
-      const canceledRun = ofType(h, id, "RUN_FINISHED").find((event) => event.outcome.type === "cancelled").runId
+      const canceledRun = ofType(h, id, "TURN_FINISHED").find((event) => event.outcome.type === "cancelled").runId
       expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED").map((event) => event.runId)).not.toContain(canceledRun)
-      expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual([
+      expect(ofType(h, id, "TURN_STARTED").map((event) => event.cause)).toEqual([
         "user",
         "user",
         "notification",
@@ -667,7 +674,7 @@ describe("the context limit", () => {
         const id = h.create({ model: mid.id })
         await fill(h, id)
         const before = h.model.calls.length
-        const resultsBefore = ofType(h, id, "TOOL_CALL_RESULT").length
+        const resultsBefore = toolResults(h.events(id)).length
         h.model.next(
           blob(5_000),
           callTools([
@@ -681,7 +688,7 @@ describe("the context limit", () => {
         h.input(id, "organize this context")
         await waitFor(
           "four withheld results",
-          () => (ofType(h, id, "TOOL_CALL_RESULT").length >= resultsBefore + 4 ? true : undefined),
+          () => (toolResults(h.events(id)).length >= resultsBefore + 4 ? true : undefined),
         )
         const contextCall = h.model.calls[before + 1]!.call
         expect(contextCall.tools.map((tool) => tool.name).sort()).toEqual([
@@ -695,7 +702,7 @@ describe("the context limit", () => {
         expect(ofType(h, id, "TOOL_RESULTS_CLEARED")).toEqual([])
         expect(invoked).toEqual([])
         expect(
-          ofType(h, id, "TOOL_CALL_RESULT")
+          toolResults(h.events(id))
             .slice(-4)
             .every((event) => event.outcome === "failed" && event.content.includes("not offered")),
         ).toBe(true)
@@ -731,7 +738,7 @@ describe("the context limit", () => {
       for (const call of calls.slice(2, 6)) expect(toolNames(call)).toEqual(["context_append", "context_get_open_items"])
       expect(callText(calls[2]!)).toContain("This checkpoint window reached its limit")
       expect(callText(calls[2]!)).toContain("[Result cleared to free context. Run the call again if you need it.]")
-      const refused = ofType(h, id, "TOOL_CALL_RESULT").find((event) => event.toolCallId === "withheld")
+      const refused = toolResults(h.events(id)).find((event) => event.toolCallId === "withheld")!
       expect(refused.content).toBe("`blob` is not offered in this request, so the call did not run.\nOffered tools: context_append, context_get_open_items.")
       const handoffs = ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "handoff")
       expect(handoffs).toMatchObject([{ entry: { fields: { Text: "Task:\n- the handed-off task" } } }])
@@ -745,7 +752,7 @@ describe("the context limit", () => {
       const continuation = callText(h.model.last())
       expect(continuation).toContain(`The previous checkpoint window filled up before ContextManagement finished; \`[HANDOFF #${handoffs[0].entry.number}]\` summarizes it.`)
       expect(continuation).toContain("Task:\n- the handed-off task")
-      expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "continuation"])
+      expect(ofType(h, id, "TURN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "continuation"])
       const committed = ofType(h, id, "MODEL_CALL_COMMITTED").map((event) => event.snapshotId)
       const manifests = h.db
         .query<{ manifest_id: string }, [string]>("SELECT manifest_id FROM request_manifests WHERE session_id = ?")
@@ -797,14 +804,14 @@ describe("the context limit", () => {
           say("after the failure"),
         )
         h.input(id, "go")
-        await waitFor("handoff failure", () => ofType(h, id, "RUN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
+        await waitFor("handoff failure", () => ofType(h, id, "TURN_ERROR").length >= 1 && !h.hub.isRunning(id) ? true : undefined)
         expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "failed" })
         h.hub.sendNowWaitingInput(id, heldId)
         await h.turnsEnded(id, 2)
-        expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "handoff_failed" }])
-        expect(ofType(h, id, "RUN_ERROR")[0].message).toBe(message)
+        expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "handoff_failed" }])
+        expect(ofType(h, id, "TURN_ERROR")[0].message).toBe(message)
         expect(ofType(h, id, "TIMELINE_ENTRY").filter((event) => event.entry.kind === "handoff")).toEqual([])
-        expect(ofType(h, id, "RUN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "user"])
+        expect(ofType(h, id, "TURN_STARTED").map((event) => event.cause)).toEqual(["user", "notification", "user"])
         expect(callText(h.model.last())).toContain("<user>\nheld\n</user>")
         expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(1)
         expect(
@@ -827,7 +834,7 @@ describe("the context limit", () => {
         h.input(id, "go")
         await h.turnsEnded(id, 3)
         expect(aux.calls("handoff")).toHaveLength(2)
-        expect(ofType(h, id, "RUN_ERROR")).toEqual([])
+        expect(ofType(h, id, "TURN_ERROR")).toEqual([])
         expect(ofType(h, id, "CHECKPOINT_WINDOW_SEEDED")).toHaveLength(2)
         expect(callText(h.model.last())).toContain("Task:\n- recovered handoff")
       })
@@ -1070,7 +1077,7 @@ describe("compaction entries", () => {
       const fourth = userRunIds(h, id).at(-1)!
       h.model.next(say("fourth again"))
       h.hub.rewind(id, fourth, "edited", h.sender)
-      await waitFor("rewound turn idle", () => (!h.hub.isRunning(id) && ofType(h, id, "INPUT_RECEIVED").at(-1)?.text === "edited" ? true : undefined))
+      await waitFor("rewound turn idle", () => (!h.hub.isRunning(id) && userItems(h.events(id)).at(-1)?.text === "edited" ? true : undefined))
       slow.open()
       await turn(h, id, "fifth", say("fifth done"))
       expect(JSON.stringify(h.hub.store.timeline.entries(id))).not.toContain("discarded")
@@ -1124,14 +1131,14 @@ describe("history changes", () => {
       }
       await turn(h, id, "second", blob(5_000), doing(hold2, say("in order")), say("continuation reply"))
       await h.turnsEnded(id, 3)
-      const continuation = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
+      const continuation = ofType(h, id, "TURN_STARTED").find((event) => event.cause === "continuation")!
       expect(continuation).toMatchObject({ cause: "continuation" })
       expect(continuation.userMessageIds).toHaveLength(1)
       h.model.next(say("rerun reply"))
       h.hub.rewind(id, continuation.runId, undefined, h.sender)
       await h.turnsEnded(id, 3)
       expect(windows(h, id)).toBe(2)
-      const rerunStart = ofType(h, id, "RUN_STARTED").at(-1)
+      const rerunStart = ofType(h, id, "TURN_STARTED").at(-1)
       expect(rerunStart).toMatchObject({ cause: "continuation" })
       const types = h.types(id)
       const rewound = types.lastIndexOf("SESSION_REWOUND")
@@ -1146,7 +1153,7 @@ describe("history changes", () => {
       const edited = callText(h.model.last())
       expectInOrder(edited, ["# Continuation", "# Rewind", "<user>\nedited\n</user>"])
       expect(edited).not.toContain("held one")
-      expect(ofType(h, id, "RUN_STARTED").at(-1)).toMatchObject({ cause: "continuation" })
+      expect(ofType(h, id, "TURN_STARTED").at(-1)).toMatchObject({ cause: "continuation" })
     })
   })
 })
@@ -1168,9 +1175,9 @@ describe("developer messages", () => {
   }
   const echo = (text: string) => callTools([{ name: "echo", args: { text } }])
   const headingsOf = (h: AgentHarness, id: string, runId?: string) =>
-    ofType(h, id, "DEVELOPER_MESSAGE")
-      .filter((event) => runId === undefined || event.runId === runId)
-      .map((event) => event.components.map((component: any) => component.heading))
+    developerItems(h.events(id))
+      .filter((item) => runId === undefined || item.turnId === runId)
+      .flatMap((item) => item.components.map((component) => component.heading))
 
   test("state components join a steered message or a notification at a step boundary, before the user message, in arrival order", async () => {
     sources.instructions = "V1"
@@ -1207,7 +1214,7 @@ describe("developer messages", () => {
         h.input(id, "go")
         await h.turnsEnded(id, 1)
         await h.turnsEnded(id, 5)
-        expect(headingsOf(h, id)).toEqual([["User Instructions Changed"], ["first_note", "User Instructions Changed"], ["User Instructions Changed"], ["second_note"]])
+        expect(headingsOf(h, id)).toEqual(["User Instructions Changed", "first_note", "User Instructions Changed", "User Instructions Changed", "second_note"])
         const last = h.model.calls.map((call) => callText(call.call)).join("\n")
         expectInOrder(last, [
           "echoed a",
@@ -1221,7 +1228,7 @@ describe("developer messages", () => {
           "the second notification",
           "<user>\nafter a touch\n</user>",
         ])
-        expect(headingsOf(h, id).flat().filter((heading) => heading === "User Instructions Changed")).toHaveLength(3)
+        expect(headingsOf(h, id).filter((heading) => heading === "User Instructions Changed")).toHaveLength(3)
       },
       { setup },
     )
@@ -1247,21 +1254,21 @@ describe("developer messages", () => {
         h.input(id, "second")
         await eventually(h, id, "VALIDATION_FAILED")
         await h.calls(5)
-        expect(headingsOf(h, id)).toEqual([["Context Management"], ["Context Check Failed", "User Instructions Changed"]])
+        expect(headingsOf(h, id)).toEqual(["Context Management", "Context Check Failed", "User Instructions Changed"])
         h.model.next(say("retried"), say("in order again"), say("continued"))
         h.hub.cancel(id)
         await waitFor("context cancel", () =>
-          ofType(h, id, "RUN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
+          ofType(h, id, "TURN_FINISHED").some((event) => event.outcome.type === "cancelled") && !h.hub.isRunning(id) ? true : undefined,
         )
         expect(h.hub.observe(id).execution).toMatchObject({ canRetry: true, retryReason: "cancelled" })
         h.hub.retry(id)
         await waitFor("held notification admitted", () =>
-          ofType(h, id, "RUN_STARTED").some((event) => headingsOf(h, id, event.runId).flat().includes("held_note")) ? true : undefined,
+          ofType(h, id, "TURN_STARTED").some((event) => headingsOf(h, id, event.runId).includes("held_note")) ? true : undefined,
         )
         await waitFor("session idle", () => !h.hub.isRunning(id) ? true : undefined)
-        const held = ofType(h, id, "RUN_STARTED").find((event) => headingsOf(h, id, event.runId).flat().includes("held_note"))!
+        const held = ofType(h, id, "TURN_STARTED").find((event) => headingsOf(h, id, event.runId).includes("held_note"))!
         expect(held).toMatchObject({ cause: "continuation", userMessageIds: [] })
-        expect(headingsOf(h, id, held.runId)[0]).toEqual(["Continuation", "held_note"])
+        expect(headingsOf(h, id, held.runId)).toEqual(["Continuation", "held_note"])
       },
       { setup },
     )
@@ -1275,7 +1282,7 @@ describe("questions", () => {
     { id: "name", header: "Name", question: "What is it called?", options: [option("Ashe (Recommended)"), option("Other")] },
   ]
   const ask = (id: string, extra: Record<string, unknown> = {}) => callTools([{ name: "context_ask_question", args: { questions, ...extra }, id }])
-  const result = (h: AgentHarness, id: string, toolCallId: string) => ofType(h, id, "TOOL_CALL_RESULT").find((event) => event.toolCallId === toolCallId)
+  const result = (h: AgentHarness, id: string, toolCallId: string) => toolResults(h.events(id)).find((event) => event.toolCallId === toolCallId)
   const asked = (h: AgentHarness, id: string, count: number) =>
     waitFor(`${count} QUESTIONS_ASKED`, () => ofType(h, id, "QUESTIONS_ASKED")[count - 1], 10_000)
 
@@ -1286,7 +1293,7 @@ describe("questions", () => {
       h.input(id, "go")
       const first = await asked(h, id, 1)
       expect(result(h, id, "early")).toMatchObject({ outcome: "failed" })
-      expect(result(h, id, "early").content).toBe("`feedback` responds to earlier questions, and this session has asked none. Call again without it.")
+      expect(result(h, id, "early")!.content).toBe("`feedback` responds to earlier questions, and this session has asked none. Call again without it.")
       expect(first).toMatchObject({ toolCallId: "first", questions })
       h.answerQuestion(id, first.questionSetId, [{ id: "store", selection: "SQLite (Recommended)", note: "Keep it local." }, { id: "name" }])
       expect(() => h.answerQuestion(id, first.questionSetId, [{ id: "store", selection: "Files" }])).toThrow("no assigned question action")
@@ -1294,7 +1301,7 @@ describe("questions", () => {
       expect(ofType(h, id, "QUESTIONS_ANSWERED")).toHaveLength(1)
       const second = await asked(h, id, 2)
       expect(second.feedback).toBe("SQLite it is.")
-      expect(result(h, id, "first").content).toBe(
+      expect(result(h, id, "first")!.content).toBe(
         "[ANSWER #1]\nQuestion: Where should state live?\nSelection: SQLite (Recommended): SQLite (Recommended) described\nUserNote: Keep it local.\nSkipped: name",
       )
       expect(ofType(h, id, "TIMELINE_ENTRY")).toMatchObject([{ entry: { number: 1, kind: "answer" } }])
@@ -1304,17 +1311,17 @@ describe("questions", () => {
       h.input(id, "steered")
       h.replyQuestionByMessage(id, second.questionSetId)
       await h.calls(4)
-      expect(result(h, id, "second").content).toBe("The user replied with a message instead of answering; it follows.")
+      expect(result(h, id, "second")!.content).toBe("The user replied with a message instead of answering; it follows.")
       expect(() => h.answerQuestion(id, second.questionSetId, [{ id: "store", selection: "Files" }])).toThrow("no assigned question action")
       expectInOrder(callText(h.model.calls[3]!.call), ["The user replied with a message instead of answering", "<user>\nsteered\n</user>"])
       expect(callText(h.model.calls[3]!.call)).not.toContain("queued")
       // The queued message starts the next turn once this one ends, and a cancel ends its question without entries.
       await asked(h, id, 3)
-      expect(ofType(h, id, "RUN_FINISHED")).toHaveLength(2)
+      expect(ofType(h, id, "TURN_FINISHED")).toHaveLength(2)
       h.hub.cancel(id)
       await h.turnsEnded(id, 3)
       expect(ofType(h, id, "TIMELINE_ENTRY")).toHaveLength(1)
-      expect(ofType(h, id, "INPUT_RECEIVED").map((event) => event.text)).toEqual(["go", "steered", "queued"])
+      expect(userItems(h.events(id)).map((item) => item.text)).toEqual(["go", "steered", "queued"])
     })
   })
 
@@ -1343,7 +1350,7 @@ describe("questions", () => {
       h.input(id, "again")
       await h.turnsEnded(id, 5)
       expect(result(h, id, "refused")).toMatchObject({ outcome: "failed" })
-      expect(result(h, id, "refused").content).toContain("`context_ask_question` is not offered in this request")
+      expect(result(h, id, "refused")!.content).toContain("`context_ask_question` is not offered in this request")
       const contextCall = h.model.calls.find(({ call }) =>
         call.tools.some((tool) => tool.name === "context_append") && !call.tools.some((tool) => tool.name === "echo"),
       )
@@ -1364,7 +1371,7 @@ describe("questions", () => {
       }
       h.input(id, "go")
       await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(result(h, id, "assigned")).toMatchObject({ outcome: "failed" })
       expect(h.model.calls).toHaveLength(1)
       expect(h.hub.isRunning(id)).toBe(false)
@@ -1387,7 +1394,7 @@ describe("questions", () => {
       }
       expect(() => h.replyQuestionByMessage(id, set.questionSetId)).toThrow("injected question settlement failure")
       await h.turnsEnded(id, 1)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "state_integrity_failed" }])
       expect(result(h, id, "settled")).toMatchObject({ outcome: "failed" })
       expect(h.model.calls).toHaveLength(1)
       expect(h.hub.isRunning(id)).toBe(false)
@@ -1403,7 +1410,7 @@ describe("open items", () => {
   const BUILD = `The build fails on the generated schema step because the generator reads a stale cache ${"again".repeat(4)}`
   const DONE = `[DONE #7]\nText: Docs and build done\nResolves: #4 [OPEN] Publish the docs\nResolves: #2 [PROBLEM] ${BUILD}`
   const getOpen = (id = "open") => callTools([{ name: "context_get_open_items", args: {}, id }])
-  const resultOf = (h: AgentHarness, id: string, toolCallId: string) => ofType(h, id, "TOOL_CALL_RESULT").find((event) => event.toolCallId === toolCallId).content
+  const resultOf = (h: AgentHarness, id: string, toolCallId: string) => toolResults(h.events(id)).find((event) => event.toolCallId === toolCallId)!.content
 
   test("an invalid entry appends none, a done entry restates an open and a trimmed problem entry, and open items carry their marks", async () => {
     await withContext(async (h, aux) => {
@@ -1577,7 +1584,7 @@ describe("research entries", () => {
       expect([...cut].length).toBeLessThanOrEqual(240)
       expect(cut).toEndWith("…")
       expect(LONG.startsWith(cut.slice(0, -1))).toBe(true)
-      const trimmed = components(h, id, "Timelines Trimmed")[0].text as string
+      const trimmed = components(h, id, "Timelines Trimmed")[0]!.text as string
       expect(trimmed).toContain(`[RESEARCH #${entries[0].entry.number}]\nFileName: new.md`)
       expect(trimmed).toContain(`[RESEARCH #${entries[1].entry.number}]\nFileName: old.md`)
       expect(trimmed).not.toContain("FileName: gone.md")
@@ -1826,7 +1833,7 @@ describe("provider token usage and ContextManagement trigger", () => {
       h.input(id, "hello")
       await h.turnsEnded(id, 1)
       expect(ofType(h, id, "MODEL_CALL_DISCARDED")).toHaveLength(1)
-      expect(ofType(h, id, "RUN_ERROR")).toMatchObject([{ code: "missing_usage" }])
+      expect(ofType(h, id, "TURN_ERROR")).toMatchObject([{ code: "missing_usage" }])
     })
   })
 
@@ -1855,11 +1862,11 @@ describe("provider token usage and ContextManagement trigger", () => {
       await fill(h, id)
       await turn(h, id, "second", blob(5_000), say("in order"), say("continued"))
       await h.turnsEnded(id, 3)
-      const continuationRun = ofType(h, id, "RUN_STARTED").find((event) => event.cause === "continuation")!
+      const continuationRun = ofType(h, id, "TURN_STARTED").find((event) => event.cause === "continuation")!
       expect(continuationRun.userMessageIds).toEqual([])
-      const devComponents = ofType(h, id, "DEVELOPER_MESSAGE")
-        .filter((event) => event.runId === continuationRun.runId)
-        .flatMap((event) => event.components)
+      const devComponents = developerItems(h.events(id))
+        .filter((item) => item.turnId === continuationRun.runId)
+        .flatMap((item) => item.components)
       expect(devComponents.filter((component: any) => component.heading === "Continuation")).toHaveLength(1)
       const continuationText = callText(h.model.last())
       expect(continuationText.match(/# Continuation/g)).toHaveLength(1)
