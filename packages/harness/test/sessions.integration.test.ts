@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { OWNER_IDENTITY_PATH, PROTOCOL_VERSION, RETAINED_CONTENT_PATH, SessionItem, Turn } from "@ashe-agent/protocol"
@@ -1299,5 +1299,96 @@ describe("fork and rewind", () => {
     } finally {
       await server.cleanup()
     }
+  })
+})
+
+describe("session deletion", () => {
+  test("deletes an idle session idempotently, removes its directory, and broadcasts session.deleted", async () => {
+    await withServer(async (server, token) => {
+      const control = await connect(server.url, token)
+      const observer = await connect(server.url, token)
+      const created = await control.request("session.create", {})
+      const session = created.result.session
+      const id = session.id as string
+      expect(existsSync(session.sessionDir)).toBe(true)
+
+      // Observer lists sessions so it is tracked for deletion broadcasts.
+      const deletedIds: Array<string> = []
+      observer.onSessionDeleted = (params: any) => deletedIds.push(params.sessionId)
+      expect((await observer.request("session.list")).result.sessions.map((s: any) => s.id)).toContain(id)
+      const first = await control.request("session.delete", { sessionId: id })
+      expect(first.result).toEqual({ deleted: true, sessionId: id })
+      await waitFor("session.deleted notification", () => deletedIds.includes(id))
+
+      expect((await control.request("session.list")).result.sessions).toEqual([])
+      expect(existsSync(session.sessionDir)).toBe(false)
+
+      // Deleting an already-missing session is idempotent and returns deleted: false.
+      const second = await control.request("session.delete", { sessionId: id })
+      expect(second.result).toEqual({ deleted: false, sessionId: id })
+
+      // Invalid params are rejected.
+      expect((await control.request("session.delete", { sessionId: "" })).error.code).toBe(-32602)
+      expect((await control.request("session.delete", { sessionId: id, extra: true })).error.code).toBe(-32602)
+    })
+  })
+
+  test("deletes a session with turns, events, waiting inputs, and grants while keeping other sessions intact", async () => {
+    await withServer(async (server, token) => {
+      const control = await connect(server.url, token)
+      const id = await createSession(control)
+      const keepId = await createSession(control)
+      const view = await SessionView.open(server.url, token, id)
+
+      await control.request("session.input", { sessionId: id, text: "first" })
+      server.script.release("first")
+      await view.waitFor("finished first turn", (v) => finishedRuns(v) === 1)
+      // Queue a second input while idle is not paused; start a running turn and queue another waiting input.
+      await control.request("session.input", { sessionId: id, text: "running" })
+      await view.waitFor("running turn", (v) => v.texts().includes("echo: running"))
+      await control.request("session.input", { sessionId: id, text: "queued", mode: "queue" })
+      execute(
+        server,
+        `INSERT INTO session_grants (session_id, title_key, position, permission, pattern) VALUES ('${id}', 'untitled', 1, 'shell', 'echo *')`,
+      )
+
+      const deleted = await control.request("session.delete", { sessionId: id })
+      expect(deleted.result).toEqual({ deleted: true, sessionId: id })
+
+      const remaining = (await control.request("session.list")).result.sessions.map((s: any) => s.id)
+      expect(remaining).toEqual([keepId])
+      expect(existsSync(join(server.sessionsDir, id))).toBe(false)
+      expect(existsSync(join(server.sessionsDir, keepId))).toBe(true)
+
+      const childTables = [
+        "sessions",
+        "session_settings",
+        "session_title_settings",
+        "session_grants",
+        "turns",
+        "events",
+        "waiting_input",
+        "input_receipts",
+        "history_operations",
+        "checkpoint_windows",
+        "model_calls",
+        "session_entries",
+        "context_workflows",
+        "attachment_references",
+        "memory_generations",
+        "pending_restores",
+      ]
+      const db = new Database(server.databasePath, { readonly: true })
+      try {
+        for (const table of childTables) {
+          const col = table === "sessions" ? "id" : "session_id"
+          const count = (db.query(`SELECT count(*) AS n FROM ${table} WHERE ${col} = ?`).get(id) as { n: number }).n
+          expect({ table, count }).toEqual({ table, count: 0 })
+        }
+        expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
+      } finally {
+        db.close()
+      }
+    })
   })
 })

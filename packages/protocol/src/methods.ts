@@ -379,6 +379,11 @@ export const methods = {
     }),
     Schema.Struct({ session: SessionSummary }),
   ),
+  /** Deletes a session, aborting any running turn and removing its persisted records and owned files. */
+  "session.delete": method(
+    Schema.Struct({ sessionId: Id }),
+    Schema.Struct({ deleted: Schema.Boolean, sessionId: Id }),
+  ),
   /**
    * Streams the session's persisted events after `afterSeq`, or all of
    * them, as `session.event` notifications, then its live events. When

@@ -27,6 +27,10 @@ export const sessionHandlers = (hub: SessionHub) => {
     }
   }
   const subscriptions = new Map<string, Map<string, () => void>>()
+  const notifiers = new Map<string, { readonly connection: Connection; readonly notify: (message: unknown) => void }>()
+  const track = (connection: Connection, notify: (message: unknown) => void) => {
+    notifiers.set(connection.id, { connection, notify })
+  }
   const of = (connection: Connection) => {
     let map = subscriptions.get(connection.id)
     if (map === undefined) {
@@ -35,6 +39,24 @@ export const sessionHandlers = (hub: SessionHub) => {
     }
     return map
   }
+  hub.onSessionDeleted((sessionId) => {
+    for (const [connectionId, mine] of subscriptions.entries()) {
+      const unsubscribe = mine.get(sessionId)
+      if (unsubscribe !== undefined) {
+        unsubscribe()
+        mine.delete(sessionId)
+        const entry = notifiers.get(connectionId)
+        if (entry !== undefined) hub.actions.unsubscribed(entry.connection, sessionId)
+      }
+    }
+    for (const { notify } of notifiers.values()) {
+      try {
+        notify({ jsonrpc: "2.0", method: "session.deleted", params: { sessionId } })
+      } catch {
+        // Ignore disconnected sockets; onClose removes them.
+      }
+    }
+  })
 
   const handlers: Handlers = {
     "actions.list": async () => ({ actions: [...hub.actions.declarations()] }),
@@ -102,9 +124,14 @@ export const sessionHandlers = (hub: SessionHub) => {
       hub.stagePath(ownerId(context.principal), params.draftId, params.sessionId ?? null, params.path),
     "fs.complete": async (params) =>
       hub.completePaths(params.sessionId ?? null, params.query, params.limit),
-    "session.list": async () => ({ sessions: [...hub.list()] }),
-    "session.create": async (params) => ({
-      session: hub.create({
+    "session.list": async (_params, context) => {
+      track(context.connection, context.notify)
+      return { sessions: [...hub.list()] }
+    },
+    "session.create": async (params, context) => {
+      track(context.connection, context.notify)
+      return {
+        session: hub.create({
         ...(params.selection?.title === undefined ? {} : { title: params.selection.title }),
         ...(params.selection?.model?.id === undefined ? {} : { model: params.selection.model.id }),
         ...(params.selection?.model?.temperature === undefined ? {} : { temperature: params.selection.model.temperature }),
@@ -114,12 +141,18 @@ export const sessionHandlers = (hub: SessionHub) => {
         ...(params.selection?.maxCheckpointWindowSize === undefined
           ? {}
           : { maxCheckpointWindowSize: params.selection.maxCheckpointWindowSize }),
-      }),
-    }),
+        }),
+      }
+    },
     "session.setTitle": async (params) => ({
       session: hub.setTitle(params.sessionId, params.title, "user"),
     }),
+    "session.delete": async (params, context) => {
+      track(context.connection, context.notify)
+      return hub.deleteSession(params.sessionId)
+    },
     "session.subscribe": async (params, context) => {
+      track(context.connection, context.notify)
       const mine = of(context.connection)
       mine.get(params.sessionId)?.()
       mine.delete(params.sessionId)
@@ -279,6 +312,7 @@ export const sessionHandlers = (hub: SessionHub) => {
   const onClose = (connection: Connection) => {
     for (const unsubscribe of subscriptions.get(connection.id)?.values() ?? []) unsubscribe()
     subscriptions.delete(connection.id)
+    notifiers.delete(connection.id)
     hub.actions.disconnect(connection.id)
     hub.disconnectClient(connection.id)
   }
