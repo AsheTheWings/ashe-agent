@@ -1191,6 +1191,41 @@ export class SessionStore {
       return this.getSession(target.id)!
     })()
   }
+
+  /**
+   * Deletes a session and all session-owned rows inside one transaction.
+   * Shared content-addressed blobs (`contents`, `attachments`) and other
+   * sessions remain intact. Returns false when the session does not exist.
+   */
+  deleteSession(sessionId: string): boolean {
+    return this.db.transaction(() => {
+      const existing = this.db.query<{ id: string }, [string]>("SELECT id FROM sessions WHERE id = ?").get(sessionId)
+      if (existing === null) return false
+      this.db.run("PRAGMA defer_foreign_keys = ON")
+      const tables = [
+        "context_workflows",
+        "session_entries",
+        "model_calls",
+        "checkpoint_windows",
+        "turns",
+        "events",
+        "waiting_input",
+        "input_receipts",
+        "history_operations",
+        "attachment_references",
+        "memory_generations",
+        "pending_restores",
+        "session_grants",
+        "session_title_settings",
+        "session_settings",
+      ]
+      for (const table of tables) {
+        this.db.query(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
+      }
+      this.db.query("DELETE FROM sessions WHERE id = ?").run(sessionId)
+      return true
+    })()
+  }
 }
 
 /** An event as it reads in another session: turn lifecycle events name their owning session. */

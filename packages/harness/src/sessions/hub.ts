@@ -471,6 +471,7 @@ type Append = (body: SessionEventBody) => SessionEvent
  */
 export class SessionHub {
   private readonly states = new Map<string, SessionState>()
+  private readonly deletionListeners = new Set<(sessionId: string) => void>()
   readonly actions = new ActionBroker((sessionId, body) => this.emit(sessionId, body))
   private readonly now: () => number
   readonly toolPolicy: ToolExecutionPolicy
@@ -3362,6 +3363,63 @@ export class SessionHub {
       for (const listener of this.state(sessionId).listeners) listener(event)
     }
     return branch!
+  }
+
+  /** Subscribes to notifications emitted after a session has been deleted. */
+  onSessionDeleted(listener: (sessionId: string) => void): () => void {
+    this.deletionListeners.add(listener)
+    return () => {
+      this.deletionListeners.delete(listener)
+    }
+  }
+
+  /**
+   * Deletes a session idempotently, aborting and settling any running turn,
+   * removing all persisted session rows atomically, clearing in-memory state
+   * and owned disk directories, and notifying deletion listeners.
+   */
+  async deleteSession(sessionId: string): Promise<{ readonly deleted: boolean; readonly sessionId: string }> {
+    if (this.stopping) throw conflict("the server is stopping")
+    const existing = this.store.getSession(sessionId)
+    if (existing === null) return { deleted: false, sessionId }
+    const state = this.state(sessionId)
+    if (state.controlled) throw conflict("the session's history is being changed")
+    state.controlled = true
+    let deleted = false
+    try {
+      this.titleUpdater.bumpEpoch(sessionId)
+      const live = state.live
+      if (live !== null) {
+        const settled = new Promise<void>((resolve) => (state.settled = resolve))
+        live.cancelled = true
+        await Effect.runPromise(Fiber.interrupt(live.fiber))
+        await settled
+      }
+      this.titleUpdater.bumpEpoch(sessionId)
+      this.actions.clearSession(sessionId)
+      deleted = this.store.deleteSession(sessionId)
+      if (deleted) {
+        this.options.files.removeSession(sessionId)
+      }
+    } finally {
+      state.controlled = false
+      if (deleted) {
+        state.listeners.clear()
+        this.states.delete(sessionId)
+        this.clearReceiverSubscriptionTimers(sessionId)
+        const suffix = `\0${sessionId}`
+        for (const [key, timer] of [...this.subscriptionTimers.entries()]) {
+          if (key.endsWith(suffix)) {
+            this.toolPolicy.clock.clearTimeout(timer)
+            this.subscriptionTimers.delete(key)
+          }
+        }
+      }
+    }
+    if (deleted) {
+      for (const listener of [...this.deletionListeners]) listener(sessionId)
+    }
+    return { deleted, sessionId }
   }
 
   /** Stops the observed turn, or reports that another turn is current. */

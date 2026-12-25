@@ -235,6 +235,21 @@ export class ActionBroker {
     }
   }
 
+  /** Removes in-memory subscriptions and pending actions for a deleted session without emitting events. */
+  clearSession(sessionId: string) {
+    for (const participant of this.participants.values()) {
+      participant.sessions.delete(sessionId)
+    }
+    for (const [id, pending] of [...this.pending.entries()]) {
+      if (pending.sessionId !== sessionId) continue
+      this.pending.delete(id)
+      this.detach(pending)
+      this.notifyCanceled(pending, "the session was deleted")
+      settleSpan(pending, "canceled", "canceled")
+      pending.reject(new ActionCanceled(pending.definition.name, "the session was deleted"))
+    }
+  }
+
   /**
    * Drops the connection's subscriptions, failing any connection-owned actions
    * exclusively assigned to it while keeping session-owned pending actions open.

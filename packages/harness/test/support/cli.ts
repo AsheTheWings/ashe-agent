@@ -130,6 +130,8 @@ export class Client {
   onClientToolInvoke: ((params: any) => void) | null = null
   /** Receives directed client tool cancellations dispatched to this connection. */
   onClientToolCancel: ((params: any) => void) | null = null
+  /** Receives `session.deleted` broadcast notifications. */
+  onSessionDeleted: ((params: any) => void) | null = null
   private nextId = 1
 
   private constructor(private readonly socket: WebSocket) {
@@ -141,6 +143,7 @@ export class Client {
       else if (message.method === "action.cancel") this.onActionCancel?.(message.params)
       else if (message.method === "client.tool.invoke") this.onClientToolInvoke?.(message.params)
       else if (message.method === "client.tool.cancel") this.onClientToolCancel?.(message.params)
+      else if (message.method === "session.deleted") this.onSessionDeleted?.(message.params)
     }
     socket.onclose = (event) => {
       this.closed = { code: event.code }

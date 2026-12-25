@@ -140,11 +140,22 @@ export const ClientToolCancelNotification = Schema.Struct({
   id: Absent,
 })
 
+/** Notifies connected clients that a session has been deleted. */
+export const SessionDeletedNotification = Schema.Struct({
+  jsonrpc: JsonRpc,
+  method: Schema.Literal("session.deleted"),
+  params: Schema.Struct({
+    sessionId: Id,
+  }),
+  id: Absent,
+})
+
 /** Every message a server sends. */
 export const ServerMessage = Schema.Union([
   SuccessResponse,
   ErrorResponse,
   SessionEventNotification,
+  SessionDeletedNotification,
   ActionExecuteNotification,
   ActionCancelNotification,
   ClientToolInvokeNotification,
