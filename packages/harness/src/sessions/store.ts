@@ -1222,6 +1222,7 @@ export class SessionStore {
       for (const table of tables) {
         this.db.query(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
       }
+      this.db.query("DELETE FROM agent_fork_intents WHERE branch_session_id = ?").run(sessionId)
       this.db.query("DELETE FROM sessions WHERE id = ?").run(sessionId)
       return true
     })()

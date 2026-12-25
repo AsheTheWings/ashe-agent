@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { Schema } from "effect"
 import { OWNER_IDENTITY_PATH, PROTOCOL_VERSION, RETAINED_CONTENT_PATH, SessionItem, Turn } from "@ashe-agent/protocol"
 import { agentRunner } from "../src/agent/runner.ts"
@@ -1310,7 +1310,9 @@ describe("session deletion", () => {
       const created = await control.request("session.create", {})
       const session = created.result.session
       const id = session.id as string
+      const viewDir = join(dirname(server.sessionsDir), "shared-memory-views", id)
       expect(existsSync(session.sessionDir)).toBe(true)
+      expect(existsSync(viewDir)).toBe(true)
 
       // Observer lists sessions so it is tracked for deletion broadcasts.
       const deletedIds: Array<string> = []
@@ -1322,6 +1324,7 @@ describe("session deletion", () => {
 
       expect((await control.request("session.list")).result.sessions).toEqual([])
       expect(existsSync(session.sessionDir)).toBe(false)
+      expect(existsSync(viewDir)).toBe(false)
 
       // Deleting an already-missing session is idempotent and returns deleted: false.
       const second = await control.request("session.delete", { sessionId: id })

@@ -3397,9 +3397,19 @@ export class SessionHub {
       }
       this.titleUpdater.bumpEpoch(sessionId)
       this.actions.clearSession(sessionId)
+      this.memoryCoherence.cancelIdle(sessionId)
       deleted = this.store.deleteSession(sessionId)
       if (deleted) {
-        this.options.files.removeSession(sessionId)
+        try {
+          this.options.files.removeSession(sessionId)
+        } catch {
+          // Startup removes an unrecorded session directory left by a failed cleanup.
+        }
+        try {
+          this.sharedMemoryViews.removeSession(sessionId)
+        } catch {
+          // Startup removes an unrecorded session view directory left by a failed cleanup.
+        }
       }
     } finally {
       state.controlled = false
