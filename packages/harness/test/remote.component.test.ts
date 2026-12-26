@@ -687,4 +687,85 @@ describe("RemoteClient backpressure, heartbeats, and permanent rejection", () =>
       await harness.cleanup()
     }
   })
+
+  test("deduplicates Cache-Control and treats remote.http.cancel read aborts as canceled without onInternalError", async () => {
+    const harness = new AgentHarness()
+    const internalErrors: Array<{ operation: string; failure: unknown }> = []
+    let readAbortReject!: (reason?: unknown) => void
+    let streamStartedResolve!: () => void
+    const streamStarted = new Promise<void>((resolve) => {
+      streamStartedResolve = resolve
+    })
+    let canceledUpstream = false
+
+    const { client, sockets } = makeHarnessRemote(harness, {
+      onInternalError: (operation, failure) => {
+        internalErrors.push({ operation, failure })
+      },
+      browserLiveStream: async (_sessionId, opts) => {
+        const body = new ReadableStream<Uint8Array>({
+          pull() {
+            streamStartedResolve()
+            return new Promise<void>((_resolve, reject) => {
+              readAbortReject = reject
+              opts.signal.addEventListener(
+                "abort",
+                () => {
+                  canceledUpstream = true
+                  reject(new DOMException("The operation was aborted.", "AbortError"))
+                },
+                { once: true },
+              )
+            })
+          },
+          cancel() {
+            canceledUpstream = true
+          },
+        })
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "content-type": "video/mp4",
+            "cache-control": "public, max-age=3600",
+          },
+        })
+      },
+    })
+
+    try {
+      client.start()
+      const socket = sockets[0]!
+      await openWelcomed(socket)
+
+      socket.emitFrame({
+        type: "remote.http.request",
+        requestId: "req-live-cancel",
+        method: "GET",
+        path: "/v1/browser/sess-1/live?stream=grid",
+      })
+
+      const responseFrame = await waitFor("remote.http.response frame", () =>
+        socket.frames().find(
+          (frame): frame is Extract<RemoteFrame, { type: "remote.http.response" }> =>
+            frame.type === "remote.http.response" && frame.requestId === "req-live-cancel",
+        ),
+      )
+      const cacheControlEntries = Object.entries(responseFrame.headers).filter(
+        ([key]) => key.toLowerCase() === "cache-control",
+      )
+      expect(cacheControlEntries).toEqual([["Cache-Control", "no-store"]])
+
+      await streamStarted
+      socket.emitFrame({ type: "remote.http.cancel", requestId: "req-live-cancel" })
+      await flush(10)
+      readAbortReject?.(new DOMException("The operation was aborted.", "AbortError"))
+      await flush(10)
+
+      expect(canceledUpstream).toBe(true)
+      expect(internalErrors).toEqual([])
+    } finally {
+      await client.stop()
+      await harness.cleanup()
+    }
+  })
 })

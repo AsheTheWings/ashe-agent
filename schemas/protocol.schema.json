@@ -8865,6 +8865,63 @@
                         "source"
                       ],
                       "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "BROWSER_SESSION_CHANGED"
+                          ]
+                        },
+                        "browserSession": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "provider": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": "string"
+                                },
+                                "view": {
+                                  "type": "string",
+                                  "enum": [
+                                    "window",
+                                    "screencast",
+                                    "none"
+                                  ]
+                                },
+                                "takeover": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "provider",
+                                "source",
+                                "view",
+                                "takeover"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "browserSession"
+                      ],
+                      "additionalProperties": false
                     }
                   ]
                 }
@@ -14477,6 +14534,63 @@
             "source"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "BROWSER_SESSION_CHANGED"
+              ]
+            },
+            "browserSession": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "string",
+                      "enum": [
+                        "window",
+                        "screencast",
+                        "none"
+                      ]
+                    },
+                    "takeover": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider",
+                    "source",
+                    "view",
+                    "takeover"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "browserSession"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -14710,7 +14824,7 @@
             },
             "path": {
               "type": "string",
-              "pattern": "^\\/[^?#]*$"
+              "pattern": "^\\/(?:[^?#]*|v1\\/browser\\/[^/?#]+\\/live\\?stream=(?:focused|grid))$"
             }
           },
           "required": [
@@ -16013,6 +16127,47 @@
                     "type": "null"
                   }
                 ]
+              },
+              "browserSession": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string",
+                        "enum": [
+                          "window",
+                          "screencast",
+                          "none"
+                        ]
+                      },
+                      "takeover": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "provider",
+                      "source",
+                      "view",
+                      "takeover"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -16464,6 +16619,47 @@
                   "type": "null"
                 }
               ]
+            },
+            "browserSession": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "string",
+                      "enum": [
+                        "window",
+                        "screencast",
+                        "none"
+                      ]
+                    },
+                    "takeover": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider",
+                    "source",
+                    "view",
+                    "takeover"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -16864,6 +17060,47 @@
                   "required": [
                     "sessionId",
                     "runId"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "browserSession": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "string",
+                      "enum": [
+                        "window",
+                        "screencast",
+                        "none"
+                      ]
+                    },
+                    "takeover": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider",
+                    "source",
+                    "view",
+                    "takeover"
                   ],
                   "additionalProperties": false
                 },
@@ -17303,6 +17540,47 @@
                   "required": [
                     "sessionId",
                     "runId"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "browserSession": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "string",
+                      "enum": [
+                        "window",
+                        "screencast",
+                        "none"
+                      ]
+                    },
+                    "takeover": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider",
+                    "source",
+                    "view",
+                    "takeover"
                   ],
                   "additionalProperties": false
                 },
@@ -22696,6 +22974,63 @@
                       "source"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "BROWSER_SESSION_CHANGED"
+                        ]
+                      },
+                      "browserSession": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "provider": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "view": {
+                                "type": "string",
+                                "enum": [
+                                  "window",
+                                  "screencast",
+                                  "none"
+                                ]
+                              },
+                              "takeover": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "provider",
+                              "source",
+                              "view",
+                              "takeover"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "browserSession"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -24124,6 +24459,47 @@
             ],
             "additionalProperties": false
           }
+        },
+        "browserSession": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "view": {
+                  "type": "string",
+                  "enum": [
+                    "window",
+                    "screencast",
+                    "none"
+                  ]
+                },
+                "takeover": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "provider",
+                "source",
+                "view",
+                "takeover"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -29917,6 +30293,47 @@
                   "required": [
                     "sessionId",
                     "runId"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "browserSession": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "view": {
+                      "type": "string",
+                      "enum": [
+                        "window",
+                        "screencast",
+                        "none"
+                      ]
+                    },
+                    "takeover": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider",
+                    "source",
+                    "view",
+                    "takeover"
                   ],
                   "additionalProperties": false
                 },

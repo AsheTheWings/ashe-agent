@@ -18,6 +18,7 @@ without running.
 | `maps_search` | `maps` | the query |
 | `youtube_search` | `youtube` | the query |
 | `youtube_inspect` | `youtube` | the URL |
+| `browser_*` | `browser` | the target URL for `browser_navigate`; otherwise the tool name |
 | `skill` | `skill` | the skill's name; [titles and skills](titles-and-skills.md) describes it |
 | `execute` | `execute` | `*`; [code mode](code-mode.md) describes the calls a program makes |
 | `session_message` | `session` | the target session id, or `new`, and a requested title |
@@ -65,14 +66,23 @@ tools list, inspect schema of, run bounded parameterized read queries against,
 execute atomic single or batched parameterized statements on, and delete named
 owner-scoped SQLite databases under `<state-dir>/agent-dbs/`;
 [storage](storage.md#agent-databases) explains their isolation, SQL containment,
-and dump contract. Built-in `web`, `maps`, `youtube`, and `db` tools are
-offered via Code Mode (`execute`) rather than as direct tools. Built-in
+and dump contract. Built-in `web`, `maps`, `youtube`, `browser`, and `db`
+tools are offered via Code Mode (`execute`) rather than as direct tools.
+The `browser` tools (`browser_open`, `browser_close`, `browser_status`,
+`browser_navigate`, `browser_navigate_back`, `browser_snapshot`,
+`browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`,
+`browser_hover`, `browser_select_option`, `browser_wait_for`,
+`browser_take_screenshot`, `browser_evaluate`, `browser_tabs`,
+`browser_console_messages`, `browser_network_requests`) bind at most one
+`browserctl` session per `ashe-agent` session when
+`ASHE_AGENT_BROWSERCTL_URL` and `ASHE_AGENT_BROWSERCTL_TOKEN_FILE` are
+configured; callers never pass raw `browserctl` session IDs. Built-in
 `file`, `shell`, `image_gen`, `skill`, `session`, and `context` tools, and
 Harness-Client namespaces with `codemode` omitted or `false`, are offered
 directly to the model; `session` and `context` are always excluded from
 Code Mode discovery, search, and program execution.
 
-The namespaces `web`, `maps`, `youtube`, `file`, `shell`, `session`, `context`, and `db` are
+The namespaces `web`, `maps`, `youtube`, `browser`, `file`, `shell`, `session`, `context`, and `db` are
 reserved for core harness built-in tools. Configuration refuses an MCP server
 with one of these names, and `client.registerTools` refuses collisions with
 reserved namespaces, configured or active MCP server namespaces, or another

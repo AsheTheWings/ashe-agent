@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { ProvisionalSessionItem, SessionItem } from "./items.ts"
 import { RetainedAttachmentRef } from "./owner.ts"
 import {
+  BrowserSessionInfo,
   Count,
   EntryKind,
   Id,
@@ -352,6 +353,11 @@ export const SessionTitleUpdated = event("SESSION_TITLE_UPDATED", {
   source: SessionTitleSource,
 })
 
+/** A session's bound browserctl session opened, updated, or closed. */
+export const BrowserSessionChanged = event("BROWSER_SESSION_CHANGED", {
+  browserSession: Schema.NullOr(BrowserSessionInfo),
+})
+
 export const SessionEventBody = Schema.Union([
   TurnStarted,
   TurnFinished,
@@ -389,6 +395,7 @@ export const SessionEventBody = Schema.Union([
   ActionAttention,
   ObservationChanged,
   SessionTitleUpdated,
+  BrowserSessionChanged,
 ])
 
 export type SessionEventBody = typeof SessionEventBody.Type
@@ -431,6 +438,7 @@ export const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   "ACTION_ATTENTION",
   "OBSERVATION_CHANGED",
   "SESSION_TITLE_UPDATED",
+  "BROWSER_SESSION_CHANGED",
 ])
 
 /** One persisted event of a session, numbered by the session's sequence counter. */

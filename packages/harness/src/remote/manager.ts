@@ -19,6 +19,7 @@ export interface ConnectionManagerOptions {
   readonly onInternalError?: (method: string, failure: unknown) => void
   readonly retainedOriginal?: WebSocketServerOptions["retainedOriginal"]
   readonly stagedUploadOriginal?: WebSocketServerOptions["stagedUploadOriginal"]
+  readonly browserLiveStream?: WebSocketServerOptions["browserLiveStream"]
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
   readonly connectSocket?: RemoteSocketFactory
@@ -66,6 +67,9 @@ export class ConnectionManager {
       ...(this.options.stagedUploadOriginal === undefined
         ? {}
         : { stagedUploadOriginal: this.options.stagedUploadOriginal }),
+      ...(this.options.browserLiveStream === undefined
+        ? {}
+        : { browserLiveStream: this.options.browserLiveStream }),
       maxFrameBytes: this.options.maxFrameBytes,
       reconnectMaxMs: this.options.reconnectMaxMs,
       ...(this.options.connectSocket === undefined ? {} : { connectSocket: this.options.connectSocket }),

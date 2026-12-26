@@ -82,6 +82,14 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
           problem: 'must be set when webSearchProvider is "exa"',
         })
       }
+      const browserctlUrl = values.browserctlUrl as string | null | undefined
+      const browserctlTokenFile = values.browserctlTokenFile as string | null | undefined
+      if ((browserctlUrl !== null && browserctlUrl !== undefined) !== (browserctlTokenFile !== null && browserctlTokenFile !== undefined)) {
+        issues.push({
+          input: browserctlUrl ? catalog.browserctlTokenFile.env : catalog.browserctlUrl.env,
+          problem: "must be set when the other browserctl setting is configured",
+        })
+      }
     }
   },
 })

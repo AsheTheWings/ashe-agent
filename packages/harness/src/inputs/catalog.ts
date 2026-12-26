@@ -639,6 +639,29 @@ export const catalog = {
     processes: serve,
     default: () => "auto",
   }),
+  browserctlUrl: configuration({
+    description: "Optional base URL of the browserctl server behind the built-in browser tools.",
+    env: "ASHE_AGENT_BROWSERCTL_URL",
+    codec: "string",
+    schema: Schema.NullOr(HttpUrl),
+    processes: serve,
+    default: () => null,
+  }),
+  browserctlTokenFile: configuration<typeof NullablePath, Process>({
+    description: "Optional path of the protected file holding the browserctl client bearer token; without it and browserctlUrl the browser tools are off.",
+    env: "ASHE_AGENT_BROWSERCTL_TOKEN_FILE",
+    codec: "string",
+    schema: NullablePath,
+    processes: serve,
+    default: () => null,
+  }),
+  browserctlToken: {
+    class: "protected",
+    description: "Bearer client token sent to browserctl MCP and live-view endpoints.",
+    file: "browserctlTokenFile",
+    schema: Schema.String,
+    processes: serve,
+  } satisfies ProtectedInput<typeof Schema.String, Process>,
   connections: configuration<typeof Connections, Process>({
     description:
       "Named outbound remote hub connections, each with its WebSocket endpoint URL, protected connector token file, and optional enabled flag.",

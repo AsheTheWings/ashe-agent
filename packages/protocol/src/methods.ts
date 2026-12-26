@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import {
   ActiveWorkflow,
   Activity,
+  BrowserSessionInfo,
   Count,
   HarnessCapabilities,
   Id,
@@ -233,6 +234,8 @@ export const SessionObservation = Schema.Struct({
   providerUsage: SessionProviderUsage,
   attention: Schema.Array(ActionAttentionFact),
   pendingActions: Schema.Array(PendingActionObservation),
+  /** Currently bound browserctl session for this session, or null when none is open. */
+  browserSession: Schema.optionalKey(Schema.NullOr(BrowserSessionInfo)),
 })
 
 export type SessionObservation = typeof SessionObservation.Type

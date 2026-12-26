@@ -4,6 +4,7 @@ import { context as otelContext } from "@opentelemetry/api"
 import { Result, Schema } from "effect"
 import {
   AnyRequest,
+  BROWSER_LIVE_PATH_PREFIX,
   ErrorCode,
   OWNER_IDENTITY_PATH,
   PROTOCOL_PATH,
@@ -113,6 +114,11 @@ export interface WebSocketServerOptions {
   ) => RetainedOriginalResult
   /** Reads one owner-scoped finalized upload original for composer previews. */
   readonly stagedUploadOriginal?: (principal: Sender, uploadId: string) => RetainedOriginalResult
+  /** Proxies a session's read-only browserctl live-view stream (`GET /v1/browser/:sessionId/live`). */
+  readonly browserLiveStream?: (
+    sessionId: string,
+    options: { readonly stream?: "focused" | "grid"; readonly signal: AbortSignal },
+  ) => Promise<Response>
   readonly now?: () => number
   readonly onClose?: (connection: Connection) => void
   /** Receives a handler's unexpected failure, which the client sees only as an internal error. */
@@ -230,6 +236,35 @@ const NO_STORE_HEADERS = {
   Pragma: "no-cache",
   Vary: "Authorization",
 } as const
+
+const isBrowserLivePathname = (pathname: string): boolean => {
+  if (!pathname.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`)) return false
+  const parts = pathname.slice(BROWSER_LIVE_PATH_PREFIX.length + 1).split("/")
+  return parts.length === 2 && parts[1] === "live" && parts[0]!.length > 0
+}
+
+/** Parses `/v1/browser/:sessionId/live[?stream=focused|grid]` into `{ sessionId, stream }`, or null. */
+export const parseBrowserLivePath = (
+  rawPath: string,
+): { readonly sessionId: string; readonly stream?: "focused" | "grid" } | null => {
+  const queryIndex = rawPath.indexOf("?")
+  const pathname = queryIndex === -1 ? rawPath : rawPath.slice(0, queryIndex)
+  if (!pathname.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`)) return null
+  const parts = pathname.slice(BROWSER_LIVE_PATH_PREFIX.length + 1).split("/")
+  if (parts.length !== 2 || parts[1] !== "live" || !parts[0]) return null
+  let sessionId: string
+  try {
+    sessionId = decodeURIComponent(parts[0])
+  } catch {
+    return null
+  }
+  if (sessionId.length === 0) return null
+  if (queryIndex === -1) return { sessionId }
+  const search = rawPath.slice(queryIndex + 1)
+  if (search === "stream=focused") return { sessionId, stream: "focused" }
+  if (search === "stream=grid") return { sessionId, stream: "grid" }
+  return null
+}
 
 export interface AuthorizedHttpDispatchResult {
   readonly status: number
@@ -436,6 +471,33 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
         return new Response("origin not allowed", { status: 403, headers: withNoStore() })
       }
       const url = new URL(request.url)
+      if (isBrowserLivePathname(url.pathname)) {
+        const liveTarget = parseBrowserLivePath(`${url.pathname}${url.search}`)
+        if (liveTarget === null) {
+          return json({ code: "invalid_request", message: "invalid browser live view query" }, 400)
+        }
+        if (request.method !== "GET") {
+          return json({ code: "method_not_allowed", message: "only GET is supported" }, 405, { Allow: "GET" })
+        }
+        const auth = authorized(request)
+        if (!auth.ok) {
+          return json(
+            { code: "unauthenticated", message: "a valid bearer credential is required" },
+            401,
+            { "WWW-Authenticate": "Bearer" },
+          )
+        }
+        if (options.browserLiveStream === undefined) {
+          return json({ code: "not_found", message: "browser live view is not configured" }, 404)
+        }
+        const upstream = await options.browserLiveStream(liveTarget.sessionId, {
+          ...(liveTarget.stream === undefined ? {} : { stream: liveTarget.stream }),
+          signal: request.signal,
+        })
+        const headers = new Headers(upstream.headers)
+        headers.set("Cache-Control", "no-store")
+        return new Response(upstream.body, { status: upstream.status, headers })
+      }
       if (
         url.pathname === OWNER_IDENTITY_PATH ||
         url.pathname.startsWith(`${RETAINED_CONTENT_PATH}/`) ||

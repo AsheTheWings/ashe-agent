@@ -341,6 +341,7 @@ export class AgentHarness {
         readonly pdfTokens?: number
       }
       readonly maxRequestMediaBytes?: number
+      readonly browserManager?: import("../../src/tools/browser/index.ts").BrowserManager | null
     } = {},
   ) {
     this.db = openMigratedTestDatabase(join(this.dir, "ashe-agent.db"))
@@ -382,6 +383,7 @@ export class AgentHarness {
       ...(this.options.now === undefined ? {} : { now: this.options.now }),
       ...(this.options.toolPolicy === undefined ? {} : { toolPolicy: this.options.toolPolicy }),
       ...(this.options.sqlite3Path === undefined ? {} : { sqlite3Path: this.options.sqlite3Path }),
+      ...(this.options.browserManager === undefined ? {} : { browserManager: this.options.browserManager }),
       ...(this.options.conversion === undefined ? {} : { conversion: this.options.conversion }),
       ...(this.options.agentDbOptions === undefined ? {} : { agentDbOptions: this.options.agentDbOptions }),
       ...(this.options.memoryOptions === undefined ? {} : { memoryOptions: this.options.memoryOptions }),
