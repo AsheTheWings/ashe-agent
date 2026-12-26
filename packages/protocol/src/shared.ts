@@ -168,6 +168,21 @@ export const SessionTitleSource = Schema.Literals(["auto", "user", "agent"])
 
 export type SessionTitleSource = typeof SessionTitleSource.Type
 
+export const BrowserSessionView = Schema.Literals(["window", "screencast", "none"])
+
+export type BrowserSessionView = typeof BrowserSessionView.Type
+
+/** Live-view metadata for the browserctl session bound to an ashe-agent session. */
+export const BrowserSessionInfo = Schema.Struct({
+  id: Id,
+  provider: Schema.String,
+  source: Schema.String,
+  view: BrowserSessionView,
+  takeover: Schema.Boolean,
+})
+
+export type BrowserSessionInfo = typeof BrowserSessionInfo.Type
+
 export const SessionSummary = Schema.Struct({
   id: Id,
   /** The session's own directory, its starting working directory. */
@@ -198,6 +213,8 @@ export const SessionSummary = Schema.Struct({
       }),
     ),
   ),
+  /** Currently bound browserctl session for this session, or null when none is open. */
+  browserSession: Schema.optionalKey(Schema.NullOr(BrowserSessionInfo)),
 })
 
 export type SessionSummary = typeof SessionSummary.Type

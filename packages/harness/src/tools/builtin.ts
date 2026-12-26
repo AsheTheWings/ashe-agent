@@ -3,6 +3,7 @@ import type { AgentDbStore } from "../agent-dbs/store.ts"
 import type { Tool } from "../agent/tools.ts"
 import { contextTools, type ContextToolPort } from "../context/tools.ts"
 import { skillTool } from "../titles/skill-tool.ts"
+import { browserTools, type BrowserManager } from "./browser/index.ts"
 import { executeTool } from "./codemode/execute.ts"
 import { dbTools } from "./db/index.ts"
 import { fileTools } from "./file/index.ts"
@@ -43,6 +44,7 @@ export interface BuiltinToolInputs {
   readonly webSearchProvider?: WebSearchProvider
   readonly skillRoots: ReadonlyArray<string>
   readonly fileRead?: FileReadOptions
+  readonly browserManager?: BrowserManager | null
 }
 
 /**
@@ -52,6 +54,7 @@ export interface BuiltinToolInputs {
  * - `web_fetch` whenever an Exa key is delivered
  * - `maps_search`, `youtube_search`, and `youtube_inspect` whenever a Vertex API key is delivered
  * - `image_gen` whenever an image generation API key is delivered
+ * - `browser_*` tools (Code Mode default) whenever a `BrowserManager` is configured
  */
 export const builtinTools = (inputs: BuiltinToolInputs, processes: ShellProcesses, fetchFn: typeof fetch = fetch): ReadonlyArray<Tool> => {
   const provider = inputs.webSearchProvider ?? "auto"
@@ -88,6 +91,9 @@ export const builtinTools = (inputs: BuiltinToolInputs, processes: ShellProcesse
     ...shellTools(processes, { yieldMs: inputs.shellYieldMs, maxOutputTokens: inputs.shellMaxOutputTokens }),
     ...web,
     ...(vertex === null ? [] : [...mapsTools(vertex), ...youtubeTools(vertex)]),
+    ...(inputs.browserManager === undefined || inputs.browserManager === null
+      ? []
+      : browserTools(inputs.browserManager)),
     ...(inputs.imageGenApiKey === undefined || inputs.imageGenApiKey === null
       ? []
       : [
@@ -136,5 +142,6 @@ export const allBuiltinToolNames = (): ReadonlySet<string> =>
       ...contextTools({} as ContextToolPort),
       ...sessionTools({} as SessionToolHost),
       ...dbTools({} as AgentDbStore),
+      ...browserTools({} as BrowserManager),
     ].map((tool) => tool.spec.name),
   )

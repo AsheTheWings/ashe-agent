@@ -59,6 +59,7 @@ import {
 } from "../memory/index.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { dbTools } from "../tools/db/index.ts"
+import type { BrowserManager } from "../tools/browser/index.ts"
 import { codeModeInventory, executeTool, sessionCodeModeCatalog, type CodeModeLimits } from "../tools/codemode/execute.ts"
 import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
@@ -385,6 +386,8 @@ export interface HubOptions {
   readonly codeModeLimits?: CodeModeLimits
   /** Configured and active MCP server namespaces, used to reject colliding client tool namespaces. */
   readonly mcpNamespaces?: () => ReadonlySet<string>
+  /** Optional session-bound browserctl manager; emits `BROWSER_SESSION_CHANGED` and auto-closes on delete/shutdown. */
+  readonly browserManager?: BrowserManager | null
   /** The global permission rules. */
   readonly permission?: Permission
   /** The home directory `~` and `$HOME` patterns expand to. */
@@ -528,6 +531,14 @@ export class SessionHub {
         ...options.agentDbOptions,
       })
     this.dbTools = dbTools(this.agentDbs)
+    if (options.browserManager !== undefined && options.browserManager !== null) {
+      options.browserManager.setOnChange((sessionId, browserSession) => {
+        if (this.store.getSession(sessionId) === null) return
+        this.commit(sessionId, (append) => {
+          append({ type: "BROWSER_SESSION_CHANGED", browserSession })
+        })
+      })
+    }
     this.sharedMemory = new SharedMemoryStore(store.db, options.memoryOptions, () => this.now())
     this.sharedMemoryViews = new SharedMemoryViews(
       options.sharedMemoryViewsDir ?? join(dirname(options.files.sessionsDir), "shared-memory-views"),
@@ -1485,8 +1496,15 @@ export class SessionHub {
     )
   }
 
+  get browserManager(): BrowserManager | null {
+    return this.options.browserManager ?? null
+  }
+
   summary(sessionId: string): SessionSummary {
-    return this.store.summary(this.session(sessionId), this.activeTurn(sessionId), (id) => this.findModel(id))
+    const base = this.store.summary(this.session(sessionId), this.activeTurn(sessionId), (id) => this.findModel(id))
+    const browserManager = this.options.browserManager
+    if (browserManager === undefined || browserManager === null) return base
+    return { ...base, browserSession: browserManager.get(sessionId) }
   }
 
   /** One bounded, revision-bound page of canonical committed conversation items. */
@@ -1792,6 +1810,9 @@ export class SessionHub {
       providerUsage: this.conversation.sessionProviderUsage(sessionId),
       attention: this.actions.attentionForSession(sessionId),
       pendingActions: this.actions.pendingForSession(sessionId),
+      ...(this.options.browserManager === undefined || this.options.browserManager === null
+        ? {}
+        : { browserSession: this.options.browserManager.get(sessionId) }),
     }
   }
 
@@ -3436,6 +3457,7 @@ export class SessionHub {
       this.titleUpdater.bumpEpoch(sessionId)
       this.actions.clearSession(sessionId)
       this.memoryCoherence.cancelIdle(sessionId)
+      await this.options.browserManager?.closeSession(sessionId)
       deleted = this.store.deleteSession(sessionId)
       if (deleted) {
         try {
@@ -4920,6 +4942,7 @@ export class SessionHub {
     await Effect.runPromise(Fiber.interruptAll(fibers))
     await this.memoryCoherence.stop()
     await this.titleUpdater.stop()
+    await this.options.browserManager?.closeAll()
   }
 }
 
