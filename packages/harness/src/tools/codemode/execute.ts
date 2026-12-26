@@ -159,11 +159,9 @@ const runCall = (
 export const catalogTools = (inventory: ReadonlyArray<Tool>): ReadonlyArray<CatalogTool> =>
   CodeMode.make({ tools: programTools(inventory, true) }).catalog
 
-/** The tools code mode may discover and execute: direct-only session, context, and db tools are excluded. */
+/** The tools code mode may discover and execute: direct-only session and context tools are excluded. */
 export const codeModeInventory = (inventory: ReadonlyArray<Tool>): ReadonlyArray<Tool> =>
-  inventory.filter(
-    (tool) => tool.namespace !== "session" && tool.namespace !== "context" && tool.namespace !== "db",
-  )
+  inventory.filter((tool) => tool.namespace !== "session" && tool.namespace !== "context")
 
 /**
  * The code mode catalog of a session with `rules`, over the tools
@@ -190,7 +188,7 @@ const sameInventory = (left: ReadonlyArray<Tool>, right: ReadonlyArray<Tool>): b
  * permission by `*` and `limits`.
  */
 export const executeTool = (
-  inventory: () => ReadonlyArray<Tool>,
+  inventory: (run?: ToolRun) => ReadonlyArray<Tool>,
   limits: CodeModeLimits,
   policy: ToolExecutionPolicy = toolPolicy(),
 ): Tool => {
@@ -217,7 +215,7 @@ export const executeTool = (
     prepare: () => ({ check: { permission: "execute", subjects: ["*"], patterns: ["*"] }, plan: undefined }),
     run: async ({ code }, run) => {
       const trace = otelContext.active()
-      const offered = codeModeInventory(inventory()).filter(run.offered)
+      const offered = codeModeInventory(inventory(run)).filter(run.offered)
       const runtime = runtimeFor(offered)
       const program = Effect.gen(function* () {
         const execution: Execution = {

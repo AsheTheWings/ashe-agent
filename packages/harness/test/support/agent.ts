@@ -292,6 +292,7 @@ export class AgentHarness {
   constructor(
     readonly options: {
       readonly tools?: ReadonlyArray<Tool> | (() => ReadonlyArray<Tool>)
+      readonly codeModeTools?: ReadonlyArray<Tool> | (() => ReadonlyArray<Tool>)
       readonly setup?: SessionSetup
       readonly models?: ReadonlyArray<ConfiguredModel>
     /** The model port; the fake model by default. */
@@ -368,6 +369,14 @@ export class AgentHarness {
       defaultModel: models[0]!.id,
       setup: this.options.setup ?? noTitles,
       tools: typeof tools === "function" ? tools : () => tools,
+      ...(this.options.codeModeTools === undefined
+        ? {}
+        : {
+            codeModeTools:
+              typeof this.options.codeModeTools === "function"
+                ? this.options.codeModeTools
+                : () => this.options.codeModeTools as ReadonlyArray<Tool>,
+          }),
       ...(this.options.permission === undefined ? {} : { permission: this.options.permission }),
       ...(this.options.userTimeZone === undefined ? {} : { userTimeZone: this.options.userTimeZone }),
       ...(this.options.now === undefined ? {} : { now: this.options.now }),

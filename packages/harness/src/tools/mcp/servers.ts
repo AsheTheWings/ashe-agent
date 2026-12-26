@@ -276,6 +276,7 @@ export class McpRegistry {
       namespace: listed.server,
       name: listed.tool,
       permission: name,
+      ...(listed.direct ? {} : { codemode: true }),
       ...(listed.outputSchema === undefined ? {} : { outputSchema: listed.outputSchema }),
       spec: {
         name,

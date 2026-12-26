@@ -253,7 +253,7 @@ describe("Harness-Client primitives component behavior", () => {
         tools: [{ name: "ping", description: "Always offered", inputSchema: { type: "object" } }],
       })
 
-      // Untagged session gets toolset:null tool but NOT toolset:"chess" tool, and client tools stay excluded from Code Mode
+      // Untagged session gets toolset:null direct tool, NOT toolset:"chess" tool, and gets `execute` for built-in Code Mode `db` tools
       const plainSession = h.create()
       h.model.next(say("plain ok"))
       h.input(plainSession, "check tools")
@@ -261,7 +261,7 @@ describe("Harness-Client primitives component behavior", () => {
       const plainOffered = h.model.calls[0]!.call.tools.map((t) => t.name)
       expect(plainOffered).toContain("globalutil_ping")
       expect(plainOffered).not.toContain("chess_play")
-      expect(plainOffered).not.toContain("execute")
+      expect(plainOffered).toContain("execute")
 
       // Chess session gets both tools AND sees chess_net explicitAsk default in session.title.get
       const chessSession = h.create({ title: "chess" })
