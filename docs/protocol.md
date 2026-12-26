@@ -270,7 +270,16 @@ the next section explains, and then sends any of these:
 - `session.grants.list` returns persisted always-approval rules for a
   session across title scopes, `session.grants.revoke` removes one grant
   by `title` and `position`, and `session.grants.clear` removes all of one
-  title's rules.
+  title's rules. `session.access.get` returns the active title's
+  `SessionAccessSnapshot` across tool `namespaces` (`direct` or `codemode`,
+  permissions, effective action, override flag, optional `subRules`, and
+  optional MCP `health`), secondary `capabilities` (respecting `explicitAsk`),
+  and discovered `skills`. `session.permission.set` upserts session-scoped
+  `allow`/`ask`/`deny` overrides for the active title, emits
+  `SESSION_PERMISSIONS_CHANGED`, and returns the updated snapshot.
+  `session.permission.reset` removes overrides for the given `permissions` (or
+  all overrides for the active title when omitted), emits
+  `SESSION_PERMISSIONS_CHANGED`, and returns the updated snapshot.
 - `fs.complete` returns host or workspace file and directory completions for a
   query (`/` and `~/` list immediate directory children and work without a
   `sessionId`; workspace-relative queries walk the session directory under
@@ -410,6 +419,7 @@ coordination events:
 | `TOOL_EXECUTION_STARTED` | The server started running a tool call. |
 | `PROGRAM_CALL_FINISHED` | A tool call made by the code mode program of an `execute` call ended. |
 | `PERMISSION_REQUESTED`, `PERMISSION_RESOLVED`, `PERMISSION_WITHDRAWN` | A tool call waiting for an answer, and its end. |
+| `SESSION_PERMISSIONS_CHANGED` | Session-scoped permission overrides or grants changed or were reset (payload `{}`). |
 
 `TURN_STARTED` carries the turn's `runId`, immutable `selection`,
 `selectionRevision`, `cause`, `membership`, and `userMessageIds`.

@@ -193,7 +193,7 @@ describe("semantic history migrations", () => {
       expect(store.conversation.content("legacy-instructions")).toBe("Legacy instructions")
       const waiting = store.conversation.waiting("legacy-session")[0]
       expect(waiting?.kind === "user" ? waiting.text : null).toBe("waiting")
-      expect(store.grants("legacy-session", "reviewer")).toEqual([{ permission: "edit", pattern: "/tmp/a" }])
+      expect(store.grants("legacy-session", "reviewer")).toEqual([{ permission: "edit", pattern: "/tmp/a", action: "allow" }])
       expect(db.query("SELECT count(*) AS n FROM request_manifests").get()).toEqual({ n: 0 })
       expect(db.query("SELECT count(*) AS n FROM model_calls").get()).toEqual({ n: 0 })
       expect(() =>

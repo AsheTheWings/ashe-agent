@@ -52,6 +52,7 @@ import m0051 from "../../migrations/0051_session_lifetime_usage.sql" with { type
 import m0052 from "../../migrations/0052_shared_memory.sql" with { type: "text" }
 import m0053 from "../../migrations/0053_remove_browser_logins.sql" with { type: "text" }
 import m0054 from "../../migrations/0054_sender_kind_remote.sql" with { type: "text" }
+import m0055 from "../../migrations/0055_session_grant_action.sql" with { type: "text" }
 
 /**
  * The migration directory `packages/harness/migrations`, embedded so a
@@ -113,4 +114,5 @@ export const migrationFiles: ReadonlyArray<{ readonly file: string; readonly sql
   { file: "0052_shared_memory.sql", sql: m0052 },
   { file: "0053_remove_browser_logins.sql", sql: m0053 },
   { file: "0054_sender_kind_remote.sql", sql: m0054 },
+  { file: "0055_session_grant_action.sql", sql: m0055 },
 ]

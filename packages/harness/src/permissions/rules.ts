@@ -169,7 +169,7 @@ export interface EffectiveRule {
  */
 export const resolveEffectiveRules = (
   baseRules: ReadonlyArray<Rule>,
-  grants: ReadonlyArray<{ readonly permission: string; readonly pattern: string }>,
+  grants: ReadonlyArray<{ readonly permission: string; readonly pattern: string; readonly action?: Action }>,
   extraExplicitAskPermissions: ReadonlyArray<string> = [],
 ): ReadonlyArray<EffectiveRule> => {
   const effective: Array<EffectiveRule> = []
@@ -181,6 +181,7 @@ export const resolveEffectiveRules = (
     effective.push({ permission: rule.permission, pattern: rule.pattern, action: rule.action, granted: false })
   }
   for (const grant of grants) {
+    const grantAction: Action = grant.action ?? "allow"
     const existing = effective.findIndex(
       (entry) => entry.permission === grant.permission && entry.pattern === grant.pattern,
     )
@@ -189,7 +190,7 @@ export const resolveEffectiveRules = (
         .slice(existing + 1)
         .some(
           (later) =>
-            later.action !== "allow" &&
+            later.action !== grantAction &&
             wildcardsIntersect(later.permission, grant.permission) &&
             wildcardsIntersect(later.pattern, grant.pattern),
         )
@@ -197,14 +198,14 @@ export const resolveEffectiveRules = (
         effective[existing] = {
           permission: grant.permission,
           pattern: grant.pattern,
-          action: "allow",
+          action: grantAction,
           granted: true,
         }
         continue
       }
       effective.splice(existing, 1)
     }
-    effective.push({ permission: grant.permission, pattern: grant.pattern, action: "allow", granted: true })
+    effective.push({ permission: grant.permission, pattern: grant.pattern, action: grantAction, granted: true })
   }
   if (effective.length === 0) {
     effective.push({ permission: "*", pattern: "*", action: "allow", granted: false })

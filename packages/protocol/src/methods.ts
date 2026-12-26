@@ -40,6 +40,8 @@ import {
   PathCompletionResult,
   RetainedAttachmentRef,
   RetainedContent,
+  SessionAccessSnapshot,
+  SessionPermissionRuleInput,
   StagePathResult,
   UploadStatus,
 } from "./owner.ts"
@@ -576,6 +578,27 @@ export const methods = {
   "session.grants.clear": method(
     Schema.Struct({ sessionId: Id, title: Id }),
     Schema.Struct({ cleared: Count }),
+  ),
+  /** Reads the session's effective access inventory across tool namespaces, capabilities, and skills. */
+  "session.access.get": method(
+    Schema.Struct({ sessionId: Id }),
+    SessionAccessSnapshot,
+  ),
+  /** Persists session-scoped permission overrides for the session's active title and returns the updated snapshot. */
+  "session.permission.set": method(
+    Schema.Struct({
+      sessionId: Id,
+      rules: Schema.Array(SessionPermissionRuleInput),
+    }),
+    SessionAccessSnapshot,
+  ),
+  /** Removes session-scoped permission overrides for the given permissions (or all when omitted) and returns the updated snapshot. */
+  "session.permission.reset": method(
+    Schema.Struct({
+      sessionId: Id,
+      permissions: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+    SessionAccessSnapshot,
   ),
   /** Copies the session through the user turn `runId`, or entirely, into a new session. */
   "session.fork": method(
