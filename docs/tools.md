@@ -15,6 +15,9 @@ without running.
 | `shell_write_stdin` | none | covered by the check of the command that started the process |
 | `web_search` | `web` | the query |
 | `web_fetch` | `web` | each URL |
+| `maps_search` | `maps` | the query |
+| `youtube_search` | `youtube` | the query |
+| `youtube_inspect` | `youtube` | the URL |
 | `skill` | `skill` | the skill's name; [titles and skills](titles-and-skills.md) describes it |
 | `execute` | `execute` | `*`; [code mode](code-mode.md) describes the calls a program makes |
 | `session_message` | `session` | the target session id, or `new`, and a requested title |
@@ -66,7 +69,7 @@ offered only directly to the model. They are omitted from code mode discovery,
 search, and program execution even though
 a program can call MCP tools.
 
-The namespaces `web`, `file`, `shell`, `session`, `context`, and `db` are
+The namespaces `web`, `maps`, `youtube`, `file`, `shell`, `session`, `context`, and `db` are
 reserved for core harness built-in tools. Configuration refuses an MCP server
 with one of these names, and `client.registerTools` refuses collisions with
 reserved namespaces, configured or active MCP server namespaces, or another
@@ -302,8 +305,12 @@ whatever is written to it.
 
 ## `web_search` and `web_fetch`
 
-The web tools are offered exactly when an Exa API key is delivered
-through its protected file input. Both reach the web only through
+`web_fetch` is offered when an Exa API key is delivered through its protected
+file input. `web_search` is backed by Exa or Vertex AI Express Mode according
+to `ASHE_AGENT_WEB_SEARCH_PROVIDER` (`auto`, `exa`, or `vertex`; default `auto`,
+which prefers Exa when configured and falls back to Vertex). Explicit `exa`
+requires `ASHE_AGENT_EXA_API_KEY_FILE`; explicit `vertex` requires
+`ASHE_AGENT_VERTEX_API_KEY_FILE`. Exa tools reach the web only through
 Exa's API, so the server never connects to a URL the model names.
 
 `web_search` takes a `query` and an optional `numResults` of 1 to 100,
@@ -321,6 +328,25 @@ An Exa request, its response body included, times out after 120 seconds.
 A failed one gives the model the HTTP status and Exa's error tag, or
 `timeout` or `unavailable` when no response arrived whole, never the key,
 the query, or the URLs.
+
+## `maps_search`, `youtube_search`, and `youtube_inspect`
+
+The Maps and YouTube tools are offered when a Vertex AI Express Mode API key
+is delivered through `ASHE_AGENT_VERTEX_API_KEY_FILE`. Requests send the key
+in the `x-goog-api-key` header (never in the URL) to
+`ASHE_AGENT_VERTEX_BASE_URL` using `ASHE_AGENT_VERTEX_MODEL` and
+`ASHE_AGENT_VERTEX_THINKING_LEVEL`, and time out after 120 seconds. Failures
+surface only the HTTP status and Vertex error status tag (or `timeout`,
+`unavailable`, or `non-JSON response`), never the key or error message body.
+
+`maps_search` takes a `query`, optional `latitude` and `longitude` (required
+together), and optional `include_web_search`, returning grounded text and
+deduplicated Google Maps sources. `youtube_search` takes a `query` and optional
+`max_results` (1 to 10), unwrapping `grounding-api-redirect` URLs in parallel
+with no-follow `HEAD` requests (5-second timeout, no API key header) and
+prioritizing YouTube links. `youtube_inspect` takes an HTTPS `youtube.com` or
+`youtu.be` URL (without userinfo or explicit port) and a `prompt`, sending
+`fileData` with `mimeType: "video/mp4"`.
 
 ## Harness-Client registered tools
 

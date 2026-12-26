@@ -56,7 +56,7 @@ const run = () => ({
 
 describe("direct-only session and context tool inventory", () => {
   test("RESERVED_NAMESPACES reserves db and every core built-in namespace against MCP servers", () => {
-    for (const name of ["web", "file", "shell", "session", "context", "db"] as const) {
+    for (const name of ["web", "maps", "youtube", "file", "shell", "session", "context", "db"] as const) {
       expect(RESERVED_NAMESPACES).toContain(name)
     }
     expect(RESERVED_NAMESPACES).not.toContain("artifact")

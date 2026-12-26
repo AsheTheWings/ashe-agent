@@ -207,7 +207,7 @@ describe("tool names", () => {
 
   test("an MCP server named after a reserved namespace is refused", () => {
     const decode = Schema.decodeUnknownExit(McpServers)
-    for (const name of ["web", "file", "shell", "session", "context", "db"]) {
+    for (const name of ["web", "maps", "youtube", "file", "shell", "session", "context", "db"]) {
       expect(decode({ [name]: { type: "stdio", command: "server" } })._tag).toBe("Failure")
     }
     expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")

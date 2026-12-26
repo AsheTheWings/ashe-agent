@@ -279,8 +279,9 @@ The schema names every input; these docs explain what each group does:
   the titles directory, the global instructions file, and the skill roots.
 - [Tools](tools.md): the shell defaults, such as each command's yield
   time, output budget, and environment file, and the processes a session
-  may hold; the Exa API key file, whose presence offers the web tools; and
-  the MCP servers, each reached over stdio or Streamable HTTP.
+  may hold; the Exa and Vertex AI Express Mode API key files and
+  `webSearchProvider`, which offer the web, Maps, and YouTube tools; and the
+  MCP servers, each reached over stdio or Streamable HTTP.
 - [Storage](storage.md#agent-databases): bounded agent SQLite database count,
   per-database byte cap (at least one 4096-byte page), query row and result
   byte limits, and SQLite busy timeout.

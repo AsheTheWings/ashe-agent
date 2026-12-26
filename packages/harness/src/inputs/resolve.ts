@@ -70,6 +70,18 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
           })
         }
       }
+      const provider = values.webSearchProvider
+      if (provider === "vertex" && !values.vertexApiKeyFile) {
+        issues.push({
+          input: catalog.vertexApiKeyFile.env,
+          problem: 'must be set when webSearchProvider is "vertex"',
+        })
+      } else if (provider === "exa" && !values.exaApiKeyFile) {
+        issues.push({
+          input: catalog.exaApiKeyFile.env,
+          problem: 'must be set when webSearchProvider is "exa"',
+        })
+      }
     }
   },
 })
