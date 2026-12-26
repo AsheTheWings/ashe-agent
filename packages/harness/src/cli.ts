@@ -347,6 +347,7 @@ const makeCommands = (
           codeModeLimits: inputs.codeModeLimits,
           mcpNamespaces: () => mcp.namespaces(),
           browserManager,
+          mcpHealth: (namespace) => mcp.health(namespace),
           permission: inputs.permission,
           home: sources.dirs.home,
           userTimeZone: inputs.userTimeZone,

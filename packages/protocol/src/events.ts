@@ -357,6 +357,8 @@ export const SessionTitleUpdated = event("SESSION_TITLE_UPDATED", {
 export const BrowserSessionChanged = event("BROWSER_SESSION_CHANGED", {
   browserSession: Schema.NullOr(BrowserSessionInfo),
 })
+/** Session-scoped permission overrides or grants changed. */
+export const SessionPermissionsChanged = event("SESSION_PERMISSIONS_CHANGED", {})
 
 export const SessionEventBody = Schema.Union([
   TurnStarted,
@@ -396,6 +398,7 @@ export const SessionEventBody = Schema.Union([
   ObservationChanged,
   SessionTitleUpdated,
   BrowserSessionChanged,
+  SessionPermissionsChanged,
 ])
 
 export type SessionEventBody = typeof SessionEventBody.Type
@@ -439,6 +442,7 @@ export const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   "OBSERVATION_CHANGED",
   "SESSION_TITLE_UPDATED",
   "BROWSER_SESSION_CHANGED",
+  "SESSION_PERMISSIONS_CHANGED",
 ])
 
 /** One persisted event of a session, numbered by the session's sequence counter. */

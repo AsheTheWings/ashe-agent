@@ -333,6 +333,25 @@ export class ClientToolRegistry {
     return [...names].sort()
   }
 
+  /** Secondary permissions declared by client tools enabled for `activeToolsets`. */
+  extraPermissionsForToolsets(
+    activeToolsets: ReadonlySet<string>,
+  ): ReadonlyArray<{ readonly permission: string; readonly explicitAsk: boolean }> {
+    const byPermission = new Map<string, boolean>()
+    for (const reg of this.byNamespace.values()) {
+      if (reg.toolset !== null && !activeToolsets.has(reg.toolset)) continue
+      for (const compiled of reg.tools) {
+        for (const extra of compiled.declaration.extraPermissions ?? []) {
+          const current = byPermission.get(extra.permission) ?? false
+          byPermission.set(extra.permission, current || extra.explicitAsk === true)
+        }
+      }
+    }
+    return [...byPermission.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([permission, explicitAsk]) => ({ permission, explicitAsk }))
+  }
+
   /**
    * `Tool` objects offered for a turn whose active title enables `activeToolsets`.
    * `direct` selects tools offered directly (`codemode: false`, default) or via Code Mode (`codemode: true`).

@@ -285,6 +285,11 @@ export const sessionHandlers = (hub: SessionHub) => {
     "session.grants.clear": async (params) => ({
       cleared: hub.clearGrants(params.sessionId, params.title),
     }),
+    "session.access.get": async (params) => hub.sessionAccess(params.sessionId),
+    "session.permission.set": async (params) =>
+      hub.setSessionPermissions(params.sessionId, params.rules),
+    "session.permission.reset": async (params) =>
+      hub.resetSessionPermissions(params.sessionId, params.permissions),
     "content.get": async (params) => {
       const content = hub.store.conversation.retainedContent(params.sessionId, params.contentId, params.referenceId)
       if (content === null) throw new ProtocolError({ code: ErrorCode.notFound, message: `no retained content ${params.contentId}` })
