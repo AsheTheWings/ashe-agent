@@ -85,6 +85,25 @@ const CATEGORY = /\bcategory:(company|publication|news|personal\s*site|people)\b
  * or the URLs and never connects to a URL itself. Rules under the `web`
  * permission match the query and each URL.
  */
+export const webFetchTool = (exa: ExaClient): Tool =>
+  builtinTool({
+    namespace: "web",
+    name: "fetch",
+    permission: "web",
+    description:
+      "Read one or more webpages as clean Markdown. Use after web_search when highlights are insufficient or when the URLs are already known.",
+    args: FetchArgs,
+    prepare: (args) => ({ check: { permission: "web", subjects: [...args.urls], patterns: [...args.urls] }, plan: undefined }),
+    run: async (args, run) => {
+      try {
+        const body = await exa.post("/contents", { urls: args.urls, text: { maxCharacters: args.maxCharacters ?? 3000 } }, run.signal)
+        return { outcome: "success", content: fetchedText(body) }
+      } catch (error) {
+        return failed("web_fetch", error)
+      }
+    },
+  })
+
 export const webTools = (exa: ExaClient): ReadonlyArray<Tool> => [
   builtinTool({
     namespace: "web",
@@ -115,21 +134,5 @@ export const webTools = (exa: ExaClient): ReadonlyArray<Tool> => [
       }
     },
   }),
-  builtinTool({
-    namespace: "web",
-    name: "fetch",
-    permission: "web",
-    description:
-      "Read one or more webpages as clean Markdown. Use after web_search when highlights are insufficient or when the URLs are already known.",
-    args: FetchArgs,
-    prepare: (args) => ({ check: { permission: "web", subjects: [...args.urls], patterns: [...args.urls] }, plan: undefined }),
-    run: async (args, run) => {
-      try {
-        const body = await exa.post("/contents", { urls: args.urls, text: { maxCharacters: args.maxCharacters ?? 3000 } }, run.signal)
-        return { outcome: "success", content: fetchedText(body) }
-      } catch (error) {
-        return failed("web_fetch", error)
-      }
-    },
-  }),
+  webFetchTool(exa),
 ]

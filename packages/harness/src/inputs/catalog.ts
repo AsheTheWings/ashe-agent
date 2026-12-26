@@ -34,6 +34,8 @@ import {
   Providers,
   Titles,
   ToolTimeoutOverrides,
+  VertexThinkingLevel,
+  WebSearchProvider,
 } from "./shapes.ts"
 
 export type { Dirs }
@@ -589,6 +591,53 @@ export const catalog = {
     schema: NullablePath,
     processes: serve,
     default: () => null,
+  }),
+  vertexBaseUrl: configuration<typeof HttpUrl, Process>({
+    description: "Base URL of the Vertex AI Express Mode publisher models endpoint.",
+    env: "ASHE_AGENT_VERTEX_BASE_URL",
+    codec: "string",
+    schema: HttpUrl,
+    processes: serve,
+    default: () => "https://aiplatform.googleapis.com/v1beta1/publishers/google/models",
+  }),
+  vertexApiKeyFile: configuration<typeof NullablePath, Process>({
+    description: "Optional path of the protected file holding the Vertex AI Express Mode API key; without it Vertex-backed tools are off.",
+    env: "ASHE_AGENT_VERTEX_API_KEY_FILE",
+    codec: "string",
+    schema: NullablePath,
+    processes: serve,
+    default: () => null,
+  }),
+  vertexApiKey: {
+    class: "protected",
+    description: "API key sent to Vertex AI Express Mode as x-goog-api-key.",
+    file: "vertexApiKeyFile",
+    schema: Schema.String,
+    processes: serve,
+  } satisfies ProtectedInput<typeof Schema.String, Process>,
+  vertexModel: configuration<typeof Schema.NonEmptyString, Process>({
+    description: "Model id used for Vertex AI Express Mode generateContent calls.",
+    env: "ASHE_AGENT_VERTEX_MODEL",
+    codec: "string",
+    schema: Schema.NonEmptyString,
+    processes: serve,
+    default: () => "gemini-3-flash-preview",
+  }),
+  vertexThinkingLevel: configuration<typeof VertexThinkingLevel, Process>({
+    description: "Thinking level sent to Vertex AI Express Mode as generationConfig.thinkingConfig.thinkingLevel.",
+    env: "ASHE_AGENT_VERTEX_THINKING_LEVEL",
+    codec: "string",
+    schema: VertexThinkingLevel,
+    processes: serve,
+    default: () => "LOW",
+  }),
+  webSearchProvider: configuration<typeof WebSearchProvider, Process>({
+    description: "Provider backing the built-in web_search tool: auto (Exa if configured, else Vertex), exa, or vertex.",
+    env: "ASHE_AGENT_WEB_SEARCH_PROVIDER",
+    codec: "string",
+    schema: WebSearchProvider,
+    processes: serve,
+    default: () => "auto",
   }),
   connections: configuration<typeof Connections, Process>({
     description:

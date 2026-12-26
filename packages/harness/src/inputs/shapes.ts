@@ -55,7 +55,7 @@ export const Permission = Schema.Union([
 export type Permission = typeof Permission.Type
 
 /** Tool namespaces the harness's built-in tools own. */
-export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "db", "image_gen"] as const
+export const RESERVED_NAMESPACES = ["web", "maps", "youtube", "file", "shell", "session", "context", "db", "image_gen"] as const
 
 /** Optional image generation default model ID. */
 export const NullableImageGenModel = Schema.NullOr(Schema.NonEmptyString)
@@ -69,6 +69,14 @@ export type ImageGenModelEntry = typeof ImageGenModelEntry.Type
 /** Map of configured image generation model IDs to optional metadata. */
 export const ImageGenModels = Schema.Record(Schema.NonEmptyString, ImageGenModelEntry)
 export type ImageGenModels = typeof ImageGenModels.Type
+
+/** Google Gemini thinking level semantics sent as `generationConfig.thinkingConfig.thinkingLevel`. */
+export const VertexThinkingLevel = Schema.Literals(["MINIMAL", "LOW", "MEDIUM", "HIGH"])
+export type VertexThinkingLevel = typeof VertexThinkingLevel.Type
+
+/** Provider selection for the built-in `web_search` tool. */
+export const WebSearchProvider = Schema.Literals(["auto", "exa", "vertex"])
+export type WebSearchProvider = typeof WebSearchProvider.Type
 
 const McpStdioServer = Schema.Struct({
   type: Schema.Literal("stdio"),

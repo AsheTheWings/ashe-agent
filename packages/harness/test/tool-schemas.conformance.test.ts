@@ -10,6 +10,7 @@ import { fileTools } from "../src/tools/file/index.ts"
 import { imageGenTool, type ImageGenClient } from "../src/tools/image-gen/index.ts"
 import { sessionTools, type SessionToolHost } from "../src/tools/session/index.ts"
 import { shellTools, type ShellProcesses } from "../src/tools/shell/index.ts"
+import { mapsTools, vertexWebSearchTool, youtubeTools, type VertexClient } from "../src/tools/vertex/index.ts"
 import { webTools, type ExaClient } from "../src/tools/web/index.ts"
 
 const allBuiltinTools = (): ReadonlyArray<Tool> => [
@@ -17,6 +18,9 @@ const allBuiltinTools = (): ReadonlyArray<Tool> => [
   skillTool([]),
   ...shellTools({} as ShellProcesses, { yieldMs: 10_000, maxOutputTokens: 10_000 }),
   ...webTools({} as ExaClient),
+  vertexWebSearchTool({} as VertexClient),
+  ...mapsTools({} as VertexClient),
+  ...youtubeTools({} as VertexClient),
   imageGenTool({} as ImageGenClient),
   executeTool(() => [], {}),
   ...contextTools({} as ContextToolPort),
