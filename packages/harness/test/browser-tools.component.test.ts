@@ -3,7 +3,7 @@ import { Redacted, Result, Schema } from "effect"
 import { RemoteHttpPath } from "@ashe-agent/protocol"
 import { createApiToken } from "../src/auth/credentials.ts"
 import { RESERVED_NAMESPACES } from "../src/inputs/shapes.ts"
-import { startWebSocketServer } from "../src/server/websocket.ts"
+import { parseBrowserLivePath, startWebSocketServer } from "../src/server/websocket.ts"
 import { BrowserManager } from "../src/tools/browser/index.ts"
 import type { ToolRun } from "../src/agent/tools.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
@@ -284,6 +284,20 @@ describe("built-in browser namespace and live-view proxy", () => {
     expect(Result.isFailure(decode("/v1/browser/sess-1/live?stream=other"))).toBe(true)
     expect(Result.isFailure(decode("/v1/auth/identity?stream=focused"))).toBe(true)
     expect(Result.isFailure(decode("/v1/browser/sess-1/live#frag"))).toBe(true)
+
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live")).toEqual({ sessionId: "sess-1" })
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?stream=focused")).toEqual({
+      sessionId: "sess-1",
+      stream: "focused",
+    })
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?stream=grid")).toEqual({
+      sessionId: "sess-1",
+      stream: "grid",
+    })
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?stream=other")).toBeNull()
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?foo=bar")).toBeNull()
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?stream=grid&extra=1")).toBeNull()
+    expect(parseBrowserLivePath("/v1/browser/sess-1/live?")).toBeNull()
   })
 
   test("runs full Code Mode lifecycle, emits BROWSER_SESSION_CHANGED, forwards screenshots, and updates session.observe", async () => {
@@ -439,6 +453,13 @@ describe("built-in browser namespace and live-view proxy", () => {
       expect(missing.status).toBe(404)
       expect(missing.headers.get("cache-control")).toBe("no-store")
 
+      // Invalid query parameter or extra params -> 400 + no-store
+      for (const badQuery of ["?stream=other", "?foo=bar", "?stream=grid&extra=1"]) {
+        const bad = await fetch(`${baseUrl}/v1/browser/sess-win/live${badQuery}`, { headers })
+        expect(bad.status).toBe(400)
+        expect(bad.headers.get("cache-control")).toBe("no-store")
+      }
+
       // view === "none" -> 404 + no-store
       activeManager = managerNone
       await managerNone.open("sess-none", { ephemeral: true }, makeRun("sess-none"))
@@ -488,6 +509,63 @@ describe("built-in browser namespace and live-view proxy", () => {
       await mockWindow.stop()
       await mockScreencast.stop()
       await mockNone.stop()
+    }
+  })
+
+  test("serializes per-session open/close lifecycle and closes upstream when closed mid-open", async () => {
+    const mock = startMockBrowserctl({ initialView: "window" })
+    let openStartedResolve!: () => void
+    const openStarted = new Promise<void>((resolve) => {
+      openStartedResolve = resolve
+    })
+    let releaseOpen!: () => void
+    const openGate = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    let gatedOnce = false
+    const changes: Array<unknown> = []
+
+    const manager = new BrowserManager({
+      url: mock.url,
+      token: Redacted.make(TEST_TOKEN),
+      onChange: (_sessionId, info) => {
+        changes.push(info)
+      },
+      fetchFn: Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          if (!gatedOnce && typeof init?.body === "string" && init.body.includes('"name":"session_open"')) {
+            gatedOnce = true
+            openStartedResolve()
+            await openGate
+          }
+          return fetch(input, init)
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    })
+
+    try {
+      const firstOpen = manager.open("sess-race", { ephemeral: true }, makeTestRun("sess-race"))
+      await openStarted
+
+      // Concurrent second open while first is in flight is rejected immediately.
+      const secondOpen = await manager.open("sess-race", { ephemeral: true }, makeTestRun("sess-race"))
+      expect(secondOpen.outcome).toBe("failed")
+      expect(String(secondOpen.content)).toContain("already in progress")
+
+      // closeSession while session_open is awaited triggers immediate upstream close after open resolves.
+      const closePromise = manager.closeSession("sess-race")
+      releaseOpen()
+
+      const [firstResult] = await Promise.all([firstOpen, closePromise])
+      expect(firstResult.outcome).toBe("failed")
+      expect(String(firstResult.content)).toContain("canceled")
+      expect(manager.get("sess-race")).toBeNull()
+      expect(changes).toEqual([])
+      expect(mock.closedIds).toEqual(["s-mock-1"])
+    } finally {
+      await manager.closeAll()
+      await mock.stop()
     }
   })
 })

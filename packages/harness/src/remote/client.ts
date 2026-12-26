@@ -753,6 +753,7 @@ export class RemoteClient {
         }
         const headers: Record<string, string> = {}
         upstream.headers.forEach((value, key) => {
+          if (key.toLowerCase() === "cache-control") return
           headers[key] = value
         })
         headers["Cache-Control"] = "no-store"
@@ -837,6 +838,14 @@ export class RemoteClient {
               await this.yieldChunk()
             }
           }
+        } catch (readFailure) {
+          if (active.tornDown || transfer.canceled) {
+            outcome = "canceled"
+            transfer.abort.abort()
+            await reader.cancel().catch(() => {})
+            return
+          }
+          throw readFailure
         } finally {
           reader.releaseLock()
         }
@@ -914,33 +923,35 @@ export class RemoteClient {
         }
       }
     } catch (failure) {
+      if (active.tornDown || transfer.canceled) {
+        outcome = "canceled"
+        return
+      }
       outcome = "failed"
       errorClass = "internal"
       this.options.onInternalError?.("remote.http.request", failure)
-      if (!active.tornDown && !transfer.canceled) {
-        const body = new TextEncoder().encode(JSON.stringify({ code: "internal_error", message: "internal error" }))
-        this.enqueue(
-          active,
-          {
-            type: "remote.http.response",
-            requestId: transfer.requestId,
-            status: 500,
-            headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-          },
-          transfer.requestId,
-        )
-        this.enqueue(
-          active,
-          {
-            type: "remote.http.chunk",
-            requestId: transfer.requestId,
-            seq: 0,
-            dataBase64: Buffer.from(body).toString("base64"),
-            eof: true,
-          },
-          transfer.requestId,
-        )
-      }
+      const body = new TextEncoder().encode(JSON.stringify({ code: "internal_error", message: "internal error" }))
+      this.enqueue(
+        active,
+        {
+          type: "remote.http.response",
+          requestId: transfer.requestId,
+          status: 500,
+          headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+        },
+        transfer.requestId,
+      )
+      this.enqueue(
+        active,
+        {
+          type: "remote.http.chunk",
+          requestId: transfer.requestId,
+          seq: 0,
+          dataBase64: Buffer.from(body).toString("base64"),
+          eof: true,
+        },
+        transfer.requestId,
+      )
     } finally {
       if (active.activeHttp.get(transfer.requestId) === transfer) {
         active.activeHttp.delete(transfer.requestId)

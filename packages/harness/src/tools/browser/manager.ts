@@ -20,6 +20,11 @@ interface BoundBrowserSession {
   info: BrowserSessionInfo
 }
 
+interface PendingOpen {
+  cancelRequested: boolean
+  readonly done: Promise<void>
+}
+
 const VALID_VIEWS = new Set<string>(["window", "screencast", "none"])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -132,6 +137,8 @@ export class BrowserManager {
   private readonly fetchFn: typeof fetch
   private onChange: ((asheSessionId: string, browserSession: BrowserSessionInfo | null) => void) | undefined
   private readonly sessions = new Map<string, BoundBrowserSession>()
+  private readonly pendingOpens = new Map<string, PendingOpen>()
+  private readonly pendingCloses = new Map<string, Promise<ToolResult>>()
   private readonly liveClient: BrowserctlMcpClient
 
   constructor(options: BrowserManagerOptions) {
@@ -189,6 +196,12 @@ export class BrowserManager {
     args: Readonly<Record<string, unknown>>,
     run: ToolRun,
   ): Promise<ToolResult> {
+    if (this.pendingOpens.has(asheSessionId)) {
+      return {
+        outcome: "failed",
+        content: "browser_open failed: a browser session open is already in progress for this session",
+      }
+    }
     const existing = this.sessions.get(asheSessionId)
     if (existing !== undefined) {
       return {
@@ -196,6 +209,15 @@ export class BrowserManager {
         content: `browser_open failed: a browser session (${existing.browserctlSessionId}) is already open for this session; call browser_close first or inspect it with browser_status`,
       }
     }
+
+    let resolveDone!: () => void
+    const pending: PendingOpen = {
+      cancelRequested: false,
+      done: new Promise<void>((resolve) => {
+        resolveDone = resolve
+      }),
+    }
+    this.pendingOpens.set(asheSessionId, pending)
 
     const client = this.createClient()
     try {
@@ -214,6 +236,11 @@ export class BrowserManager {
           content: "browser_open failed: browserctl session_open response did not include a session id",
         }
       }
+      if (pending.cancelRequested) {
+        await client.callTool("session_close", {}).catch(() => {})
+        await client.close()
+        return { outcome: "failed", content: "browser_open canceled" }
+      }
       const bound: BoundBrowserSession = {
         browserctlSessionId: info.id,
         ...(client.mcpSessionId === undefined ? {} : { mcpSessionId: client.mcpSessionId }),
@@ -225,8 +252,13 @@ export class BrowserManager {
       return { outcome: "success", content: parts.length > 0 ? parts : JSON.stringify(info) }
     } catch (error) {
       await client.close()
-      if (run.signal.aborted) return { outcome: "failed", content: "browser_open canceled" }
+      if (pending.cancelRequested || run.signal.aborted) return { outcome: "failed", content: "browser_open canceled" }
       return { outcome: "failed", content: `browser_open failed: ${messageOf(error)}` }
+    } finally {
+      if (this.pendingOpens.get(asheSessionId) === pending) {
+        this.pendingOpens.delete(asheSessionId)
+      }
+      resolveDone()
     }
   }
 
@@ -264,36 +296,56 @@ export class BrowserManager {
   }
 
   async close(asheSessionId: string, run?: ToolRun): Promise<ToolResult> {
+    const pendingOpen = this.pendingOpens.get(asheSessionId)
+    if (pendingOpen !== undefined) {
+      pendingOpen.cancelRequested = true
+      await pendingOpen.done
+      if (!this.sessions.has(asheSessionId) && !this.pendingCloses.has(asheSessionId)) {
+        return { outcome: "success", content: "Browser session closed." }
+      }
+    }
+    const existingClose = this.pendingCloses.get(asheSessionId)
+    if (existingClose !== undefined) {
+      return existingClose
+    }
     const bound = this.sessions.get(asheSessionId)
     if (bound === undefined) {
       return { outcome: "success", content: "No active browser session to close." }
     }
-    let parts: ReadonlyArray<ToolContentPart> = []
-    let failedMessage: string | null = null
-    try {
-      const result = await bound.client.callTool(
-        "session_close",
-        {},
-        run === undefined ? undefined : { signal: run.signal },
-      )
-      parts = mcpContentToParts("browser_close", result)
-      if (result.isError === true) {
-        const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-        if (!looksSessionGone(text)) failedMessage = text || "browser_close failed"
+    let task!: Promise<ToolResult>
+    task = (async (): Promise<ToolResult> => {
+      let parts: ReadonlyArray<ToolContentPart> = []
+      let failedMessage: string | null = null
+      try {
+        const result = await bound.client.callTool(
+          "session_close",
+          {},
+          run === undefined ? undefined : { signal: run.signal },
+        )
+        parts = mcpContentToParts("browser_close", result)
+        if (result.isError === true) {
+          const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+          if (!looksSessionGone(text)) failedMessage = text || "browser_close failed"
+        }
+      } catch (error) {
+        if (run?.signal.aborted) {
+          return { outcome: "failed", content: "browser_close canceled" }
+        }
+        const message = messageOf(error)
+        if (!looksSessionGone(message)) failedMessage = message
+      } finally {
+        await this.clearBinding(asheSessionId, true)
+        if (this.pendingCloses.get(asheSessionId) === task) {
+          this.pendingCloses.delete(asheSessionId)
+        }
       }
-    } catch (error) {
-      if (run?.signal.aborted) {
-        return { outcome: "failed", content: "browser_close canceled" }
+      if (failedMessage !== null) {
+        return { outcome: "failed", content: `browser_close closed local binding with upstream error: ${failedMessage}` }
       }
-      const message = messageOf(error)
-      if (!looksSessionGone(message)) failedMessage = message
-    } finally {
-      await this.clearBinding(asheSessionId, true)
-    }
-    if (failedMessage !== null) {
-      return { outcome: "failed", content: `browser_close closed local binding with upstream error: ${failedMessage}` }
-    }
-    return { outcome: "success", content: parts.length > 0 ? parts : "Browser session closed." }
+      return { outcome: "success", content: parts.length > 0 ? parts : "Browser session closed." }
+    })()
+    this.pendingCloses.set(asheSessionId, task)
+    return task
   }
 
   async call(
@@ -328,13 +380,23 @@ export class BrowserManager {
   }
 
   async closeSession(asheSessionId: string): Promise<void> {
-    if (!this.sessions.has(asheSessionId)) return
+    if (
+      !this.sessions.has(asheSessionId) &&
+      !this.pendingOpens.has(asheSessionId) &&
+      !this.pendingCloses.has(asheSessionId)
+    ) {
+      return
+    }
     await this.close(asheSessionId)
   }
 
   async closeAll(): Promise<void> {
-    const ids = [...this.sessions.keys()]
-    await Promise.allSettled(ids.map((id) => this.close(id)))
+    const ids = new Set<string>([
+      ...this.sessions.keys(),
+      ...this.pendingOpens.keys(),
+      ...this.pendingCloses.keys(),
+    ])
+    await Promise.allSettled([...ids].map((id) => this.close(id)))
     await this.liveClient.close()
   }
 

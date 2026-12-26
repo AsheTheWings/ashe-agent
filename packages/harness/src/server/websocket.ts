@@ -237,13 +237,18 @@ const NO_STORE_HEADERS = {
   Vary: "Authorization",
 } as const
 
+const isBrowserLivePathname = (pathname: string): boolean => {
+  if (!pathname.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`)) return false
+  const parts = pathname.slice(BROWSER_LIVE_PATH_PREFIX.length + 1).split("/")
+  return parts.length === 2 && parts[1] === "live" && parts[0]!.length > 0
+}
+
 /** Parses `/v1/browser/:sessionId/live[?stream=focused|grid]` into `{ sessionId, stream }`, or null. */
 export const parseBrowserLivePath = (
   rawPath: string,
 ): { readonly sessionId: string; readonly stream?: "focused" | "grid" } | null => {
   const queryIndex = rawPath.indexOf("?")
   const pathname = queryIndex === -1 ? rawPath : rawPath.slice(0, queryIndex)
-  const search = queryIndex === -1 ? "" : rawPath.slice(queryIndex + 1)
   if (!pathname.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`)) return null
   const parts = pathname.slice(BROWSER_LIVE_PATH_PREFIX.length + 1).split("/")
   if (parts.length !== 2 || parts[1] !== "live" || !parts[0]) return null
@@ -254,11 +259,11 @@ export const parseBrowserLivePath = (
     return null
   }
   if (sessionId.length === 0) return null
-  const streamParam = new URLSearchParams(search).get("stream")
-  if (streamParam === "focused" || streamParam === "grid") {
-    return { sessionId, stream: streamParam }
-  }
-  return { sessionId }
+  if (queryIndex === -1) return { sessionId }
+  const search = rawPath.slice(queryIndex + 1)
+  if (search === "stream=focused") return { sessionId, stream: "focused" }
+  if (search === "stream=grid") return { sessionId, stream: "grid" }
+  return null
 }
 
 export interface AuthorizedHttpDispatchResult {
@@ -466,8 +471,11 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
         return new Response("origin not allowed", { status: 403, headers: withNoStore() })
       }
       const url = new URL(request.url)
-      const liveTarget = parseBrowserLivePath(`${url.pathname}${url.search}`)
-      if (liveTarget !== null) {
+      if (isBrowserLivePathname(url.pathname)) {
+        const liveTarget = parseBrowserLivePath(`${url.pathname}${url.search}`)
+        if (liveTarget === null) {
+          return json({ code: "invalid_request", message: "invalid browser live view query" }, 400)
+        }
         if (request.method !== "GET") {
           return json({ code: "method_not_allowed", message: "only GET is supported" }, 405, { Allow: "GET" })
         }
