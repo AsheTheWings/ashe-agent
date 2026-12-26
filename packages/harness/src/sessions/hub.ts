@@ -59,6 +59,7 @@ import {
 } from "../memory/index.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { dbTools } from "../tools/db/index.ts"
+import { codeModeInventory, executeTool, sessionCodeModeCatalog, type CodeModeLimits } from "../tools/codemode/execute.ts"
 import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
 import { TitleRegistry, untitledTitle, type SessionTitle } from "../titles/registry.ts"
@@ -378,6 +379,10 @@ export interface HubOptions {
   readonly files: SessionFiles
   /** The tools available now, before a session's rules withhold any. */
   readonly tools?: () => ReadonlyArray<Tool>
+  /** Code Mode tools available now (built-in Code Mode tools and MCP servers without `codemode: false`). */
+  readonly codeModeTools?: () => ReadonlyArray<Tool>
+  /** Limits applied to each Code Mode `execute` program owned by this hub. */
+  readonly codeModeLimits?: CodeModeLimits
   /** Configured and active MCP server namespaces, used to reject colliding client tool namespaces. */
   readonly mcpNamespaces?: () => ReadonlySet<string>
   /** The global permission rules. */
@@ -489,6 +494,7 @@ export class SessionHub {
   private readonly notifyLimiter: SlidingWindowRateLimiter
   private readonly sessionTools: ReadonlyArray<Tool>
   private readonly dbTools: ReadonlyArray<Tool>
+  private readonly execute: Tool
   private stopping = false
   private starting = true
   private readonly context: ContextManagement
@@ -536,6 +542,11 @@ export class SessionHub {
       now: () => this.now(),
     })
     this.toolPolicy = options.toolPolicy ?? defaultToolPolicy()
+    this.execute = executeTool(
+      (run) => this.sessionCodeModeTools(this.activeToolsets(run?.sessionId, run?.title)),
+      options.codeModeLimits ?? {},
+      this.toolPolicy,
+    )
     this.memoryCoherence = new MemoryCoherenceRunner({
       store: this.sharedMemory,
       port: options.port,
@@ -1789,21 +1800,48 @@ export class SessionHub {
   }
 
 
-  /**
-   * The tools `rules` leave offered: every available tool, direct-only client
-   * tools matching the active title's toolsets, and `context` tools they do not
-   * wholly deny, plus `context_append` and `context_get_open_items` under any rules.
-   */
-  private offeredTools(rules: ReadonlyArray<Rule>, sessionId?: string, titleKey?: string): ReadonlyArray<Tool> {
+  private activeToolsets(sessionId?: string, titleKey?: string): ReadonlySet<string> {
     const resolvedTitleKey = titleKey ?? (sessionId === undefined ? UNTITLED_TITLE : (this.store.getSession(sessionId)?.titleKey ?? UNTITLED_TITLE))
     const resolvedTitle = this.resolveSessionTitle(sessionId, resolvedTitleKey)
-    const activeToolsets = new Set(resolvedTitle?.toolsets ?? [])
-    return [
-      ...(this.options.tools?.() ?? []),
-      ...this.sessionTools,
+    return new Set(resolvedTitle?.toolsets ?? [])
+  }
+
+  private sessionCodeModeTools(activeToolsets: ReadonlySet<string>): ReadonlyArray<Tool> {
+    return codeModeInventory([
+      ...(this.options.codeModeTools?.() ?? []),
       ...this.dbTools,
-      ...this.clientTools.toolsForToolsets(activeToolsets),
+      ...this.clientTools.toolsForToolsets(activeToolsets, false),
+    ])
+  }
+
+  private sessionCatalogs(rules: ReadonlyArray<Rule>, activeToolsets: ReadonlySet<string>): Catalogs {
+    const base = this.options.setup.catalogs(rules)
+    if (this.options.codeModeTools === undefined && base.codeMode !== null) return base
+    const codeMode = this.sessionCodeModeTools(activeToolsets)
+    return {
+      ...base,
+      codeMode: codeMode.length === 0 ? null : sessionCodeModeCatalog(() => codeMode)(rules),
+    }
+  }
+
+  /**
+   * The tools `rules` leave offered: direct available tools, direct client
+   * tools matching the active title's toolsets, `execute` whenever the
+   * combined Code Mode inventory is non-empty (and no explicit `execute` tool
+   * is supplied via `options.tools`), and `context` tools they do not wholly
+   * deny, plus `context_append` and `context_get_open_items` under any rules.
+   */
+  private offeredTools(rules: ReadonlyArray<Rule>, sessionId?: string, titleKey?: string): ReadonlyArray<Tool> {
+    const activeToolsets = this.activeToolsets(sessionId, titleKey)
+    const baseTools = this.options.tools?.() ?? []
+    const hasExplicitExecute = baseTools.some((tool) => tool.spec.name === "execute")
+    const includeExecute = !hasExplicitExecute && this.sessionCodeModeTools(activeToolsets).length > 0
+    return [
+      ...baseTools,
+      ...this.sessionTools,
+      ...this.clientTools.toolsForToolsets(activeToolsets, true),
       ...this.context.tools,
+      ...(includeExecute ? [this.execute] : []),
     ].filter((tool) => {
       if (!UNCHECKED_CONTEXT_TOOLS.includes(tool.spec.name) && isToolWithheld(rules, tool)) return false
       return tool.actions === undefined || (sessionId !== undefined && tool.actions.every((name) => this.actions.available(sessionId, name)))
@@ -1915,7 +1953,7 @@ export class SessionHub {
         harness: harnessInstructions(this.store.sessionsDir),
         instructions,
         title: session.titleKey === UNTITLED_TITLE ? null : (title.displayTitle ?? displayTitle(session.titleKey)),
-        catalogs: this.options.setup.catalogs(rules),
+        catalogs: this.sessionCatalogs(rules, new Set(title.toolsets ?? [])),
         memory,
         sessionId: session.id,
         dates: this.dates(),
@@ -2172,7 +2210,7 @@ export class SessionHub {
         harness,
         instructions,
         title: resolvedTitle.key === null ? null : (resolvedTitle.displayTitle ?? displayTitle(resolvedTitle.key)),
-        catalogs: this.options.setup.catalogs(rules),
+        catalogs: this.sessionCatalogs(rules, new Set(resolvedTitle.toolsets ?? [])),
         memory: this.memorySeedFor(memorySnapshot, rules),
         sessionId: id,
         dates: this.dates(),
@@ -3716,7 +3754,7 @@ export class SessionHub {
     }
     const catalogs = catalogChanges(
       { skills: known.skillCatalog?.text ?? null, codeMode: known.codeModeCatalog?.text ?? null },
-      this.options.setup.catalogs(this.rules(session)),
+      this.sessionCatalogs(this.rules(session), this.activeToolsets(session.id, session.titleKey)),
     )
     components.push(...catalogs.components)
     for (const issue of catalogs.issues) {
@@ -4643,7 +4681,7 @@ export class SessionHub {
     return this.titleRegistry.registerClientTitles(providerId, connectionId, titles)
   }
 
-  /** Registers direct-only tools owned by `providerId` under one namespace on `connectionId`. */
+  /** Registers tools owned by `providerId` under one namespace on `connectionId`. */
   registerClientTools(
     providerId: string,
     connectionId: string,
@@ -4652,6 +4690,7 @@ export class SessionHub {
       readonly namespace: string
       readonly permission: string
       readonly toolset: string | null
+      readonly codemode?: boolean
       readonly tools: ReadonlyArray<ClientToolDeclaration>
     },
   ): ReadonlyArray<string> {

@@ -165,6 +165,8 @@ export interface Tool {
   readonly defer?: "fork"
   /** Declared client actions the tool needs to produce a result; it is offered only when a subscriber supports all of them. */
   readonly actions?: ReadonlyArray<string>
+  /** Whether calls to this tool are offered through Code Mode (`execute`) rather than as a direct tool. */
+  readonly codemode?: boolean
   readonly outputSchema?: Record<string, unknown>
   readonly spec: ToolSpec
   readonly run: (args: unknown, run: ToolRun) => Promise<ToolResult>
@@ -320,6 +322,7 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
   readonly description: string
   readonly actions?: ReadonlyArray<string>
   readonly defer?: "fork"
+  readonly codemode?: boolean
   readonly args: S
   readonly output?: Schema.Top
   readonly prepare?: (args: S["Type"], run: ToolRun) => Prepared<P> | ToolResult | Promise<Prepared<P> | ToolResult>
@@ -344,6 +347,7 @@ export const builtinTool = <S extends Schema.Codec<unknown, unknown, never, neve
     ...(definition.extraPermissions === undefined ? {} : { extraPermissions: definition.extraPermissions }),
     ...(definition.defer === undefined ? {} : { defer: definition.defer }),
     ...(definition.actions === undefined ? {} : { actions: definition.actions }),
+    ...(definition.codemode === undefined ? {} : { codemode: definition.codemode }),
     ...(outputSchema === undefined ? {} : { outputSchema }),
     spec: {
       name: specName,

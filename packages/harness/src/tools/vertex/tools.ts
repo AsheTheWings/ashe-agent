@@ -130,6 +130,7 @@ export const mapsTools = (vertex: VertexClient): ReadonlyArray<Tool> => [
     namespace: "maps",
     name: "search",
     permission: "maps",
+    codemode: true,
     description:
       "Search Google Maps for places, businesses, addresses, and local details using Vertex AI Maps grounding.",
     args: MapsSearchArgs,
@@ -172,6 +173,7 @@ export const youtubeTools = (vertex: VertexClient): ReadonlyArray<Tool> => [
     namespace: "youtube",
     name: "search",
     permission: "youtube",
+    codemode: true,
     description:
       "Search for YouTube videos via Google Search grounding on Vertex AI and return titles, channels, summaries, and unwrapped URLs.",
     args: YouTubeSearchArgs,
@@ -208,6 +210,7 @@ export const youtubeTools = (vertex: VertexClient): ReadonlyArray<Tool> => [
     namespace: "youtube",
     name: "inspect",
     permission: "youtube",
+    codemode: true,
     description:
       "Inspect a public YouTube video URL using Vertex AI multimodal video/audio understanding.",
     args: YouTubeInspectArgs,
@@ -244,6 +247,7 @@ export const vertexWebSearchTool = (vertex: VertexClient): Tool =>
     namespace: "web",
     name: "search",
     permission: "web",
+    codemode: true,
     description:
       "Search the web for any topic using Google Search grounding on Vertex AI and return grounded content with source URLs.",
     args: VertexWebSearchArgs,

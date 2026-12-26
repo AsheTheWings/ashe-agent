@@ -308,13 +308,14 @@ export const methods = {
     }),
     Schema.Struct({ registered: Schema.Array(Id) }),
   ),
-  /** Registers direct-only tools owned by `providerId` under one namespace and permission name. */
+  /** Registers tools owned by `providerId` under one namespace and permission name. */
   "client.registerTools": method(
     Schema.Struct({
       providerId: Id,
       namespace: Id,
       permission: Id,
       toolset: Schema.NullOr(Id),
+      codemode: Schema.optionalKey(Schema.Boolean),
       tools: Schema.Array(ClientToolDeclaration),
     }),
     Schema.Struct({ registered: Schema.Array(Id) }),

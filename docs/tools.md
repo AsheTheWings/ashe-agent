@@ -56,18 +56,21 @@ them.
 
 The `session` tools message, fork, subscribe to, wait on, list, and title
 sessions; [sessions](sessions.md#session-tools) explains their inputs,
-receipts, and lifecycle. External Harness Clients may register direct-only
-namespaced tools via `client.registerTools` (scoped globally or to named
-toolsets activated by client-registered titles); see
+receipts, and lifecycle. External Harness Clients may register namespaced
+tools via `client.registerTools` (scoped globally or to named toolsets
+activated by client-registered titles, and routed directly by default or
+through Code Mode when `codemode: true` is set); see
 [Harness-Client registered tools](#harness-client-registered-tools). The `db`
 tools list, inspect schema of, run bounded parameterized read queries against,
 execute atomic single or batched parameterized statements on, and delete named
 owner-scoped SQLite databases under `<state-dir>/agent-dbs/`;
 [storage](storage.md#agent-databases) explains their isolation, SQL containment,
-and dump contract. Session, db, context, and Harness-Client registered tools are
-offered only directly to the model. They are omitted from code mode discovery,
-search, and program execution even though
-a program can call MCP tools.
+and dump contract. Built-in `web`, `maps`, `youtube`, and `db` tools are
+offered via Code Mode (`execute`) rather than as direct tools. Built-in
+`file`, `shell`, `image_gen`, `skill`, `session`, and `context` tools, and
+Harness-Client namespaces with `codemode` omitted or `false`, are offered
+directly to the model; `session` and `context` are always excluded from
+Code Mode discovery, search, and program execution.
 
 The namespaces `web`, `maps`, `youtube`, `file`, `shell`, `session`, `context`, and `db` are
 reserved for core harness built-in tools. Configuration refuses an MCP server

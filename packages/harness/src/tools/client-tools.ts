@@ -31,6 +31,7 @@ interface NamespaceRegistration {
   readonly namespace: string
   readonly permission: string
   readonly toolset: string | null
+  readonly codemode: boolean
   readonly tools: ReadonlyArray<CompiledClientTool>
 }
 
@@ -81,7 +82,7 @@ const validateExtraPermissions = (
 }
 
 /**
- * Dynamic registry and invocation broker for direct-only tools registered by
+ * Dynamic registry and invocation broker for tools registered by
  * authenticated owner Harness Clients via `client.registerTools`.
  */
 export class ClientToolRegistry {
@@ -94,7 +95,7 @@ export class ClientToolRegistry {
 
   constructor(private readonly mcpNamespaces: () => ReadonlySet<string> = () => new Set()) {}
 
-  /** Registers or replaces one namespace's direct-only tools for `providerId` on `connectionId`. */
+  /** Registers or replaces one namespace's tools for `providerId` on `connectionId`. */
   register(
     providerId: string,
     connectionId: string,
@@ -103,6 +104,7 @@ export class ClientToolRegistry {
       readonly namespace: string
       readonly permission: string
       readonly toolset: string | null
+      readonly codemode?: boolean
       readonly tools: ReadonlyArray<ClientToolDeclaration>
     },
   ): ReadonlyArray<string> {
@@ -243,6 +245,7 @@ export class ClientToolRegistry {
           namespace: input.namespace,
           permission: input.permission,
           toolset: input.toolset,
+          codemode: input.codemode === true,
           tools: compiled,
         })
       }
@@ -330,11 +333,15 @@ export class ClientToolRegistry {
     return [...names].sort()
   }
 
-  /** Direct-only `Tool` objects offered for a turn whose active title enables `activeToolsets`. */
-  toolsForToolsets(activeToolsets: ReadonlySet<string>): ReadonlyArray<Tool> {
+  /**
+   * `Tool` objects offered for a turn whose active title enables `activeToolsets`.
+   * `direct` selects tools offered directly (`codemode: false`, default) or via Code Mode (`codemode: true`).
+   */
+  toolsForToolsets(activeToolsets: ReadonlySet<string>, direct = true): ReadonlyArray<Tool> {
     const offered: Array<Tool> = []
     for (const reg of this.byNamespace.values()) {
       if (reg.toolset !== null && !activeToolsets.has(reg.toolset)) continue
+      if (reg.codemode === direct) continue
       for (const compiled of reg.tools) {
         offered.push(this.buildTool(reg, compiled))
       }
@@ -382,6 +389,7 @@ export class ClientToolRegistry {
       namespace: reg.namespace,
       name: decl.name,
       permission: reg.permission,
+      ...(reg.codemode ? { codemode: true } : {}),
       spec: {
         name: compiled.fullName,
         description: decl.description,

@@ -85,12 +85,13 @@ const recordPrepareError = (operation: "schema" | "query" | "execute" | "delete"
   return failResult(error)
 }
 
-/** The 5 direct-only built-in `db_*` tools registered on `SessionHub`. */
+/** The 5 built-in `db_*` tools registered on `SessionHub`, offered via Code Mode. */
 export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
   builtinTool({
     namespace: "db",
     name: "list",
     permission: "db",
+    codemode: true,
     description:
       "List managed owner-scoped SQLite databases under <state-dir>/agent-dbs with byte size, table count, and modified timestamp. Does not access arbitrary filesystem database files.",
     args: EmptyArgs,
@@ -114,6 +115,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     namespace: "db",
     name: "schema",
     permission: "db",
+    codemode: true,
     description:
       "Inspect tables, columns, indexes, views, and foreign keys of an existing managed database under <state-dir>/agent-dbs without creating it. For arbitrary filesystem SQLite files, use shell tools instead.",
     args: SchemaArgs,
@@ -143,6 +145,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     namespace: "db",
     name: "query",
     permission: "db",
+    codemode: true,
     description:
       "Execute one read-only parameterized SQL query (SELECT, WITH, or VALUES) against an existing managed database under <state-dir>/agent-dbs with bounded rows and result bytes. Not for arbitrary filesystem SQLite files; use shell tools for those.",
     args: QueryArgs,
@@ -173,6 +176,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     namespace: "db",
     name: "execute",
     permission: "db",
+    codemode: true,
     description:
       "Execute one parameterized SQL statement or an ordered array of statements atomically in a BEGIN IMMEDIATE transaction against a managed database under <state-dir>/agent-dbs (creating it when absent if within limits). Not for arbitrary filesystem SQLite files.",
     args: ExecuteArgs,
@@ -231,6 +235,7 @@ export const dbTools = (store: AgentDbStore): ReadonlyArray<Tool> => [
     namespace: "db",
     name: "delete",
     permission: "db",
+    codemode: true,
     description:
       "Delete an existing managed SQLite database and its WAL/SHM sidecars under <state-dir>/agent-dbs. Does not operate on arbitrary filesystem database files.",
     args: DeleteArgs,

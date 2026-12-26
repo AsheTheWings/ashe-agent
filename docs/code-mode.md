@@ -8,15 +8,25 @@ the model. `packages/codemode` implements the tool runtime over
 
 ## What code mode holds
 
-The code mode inventory holds the tools of every MCP server whose entry
-does not set `codemode: false`. Built-in tools and the tools of servers
-that opt out are offered to the model directly and are not callable from
-programs. The session and context namespaces are always excluded from the
-inventory, its catalog, search results, and executable tool table. The
-model uses their tools directly. A program calls a tool as
-`tools.<server>.<tool>(input)`, with every character outside `A-Z`, `a-z`,
-`0-9`, `_`, and `-` in either name replaced by `_`, as in the tool's
-registered name.
+The code mode inventory holds:
+
+- the built-in `web` (`web_search`, `web_fetch`), `maps` (`maps_search`),
+  `youtube` (`youtube_search`, `youtube_inspect`), and `db` (`db_list`,
+  `db_schema`, `db_query`, `db_execute`, `db_delete`) tools;
+- the tools of every MCP server whose entry does not set `codemode: false`;
+- the tools of every Harness-Client namespace registered with
+  `codemode: true` whose `toolset` is `null` or active on the session's
+  current title.
+
+The remaining built-in tools (`file`, `shell`, `image_gen`, `skill`,
+`session`, and `context`), MCP servers with `codemode: false`, and
+Harness-Client namespaces with `codemode` omitted or `false` are offered
+to the model directly and are not callable from programs. The `session`
+and `context` namespaces are always excluded from the inventory, its
+catalog, search results, and executable tool table. A program calls a
+tool as `tools.<namespace>.<tool>(input)`, with every character outside
+`A-Z`, `a-z`, `0-9`, `_`, and `-` in either name replaced by `_`, as in
+the tool's registered name.
 
 The `execute` tool runs one program, `{ code }`. Each call is a fresh
 program with no state carried over from earlier calls. It is offered

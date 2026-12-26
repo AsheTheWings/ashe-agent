@@ -67,7 +67,7 @@ describe("direct-only session and context tool inventory", () => {
     expect(decode({ docs: { type: "stdio", command: "server" } })._tag).toBe("Success")
   })
 
-  test("code mode discovery and executable inventory exclude session, context, and db tools", async () => {
+  test("code mode discovery and executable inventory exclude session and context tools while allowing db tools", async () => {
     const direct = sessionTools({} as any)
     const dbs = dbTools({} as any)
     expect(direct.map((tool) => tool.spec.name)).toEqual([
@@ -85,12 +85,19 @@ describe("direct-only session and context tool inventory", () => {
       "db_delete",
     ])
     const all = [...direct, ...dbs, context, normal]
-    expect(codeModeInventory(all).map((tool) => tool.spec.name)).toEqual(["docs_lookup"])
+    expect(codeModeInventory(all).map((tool) => tool.spec.name)).toEqual([
+      "db_list",
+      "db_schema",
+      "db_query",
+      "db_execute",
+      "db_delete",
+      "docs_lookup",
+    ])
     const catalog = sessionCodeModeCatalog(() => all)([])!
     expect(catalog).toContain("docs")
     expect(catalog).not.toContain("session_")
     expect(catalog).not.toContain("context_")
-    expect(catalog).not.toContain("db_")
+    expect(catalog).toContain("db")
     expect(direct.map((tool) => tool.spec.name)).toContain("session_list")
     const offered = (rules: ReadonlyArray<{ permission: string; pattern: string; action: "deny" }>) =>
       [...direct, context].filter((tool) => !whollyDenied(rules, withholdingName(tool))).map((tool) => tool.spec.name)
