@@ -699,6 +699,62 @@
       ],
       "description": "Optional path of the protected file holding the Exa API key; without it the web tools are off."
     },
+    "imageGenBaseUrl": {
+      "type": "string",
+      "description": "Base URL of the OpenAI-compatible image generation API behind image_gen."
+    },
+    "imageGenApiKeyFile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional path of the protected file holding the image_gen API key; without it image_gen is off."
+    },
+    "imageGenModel": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Default image generation model ID. Required when imageGenApiKeyFile is set and imageGenModels is empty; must be a key in imageGenModels when both are set."
+    },
+    "imageGenModels": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Optional map of allowed image generation model IDs to optional descriptions. When more than one model is configured, image_gen exposes a model argument restricted to these keys."
+    },
+    "imageGenSaveRoot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional root directory where generated images are saved under generated_images/<sessionId>/."
+    },
     "connections": {
       "type": "object",
       "additionalProperties": {

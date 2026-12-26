@@ -1086,6 +1086,22 @@ const runTool = async (
           cwd: context.session.sessionDir,
           imageInput,
           pdfInput,
+          recentImages: (count) => {
+            if (count <= 0) return []
+            const found: Array<{ readonly mimeType: string; readonly data: string }> = []
+            const items = context.window().items
+            for (let i = items.length - 1; i >= 0 && found.length < count; i--) {
+              const item = items[i]!
+              if (item.kind !== "result" || item.cleared || typeof item.content === "string") continue
+              for (let j = item.content.length - 1; j >= 0 && found.length < count; j--) {
+                const part = item.content[j]!
+                if (part.type === "image") {
+                  found.push({ mimeType: part.mimeType, data: part.data })
+                }
+              }
+            }
+            return found.reverse()
+          },
           retainedAttachmentInfo: context.retainedAttachmentInfo,
           readRetainedAttachment: context.readRetainedAttachment,
           ...(context.sharedMemory === undefined ? {} : { sharedMemory: context.sharedMemory }),

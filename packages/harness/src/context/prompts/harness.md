@@ -26,7 +26,7 @@ Sessions live in `{{sessionsDir}}`, each in a directory named by its id, which t
 - `timelines/`: the secondary timelines, which hold the primary timeline's older entries. It is read-only; the ContextManagement workflow edits it in `timelines-draft/`.
 - `scratch/`: working files, such as clones, builds, downloads, and logs, not meant for the user; put deliverables where the user asks. Its contents may be lost, and the harness tells you when.
 
-Embed local or workspace raster images (PNG, JPEG, GIF, WebP) inline in replies with Markdown image syntax, such as `![Chart](scratch/chart.png)` or an absolute path; the harness snapshots them on commit.
+Embed local or workspace raster images (PNG, JPEG, GIF, WebP) inline in replies with Markdown image syntax, such as `![Chart](scratch/chart.png)` or an absolute path; the harness snapshots them on commit. When showing multiple images together (such as variations, options, or a set), place their Markdown embeds consecutively without inserting filler headings, labels, or descriptions between them; only place text between images when each genuinely needs separate commentary.
 
 Forks and rewinds restore `research/` and `timelines/` to the turn they return to. Shared `memory/`, `scratch/`, and every other file, process, and effect of turns no longer in your history stay as they are.
 
