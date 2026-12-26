@@ -60,6 +60,8 @@ export interface ToolRun {
   readonly imageInput: boolean
   /** Whether the turn's model takes native PDF files in tool results. */
   readonly pdfInput?: boolean
+  /** Returns up to `count` most recent inline images from the session window, oldest first. */
+  readonly recentImages?: (count: number) => ReadonlyArray<{ readonly mimeType: string; readonly data: string }>
   /** Metadata of a retained attachment referenced by this session, without reading its bytes. */
   readonly retainedAttachmentInfo?: (attachmentId: string) => {
     readonly name: string

@@ -7,6 +7,7 @@ import { allBuiltinToolNames } from "../src/tools/builtin.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { dbTools } from "../src/tools/db/index.ts"
 import { fileTools } from "../src/tools/file/index.ts"
+import { imageGenTool, type ImageGenClient } from "../src/tools/image-gen/index.ts"
 import { sessionTools, type SessionToolHost } from "../src/tools/session/index.ts"
 import { shellTools, type ShellProcesses } from "../src/tools/shell/index.ts"
 import { webTools, type ExaClient } from "../src/tools/web/index.ts"
@@ -16,6 +17,7 @@ const allBuiltinTools = (): ReadonlyArray<Tool> => [
   skillTool([]),
   ...shellTools({} as ShellProcesses, { yieldMs: 10_000, maxOutputTokens: 10_000 }),
   ...webTools({} as ExaClient),
+  imageGenTool({} as ImageGenClient),
   executeTool(() => [], {}),
   ...contextTools({} as ContextToolPort),
   ...sessionTools({} as SessionToolHost),

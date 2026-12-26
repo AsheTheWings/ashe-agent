@@ -50,6 +50,27 @@ const resolver = createInputResolver<Process, Catalog>(catalog, {
         }
       }
     }
+    if (process === "serve") {
+      const apiKeyFile = values.imageGenApiKeyFile as string | null | undefined
+      if (apiKeyFile !== null && apiKeyFile !== undefined) {
+        const model = (values.imageGenModel as string | null | undefined) ?? null
+        const models = (values.imageGenModels as Readonly<Record<string, unknown>> | null | undefined) ?? {}
+        const modelIds = Object.keys(models)
+        if (modelIds.length > 0 && model !== null) {
+          if (!Object.hasOwn(models, model)) {
+            issues.push({
+              input: catalog.imageGenModel.env,
+              problem: `imageGenModel ${JSON.stringify(model)} must be a key in imageGenModels (${modelIds.join(", ")})`,
+            })
+          }
+        } else if (modelIds.length === 0 && model === null) {
+          issues.push({
+            input: catalog.imageGenModel.env,
+            problem: "at least one image generation model must be configured via imageGenModel or imageGenModels when imageGenApiKeyFile is set",
+          })
+        }
+      }
+    }
   },
 })
 

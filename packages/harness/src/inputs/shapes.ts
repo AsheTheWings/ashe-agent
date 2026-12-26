@@ -55,7 +55,20 @@ export const Permission = Schema.Union([
 export type Permission = typeof Permission.Type
 
 /** Tool namespaces the harness's built-in tools own. */
-export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "db"] as const
+export const RESERVED_NAMESPACES = ["web", "file", "shell", "session", "context", "db", "image_gen"] as const
+
+/** Optional image generation default model ID. */
+export const NullableImageGenModel = Schema.NullOr(Schema.NonEmptyString)
+
+/** Metadata for a configured image generation model entry. */
+export const ImageGenModelEntry = Schema.Struct({
+  description: Schema.optionalKey(Schema.NonEmptyString),
+})
+export type ImageGenModelEntry = typeof ImageGenModelEntry.Type
+
+/** Map of configured image generation model IDs to optional metadata. */
+export const ImageGenModels = Schema.Record(Schema.NonEmptyString, ImageGenModelEntry)
+export type ImageGenModels = typeof ImageGenModels.Type
 
 const McpStdioServer = Schema.Struct({
   type: Schema.Literal("stdio"),
