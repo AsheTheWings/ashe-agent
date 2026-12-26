@@ -19,13 +19,16 @@ import {
   type MessageSender,
   type Model,
   type MutationScope,
+  type NamespaceHealth,
   PERMISSION_ACTION,
   type PathCompletionResult,
+  type PermissionAction,
   type PermissionActionResult,
   type RepresentationRef,
   type RetainedAttachmentRef,
   type SelectionPatch,
   type Sender,
+  type SessionAccessSnapshot,
   type SessionEvent,
   type SessionEventBody,
   type SessionItem,
@@ -110,6 +113,7 @@ import {
   type PermissionCheck,
   type Rule,
 } from "../permissions/rules.ts"
+import { computeSessionAccessSnapshot, type DiscoveredSkillSummary } from "../permissions/access.ts"
 import { ProtocolError } from "../server/websocket.ts"
 import { Store } from "../store/database.ts"
 import { endSpan, isErrorClass, recordDuration, startLinkedRootSpan, startSpan, traced, withSpan, type ErrorClass } from "../telemetry/signals.ts"
@@ -358,6 +362,8 @@ export interface SessionSetup {
   readonly userInstructions: (title: SessionTitle, known?: KnownInstructions) => UserInstructions | null | "unchanged"
   /** The catalogs as they stand now, without what `rules` deny. */
   readonly catalogs: (rules: ReadonlyArray<Rule>) => Catalogs
+  /** Discovered skills before permission filtering, used for the session access inventory. */
+  readonly skills?: () => ReadonlyArray<DiscoveredSkillSummary>
   /** The configured titles and the default one. */
   readonly titles: () => { readonly titles: ReadonlyArray<Title>; readonly defaultTitle: string | null }
   /** Backing title registry for dynamic Harness-Client title registration when available. */
@@ -388,6 +394,8 @@ export interface HubOptions {
   readonly mcpNamespaces?: () => ReadonlySet<string>
   /** Optional session-bound browserctl manager; emits `BROWSER_SESSION_CHANGED` and auto-closes on delete/shutdown. */
   readonly browserManager?: BrowserManager | null
+  /** Runtime connectivity health for configured MCP server namespaces. */
+  readonly mcpHealth?: (namespace: string) => NamespaceHealth | undefined
   /** The global permission rules. */
   readonly permission?: Permission
   /** The home directory `~` and `$HOME` patterns expand to. */
@@ -1183,7 +1191,7 @@ export class SessionHub {
     return [
       ...compileRules(this.options.permission ?? {}, home),
       ...(titlePermission === null ? [] : compileRules(titlePermission, home)),
-      ...grants.map((grant) => ({ ...grant, action: "allow" as const })),
+      ...grants.map((grant) => ({ permission: grant.permission, pattern: grant.pattern, action: grant.action })),
     ]
   }
 
@@ -1355,7 +1363,8 @@ export class SessionHub {
       return
     }
     if (answer === "always") {
-      this.store.addGrants(sessionId, ask.title, ask.check.permission, ask.check.patterns)
+      this.store.addGrants(sessionId, ask.title, ask.check.permission, ask.check.patterns, "allow")
+      this.emit(sessionId, { type: "SESSION_PERMISSIONS_CHANGED" })
     }
     resolved(requestId, answer, sender)
     ask.settle({ kind: "allowed" })
@@ -4686,12 +4695,75 @@ export class SessionHub {
 
   revokeGrant(sessionId: string, title: string, position: number): boolean {
     this.session(sessionId)
-    return this.store.revokeGrant(sessionId, title, position)
+    const revoked = this.store.revokeGrant(sessionId, title, position)
+    if (revoked) this.emit(sessionId, { type: "SESSION_PERMISSIONS_CHANGED" })
+    return revoked
   }
 
   clearGrants(sessionId: string, title: string): number {
     this.session(sessionId)
-    return this.store.clearGrants(sessionId, title)
+    const cleared = this.store.clearGrants(sessionId, title)
+    if (cleared > 0) this.emit(sessionId, { type: "SESSION_PERMISSIONS_CHANGED" })
+    return cleared
+  }
+
+  /** Computes the effective access inventory for the session's active title. */
+  sessionAccess(sessionId: string): SessionAccessSnapshot {
+    const session = this.session(sessionId)
+    const home = this.options.home ?? "/"
+    const globalRules = compileRules(this.options.permission ?? {}, home)
+    const titleRules = session.permission === null ? [] : compileRules(session.permission, home)
+    const sessionRules = this.store.grants(session.id, session.titleKey)
+    const activeToolsets = this.activeToolsets(session.id, session.titleKey)
+    const baseTools = this.options.tools?.() ?? []
+    const codeModeTools = this.sessionCodeModeTools(activeToolsets)
+    const hasExplicitExecute = baseTools.some((tool) => tool.spec.name === "execute")
+    const includeExecute = !hasExplicitExecute && codeModeTools.length > 0
+    const tools = [
+      ...baseTools,
+      ...this.sessionTools,
+      ...this.context.tools,
+      ...this.clientTools.toolsForToolsets(activeToolsets, true),
+      ...codeModeTools,
+      ...(includeExecute ? [this.execute] : []),
+    ]
+    return computeSessionAccessSnapshot({
+      globalRules,
+      titleRules,
+      sessionRules,
+      tools,
+      extraPermissions: this.clientTools.extraPermissionsForToolsets(activeToolsets),
+      explicitAskPermissions: this.clientTools.explicitAskPermissions(),
+      ...(this.options.setup.skills === undefined ? {} : { skills: this.options.setup.skills() }),
+      ...(this.options.mcpNamespaces === undefined ? {} : { mcpNamespaces: this.options.mcpNamespaces() }),
+      ...(this.options.mcpHealth === undefined ? {} : { mcpHealth: this.options.mcpHealth }),
+    })
+  }
+
+  /** Persists session-scoped permission overrides for the active title, emits `SESSION_PERMISSIONS_CHANGED`, and returns the updated snapshot. */
+  setSessionPermissions(
+    sessionId: string,
+    rules: ReadonlyArray<{ readonly permission: string; readonly pattern: string; readonly action: PermissionAction }>,
+  ): SessionAccessSnapshot {
+    const session = this.session(sessionId)
+    if (rules.length > 0) {
+      this.store.setPermissionRules(session.id, session.titleKey, rules)
+      this.emit(session.id, { type: "SESSION_PERMISSIONS_CHANGED" })
+    }
+    return this.sessionAccess(session.id)
+  }
+
+  /** Deletes session-scoped permission overrides for `permissions` (or all when omitted), emits `SESSION_PERMISSIONS_CHANGED`, and returns the updated snapshot. */
+  resetSessionPermissions(
+    sessionId: string,
+    permissions?: ReadonlyArray<string>,
+  ): SessionAccessSnapshot {
+    const session = this.session(sessionId)
+    const cleared = this.store.resetPermissionRules(session.id, session.titleKey, permissions)
+    if (cleared > 0) {
+      this.emit(session.id, { type: "SESSION_PERMISSIONS_CHANGED" })
+    }
+    return this.sessionAccess(session.id)
   }
 
   /** Registers dynamic titles owned by `providerId` on `connectionId`. */

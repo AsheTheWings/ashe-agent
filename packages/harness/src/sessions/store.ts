@@ -570,12 +570,15 @@ export class SessionStore {
       .run(revision, sessionId, runId, inputId)
   }
 
-  /** The session's grants, as allow rules in the order they were added. */
-  grants(sessionId: string, titleKey?: string): ReadonlyArray<{ readonly permission: string; readonly pattern: string }> {
+  /** The session's grants/overrides, as rules in the order they were added. */
+  grants(
+    sessionId: string,
+    titleKey?: string,
+  ): ReadonlyArray<{ readonly permission: string; readonly pattern: string; readonly action: "allow" | "ask" | "deny" }> {
     const title = titleKey ?? this.selection(sessionId)?.title ?? UNTITLED_TITLE
     return this.db
-      .query<{ permission: string; pattern: string }, [string, string]>(
-        "SELECT permission, pattern FROM session_grants WHERE session_id = ? AND title_key = ? ORDER BY position",
+      .query<{ permission: string; pattern: string; action: "allow" | "ask" | "deny" }, [string, string]>(
+        "SELECT permission, pattern, action FROM session_grants WHERE session_id = ? AND title_key = ? ORDER BY position",
       )
       .all(sessionId, title)
   }
@@ -583,7 +586,7 @@ export class SessionStore {
   grantsForSession(sessionId: string): ReadonlyArray<ApprovalGrant> {
     return this.db
       .query<ApprovalGrant, [string]>(
-        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern
+        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern, action
           FROM session_grants WHERE session_id = ? ORDER BY title_key, position`,
       )
       .all(sessionId)
@@ -592,7 +595,7 @@ export class SessionStore {
   grantsForTitle(sessionId: string, title: string): ReadonlyArray<ApprovalGrant> {
     return this.db
       .query<ApprovalGrant, [string, string]>(
-        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern
+        `SELECT session_id AS sessionId, title_key AS title, position, permission, pattern, action
           FROM session_grants WHERE session_id = ? AND title_key = ? ORDER BY position`,
       )
       .all(sessionId, title)
@@ -612,14 +615,57 @@ export class SessionStore {
       .run(sessionId, title).changes
   }
 
-  addGrants(sessionId: string, title: string, permission: string, patterns: ReadonlyArray<string>) {
+  addGrants(
+    sessionId: string,
+    title: string,
+    permission: string,
+    patterns: ReadonlyArray<string>,
+    action: "allow" | "ask" | "deny" = "allow",
+  ) {
+    const remove = this.db.query(
+      "DELETE FROM session_grants WHERE session_id = ? AND title_key = ? AND permission = ? AND pattern = ?",
+    )
     const insert = this.db.query(
-      `INSERT INTO session_grants (session_id, title_key, position, permission, pattern)
-        VALUES (?, ?, (SELECT coalesce(max(position), 0) + 1 FROM session_grants WHERE session_id = ? AND title_key = ?), ?, ?)`,
+      `INSERT INTO session_grants (session_id, title_key, position, permission, pattern, action)
+        VALUES (?, ?, (SELECT coalesce(max(position), 0) + 1 FROM session_grants WHERE session_id = ? AND title_key = ?), ?, ?, ?)`,
     )
     this.db.transaction(() => {
-      for (const pattern of patterns) insert.run(sessionId, title, sessionId, title, permission, pattern)
+      for (const pattern of patterns) {
+        remove.run(sessionId, title, permission, pattern)
+        insert.run(sessionId, title, sessionId, title, permission, pattern, action)
+      }
     })()
+  }
+
+  /** Upserts session-scoped permission overrides for one `(sessionId, title)`. */
+  setPermissionRules(
+    sessionId: string,
+    title: string,
+    rules: ReadonlyArray<{ readonly permission: string; readonly pattern: string; readonly action: "allow" | "ask" | "deny" }>,
+  ) {
+    const remove = this.db.query(
+      "DELETE FROM session_grants WHERE session_id = ? AND title_key = ? AND permission = ? AND pattern = ?",
+    )
+    const insert = this.db.query(
+      `INSERT INTO session_grants (session_id, title_key, position, permission, pattern, action)
+        VALUES (?, ?, (SELECT coalesce(max(position), 0) + 1 FROM session_grants WHERE session_id = ? AND title_key = ?), ?, ?, ?)`,
+    )
+    this.db.transaction(() => {
+      for (const rule of rules) {
+        remove.run(sessionId, title, rule.permission, rule.pattern)
+        insert.run(sessionId, title, sessionId, title, rule.permission, rule.pattern, rule.action)
+      }
+    })()
+  }
+
+  /** Deletes session-scoped overrides for the given permissions, or all overrides for the title when omitted. */
+  resetPermissionRules(sessionId: string, title: string, permissions?: ReadonlyArray<string>): number {
+    if (permissions === undefined) return this.clearGrants(sessionId, title)
+    if (permissions.length === 0) return 0
+    const placeholders = permissions.map(() => "?").join(", ")
+    return this.db
+      .query(`DELETE FROM session_grants WHERE session_id = ? AND title_key = ? AND permission IN (${placeholders})`)
+      .run(sessionId, title, ...permissions).changes
   }
 
   /** The accepted receipt for one submission, or null when no input accepted it. */
@@ -1182,8 +1228,8 @@ export class SessionStore {
       this.clientPrimitives.copyForFork(source.id, target.id)
       this.db
         .query(
-          `INSERT INTO session_grants (session_id, title_key, position, permission, pattern)
-            SELECT ?, title_key, position, permission, pattern FROM session_grants WHERE session_id = ?`,
+          `INSERT INTO session_grants (session_id, title_key, position, permission, pattern, action)
+            SELECT ?, title_key, position, permission, pattern, action FROM session_grants WHERE session_id = ?`,
         )
         .run(target.id, source.id)
       const violations = this.db.query<{ table: string; rowid: number; parent: string }, []>("PRAGMA foreign_key_check").all()

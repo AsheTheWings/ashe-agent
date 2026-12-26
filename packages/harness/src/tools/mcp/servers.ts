@@ -1,6 +1,7 @@
 import { Client, ProtocolError, StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client"
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 import { Redacted, Result } from "effect"
+import type { NamespaceHealth } from "@ashe-agent/protocol"
 import { appendReturnHint, type Tool, type ToolResult, type ToolRun } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import type { McpServers } from "../../inputs/shapes.ts"
@@ -94,6 +95,7 @@ export class McpRegistry {
   private readonly pending = new Map<string, { readonly client: Client; readonly abort: AbortController; transport?: Transport }>()
   /** Clients whose liveness check is running. */
   private readonly checking = new Set<Client>()
+  private readonly errors = new Map<string, string>()
   private readonly reported = new Set<string>()
   private stopped = false
 
@@ -117,6 +119,16 @@ export class McpRegistry {
     const names = new Set<string>(Object.keys(this.servers))
     for (const name of this.connections.keys()) names.add(name)
     return names
+  }
+
+  /** Connectivity health for a configured MCP server, or undefined for non-MCP namespaces. */
+  health(name: string): NamespaceHealth | undefined {
+    if (!Object.hasOwn(this.servers, name)) return undefined
+    if (this.connections.has(name)) return { status: "ok" }
+    if (this.pending.has(name)) return { status: "degraded", detail: "connecting" }
+    const error = this.errors.get(name)
+    if (error !== undefined) return { status: "error", detail: error }
+    return { status: "degraded", detail: "unavailable" }
   }
 
   private transport(name: string) {
@@ -185,6 +197,7 @@ export class McpRegistry {
         return
       }
       this.connections.set(name, { client, tools })
+      this.errors.delete(name)
       client.onclose = () => this.lost(name, client, "disconnected", "disconnected")
       client.onerror = () => void this.check(name, client)
       this.options.events?.connected?.(name, tools.length)
@@ -192,7 +205,11 @@ export class McpRegistry {
     } catch (error) {
       this.pending.delete(name)
       await client.close().catch(() => undefined)
-      if (!this.stopped) this.options.events?.unavailable?.(name, `failed to connect: ${describeError(error)}`, "connect_failed")
+      if (!this.stopped) {
+        const reason = `failed to connect: ${describeError(error)}`
+        this.errors.set(name, reason)
+        this.options.events?.unavailable?.(name, reason, "connect_failed")
+      }
     }
   }
 
@@ -200,6 +217,7 @@ export class McpRegistry {
   private lost(name: string, client: Client, reason: string, cause: UnavailableCause) {
     if (this.connections.get(name)?.client !== client) return
     this.connections.delete(name)
+    this.errors.set(name, reason)
     void client.close().catch(() => undefined)
     if (!this.stopped) this.options.events?.unavailable?.(name, reason, cause)
   }

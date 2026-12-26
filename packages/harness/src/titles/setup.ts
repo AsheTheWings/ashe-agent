@@ -109,6 +109,11 @@ export const fileSetup = (options: FileSetupOptions): SessionSetup => {
       skills: skillCatalog(discoverSkills(options.skillRoots, files).filter((skill) => evaluate(rules, "skill", skill.name) !== "deny")),
       codeMode: options.codeMode?.(rules) ?? null,
     }),
+    skills: () =>
+      discoverSkills(options.skillRoots, files).map((skill) => ({
+        name: skill.name,
+        description: skill.description.replace(/\s+/g, " ").trim(),
+      })),
     titles: () => ({ titles: options.titles.list(), defaultTitle: options.titles.defaultTitle }),
     titleRegistry: options.titles,
   }

@@ -303,6 +303,7 @@ describe("migrations on a real SQLite file", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
 
       const tables = new Set(
@@ -513,6 +514,7 @@ describe("migrations on a real SQLite file", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
       expect(
         db
@@ -566,6 +568,7 @@ describe("migrations on a real SQLite file", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
 
       const columns = db
@@ -625,6 +628,7 @@ describe("migrations on a real SQLite file", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
 
       const tables = new Set(
@@ -954,7 +958,10 @@ describe("0053_remove_browser_logins migration", () => {
       )
 
       const applied54 = applyMigrations(db, migrations)
-      expect(applied54.map((m) => m.name)).toEqual(["0054_sender_kind_remote.sql"])
+      expect(applied54.map((m) => m.name)).toEqual([
+        "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
+      ])
       // Clean no-op rerun.
       expect(applyMigrations(db, migrations)).toEqual([])
 

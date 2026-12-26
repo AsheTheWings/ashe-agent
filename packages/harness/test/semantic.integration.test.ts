@@ -148,6 +148,7 @@ describe("semantic history migrations", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const store = new SessionStore(db, runDir)
@@ -193,7 +194,7 @@ describe("semantic history migrations", () => {
       expect(store.conversation.content("legacy-instructions")).toBe("Legacy instructions")
       const waiting = store.conversation.waiting("legacy-session")[0]
       expect(waiting?.kind === "user" ? waiting.text : null).toBe("waiting")
-      expect(store.grants("legacy-session", "reviewer")).toEqual([{ permission: "edit", pattern: "/tmp/a" }])
+      expect(store.grants("legacy-session", "reviewer")).toEqual([{ permission: "edit", pattern: "/tmp/a", action: "allow" }])
       expect(db.query("SELECT count(*) AS n FROM request_manifests").get()).toEqual({ n: 0 })
       expect(db.query("SELECT count(*) AS n FROM model_calls").get()).toEqual({ n: 0 })
       expect(() =>
@@ -242,6 +243,7 @@ describe("semantic history migrations", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])
       const columns = db.query<{ name: string }, []>("PRAGMA table_info(agent_tools)").all().map((column) => column.name)
@@ -355,6 +357,7 @@ describe("semantic history migrations", () => {
         "0052_shared_memory.sql",
         "0053_remove_browser_logins.sql",
         "0054_sender_kind_remote.sql",
+        "0055_session_grant_action.sql",
       ])
       expect(applyMigrations(db, migrations)).toEqual([])
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([])

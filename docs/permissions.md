@@ -144,12 +144,19 @@ timeout, bounds the wait ([tools](tools.md#execution-budget)).
 ## Session grants
 
 A session's grants survive a server restart and a rewind, and a fork
-starts with its source's grants. Grants are stored in the
-`session_grants` table. Owner clients list grants across title scopes with
-`session.grants.list`, inspect one title's instructions, grants, and
+starts with its source's grants. Grants and session-scoped permission
+overrides are stored in the `session_grants` table with an `action` column
+(`allow`, `ask`, or `deny`, defaulting to `allow`). Owner clients inspect the
+active title's effective access matrix with `session.access.get`, upsert
+session-scoped overrides with `session.permission.set` (replacing any prior
+row for the same `(sessionId, title, permission, pattern)`), and clear
+overrides for selected permissions or all permissions of the active title with
+`session.permission.reset`. Owner clients also list grants across title scopes
+with `session.grants.list`, inspect one title's instructions, grants, and
 effective rules with `session.title.get`, revoke an individual grant with
 `session.grants.revoke`, and clear all of one title's grants with
-`session.grants.clear`; modifying one branch changes no other branch.
+`session.grants.clear`; modifying one branch changes no other branch. Changes
+to session grants or overrides emit `SESSION_PERMISSIONS_CHANGED`.
 Each grant is scoped by session and title. Switching to another title uses
 that title's grants, and switching back restores the first title's grants.
 Starting with stricter configuration does not revoke persisted grants.
