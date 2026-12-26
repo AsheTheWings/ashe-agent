@@ -2617,6 +2617,188 @@
             "method": {
               "type": "string",
               "enum": [
+                "session.access.get"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.permission.set"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "permission": {
+                        "type": "string"
+                      },
+                      "pattern": {
+                        "type": "string"
+                      },
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "allow",
+                          "ask",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "permission",
+                      "pattern",
+                      "action"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "sessionId",
+                "rules"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "session.permission.reset"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
                 "session.fork"
               ]
             },
@@ -8865,6 +9047,21 @@
                         "source"
                       ],
                       "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "SESSION_PERMISSIONS_CHANGED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     }
                   ]
                 }
@@ -14475,6 +14672,21 @@
             "type",
             "title",
             "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "SESSION_PERMISSIONS_CHANGED"
+              ]
+            }
+          },
+          "required": [
+            "type"
           ],
           "additionalProperties": false
         }
@@ -22696,6 +22908,21 @@
                       "source"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "SESSION_PERMISSIONS_CHANGED"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -29381,6 +29608,14 @@
               },
               "pattern": {
                 "type": "string"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ]
               }
             },
             "required": [
@@ -29451,6 +29686,14 @@
               },
               "pattern": {
                 "type": "string"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ]
               }
             },
             "required": [
@@ -29534,6 +29777,788 @@
       },
       "required": [
         "cleared"
+      ],
+      "additionalProperties": false
+    },
+    "session.access.get.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.access.get.result": {
+      "type": "object",
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "codemode"
+                ]
+              },
+              "permissions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "health": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "degraded",
+                      "error"
+                    ]
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "namespace",
+              "mode",
+              "permissions",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "permission": {
+                "type": "string"
+              },
+              "explicitAsk": {
+                "type": "boolean"
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "permission",
+              "explicitAsk",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skills": {
+          "type": "object",
+          "properties": {
+            "effectiveAction": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "deny",
+                "mixed"
+              ]
+            },
+            "isOverridden": {
+              "type": "boolean"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "effectiveAction": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny"
+                    ]
+                  },
+                  "isOverridden": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "effectiveAction",
+                  "isOverridden"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "effectiveAction",
+            "isOverridden",
+            "items"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "namespaces",
+        "capabilities",
+        "skills"
+      ],
+      "additionalProperties": false
+    },
+    "session.permission.set.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "permission": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ]
+              }
+            },
+            "required": [
+              "permission",
+              "pattern",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "sessionId",
+        "rules"
+      ],
+      "additionalProperties": false
+    },
+    "session.permission.set.result": {
+      "type": "object",
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "codemode"
+                ]
+              },
+              "permissions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "health": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "degraded",
+                      "error"
+                    ]
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "namespace",
+              "mode",
+              "permissions",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "permission": {
+                "type": "string"
+              },
+              "explicitAsk": {
+                "type": "boolean"
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "permission",
+              "explicitAsk",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skills": {
+          "type": "object",
+          "properties": {
+            "effectiveAction": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "deny",
+                "mixed"
+              ]
+            },
+            "isOverridden": {
+              "type": "boolean"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "effectiveAction": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny"
+                    ]
+                  },
+                  "isOverridden": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "effectiveAction",
+                  "isOverridden"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "effectiveAction",
+            "isOverridden",
+            "items"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "namespaces",
+        "capabilities",
+        "skills"
+      ],
+      "additionalProperties": false
+    },
+    "session.permission.reset.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "session.permission.reset.result": {
+      "type": "object",
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "codemode"
+                ]
+              },
+              "permissions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "health": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "degraded",
+                      "error"
+                    ]
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "namespace",
+              "mode",
+              "permissions",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "permission": {
+                "type": "string"
+              },
+              "explicitAsk": {
+                "type": "boolean"
+              },
+              "effectiveAction": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny",
+                  "mixed"
+                ]
+              },
+              "isOverridden": {
+                "type": "boolean"
+              },
+              "subRules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "permission": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "ask",
+                        "deny"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "global",
+                        "title",
+                        "session"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "permission",
+                    "pattern",
+                    "action",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "permission",
+              "explicitAsk",
+              "effectiveAction",
+              "isOverridden"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skills": {
+          "type": "object",
+          "properties": {
+            "effectiveAction": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "deny",
+                "mixed"
+              ]
+            },
+            "isOverridden": {
+              "type": "boolean"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "effectiveAction": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny"
+                    ]
+                  },
+                  "isOverridden": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "effectiveAction",
+                  "isOverridden"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "effectiveAction",
+            "isOverridden",
+            "items"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "namespaces",
+        "capabilities",
+        "skills"
       ],
       "additionalProperties": false
     },

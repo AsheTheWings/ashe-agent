@@ -205,7 +205,7 @@ describe("permission requests", () => {
         { type: "PERMISSION_RESOLVED", requestId: first.requestId, answer: "always", sender: h.sender },
         { type: "PERMISSION_RESOLVED", requestId: second.requestId, answer: "always" },
       ])
-      expect(h.hub.store.grants(id)).toEqual([{ permission: "edit", pattern: "x" }])
+      expect(h.hub.store.grants(id)).toEqual([{ permission: "edit", pattern: "x", action: "allow" }])
       // The grant now allows `x` without an ask, while `y` still asks.
       h.model.next(callTools([{ name: "pair", args: { a: "x", b: "y" } }]), say("done"))
       h.input(id, "again")
@@ -393,7 +393,7 @@ describe("session grants", () => {
       const [writerAsk] = await waitRequests(h, id, 1)
       h.answer(id, writerAsk.requestId, "always")
       await h.turnsEnded(id, 1)
-      expect(h.hub.store.grants(id, "writer")).toEqual([{ permission: "edit", pattern: path }])
+      expect(h.hub.store.grants(id, "writer")).toEqual([{ permission: "edit", pattern: path, action: "allow" }])
 
       h.model.next(call(), say("reviewer"))
       h.hub.input(id, "reviewer", "steer", h.sender, { selection: { title: "reviewer" } })
@@ -424,7 +424,7 @@ describe("session grants", () => {
       const [request] = await waitRequests(h, id, 1)
       h.answer(id, request.requestId, "always")
       await h.turnsEnded(id, 1)
-      const grant = [{ permission: "edit", pattern: join(realpathSync(h.sessionDir(id)), "a") }]
+      const grant = [{ permission: "edit", pattern: join(realpathSync(h.sessionDir(id)), "a"), action: "allow" as const }]
       await h.restart()
       expect(h.hub.store.grants(id)).toEqual(grant)
       h.model.next(callTools([{ name: "touch", args: { paths: ["a"] } }]), say("done"))
