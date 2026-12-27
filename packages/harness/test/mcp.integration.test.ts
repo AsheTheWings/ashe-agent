@@ -129,11 +129,7 @@ describe("MCP servers", () => {
           "context_append",
           "context_ask_question",
           "context_get_open_items",
-          "db_delete",
-          "db_execute",
-          "db_list",
-          "db_query",
-          "db_schema",
+          "execute",
           "local_echo",
           "local_quit",
           "other_echo",
@@ -154,14 +150,10 @@ describe("MCP servers", () => {
           "session_subscription",
           "session_list",
           "session_set_title",
-          "db_list",
-          "db_schema",
-          "db_query",
-          "db_execute",
-          "db_delete",
           "context_append",
           "context_get_open_items",
           "context_ask_question",
+          "execute",
         ])
       } finally {
         await h.cleanup()
@@ -283,14 +275,10 @@ describe("MCP servers", () => {
         "session_subscription",
         "session_list",
         "session_set_title",
-        "db_list",
-        "db_schema",
-        "db_query",
-        "db_execute",
-        "db_delete",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
+        "execute",
       ])
     } finally {
       await h.cleanup()

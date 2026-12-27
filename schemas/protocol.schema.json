@@ -297,6 +297,9 @@
                     }
                   ]
                 },
+                "codemode": {
+                  "type": "boolean"
+                },
                 "tools": {
                   "type": "array",
                   "items": {
@@ -15146,6 +15149,9 @@
               "type": "null"
             }
           ]
+        },
+        "codemode": {
+          "type": "boolean"
         },
         "tools": {
           "type": "array",

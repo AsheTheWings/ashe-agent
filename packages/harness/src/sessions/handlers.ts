@@ -74,6 +74,7 @@ export const sessionHandlers = (hub: SessionHub) => {
           namespace: params.namespace,
           permission: params.permission,
           toolset: params.toolset,
+          ...(params.codemode === undefined ? {} : { codemode: params.codemode }),
           tools: params.tools,
         }),
       ],
