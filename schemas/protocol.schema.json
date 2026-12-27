@@ -3560,6 +3560,104 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "browser.takeover.start"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "enum": [
+                "2.0"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "browser.takeover.release"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -9082,6 +9180,9 @@
                                 },
                                 "takeover": {
                                   "type": "boolean"
+                                },
+                                "canTakeover": {
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -9089,7 +9190,8 @@
                                 "provider",
                                 "source",
                                 "view",
-                                "takeover"
+                                "takeover",
+                                "canTakeover"
                               ],
                               "additionalProperties": false
                             },
@@ -14766,6 +14868,9 @@
                     },
                     "takeover": {
                       "type": "boolean"
+                    },
+                    "canTakeover": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -14773,7 +14878,8 @@
                     "provider",
                     "source",
                     "view",
-                    "takeover"
+                    "takeover",
+                    "canTakeover"
                   ],
                   "additionalProperties": false
                 },
@@ -15135,6 +15241,107 @@
             "type",
             "requestId",
             "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "remote.ws.open"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^\\/v1\\/browser\\/[^/?#]+\\/vnc$"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "remote.ws.opened"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "remote.ws.data"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "data": {
+              "type": "string"
+            },
+            "binary": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "data",
+            "binary"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "remote.ws.close"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "code": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 4999
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "additionalProperties": false
         }
@@ -16365,6 +16572,9 @@
                       },
                       "takeover": {
                         "type": "boolean"
+                      },
+                      "canTakeover": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -16372,7 +16582,8 @@
                       "provider",
                       "source",
                       "view",
-                      "takeover"
+                      "takeover",
+                      "canTakeover"
                     ],
                     "additionalProperties": false
                   },
@@ -16857,6 +17068,9 @@
                     },
                     "takeover": {
                       "type": "boolean"
+                    },
+                    "canTakeover": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -16864,7 +17078,8 @@
                     "provider",
                     "source",
                     "view",
-                    "takeover"
+                    "takeover",
+                    "canTakeover"
                   ],
                   "additionalProperties": false
                 },
@@ -17305,6 +17520,9 @@
                     },
                     "takeover": {
                       "type": "boolean"
+                    },
+                    "canTakeover": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -17312,7 +17530,8 @@
                     "provider",
                     "source",
                     "view",
-                    "takeover"
+                    "takeover",
+                    "canTakeover"
                   ],
                   "additionalProperties": false
                 },
@@ -17785,6 +18004,9 @@
                     },
                     "takeover": {
                       "type": "boolean"
+                    },
+                    "canTakeover": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -17792,7 +18014,8 @@
                     "provider",
                     "source",
                     "view",
-                    "takeover"
+                    "takeover",
+                    "canTakeover"
                   ],
                   "additionalProperties": false
                 },
@@ -23221,6 +23444,9 @@
                               },
                               "takeover": {
                                 "type": "boolean"
+                              },
+                              "canTakeover": {
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -23228,7 +23454,8 @@
                               "provider",
                               "source",
                               "view",
-                              "takeover"
+                              "takeover",
+                              "canTakeover"
                             ],
                             "additionalProperties": false
                           },
@@ -24712,6 +24939,9 @@
                 },
                 "takeover": {
                   "type": "boolean"
+                },
+                "canTakeover": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -24719,7 +24949,8 @@
                 "provider",
                 "source",
                 "view",
-                "takeover"
+                "takeover",
+                "canTakeover"
               ],
               "additionalProperties": false
             },
@@ -31351,6 +31582,9 @@
                     },
                     "takeover": {
                       "type": "boolean"
+                    },
+                    "canTakeover": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -31358,7 +31592,8 @@
                     "provider",
                     "source",
                     "view",
-                    "takeover"
+                    "takeover",
+                    "canTakeover"
                   ],
                   "additionalProperties": false
                 },
@@ -32735,6 +32970,126 @@
         "query",
         "items",
         "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "browser.takeover.start.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "browser.takeover.start.result": {
+      "type": "object",
+      "properties": {
+        "browserSession": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "provider": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string",
+              "enum": [
+                "window",
+                "screencast",
+                "none"
+              ]
+            },
+            "takeover": {
+              "type": "boolean"
+            },
+            "canTakeover": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "provider",
+            "source",
+            "view",
+            "takeover",
+            "canTakeover"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "browserSession"
+      ],
+      "additionalProperties": false
+    },
+    "browser.takeover.release.params": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "browser.takeover.release.result": {
+      "type": "object",
+      "properties": {
+        "browserSession": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "provider": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string",
+              "enum": [
+                "window",
+                "screencast",
+                "none"
+              ]
+            },
+            "takeover": {
+              "type": "boolean"
+            },
+            "canTakeover": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "provider",
+            "source",
+            "view",
+            "takeover",
+            "canTakeover"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "browserSession"
       ],
       "additionalProperties": false
     }

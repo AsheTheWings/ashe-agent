@@ -20,6 +20,7 @@ export interface ConnectionManagerOptions {
   readonly retainedOriginal?: WebSocketServerOptions["retainedOriginal"]
   readonly stagedUploadOriginal?: WebSocketServerOptions["stagedUploadOriginal"]
   readonly browserLiveStream?: WebSocketServerOptions["browserLiveStream"]
+  readonly browserVncSocket?: WebSocketServerOptions["browserVncSocket"]
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
   readonly connectSocket?: RemoteSocketFactory
@@ -70,6 +71,9 @@ export class ConnectionManager {
       ...(this.options.browserLiveStream === undefined
         ? {}
         : { browserLiveStream: this.options.browserLiveStream }),
+      ...(this.options.browserVncSocket === undefined
+        ? {}
+        : { browserVncSocket: this.options.browserVncSocket }),
       maxFrameBytes: this.options.maxFrameBytes,
       reconnectMaxMs: this.options.reconnectMaxMs,
       ...(this.options.connectSocket === undefined ? {} : { connectSocket: this.options.connectSocket }),

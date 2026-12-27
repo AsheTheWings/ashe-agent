@@ -50,7 +50,8 @@ message and `Origin` header rejection.
 loopback HTTP and WebSocket request carrying an `Origin` header receives `403`,
 and every path outside `/v1/ws`, `/v1/auth/identity`,
 `/v1/content/<sessionId>/<contentId>/<referenceId>`,
-`/v1/uploads/<uploadId>/content`, and `/v1/browser/<sessionId>/live`
+`/v1/uploads/<uploadId>/content`, `/v1/browser/<sessionId>/live`, and
+`/v1/browser/<sessionId>/vnc`
 receives `404`.
 
 `GET /v1/browser/<sessionId>/live` (optional `?stream=focused|grid`,
@@ -61,8 +62,16 @@ browser session is open or `view === "none"`. Closing the client request
 (or sending `remote.http.cancel` over the remote tunnel) aborts the
 upstream `fetch`. `SessionSummary` and `SessionObservation`
 (`session.observe`) carry optional `browserSession: BrowserSessionInfo | null`,
-and `BROWSER_SESSION_CHANGED` events carry `{ browserSession: BrowserSessionInfo | null }`
-whenever a bound browser session opens, updates, or closes.
+where `BrowserSessionInfo` includes `id`, `provider`, `source`, `view`,
+`takeover`, and `canTakeover`, and `BROWSER_SESSION_CHANGED` events carry
+`{ browserSession: BrowserSessionInfo | null }` whenever a bound browser
+session opens, updates, or closes.
+
+`WS /v1/browser/<sessionId>/vnc` upgrades an authenticated bearer-token
+request (without query, fragment, or `Origin` header) and bridges binary/text
+RFB frames bidirectionally to the bound `browserctl` session's
+`/v1/sessions/<browserctlId>/live/vnc` WebSocket. It returns `404` when no
+browser session is open and `409` when interactive takeover is not active.
 
 ## Outbound remote protocol
 
@@ -104,6 +113,15 @@ with excess properties rejected:
   `min(512 KiB, floor((effectiveMaxFrameBytes - 4096) * 3 / 4))` raw bytes,
   terminating with `eof: true` (including empty and error bodies) unless
   aborted earlier by `remote.http.cancel` (`requestId`, `reason`).
+- **Bounded WebSocket tunnel (`remote.ws.*`):** The remote client opens a
+  bidirectional VNC tunnel with `remote.ws.open` (`id`, `path` strictly
+  matching `/^\/v1\/browser\/[^/?#]+\/vnc$/u`, up to `4` concurrent tunnels).
+  The harness connects to the bound session's upstream VNC WebSocket, replies
+  with `remote.ws.opened` (`id`) on connect, relays base64 payloads in
+  `remote.ws.data` (`id`, `data`, `binary`) chunked to
+  `min(256 KiB, floor((effectiveMaxFrameBytes - 4096) * 3 / 4))` raw bytes,
+  and closes cleanly with `remote.ws.close` (`id`, optional `code`, `reason`)
+  on either side's close, error, or outer tunnel disconnect.
 - **Backpressure and pairing:** Total queued outbound bytes on a connection are
   capped at `16 MiB` (closing the connection with `1008` and reconnecting).
   `ashe-agent connect` exchanges `POST <base-url>/v1/remote/pair`
@@ -298,6 +316,11 @@ the next section explains, and then sends any of these:
   query (`/` and `~/` list immediate directory children and work without a
   `sessionId`; workspace-relative queries walk the session directory under
   bounded entry/time limits with basename-priority fuzzy ranking).
+- `browser.takeover.start` and `browser.takeover.release` take `{ sessionId }`,
+  toggle interactive human takeover on the session's bound `browserctl`
+  session via `POST /v1/sessions/<id>/takeover` and
+  `POST /v1/sessions/<id>/takeover/release`, update `takeover` state, emit
+  `BROWSER_SESSION_CHANGED`, and return `{ browserSession }`.
 
 `GET /v1/auth/identity` accepts an active API token in an
 `Authorization: Bearer` header on loopback (or runs under the connection's

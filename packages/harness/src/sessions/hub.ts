@@ -8,6 +8,7 @@ import {
   type Agent,
   type AgentSender,
   type Authorship,
+  type BrowserSessionInfo,
   type ClientTitleRegistration,
   type ClientToolDeclaration,
   type ClientToolOutcome,
@@ -62,7 +63,7 @@ import {
 } from "../memory/index.ts"
 import { databaseGuide, sessionTools, type SessionToolHost } from "../tools/session/index.ts"
 import { dbTools } from "../tools/db/index.ts"
-import type { BrowserManager } from "../tools/browser/index.ts"
+import { BrowserTakeoverError, type BrowserManager } from "../tools/browser/index.ts"
 import { codeModeInventory, executeTool, sessionCodeModeCatalog, type CodeModeLimits } from "../tools/codemode/execute.ts"
 import { AgentDbStore, type AgentDbStoreOptions } from "../agent-dbs/store.ts"
 import { toolContentText, type ToolContent, type ToolOutcome } from "../agent/window.ts"
@@ -1507,6 +1508,50 @@ export class SessionHub {
 
   get browserManager(): BrowserManager | null {
     return this.options.browserManager ?? null
+  }
+
+  async startBrowserTakeover(sessionId: string): Promise<BrowserSessionInfo> {
+    this.session(sessionId)
+    const browserManager = this.options.browserManager
+    if (browserManager === undefined || browserManager === null) {
+      throw new ProtocolError({ code: ErrorCode.notFound, message: "browser control is not configured" })
+    }
+    try {
+      return await browserManager.startTakeover(sessionId)
+    } catch (error) {
+      if (error instanceof BrowserTakeoverError) {
+        const code =
+          error.code === "not_found"
+            ? ErrorCode.notFound
+            : error.code === "conflict"
+              ? ErrorCode.conflict
+              : ErrorCode.internalError
+        throw new ProtocolError({ code, message: error.message })
+      }
+      throw error
+    }
+  }
+
+  async releaseBrowserTakeover(sessionId: string): Promise<BrowserSessionInfo> {
+    this.session(sessionId)
+    const browserManager = this.options.browserManager
+    if (browserManager === undefined || browserManager === null) {
+      throw new ProtocolError({ code: ErrorCode.notFound, message: "browser control is not configured" })
+    }
+    try {
+      return await browserManager.releaseTakeover(sessionId)
+    } catch (error) {
+      if (error instanceof BrowserTakeoverError) {
+        const code =
+          error.code === "not_found"
+            ? ErrorCode.notFound
+            : error.code === "conflict"
+              ? ErrorCode.conflict
+              : ErrorCode.internalError
+        throw new ProtocolError({ code, message: error.message })
+      }
+      throw error
+    }
   }
 
   summary(sessionId: string): SessionSummary {

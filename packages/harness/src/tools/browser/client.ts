@@ -20,6 +20,8 @@ export interface McpToolCallResult {
 
 const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, "")
 
+const toWsBaseUrl = (httpUrl: string): string => httpUrl.replace(/^http(s?):\/\//i, "ws$1://")
+
 /**
  * One Streamable HTTP MCP connection to `browserctl` paired with the bearer-auth
  * live-view HTTP helper. Never logs or exposes the configured token.
@@ -126,5 +128,38 @@ export class BrowserctlMcpClient {
       },
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     })
+  }
+
+  async startTakeover(browserctlSessionId: string, signal?: AbortSignal): Promise<Response> {
+    const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(browserctlSessionId)}/takeover`
+    return this.fetchFn(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+      },
+      ...(signal === undefined ? {} : { signal }),
+    })
+  }
+
+  async releaseTakeover(browserctlSessionId: string, signal?: AbortSignal): Promise<Response> {
+    const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(browserctlSessionId)}/takeover/release`
+    return this.fetchFn(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+      },
+      ...(signal === undefined ? {} : { signal }),
+    })
+  }
+
+  openVncSocket(browserctlSessionId: string): WebSocket {
+    const url = `${toWsBaseUrl(this.baseUrl)}/v1/sessions/${encodeURIComponent(browserctlSessionId)}/live/vnc`
+    const socket = new WebSocket(url, {
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+      },
+    })
+    socket.binaryType = "arraybuffer"
+    return socket
   }
 }

@@ -8,6 +8,9 @@ export const REMOTE_MIN_MAX_FRAME_BYTES = 65_536
 export const REMOTE_HTTP_MAX_CHUNK_BYTES = 512 * 1024
 export const REMOTE_HTTP_ENVELOPE_RESERVE_BYTES = 4_096
 export const REMOTE_MAX_CONCURRENT_HTTP = 16
+export const REMOTE_WS_MAX_CHUNK_BYTES = 256 * 1024
+export const REMOTE_WS_ENVELOPE_RESERVE_BYTES = 4_096
+export const REMOTE_MAX_CONCURRENT_WS = 4
 export const REMOTE_MAX_TUNNEL_OUTBOUND_BYTES = 16 * 1024 * 1024
 
 /** Computes the bounded raw byte size of one virtual HTTP chunk for a negotiated frame ceiling. */
@@ -18,6 +21,17 @@ export const computeRemoteHttpChunkBytes = (effectiveMaxFrameBytes: number): num
   return Math.min(
     REMOTE_HTTP_MAX_CHUNK_BYTES,
     Math.floor(((effectiveMaxFrameBytes - REMOTE_HTTP_ENVELOPE_RESERVE_BYTES) * 3) / 4),
+  )
+}
+
+/** Computes the bounded raw byte size of one tunneled WebSocket data chunk for a negotiated frame ceiling. */
+export const computeRemoteWsChunkBytes = (effectiveMaxFrameBytes: number): number => {
+  if (!Number.isInteger(effectiveMaxFrameBytes) || effectiveMaxFrameBytes < REMOTE_MIN_MAX_FRAME_BYTES) {
+    throw new RangeError(`effectiveMaxFrameBytes must be an integer >= ${REMOTE_MIN_MAX_FRAME_BYTES}`)
+  }
+  return Math.min(
+    REMOTE_WS_MAX_CHUNK_BYTES,
+    Math.floor(((effectiveMaxFrameBytes - REMOTE_WS_ENVELOPE_RESERVE_BYTES) * 3) / 4),
   )
 }
 
@@ -34,6 +48,11 @@ export type RemoteRejectionCode = typeof RemoteRejectionCode.Type
 /** An absolute HTTP path starting with `/` without fragment (`#`); only `/v1/browser/:sessionId/live` may include `?stream=focused|grid`. */
 export const RemoteHttpPath = Schema.String.check(
   Schema.isPattern(/^\/(?:[^?#]*|v1\/browser\/[^/?#]+\/live\?stream=(?:focused|grid))$/u),
+)
+
+/** A WebSocket tunnel path strictly matching `/v1/browser/:sessionId/vnc` without query or fragment. */
+export const RemoteWsPath = Schema.String.check(
+  Schema.isPattern(/^\/v1\/browser\/[^/?#]+\/vnc$/u),
 )
 
 /** A full WebSocket endpoint URL (`ws://` or `wss://`). */
@@ -128,6 +147,39 @@ export const RemoteHttpCancelFrame = Schema.Struct({
 
 export type RemoteHttpCancelFrame = typeof RemoteHttpCancelFrame.Type
 
+export const RemoteWsOpenFrame = Schema.Struct({
+  type: Schema.Literal("remote.ws.open"),
+  id: Id,
+  path: RemoteWsPath,
+})
+
+export type RemoteWsOpenFrame = typeof RemoteWsOpenFrame.Type
+
+export const RemoteWsOpenedFrame = Schema.Struct({
+  type: Schema.Literal("remote.ws.opened"),
+  id: Id,
+})
+
+export type RemoteWsOpenedFrame = typeof RemoteWsOpenedFrame.Type
+
+export const RemoteWsDataFrame = Schema.Struct({
+  type: Schema.Literal("remote.ws.data"),
+  id: Id,
+  data: Schema.String,
+  binary: Schema.Boolean,
+})
+
+export type RemoteWsDataFrame = typeof RemoteWsDataFrame.Type
+
+export const RemoteWsCloseFrame = Schema.Struct({
+  type: Schema.Literal("remote.ws.close"),
+  id: Id,
+  code: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 4999 }))),
+  reason: Schema.optionalKey(Schema.String),
+})
+
+export type RemoteWsCloseFrame = typeof RemoteWsCloseFrame.Type
+
 /** Every frame carried over an outbound single-client remote WebSocket connection. */
 export const RemoteFrame = Schema.Union([
   RemoteHelloFrame,
@@ -140,6 +192,10 @@ export const RemoteFrame = Schema.Union([
   RemoteHttpResponseFrame,
   RemoteHttpChunkFrame,
   RemoteHttpCancelFrame,
+  RemoteWsOpenFrame,
+  RemoteWsOpenedFrame,
+  RemoteWsDataFrame,
+  RemoteWsCloseFrame,
 ])
 
 export type RemoteFrame = typeof RemoteFrame.Type

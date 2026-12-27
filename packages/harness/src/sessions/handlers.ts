@@ -313,6 +313,12 @@ export const sessionHandlers = (hub: SessionHub) => {
     },
     "session.history.inspect": async (params) => hub.historyInspect(params.sessionId, params.runId),
     "session.history.result": async (params) => hub.historyResult(params.sessionId, params.operationId),
+    "browser.takeover.start": async (params) => ({
+      browserSession: await hub.startBrowserTakeover(params.sessionId),
+    }),
+    "browser.takeover.release": async (params) => ({
+      browserSession: await hub.releaseBrowserTakeover(params.sessionId),
+    }),
   }
 
   const onClose = (connection: Connection) => {
