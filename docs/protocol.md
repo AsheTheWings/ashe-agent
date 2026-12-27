@@ -208,13 +208,16 @@ the next section explains, and then sends any of these:
   `providerId` or `untitled`, and persisting immutable snapshots in
   `session_title_snapshots` so offline providers preserve session continuity
   ([titles and skills](titles-and-skills.md#harness-client-registered-titles)).
-- `client.registerTools` registers direct-only tools (`providerId`, `namespace`,
-  `permission`, `toolset`, and `tools` with JSON Schema Draft 2020-12
-  `inputSchema`, optional `subjectField`, and optional `extraPermissions`) for
-  an authenticated owner Harness Client. Authorized calls dispatch to the owning
-  connection via `client.tool.invoke`, settle via `client.tool.respond`
-  (bounded to 1 MiB), and honor cancellation and budgets via
-  `client.tool.cancel` ([tools](tools.md#harness-client-registered-tools)).
+- `client.registerTools` registers namespaced tools (`providerId`, `namespace`,
+  `permission`, `toolset`, optional `codemode` defaulting to `false`, and
+  `tools` with JSON Schema Draft 2020-12 `inputSchema`, optional `subjectField`,
+  and optional `extraPermissions`) for an authenticated owner Harness Client.
+  When `codemode` is `true`, the namespace is routed through Code Mode
+  (`execute`) and scoped by `toolset` in both the Code Mode catalog and
+  runtime. Authorized calls dispatch to the owning connection via
+  `client.tool.invoke`, settle via `client.tool.respond` (bounded to 1 MiB), and
+  honor cancellation and budgets via `client.tool.cancel`
+  ([tools](tools.md#harness-client-registered-tools)).
 - `session.notify` enqueues a bounded, rate-limited, idempotent developer
   notification component (`sessionId`, `notificationId`, `heading`, `body`,
   optional `source`) into `waiting_input` (`trigger: "notification"`), waking an

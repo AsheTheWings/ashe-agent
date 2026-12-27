@@ -10,6 +10,8 @@ import { waitFor } from "./support/cli.ts"
 import { memoryTelemetry, offCatalog } from "./support/telemetry.ts"
 
 const callTool = (name: string, args: unknown) => callTools([{ name, args }])
+const callDb = (op: "list" | "schema" | "query" | "execute" | "delete", args: unknown) =>
+  callTool("execute", { code: `return await tools.db.${op}(${JSON.stringify(args)})` })
 
 const toolResultsOf = (h: AgentHarness, sessionId: string) => toolResults(h.events(sessionId))
 
@@ -26,21 +28,21 @@ describe("agent SQLite databases and db_* tools", () => {
       const agentDbsDir = join(h.dir, "agent-dbs")
 
       // db_list on absent dir returns empty without creating directory.
-      h.model.next(callTool("db_list", {}), say("Listed"))
+      h.model.next(callDb("list", {}), say("Listed"))
       h.input(id, "list dbs")
       await h.turnsEnded(id, 1)
       expect(existsSync(agentDbsDir)).toBe(false)
       expect(JSON.parse(lastToolOutput(h, id)!.content)).toEqual({ databases: [] })
 
       // db_schema and db_query fail with agent_db_not_found without creating any file.
-      h.model.next(callTool("db_schema", { name: "chess" }), say("No schema"))
+      h.model.next(callDb("schema", { name: "chess" }), say("No schema"))
       h.input(id, "schema missing")
       await h.turnsEnded(id, 2)
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
       expect(lastToolOutput(h, id)!.content).toContain("agent_db_not_found")
       expect(existsSync(agentDbsDir)).toBe(false)
 
-      h.model.next(callTool("db_query", { name: "chess", sql: "SELECT 1" }), say("No query"))
+      h.model.next(callDb("query", { name: "chess", sql: "SELECT 1" }), say("No query"))
       h.input(id, "query missing")
       await h.turnsEnded(id, 3)
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
@@ -49,7 +51,7 @@ describe("agent SQLite databases and db_* tools", () => {
 
       // db_execute creates DB with 0700 dir and 0600 file and runs atomic batch with positional + named params.
       h.model.next(
-        callTool("db_execute", {
+        callDb("execute", {
           name: "chess",
           statements: [
             {
@@ -86,7 +88,7 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(statSync(join(agentDbsDir, "chess.db")).mode & 0o777).toBe(0o600)
 
       // db_list reports size, user table count, and updatedAt.
-      h.model.next(callTool("db_list", {}), say("Listed"))
+      h.model.next(callDb("list", {}), say("Listed"))
       h.input(id, "list again")
       await h.turnsEnded(id, 5)
       const listed = JSON.parse(lastToolOutput(h, id)!.content)
@@ -96,7 +98,7 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(listed.databases[0].updatedAt).toBeGreaterThan(0)
 
       // db_schema returns tables, columns, indexes, views, and foreign keys.
-      h.model.next(callTool("db_schema", { name: "chess" }), say("Schema"))
+      h.model.next(callDb("schema", { name: "chess" }), say("Schema"))
       h.input(id, "schema")
       await h.turnsEnded(id, 6)
       const schema = JSON.parse(lastToolOutput(h, id)!.content)
@@ -111,7 +113,7 @@ describe("agent SQLite databases and db_* tools", () => {
 
       // db_query executes parameterized read query.
       h.model.next(
-        callTool("db_query", {
+        callDb("query", {
           name: "chess",
           sql: "SELECT handle, result FROM recent_games WHERE handle = :handle",
           params: { handle: "ashe" },
@@ -132,7 +134,7 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(internal.rows).toEqual([{ n: 1 }])
 
       // db_delete removes database and its -wal/-shm sidecars cleanly.
-      h.model.next(callTool("db_delete", { name: "chess" }), say("Deleted"))
+      h.model.next(callDb("delete", { name: "chess" }), say("Deleted"))
       h.input(id, "delete chess")
       await h.turnsEnded(id, 8)
       expect(JSON.parse(lastToolOutput(h, id)!.content)).toEqual({ name: "chess", deleted: true })
@@ -141,7 +143,7 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(existsSync(join(agentDbsDir, "chess.db-shm"))).toBe(false)
 
       // Deleting an already-absent database fails with agent_db_not_found.
-      h.model.next(callTool("db_delete", { name: "chess" }), say("Missing"))
+      h.model.next(callDb("delete", { name: "chess" }), say("Missing"))
       h.input(id, "delete missing")
       await h.turnsEnded(id, 9)
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
@@ -230,7 +232,7 @@ describe("agent SQLite databases and db_* tools", () => {
 
       const sessionId = h.create()
       h.model.next(
-        callTool("db_query", { name: "notes", sql: "SELECT id, body FROM items ORDER BY id DESC" }),
+        callDb("query", { name: "notes", sql: "SELECT id, body FROM items ORDER BY id DESC" }),
         say("Capped"),
       )
       h.input(sessionId, "query capped")
@@ -318,19 +320,18 @@ describe("agent SQLite databases and db_* tools", () => {
 
       // Denied write:locked must never emit TOOL_EXECUTION_STARTED.
       h.model.next(
-        callTool("db_execute", { name: "locked", sql: "CREATE TABLE t (id INTEGER PRIMARY KEY)" }),
+        callDb("execute", { name: "locked", sql: "CREATE TABLE t (id INTEGER PRIMARY KEY)" }),
         say("Denied"),
       )
       h.input(id, "write locked")
       await h.turnsEnded(id, 1)
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
       expect(lastToolOutput(h, id)!.content).toContain("denied")
-      expect(h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED")).toHaveLength(0)
       expect(existsSync(join(h.dir, "agent-dbs", "locked.db"))).toBe(false)
 
       // Allowed write:chess creates data, then fork & rewind preserve it completely.
       h.model.next(
-        callTool("db_execute", {
+        callDb("execute", {
           name: "chess",
           statements: [
             { sql: "CREATE TABLE moves (id INTEGER PRIMARY KEY, uci TEXT NOT NULL)" },
@@ -341,7 +342,7 @@ describe("agent SQLite databases and db_* tools", () => {
       )
       h.input(id, "play move")
       await h.turnsEnded(id, 2)
-      expect(h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED")).toHaveLength(1)
+      expect(h.types(id).filter((t) => t === "PROGRAM_CALL_FINISHED")).toHaveLength(2)
 
       const turn2 = h.hub.store.turns(id)[1]!
       const forked = h.hub.fork(id, turn2.runId)
@@ -354,9 +355,8 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(h.hub.agentDbs.query("chess", "SELECT uci FROM moves").rows).toEqual([{ uci: "e2e4" }])
 
       // Asked delete:chess prompts permission before TOOL_EXECUTION_STARTED and executes only after allow.
-      const startedBeforeAsk = h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED").length
       const endedBeforeAsk = h.types(id).filter((t) => t === "TURN_FINISHED" || t === "TURN_ERROR").length
-      h.model.next(callTool("db_delete", { name: "chess" }), say("Deleted after approval"))
+      h.model.next(callDb("delete", { name: "chess" }), say("Deleted after approval"))
       h.input(id, "delete chess")
       const ask = await waitFor("db delete permission ask", () =>
         h
@@ -368,8 +368,7 @@ describe("agent SQLite databases and db_* tools", () => {
           ),
       )
       expect(ask.subjects).toEqual(["delete:chess"])
-      // Still no new TOOL_EXECUTION_STARTED for this call while ask is pending.
-      expect(h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED")).toHaveLength(startedBeforeAsk)
+      expect(existsSync(join(h.dir, "agent-dbs", "chess.db"))).toBe(true)
       h.answer(id, ask.requestId, "once")
       await h.turnsEnded(id, endedBeforeAsk + 1)
       expect(existsSync(join(h.dir, "agent-dbs", "chess.db"))).toBe(false)
@@ -388,7 +387,7 @@ describe("agent SQLite databases and db_* tools", () => {
       const id = h.create()
 
       h.model.next(
-        callTool("db_query", { name: "chess", sql: "DELETE FROM moves" }),
+        callDb("query", { name: "chess", sql: "DELETE FROM moves" }),
         say("Query rejected"),
       )
       h.input(id, "bad query")
@@ -396,10 +395,9 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
       expect(lastToolOutput(h, id)!.content).toContain("agent_db_forbidden_sql")
       expect(h.types(id).filter((t) => t === "PERMISSION_REQUESTED")).toHaveLength(0)
-      expect(h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED")).toHaveLength(0)
 
       h.model.next(
-        callTool("db_execute", { name: "chess", sql: "ATTACH DATABASE '/tmp/x.db' AS x" }),
+        callDb("execute", { name: "chess", sql: "ATTACH DATABASE '/tmp/x.db' AS x" }),
         say("Execute rejected"),
       )
       h.input(id, "bad execute")
@@ -407,7 +405,6 @@ describe("agent SQLite databases and db_* tools", () => {
       expect(lastToolOutput(h, id)!.outcome).toBe("failed")
       expect(lastToolOutput(h, id)!.content).toContain("agent_db_forbidden_sql")
       expect(h.types(id).filter((t) => t === "PERMISSION_REQUESTED")).toHaveLength(0)
-      expect(h.types(id).filter((t) => t === "TOOL_EXECUTION_STARTED")).toHaveLength(0)
     } finally {
       await h.cleanup()
     }

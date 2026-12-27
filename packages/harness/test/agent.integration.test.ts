@@ -86,14 +86,10 @@ describe("the Responses model port", () => {
           ["function", "session_subscription"],
           ["function", "session_list"],
           ["function", "session_set_title"],
-          ["function", "db_list"],
-          ["function", "db_schema"],
-          ["function", "db_query"],
-          ["function", "db_execute"],
-          ["function", "db_delete"],
           ["function", "context_append"],
           ["function", "context_get_open_items"],
           ["function", "context_ask_question"],
+          ["function", "execute"],
         ])
       }
       const [first, second] = api.captured.map((request) => request.body.input as Array<Record<string, any>>)

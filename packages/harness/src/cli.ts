@@ -209,7 +209,6 @@ const makeCommands = (
       { ShellProcesses },
       { builtinTools },
       { McpRegistry },
-      { executeTool, sessionCodeModeCatalog },
       { startTelemetry },
     ] = await Promise.all([
       import("./agent/model.ts"),
@@ -217,7 +216,6 @@ const makeCommands = (
       import("./tools/shell/index.ts"),
       import("./tools/builtin.ts"),
       import("./tools/mcp/servers.ts"),
-      import("./tools/codemode/execute.ts"),
       import("./telemetry/sdk.ts"),
     ])
     // The SDK starts before any work, so every signal reaches the selected exporters.
@@ -304,10 +302,12 @@ const makeCommands = (
       events: mcpLogEvents,
     })
     void mcp.start()
-    // Code mode programs call the tools of servers without `codemode: false`; `execute` is offered while there are any.
+    // Split built-in tools into direct and Code Mode; SessionHub combines Code Mode built-ins, MCP tools, db tools, and Code Mode client tools.
     const toolTimePolicy = toolPolicy(inputs.toolTimeoutMs, inputs.toolTimeoutOverrides)
-    const execute = executeTool(() => mcp.tools(false), inputs.codeModeLimits, toolTimePolicy)
-    const tools = () => [...builtin, ...mcp.tools(true), ...(mcp.tools(false).length === 0 ? [] : [execute])]
+    const directBuiltin = builtin.filter((tool) => tool.codemode !== true)
+    const codeModeBuiltin = builtin.filter((tool) => tool.codemode === true)
+    const tools = () => [...directBuiltin, ...mcp.tools(true)]
+    const codeModeTools = () => [...codeModeBuiltin, ...mcp.tools(false)]
     const initialConnections = buildManagedConnections(inputs.connections, connectionTokens)
     const layer = ProtocolServer.layer({
       hostname: inputs.listenHost,
@@ -330,9 +330,10 @@ const makeCommands = (
             titles: new TitleRegistry(inputs.titles, inputs.defaultTitle, inputs.titlesDir),
             instructionsFile: inputs.instructionsFile,
             skillRoots: inputs.skillRoots,
-            codeMode: sessionCodeModeCatalog(() => mcp.tools(false)),
           }),
           tools,
+          codeModeTools,
+          codeModeLimits: inputs.codeModeLimits,
           mcpNamespaces: () => mcp.namespaces(),
           permission: inputs.permission,
           home: sources.dirs.home,

@@ -187,7 +187,7 @@ describe("the seed and reconciliation", () => {
         h.model.next(say("one"))
         h.input(id, "hi")
         await h.turnsEnded(id, 1)
-        expect(headings(texts(h.model.last())[0]!)).toEqual(["# Session Facts"])
+        expect(headings(texts(h.model.last())[0]!)).toEqual(["# Code Mode Catalog", "# Session Facts"])
 
         wide = [wideTool("wide", 11_000)]
         expect(() => h.create()).toThrow(/the tool definitions is \d+ estimated tokens, over its allowance of 10000/)
@@ -339,14 +339,10 @@ describe("the agent loop", () => {
         "session_subscription",
         "session_list",
         "session_set_title",
-        "db_list",
-        "db_schema",
-        "db_query",
-        "db_execute",
-        "db_delete",
         "context_append",
         "context_get_open_items",
         "context_ask_question",
+        "execute",
       ])
       expect(h.model.last().tools[0]!.parameters).toMatchObject({ type: "object", required: ["text"] })
       expect(h.model.calls).toHaveLength(2)
@@ -1115,7 +1111,7 @@ describe("model switching", () => {
       expect(byBeta.model).toBe(beta)
       expect(texts(byBeta)).toHaveLength(1)
       const record = texts(byBeta)[0]!
-      expect(headings(record)).toEqual(["# Session Facts", "# Transcript"])
+      expect(headings(record)).toEqual(["# Code Mode Catalog", "# Session Facts", "# Transcript"])
       expect(record).toContain(`Source session: \`${id}\`; title: \`untitled\`; model: \`${alpha}\``)
       expect(record).toEndWith("</developer>\n<user>\nt2\n</user>")
       expect(developerItems(h.events(id))).toEqual([])
