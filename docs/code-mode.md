@@ -11,8 +11,10 @@ the model. `packages/codemode` implements the tool runtime over
 The code mode inventory holds:
 
 - the built-in `web` (`web_search`, `web_fetch`), `maps` (`maps_search`),
-  `youtube` (`youtube_search`, `youtube_inspect`), and `db` (`db_list`,
-  `db_schema`, `db_query`, `db_execute`, `db_delete`) tools;
+  `youtube` (`youtube_search`, `youtube_inspect`), `browser` (`browser_*`
+  when `ASHE_AGENT_BROWSERCTL_URL` and `ASHE_AGENT_BROWSERCTL_TOKEN_FILE`
+  are configured), and `db` (`db_list`, `db_schema`, `db_query`,
+  `db_execute`, `db_delete`) tools;
 - the tools of every MCP server whose entry does not set `codemode: false`;
 - the tools of every Harness-Client namespace registered with
   `codemode: true` whose `toolset` is `null` or active on the session's

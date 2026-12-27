@@ -208,6 +208,7 @@ const makeCommands = (
       { agentRunner },
       { ShellProcesses },
       { builtinTools },
+      { BrowserManager },
       { McpRegistry },
       { startTelemetry },
     ] = await Promise.all([
@@ -215,6 +216,7 @@ const makeCommands = (
       import("./agent/runner.ts"),
       import("./tools/shell/index.ts"),
       import("./tools/builtin.ts"),
+      import("./tools/browser/index.ts"),
       import("./tools/mcp/servers.ts"),
       import("./telemetry/sdk.ts"),
     ])
@@ -277,9 +279,18 @@ const makeCommands = (
       previewLines: inputs.contentPreviewLines,
       previewBytes: inputs.contentPreviewBytes,
     }
+    const browserManager =
+      inputs.browserctlUrl !== null && inputs.browserctlToken !== null
+        ? new BrowserManager({
+            url: inputs.browserctlUrl,
+            token: inputs.browserctlToken,
+            clientVersion: revision,
+          })
+        : null
     const builtin = builtinTools(
       {
         ...inputs,
+        browserManager,
         fileRead: {
           conversion,
           pdfGeometry,
@@ -335,6 +346,7 @@ const makeCommands = (
           codeModeTools,
           codeModeLimits: inputs.codeModeLimits,
           mcpNamespaces: () => mcp.namespaces(),
+          browserManager,
           permission: inputs.permission,
           home: sources.dirs.home,
           userTimeZone: inputs.userTimeZone,
