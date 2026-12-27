@@ -179,6 +179,7 @@ export const BrowserSessionInfo = Schema.Struct({
   source: Schema.String,
   view: BrowserSessionView,
   takeover: Schema.Boolean,
+  canTakeover: Schema.Boolean,
 })
 
 export type BrowserSessionInfo = typeof BrowserSessionInfo.Type

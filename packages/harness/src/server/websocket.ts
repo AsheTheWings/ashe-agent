@@ -25,6 +25,7 @@ import {
 import { authenticate, principalActive, type AuthenticateResult } from "../auth/credentials.ts"
 import { emitLog, endSpan, startSpan, withSpan, type ErrorClass } from "../telemetry/signals.ts"
 import { harnessIdentity } from "../store/identity.ts"
+import type { BrowserVncSocketResult } from "../tools/browser/index.ts"
 
 /** How long a connection may wait before its first message, which must authenticate it. */
 export const AUTH_DEADLINE_MS = 10_000
@@ -119,6 +120,8 @@ export interface WebSocketServerOptions {
     sessionId: string,
     options: { readonly stream?: "focused" | "grid"; readonly signal: AbortSignal },
   ) => Promise<Response>
+  /** Opens a bidirectional upstream VNC WebSocket for a session (`WS /v1/browser/:sessionId/vnc`). */
+  readonly browserVncSocket?: (sessionId: string) => BrowserVncSocketResult
   readonly now?: () => number
   readonly onClose?: (connection: Connection) => void
   /** Receives a handler's unexpected failure, which the client sees only as an internal error. */
@@ -242,6 +245,42 @@ const isBrowserLivePathname = (pathname: string): boolean => {
   const parts = pathname.slice(BROWSER_LIVE_PATH_PREFIX.length + 1).split("/")
   return parts.length === 2 && parts[1] === "live" && parts[0]!.length > 0
 }
+
+/** Parses `/v1/browser/:sessionId/vnc` (without query or fragment) into `{ sessionId }`, or null. */
+export const parseBrowserVncPath = (rawPath: string): { readonly sessionId: string } | null => {
+  const match = /^\/v1\/browser\/([^/?#]+)\/vnc$/u.exec(rawPath)
+  if (match === null) return null
+  let sessionId: string
+  try {
+    sessionId = decodeURIComponent(match[1]!)
+  } catch {
+    return null
+  }
+  return sessionId.length > 0 ? { sessionId } : null
+}
+
+const safeWsCloseCode = (code: number | undefined, fallback = 1000): number => {
+  if (code === undefined || !Number.isInteger(code)) return fallback
+  if (code === 1000) return 1000
+  if (code >= 1001 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) return code
+  if (code >= 3000 && code <= 4999) return code
+  return fallback
+}
+
+const MAX_VNC_PENDING_BYTES = 1024 * 1024
+
+interface VncConnection {
+  readonly kind: "vnc"
+  readonly principal: Sender
+  readonly upstream: WebSocket
+  pending: Array<string | Uint8Array>
+  pendingBytes: number
+  closed: boolean
+}
+
+type SocketData = Connection | VncConnection
+
+const isVncConnection = (data: SocketData): data is VncConnection => "kind" in data && data.kind === "vnc"
 
 /** Parses `/v1/browser/:sessionId/live[?stream=focused|grid]` into `{ sessionId, stream }`, or null. */
 export const parseBrowserLivePath = (
@@ -377,6 +416,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
   const now = options.now ?? Date.now
   const serverRevision = options.serverRevision ?? "unknown"
   const sockets = new Set<ServerWebSocket<Connection>>()
+  const vncSockets = new Set<ServerWebSocket<VncConnection>>()
 
   const authorized = (request: Request): AuthenticateResult => {
     const authorization = request.headers.get("authorization")
@@ -463,7 +503,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
       ...(options.onInternalError === undefined ? {} : { onInternalError: options.onInternalError }),
     })
 
-  const server: Server<Connection> = Bun.serve<Connection>({
+  const server: Server<SocketData> = Bun.serve<SocketData>({
     hostname: options.hostname,
     port: options.port,
     async fetch(request, server) {
@@ -471,6 +511,40 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
         return new Response("origin not allowed", { status: 403, headers: withNoStore() })
       }
       const url = new URL(request.url)
+      if (url.pathname.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`) && url.pathname.endsWith("/vnc")) {
+        const vncTarget = parseBrowserVncPath(`${url.pathname}${url.search}${url.hash}`)
+        if (vncTarget === null) {
+          return json({ code: "invalid_request", message: "invalid browser vnc path" }, 400)
+        }
+        const auth = authorized(request)
+        if (!auth.ok) {
+          return json(
+            { code: "unauthenticated", message: "a valid bearer credential is required" },
+            401,
+            { "WWW-Authenticate": "Bearer" },
+          )
+        }
+        if (options.browserVncSocket === undefined) {
+          return json({ code: "not_found", message: "browser vnc is not configured" }, 404)
+        }
+        const upstreamResult = options.browserVncSocket(vncTarget.sessionId)
+        if (!upstreamResult.ok) {
+          return json({ code: upstreamResult.code, message: upstreamResult.message }, upstreamResult.status)
+        }
+        const vncData: VncConnection = {
+          kind: "vnc",
+          principal: auth.principal,
+          upstream: upstreamResult.socket,
+          pending: [],
+          pendingBytes: 0,
+          closed: false,
+        }
+        if (server.upgrade(request, { data: vncData })) return undefined
+        try {
+          upstreamResult.socket.close(1000, "upgrade failed")
+        } catch {}
+        return new Response("a WebSocket upgrade is required", { status: 426 })
+      }
       if (isBrowserLivePathname(url.pathname)) {
         const liveTarget = parseBrowserLivePath(`${url.pathname}${url.search}`)
         if (liveTarget === null) {
@@ -528,34 +602,118 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
     },
     websocket: {
       open(socket) {
-        sockets.add(socket)
-        socket.data.deadline = setTimeout(() => {
-          if (socket.data.principal === null) socket.close(POLICY_VIOLATION, "authentication timed out")
+        if (isVncConnection(socket.data)) {
+          const vncSocket = socket as ServerWebSocket<VncConnection>
+          const data = vncSocket.data
+          vncSockets.add(vncSocket)
+          data.upstream.binaryType = "arraybuffer"
+          data.upstream.addEventListener("open", () => {
+            if (data.closed) return
+            for (const chunk of data.pending) {
+              if (data.upstream.readyState !== WebSocket.OPEN) break
+              data.upstream.send(chunk)
+            }
+            data.pending = []
+            data.pendingBytes = 0
+          })
+          data.upstream.addEventListener("message", (event) => {
+            if (data.closed || vncSocket.readyState !== WebSocket.OPEN) return
+            const payload = event.data
+            if (typeof payload === "string") {
+              vncSocket.send(payload)
+            } else if (payload instanceof ArrayBuffer) {
+              vncSocket.send(new Uint8Array(payload))
+            } else if (payload instanceof Uint8Array) {
+              vncSocket.send(payload)
+            }
+          })
+          data.upstream.addEventListener("close", (event) => {
+            if (data.closed) return
+            data.closed = true
+            if (vncSocket.readyState === WebSocket.OPEN || vncSocket.readyState === WebSocket.CONNECTING) {
+              vncSocket.close(safeWsCloseCode(event.code), event.reason.slice(0, 120))
+            }
+          })
+          data.upstream.addEventListener("error", () => {
+            if (data.closed) return
+            data.closed = true
+            if (vncSocket.readyState === WebSocket.OPEN || vncSocket.readyState === WebSocket.CONNECTING) {
+              vncSocket.close(1011, "upstream vnc error")
+            }
+          })
+          return
+        }
+        const protoSocket = socket as ServerWebSocket<Connection>
+        sockets.add(protoSocket)
+        protoSocket.data.deadline = setTimeout(() => {
+          if (protoSocket.data.principal === null) protoSocket.close(POLICY_VIOLATION, "authentication timed out")
         }, AUTH_DEADLINE_MS)
       },
       async message(socket, raw) {
+        if (isVncConnection(socket.data)) {
+          const data = socket.data
+          if (data.closed) return
+          const payload = typeof raw === "string" ? raw : new Uint8Array(raw)
+          if (data.upstream.readyState === WebSocket.OPEN) {
+            data.upstream.send(payload)
+          } else if (data.upstream.readyState === WebSocket.CONNECTING) {
+            const bytes = typeof payload === "string" ? Buffer.byteLength(payload, "utf8") : payload.byteLength
+            if (data.pendingBytes + bytes > MAX_VNC_PENDING_BYTES) {
+              data.closed = true
+              try {
+                data.upstream.close(1008, "pending buffer exceeded")
+              } catch {}
+              socket.close(POLICY_VIOLATION, "pending buffer exceeded")
+              return
+            }
+            data.pending.push(payload)
+            data.pendingBytes += bytes
+          } else {
+            data.closed = true
+            socket.close(1000, "upstream closed")
+          }
+          return
+        }
+        const protoSocket = socket as ServerWebSocket<Connection>
         let parsed: unknown
         try {
           parsed = JSON.parse(typeof raw === "string" ? raw : raw.toString())
         } catch {
           const failure = error(ErrorCode.parseError, "the message is not JSON")
-          return socket.data.principal === null ? refuse(socket, null, failure) : fail(socket, null, failure)
+          return protoSocket.data.principal === null ? refuse(protoSocket, null, failure) : fail(protoSocket, null, failure)
         }
         const request = decodeRequest(parsed)
         if (Result.isFailure(request)) {
           const id = (parsed as { id?: unknown })?.id
           const failure = error(ErrorCode.invalidRequest, "the message is not a JSON-RPC 2.0 request")
           const replyId = typeof id === "string" || Number.isInteger(id) ? (id as RequestId) : null
-          return socket.data.principal === null ? refuse(socket, replyId, failure) : fail(socket, replyId, failure)
+          return protoSocket.data.principal === null ? refuse(protoSocket, replyId, failure) : fail(protoSocket, replyId, failure)
         }
-        const principal = socket.data.principal
-        if (principal === null) return traced(request.success, () => authenticateConnection(socket, request.success))
-        return traced(request.success, () => handle(socket, request.success, principal))
+        const principal = protoSocket.data.principal
+        if (principal === null) return traced(request.success, () => authenticateConnection(protoSocket, request.success))
+        return traced(request.success, () => handle(protoSocket, request.success, principal))
       },
-      close(socket) {
-        sockets.delete(socket)
-        if (socket.data.deadline !== null) clearTimeout(socket.data.deadline)
-        options.onClose?.(socket.data)
+      close(socket, code, reason) {
+        if (isVncConnection(socket.data)) {
+          const vncSocket = socket as ServerWebSocket<VncConnection>
+          const data = vncSocket.data
+          vncSockets.delete(vncSocket)
+          if (!data.closed) {
+            data.closed = true
+            data.pending = []
+            data.pendingBytes = 0
+            if (data.upstream.readyState === WebSocket.OPEN || data.upstream.readyState === WebSocket.CONNECTING) {
+              try {
+                data.upstream.close(safeWsCloseCode(code), reason.slice(0, 120))
+              } catch {}
+            }
+          }
+          return
+        }
+        const protoSocket = socket as ServerWebSocket<Connection>
+        sockets.delete(protoSocket)
+        if (protoSocket.data.deadline !== null) clearTimeout(protoSocket.data.deadline)
+        options.onClose?.(protoSocket.data)
       },
     },
   })
@@ -571,6 +729,11 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
         socket.close(POLICY_VIOLATION, "the API token was revoked")
       }
     }
+    for (const vncSocket of vncSockets) {
+      if (!principalActive(options.db, vncSocket.data.principal)) {
+        vncSocket.close(POLICY_VIOLATION, "the API token was revoked")
+      }
+    }
   }
   const port = server.port
   if (port === undefined) {
@@ -584,6 +747,7 @@ export const startWebSocketServer = (options: WebSocketServerOptions): WebSocket
     stop: async () => {
       clearInterval(revocationTimer)
       for (const socket of sockets) socket.close(1001, "the server is stopping")
+      for (const vncSocket of vncSockets) vncSocket.close(1001, "the server is stopping")
       await server.stop(true)
     },
   }

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Redacted, Result, Schema } from "effect"
-import { RemoteHttpPath } from "@ashe-agent/protocol"
+import { RemoteHttpPath, RemoteWsPath } from "@ashe-agent/protocol"
 import { createApiToken } from "../src/auth/credentials.ts"
 import { RESERVED_NAMESPACES } from "../src/inputs/shapes.ts"
-import { parseBrowserLivePath, startWebSocketServer } from "../src/server/websocket.ts"
+import { parseBrowserLivePath, parseBrowserVncPath, startWebSocketServer } from "../src/server/websocket.ts"
 import { BrowserManager } from "../src/tools/browser/index.ts"
 import type { ToolRun } from "../src/agent/tools.ts"
 import { builtinTools } from "../src/tools/builtin.ts"
@@ -39,6 +39,8 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8
 
 interface MockBrowserctlOptions {
   readonly initialView?: "window" | "screencast" | "none"
+  readonly canTakeover?: boolean
+  readonly omitCanTakeover?: boolean
 }
 
 interface MockSession {
@@ -47,15 +49,20 @@ interface MockSession {
   source: string
   view: "window" | "screencast" | "none"
   takeover: boolean
+  canTakeover?: boolean
   closed: boolean
 }
 
 function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
   const view = options.initialView ?? "window"
   const sessionsByMcp = new Map<string, MockSession>()
+  const sessionsById = new Map<string, MockSession>()
   const closedIds: Array<string> = []
   const calls: Array<{ tool: string; args: Record<string, unknown>; auth: string | null }> = []
   const liveRequests: Array<{ url: string; auth: string | null }> = []
+  const takeoverRequests: Array<{ method: string; path: string; auth: string | null }> = []
+  const vncReceived: Array<string | Uint8Array> = []
+  let failNextNavigateTakenOver = false
   let abortedStreams = 0
   let nextSessionSeq = 1
   let nextMcpSeq = 1
@@ -78,14 +85,45 @@ function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
       },
     })
 
-  const server = Bun.serve({
+  const server = Bun.serve<{ readonly sessionId: string }>({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    async fetch(request, server) {
       const url = new URL(request.url)
       const auth = request.headers.get("authorization")
       if (auth !== `Bearer ${TEST_TOKEN}`) {
         return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })
+      }
+
+      const vncMatch = /^\/v1\/sessions\/([^/]+)\/live\/vnc$/u.exec(url.pathname)
+      if (vncMatch !== null) {
+        const session = sessionsById.get(decodeURIComponent(vncMatch[1]!))
+        if (!session || session.closed) {
+          return new Response(JSON.stringify({ error: "not_found" }), { status: 404 })
+        }
+        if (!session.takeover) {
+          return new Response(JSON.stringify({ error: "takeover not active" }), { status: 409 })
+        }
+        if (server.upgrade(request, { data: { sessionId: session.id } })) return undefined
+        return new Response("upgrade required", { status: 426 })
+      }
+
+      const takeoverMatch = /^\/v1\/sessions\/([^/]+)\/takeover(\/release)?$/u.exec(url.pathname)
+      if (takeoverMatch !== null && request.method === "POST") {
+        takeoverRequests.push({ method: request.method, path: url.pathname, auth })
+        const session = sessionsById.get(decodeURIComponent(takeoverMatch[1]!))
+        if (!session || session.closed) {
+          return new Response(JSON.stringify({ error: "session not found" }), { status: 404 })
+        }
+        const release = takeoverMatch[2] === "/release"
+        if (!release && session.takeover) {
+          return new Response(JSON.stringify({ error: "session already taken over" }), { status: 409 })
+        }
+        session.takeover = !release
+        return new Response(JSON.stringify({ session, takeover: session.takeover }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
       }
 
       if (url.pathname.startsWith("/v1/sessions/") && url.pathname.includes("/live/")) {
@@ -163,9 +201,11 @@ function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
               source: typeof args.profile === "string" ? `profile:${args.profile}` : "ephemeral",
               view,
               takeover: false,
+              ...(options.omitCanTakeover ? {} : { canTakeover: options.canTakeover ?? false }),
               closed: false,
             }
             sessionsByMcp.set(mcpId, session)
+            sessionsById.set(id, session)
             return jsonRpc(body.id, {
               content: [{ type: "text", text: JSON.stringify(session) }],
             })
@@ -191,6 +231,14 @@ function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
             })
           }
           if (name === "browser_navigate") {
+            if (failNextNavigateTakenOver) {
+              failNextNavigateTakenOver = false
+              session.takeover = true
+              return jsonRpc(body.id, {
+                isError: true,
+                content: [{ type: "text", text: "Session has been taken over by an operator." }],
+              })
+            }
             return jsonRpc(body.id, {
               content: [{ type: "text", text: `Navigated to ${String(args.url)}` }],
             })
@@ -216,6 +264,21 @@ function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
       }
       return new Response("not found", { status: 404 })
     },
+    websocket: {
+      open(ws) {
+        ws.send(new TextEncoder().encode("RFB 003.008\n"))
+      },
+      message(ws, raw) {
+        if (typeof raw === "string") {
+          vncReceived.push(raw)
+          ws.send(`echo:${raw}`)
+        } else {
+          const bytes = new Uint8Array(raw)
+          vncReceived.push(bytes)
+          ws.send(bytes)
+        }
+      },
+    },
   })
 
   return {
@@ -223,6 +286,11 @@ function startMockBrowserctl(options: MockBrowserctlOptions = {}) {
     calls,
     closedIds,
     liveRequests,
+    takeoverRequests,
+    vncReceived,
+    triggerOperatorTakeover() {
+      failNextNavigateTakenOver = true
+    },
     get abortedStreams() {
       return abortedStreams
     },
@@ -363,6 +431,7 @@ describe("built-in browser namespace and live-view proxy", () => {
         source: "ephemeral",
         view: "window",
         takeover: false,
+        canTakeover: false,
       })
       expect(events).toHaveLength(1)
       expect(events[0]).toEqual(observed.browserSession)
@@ -565,6 +634,131 @@ describe("built-in browser namespace and live-view proxy", () => {
       expect(mock.closedIds).toEqual(["s-mock-1"])
     } finally {
       await manager.closeAll()
+      await mock.stop()
+    }
+  })
+
+  test("validates RemoteWsPath and parseBrowserVncPath strictly", () => {
+    const decode = Schema.decodeUnknownResult(RemoteWsPath)
+    expect(Result.isSuccess(decode("/v1/browser/sess-1/vnc"))).toBe(true)
+    expect(Result.isSuccess(decode("/v1/browser/sess%2F1/vnc"))).toBe(true)
+    expect(Result.isFailure(decode("/v1/browser/sess-1/vnc?foo=bar"))).toBe(true)
+    expect(Result.isFailure(decode("/v1/browser/sess-1/vnc#frag"))).toBe(true)
+    expect(Result.isFailure(decode("/v1/browser//vnc"))).toBe(true)
+    expect(Result.isFailure(decode("/v1/browser/sess-1/live"))).toBe(true)
+
+    expect(parseBrowserVncPath("/v1/browser/sess-1/vnc")).toEqual({ sessionId: "sess-1" })
+    expect(parseBrowserVncPath("/v1/browser/sess%201/vnc")).toEqual({ sessionId: "sess 1" })
+    expect(parseBrowserVncPath("/v1/browser/sess-1/vnc?x=1")).toBeNull()
+    expect(parseBrowserVncPath("/v1/browser/sess-1/vnc#x")).toBeNull()
+  })
+
+  test("parses canTakeover, toggles takeover via hub RPC methods, updates stale takeover on conflict, and bridges direct WS /v1/browser/:sessionId/vnc", async () => {
+    const mock = startMockBrowserctl({ initialView: "window", canTakeover: true })
+    const browserManager = new BrowserManager({
+      url: mock.url,
+      token: Redacted.make(TEST_TOKEN),
+    })
+    const harness = new AgentHarness({ browserManager })
+    const issued = createApiToken(harness.db, "owner", Date.now())
+    if (!issued.ok) throw new Error("failed to create test API token")
+    const server = startWebSocketServer({
+      db: harness.db,
+      hostname: "127.0.0.1",
+      port: 0,
+      handlers: {},
+      browserVncSocket: (sessionId) => browserManager.openVncSocket(sessionId),
+    })
+    const httpBase = server.url.replace(/^ws:/, "http:").replace(/\/v1\/ws$/, "")
+    const wsBase = server.url.replace(/\/v1\/ws$/, "")
+
+    try {
+      const { id } = harness.hub.create({})
+      const changes: Array<unknown> = []
+      harness.hub.subscribe(id, 0, (event) => {
+        if (event.event.type === "BROWSER_SESSION_CHANGED") {
+          changes.push(event.event.browserSession)
+        }
+      })
+
+      // Open session with canTakeover: true
+      const opened = await browserManager.open(id, { ephemeral: true }, makeTestRun(id))
+      expect(opened.outcome).toBe("success")
+      expect(browserManager.get(id)).toEqual({
+        id: "s-mock-1",
+        provider: "managed",
+        source: "ephemeral",
+        view: "window",
+        takeover: false,
+        canTakeover: true,
+      })
+
+      // Direct VNC WS checks before takeover: 401, 403 Origin, 404 missing, 409 inactive takeover
+      const unauth = await fetch(`${httpBase}/v1/browser/${id}/vnc`)
+      expect(unauth.status).toBe(401)
+      const originBlocked = await fetch(`${httpBase}/v1/browser/${id}/vnc`, {
+        headers: { Authorization: `Bearer ${issued.token}`, Origin: "https://evil.example" },
+      })
+      expect(originBlocked.status).toBe(403)
+      const missing = await fetch(`${httpBase}/v1/browser/no-such-session/vnc`, {
+        headers: { Authorization: `Bearer ${issued.token}` },
+      })
+      expect(missing.status).toBe(404)
+      const inactive = await fetch(`${httpBase}/v1/browser/${id}/vnc`, {
+        headers: { Authorization: `Bearer ${issued.token}` },
+      })
+      expect(inactive.status).toBe(409)
+
+      // Start takeover via hub
+      const started = await harness.hub.startBrowserTakeover(id)
+      expect(started.takeover).toBe(true)
+      expect(started.canTakeover).toBe(true)
+      expect(mock.takeoverRequests[0]!.path).toBe("/v1/sessions/s-mock-1/takeover")
+
+      // Direct VNC WS bidirectional binary/text relay
+      const ws = new WebSocket(`${wsBase}/v1/browser/${id}/vnc`, {
+        headers: { Authorization: `Bearer ${issued.token}` },
+      })
+      ws.binaryType = "arraybuffer"
+      const received: Array<string | Uint8Array> = []
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener("open", () => resolve(), { once: true })
+        ws.addEventListener("error", () => reject(new Error("vnc ws open failed")), { once: true })
+      })
+      ws.addEventListener("message", (event) => {
+        if (typeof event.data === "string") received.push(event.data)
+        else received.push(new Uint8Array(event.data as ArrayBuffer))
+      })
+      await waitFor("RFB banner", () => (received.length >= 1 ? true : undefined))
+      expect(new TextDecoder().decode(received[0] as Uint8Array)).toBe("RFB 003.008\n")
+
+      ws.send(new Uint8Array([1, 2, 3, 4]))
+      await waitFor("binary echo", () => (received.length >= 2 ? true : undefined))
+      expect(Array.from(received[1] as Uint8Array)).toEqual([1, 2, 3, 4])
+      ws.close(1000, "done")
+      await waitFor("ws closed", () => (ws.readyState === WebSocket.CLOSED ? true : undefined))
+
+      // Release takeover via hub
+      const released = await harness.hub.releaseBrowserTakeover(id)
+      expect(released.takeover).toBe(false)
+      expect(mock.takeoverRequests[1]!.path).toBe("/v1/sessions/s-mock-1/takeover/release")
+
+      // Stale takeover detection on browser tool conflict
+      mock.triggerOperatorTakeover()
+      const conflict = await browserManager.call(
+        id,
+        "browser_navigate",
+        "browser_navigate",
+        { url: "https://example.com" },
+        makeTestRun(id),
+      )
+      expect(conflict.outcome).toBe("failed")
+      expect(browserManager.get(id)?.takeover).toBe(true)
+      const lastChange = changes.at(-1) as { takeover: boolean } | undefined
+      expect(lastChange?.takeover).toBe(true)
+    } finally {
+      await server.stop()
+      await harness.cleanup()
       await mock.stop()
     }
   })

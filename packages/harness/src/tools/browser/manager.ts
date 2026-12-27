@@ -4,6 +4,23 @@ import type { ToolResult, ToolRun } from "../../agent/tools.ts"
 import type { ToolContentPart } from "../../agent/window.ts"
 import { BrowserctlMcpClient, type BrowserLiveStreamKind, type McpToolCallResult } from "./client.ts"
 
+export type BrowserTakeoverErrorCode = "not_found" | "conflict" | "unavailable" | "failed"
+
+export class BrowserTakeoverError extends Error {
+  constructor(
+    readonly code: BrowserTakeoverErrorCode,
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message)
+    this.name = "BrowserTakeoverError"
+  }
+}
+
+export type BrowserVncSocketResult =
+  | { readonly ok: true; readonly socket: WebSocket }
+  | { readonly ok: false; readonly status: number; readonly code: string; readonly message: string }
+
 export interface BrowserManagerOptions {
   readonly url: string
   readonly token: Redacted.Redacted<string>
@@ -82,7 +99,9 @@ const parseSessionInfo = (
   const source = describeSource(payload.source, previous?.source ?? "ephemeral")
   const view = parseSessionView(payload.view, previous?.view ?? "none")
   const takeover = typeof payload.takeover === "boolean" ? payload.takeover : previous?.takeover ?? false
-  return { id: rawId, provider, source, view, takeover }
+  const canTakeover =
+    typeof payload.canTakeover === "boolean" ? payload.canTakeover : previous?.canTakeover ?? false
+  return { id: rawId, provider, source, view, takeover, canTakeover }
 }
 
 const sameInfo = (left: BrowserSessionInfo, right: BrowserSessionInfo): boolean =>
@@ -90,7 +109,8 @@ const sameInfo = (left: BrowserSessionInfo, right: BrowserSessionInfo): boolean 
   left.provider === right.provider &&
   left.source === right.source &&
   left.view === right.view &&
-  left.takeover === right.takeover
+  left.takeover === right.takeover &&
+  left.canTakeover === right.canTakeover
 
 const mcpContentToParts = (tool: string, result: McpToolCallResult): ReadonlyArray<ToolContentPart> => {
   const parts: Array<ToolContentPart> = []
@@ -115,6 +135,8 @@ const looksSessionGone = (message: string): boolean =>
   /\b(session[_\s-]?(not[_\s-]?found|closed|expired|gone|missing)|no active session|bound:\s*false|not bound)\b/i.test(
     message,
   )
+
+const looksTakenOver = (message: string): boolean => /\btaken over\b/i.test(message)
 
 const noStoreJson = (status: number, code: string, message: string): Response =>
   new Response(JSON.stringify({ code, message }), {
@@ -368,6 +390,9 @@ export class BrowserManager {
       if (result.isError === true) {
         const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
         if (looksSessionGone(text)) await this.clearBinding(asheSessionId, true)
+        else if (looksTakenOver(text) && !bound.info.takeover) {
+          this.updateBindingInfo(asheSessionId, bound, { ...bound.info, takeover: true })
+        }
         return { outcome: "failed", content: parts.length > 0 ? parts : `${toolName} failed` }
       }
       return { outcome: "success", content: parts.length > 0 ? parts : "ok" }
@@ -375,6 +400,9 @@ export class BrowserManager {
       if (run.signal.aborted) return { outcome: "failed", content: `${toolName} canceled` }
       const message = messageOf(error)
       if (looksSessionGone(message)) await this.clearBinding(asheSessionId, true)
+      else if (looksTakenOver(message) && !bound.info.takeover) {
+        this.updateBindingInfo(asheSessionId, bound, { ...bound.info, takeover: true })
+      }
       return { outcome: "failed", content: `${toolName} failed: ${message}` }
     }
   }
@@ -431,5 +459,82 @@ export class BrowserManager {
       status: upstream.status,
       headers,
     })
+  }
+
+  private async changeTakeover(
+    asheSessionId: string,
+    action: "start" | "release",
+    signal?: AbortSignal,
+  ): Promise<BrowserSessionInfo> {
+    const bound = this.sessions.get(asheSessionId)
+    if (bound === undefined) {
+      throw new BrowserTakeoverError("not_found", "no browser session is open for this session", 404)
+    }
+    let response: Response
+    try {
+      response =
+        action === "start"
+          ? await this.liveClient.startTakeover(bound.browserctlSessionId, signal)
+          : await this.liveClient.releaseTakeover(bound.browserctlSessionId, signal)
+    } catch (error) {
+      throw new BrowserTakeoverError("failed", `failed to reach browserctl takeover endpoint: ${messageOf(error)}`, 502)
+    }
+    let body: Record<string, unknown> | null = null
+    try {
+      const parsed: unknown = await response.json()
+      if (isRecord(parsed)) body = parsed
+    } catch {
+      body = null
+    }
+    if (!response.ok) {
+      const detail =
+        (typeof body?.message === "string" && body.message.length > 0
+          ? body.message
+          : typeof body?.error === "string" && body.error.length > 0
+            ? body.error
+            : `browserctl takeover ${action} failed with HTTP ${response.status}`)
+      if (response.status === 404) throw new BrowserTakeoverError("not_found", detail, 404)
+      if (response.status === 403 || response.status === 409) {
+        throw new BrowserTakeoverError("conflict", detail, response.status)
+      }
+      if (response.status === 401) throw new BrowserTakeoverError("unavailable", detail, 401)
+      throw new BrowserTakeoverError("failed", detail, response.status)
+    }
+    const sessionPayload = body !== null && isRecord(body.session) ? body.session : null
+    const parsed = sessionPayload !== null ? parseSessionInfo(sessionPayload, bound.info) : bound.info
+    const nextTakeover =
+      body !== null && typeof body.takeover === "boolean"
+        ? body.takeover
+        : action === "start"
+    const updated: BrowserSessionInfo = {
+      ...(parsed ?? bound.info),
+      takeover: nextTakeover,
+    }
+    this.updateBindingInfo(asheSessionId, bound, updated)
+    return updated
+  }
+
+  async startTakeover(asheSessionId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
+    return this.changeTakeover(asheSessionId, "start", signal)
+  }
+
+  async releaseTakeover(asheSessionId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
+    return this.changeTakeover(asheSessionId, "release", signal)
+  }
+
+  openVncSocket(asheSessionId: string): BrowserVncSocketResult {
+    const bound = this.sessions.get(asheSessionId)
+    if (bound === undefined) {
+      return { ok: false, status: 404, code: "not_found", message: "no browser session is open for this session" }
+    }
+    if (!bound.info.takeover) {
+      return {
+        ok: false,
+        status: 409,
+        code: "conflict",
+        message: "interactive takeover is not active for this browser session",
+      }
+    }
+    return { ok: true, socket: this.liveClient.openVncSocket(bound.browserctlSessionId) }
   }
 }

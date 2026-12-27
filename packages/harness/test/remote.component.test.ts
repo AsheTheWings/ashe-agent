@@ -768,4 +768,101 @@ describe("RemoteClient backpressure, heartbeats, and permanent rejection", () =>
       await harness.cleanup()
     }
   })
+
+  test("bridges remote.ws.* VNC tunnel frames bidirectionally and tears down upstream on disconnect", async () => {
+    const harness = new AgentHarness()
+    const upstreamReceived: Array<Uint8Array> = []
+    let upstreamClosed = 0
+    const mockUpstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        if (server.upgrade(request)) return undefined
+        return new Response("upgrade required", { status: 426 })
+      },
+      websocket: {
+        open(ws) {
+          ws.send(new TextEncoder().encode("RFB 003.008\n"))
+        },
+        message(ws, raw) {
+          const bytes = typeof raw === "string" ? new TextEncoder().encode(raw) : new Uint8Array(raw)
+          upstreamReceived.push(bytes)
+          ws.send(bytes)
+        },
+        close() {
+          upstreamClosed += 1
+        },
+      },
+    })
+    const { client, sockets } = makeHarnessRemote(harness, {
+      maxConcurrentWs: 1,
+      browserVncSocket: (sessionId) => {
+        if (sessionId !== "sess-vnc") {
+          return { ok: false, status: 404, code: "not_found", message: "not found" }
+        }
+        const ws = new WebSocket(`ws://127.0.0.1:${mockUpstream.port}/`)
+        ws.binaryType = "arraybuffer"
+        return { ok: true, socket: ws }
+      },
+    })
+
+    try {
+      client.start()
+      const socket = sockets[0]!
+      await openWelcomed(socket)
+
+      // Open valid VNC tunnel
+      socket.emitFrame({ type: "remote.ws.open", id: "ws-1", path: "/v1/browser/sess-vnc/vnc" })
+      await waitFor("remote.ws.opened frame", () =>
+        socket.frames().find((frame) => frame.type === "remote.ws.opened" && frame.id === "ws-1"),
+      )
+
+      // Receive initial RFB banner
+      const banner = await waitFor("RFB banner data", () =>
+        socket.frames().find(
+          (frame): frame is Extract<RemoteFrame, { type: "remote.ws.data" }> =>
+            frame.type === "remote.ws.data" && frame.id === "ws-1",
+        ),
+      )
+      expect(banner.binary).toBe(true)
+      expect(Buffer.from(banner.data, "base64").toString("utf8")).toBe("RFB 003.008\n")
+
+      // Send binary frame client -> upstream -> echoed back
+      socket.emitFrame({
+        type: "remote.ws.data",
+        id: "ws-1",
+        data: Buffer.from([9, 8, 7, 6]).toString("base64"),
+        binary: true,
+      })
+      await waitFor("echoed binary data", () =>
+        socket
+          .frames()
+          .filter(
+            (frame): frame is Extract<RemoteFrame, { type: "remote.ws.data" }> =>
+              frame.type === "remote.ws.data" && frame.id === "ws-1",
+          ).length >= 2
+          ? true
+          : undefined,
+      )
+      expect(Array.from(upstreamReceived[0]!)).toEqual([9, 8, 7, 6])
+
+      // Concurrency limit rejects second tunnel with remote.ws.close (1013)
+      socket.emitFrame({ type: "remote.ws.open", id: "ws-2", path: "/v1/browser/sess-vnc/vnc" })
+      const rejected = await waitFor("concurrency close frame", () =>
+        socket.frames().find(
+          (frame): frame is Extract<RemoteFrame, { type: "remote.ws.close" }> =>
+            frame.type === "remote.ws.close" && frame.id === "ws-2",
+        ),
+      )
+      expect(rejected.code).toBe(1013)
+
+      // Stopping remote client closes active upstream VNC socket
+      await client.stop()
+      await waitFor("upstream closed on disconnect", () => (upstreamClosed >= 1 ? true : undefined))
+    } finally {
+      await client.stop()
+      await mockUpstream.stop(true)
+      await harness.cleanup()
+    }
+  })
 })

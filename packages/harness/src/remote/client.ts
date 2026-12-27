@@ -3,12 +3,14 @@ import { Redacted, Result } from "effect"
 import {
   BROWSER_LIVE_PATH_PREFIX,
   computeRemoteHttpChunkBytes,
+  computeRemoteWsChunkBytes,
   decodeRemoteFrame,
   ErrorCode,
   OWNER_IDENTITY_PATH,
   PROTOCOL_VERSION,
   PROTOCOL_VERSIONS,
   REMOTE_MAX_CONCURRENT_HTTP,
+  REMOTE_MAX_CONCURRENT_WS,
   REMOTE_MAX_TUNNEL_OUTBOUND_BYTES,
   REMOTE_MIN_MAX_FRAME_BYTES,
   REMOTE_PROTOCOL_VERSION,
@@ -25,6 +27,7 @@ import {
   dispatchAuthorizedGet,
   HARNESS_CAPABILITIES,
   parseBrowserLivePath,
+  parseBrowserVncPath,
   POLICY_VIOLATION,
   traceProtocolRequest,
   type Connection,
@@ -123,9 +126,11 @@ export interface RemoteClientOptions {
   readonly retainedOriginal?: WebSocketServerOptions["retainedOriginal"]
   readonly stagedUploadOriginal?: WebSocketServerOptions["stagedUploadOriginal"]
   readonly browserLiveStream?: WebSocketServerOptions["browserLiveStream"]
+  readonly browserVncSocket?: WebSocketServerOptions["browserVncSocket"]
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
   readonly maxConcurrentHttp?: number
+  readonly maxConcurrentWs?: number
   readonly maxTunnelOutboundBytes?: number
   readonly handshakeTimeoutMs?: number
   readonly pongTimeoutMs?: number
@@ -157,6 +162,24 @@ interface ActiveHttpTransfer {
   readonly abort: AbortController
 }
 
+const MAX_WS_PENDING_BYTES = 1024 * 1024
+
+interface ActiveWsTunnel {
+  readonly id: string
+  readonly upstream: WebSocket
+  pending: Array<string | Uint8Array>
+  pendingBytes: number
+  closed: boolean
+}
+
+const safeTunnelCloseCode = (code: number | undefined, fallback = 1000): number => {
+  if (code === undefined || !Number.isInteger(code)) return fallback
+  if (code === 1000) return 1000
+  if (code >= 1001 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) return code
+  if (code >= 3000 && code <= 4999) return code
+  return fallback
+}
+
 interface ActiveConnection {
   readonly id: string
   readonly socket: RemoteSocket
@@ -167,6 +190,7 @@ interface ActiveConnection {
   principal: Sender | null
   effectiveMaxFrameBytes: number
   httpChunkBytes: number
+  wsChunkBytes: number
   heartbeatIntervalMs: number
   handshakeTimer: ReturnType<typeof setTimeout> | null
   idlePingTimer: ReturnType<typeof setTimeout> | null
@@ -177,6 +201,7 @@ interface ActiveConnection {
   outboundQueue: Array<OutboundEntry>
   queuedBytes: number
   readonly activeHttp: Map<string, ActiveHttpTransfer>
+  readonly activeWs: Map<string, ActiveWsTunnel>
   connectSpan: ReturnType<typeof startSpan> | null
   connectOutcomeRecorded: boolean
 }
@@ -242,6 +267,7 @@ export class RemoteClient {
   private readonly handshakeTimeoutMs: number
   private readonly reconnectBaseMs: number
   private readonly maxConcurrentHttp: number
+  private readonly maxConcurrentWs: number
   private readonly maxTunnelOutboundBytes: number
   private readonly drainHighWaterBytes: number
 
@@ -264,6 +290,7 @@ export class RemoteClient {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS
     this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS
     this.maxConcurrentHttp = options.maxConcurrentHttp ?? REMOTE_MAX_CONCURRENT_HTTP
+    this.maxConcurrentWs = options.maxConcurrentWs ?? REMOTE_MAX_CONCURRENT_WS
     this.maxTunnelOutboundBytes = options.maxTunnelOutboundBytes ?? REMOTE_MAX_TUNNEL_OUTBOUND_BYTES
     this.drainHighWaterBytes = Math.min(options.maxFrameBytes, Math.max(1, Math.floor(this.maxTunnelOutboundBytes / 2)))
   }
@@ -333,6 +360,7 @@ export class RemoteClient {
       principal: null,
       effectiveMaxFrameBytes: this.options.maxFrameBytes,
       httpChunkBytes: computeRemoteHttpChunkBytes(this.options.maxFrameBytes),
+      wsChunkBytes: computeRemoteWsChunkBytes(this.options.maxFrameBytes),
       heartbeatIntervalMs: 30_000,
       handshakeTimer: null,
       idlePingTimer: null,
@@ -343,6 +371,7 @@ export class RemoteClient {
       outboundQueue: [],
       queuedBytes: 0,
       activeHttp: new Map(),
+      activeWs: new Map(),
       connectSpan,
       connectOutcomeRecorded: false,
     }
@@ -476,6 +505,20 @@ export class RemoteClient {
     }
     active.activeHttp.clear()
 
+    for (const tunnel of active.activeWs.values()) {
+      tunnel.closed = true
+      tunnel.pending = []
+      tunnel.pendingBytes = 0
+      if (tunnel.upstream.readyState === WebSocket.OPEN || tunnel.upstream.readyState === WebSocket.CONNECTING) {
+        try {
+          tunnel.upstream.close(GOING_AWAY, "remote tunnel disconnected")
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+    }
+    active.activeWs.clear()
+
     if (
       action.closeCode !== undefined &&
       (active.socket.readyState === WebSocket.CONNECTING || active.socket.readyState === WebSocket.OPEN)
@@ -576,6 +619,15 @@ export class RemoteClient {
       case "remote.http.cancel":
         this.cancelHttp(active, frame.requestId)
         return
+      case "remote.ws.open":
+        this.handleWsOpen(active, frame.id, frame.path)
+        return
+      case "remote.ws.data":
+        this.handleWsData(active, frame.id, frame.data, frame.binary)
+        return
+      case "remote.ws.close":
+        this.handleWsClose(active, frame.id, frame.code, frame.reason)
+        return
       case "remote.rejected":
         this.handlePermanentRejection(active, frame.code, rejectionErrorClass(frame.code))
         return
@@ -583,6 +635,7 @@ export class RemoteClient {
       case "remote.welcome":
       case "remote.http.response":
       case "remote.http.chunk":
+      case "remote.ws.opened":
         this.failConnection(active, POLICY_VIOLATION, `unexpected remote frame ${frame.type}`, "relay_protocol_error")
         return
     }
@@ -629,6 +682,7 @@ export class RemoteClient {
     active.connection = connection
     active.effectiveMaxFrameBytes = Math.min(this.options.maxFrameBytes, frame.maxFrameBytes)
     active.httpChunkBytes = computeRemoteHttpChunkBytes(active.effectiveMaxFrameBytes)
+    active.wsChunkBytes = computeRemoteWsChunkBytes(active.effectiveMaxFrameBytes)
     active.heartbeatIntervalMs = frame.heartbeatIntervalMs
     this.reconnectAttempts = 0
     this.status = "connected"
@@ -971,6 +1025,160 @@ export class RemoteClient {
     transfer.abort.abort()
     active.activeHttp.delete(requestId)
     this.pruneQueuedFrames(active, (entry) => entry.requestId === requestId)
+  }
+
+  private handleWsOpen(active: ActiveConnection, id: string, path: string): void {
+    if (active.activeWs.has(id)) {
+      this.failConnection(active, POLICY_VIOLATION, "duplicate remote ws id", "relay_protocol_error")
+      return
+    }
+    const target = parseBrowserVncPath(path)
+    if (target === null) {
+      this.enqueue(active, { type: "remote.ws.close", id, code: POLICY_VIOLATION, reason: "invalid ws tunnel path" })
+      return
+    }
+    if (active.activeWs.size >= this.maxConcurrentWs) {
+      this.enqueue(active, { type: "remote.ws.close", id, code: 1013, reason: "too many concurrent ws tunnels" })
+      return
+    }
+    if (this.options.browserVncSocket === undefined) {
+      this.enqueue(active, { type: "remote.ws.close", id, code: POLICY_VIOLATION, reason: "browser vnc is not configured" })
+      return
+    }
+    const upstreamResult = this.options.browserVncSocket(target.sessionId)
+    if (!upstreamResult.ok) {
+      this.enqueue(active, {
+        type: "remote.ws.close",
+        id,
+        code: upstreamResult.status === 404 ? POLICY_VIOLATION : 1011,
+        reason: upstreamResult.message.slice(0, 120),
+      })
+      return
+    }
+
+    const upstream = upstreamResult.socket
+    upstream.binaryType = "arraybuffer"
+    const tunnel: ActiveWsTunnel = {
+      id,
+      upstream,
+      pending: [],
+      pendingBytes: 0,
+      closed: false,
+    }
+    active.activeWs.set(id, tunnel)
+
+    const closeTunnelRemote = (code?: number, reason?: string) => {
+      if (tunnel.closed) return
+      tunnel.closed = true
+      tunnel.pending = []
+      tunnel.pendingBytes = 0
+      if (active.activeWs.get(id) === tunnel) active.activeWs.delete(id)
+      this.enqueue(active, {
+        type: "remote.ws.close",
+        id,
+        ...(code === undefined ? {} : { code: safeTunnelCloseCode(code) }),
+        ...(reason === undefined || reason.length === 0 ? {} : { reason: reason.slice(0, 120) }),
+      })
+    }
+
+    upstream.addEventListener("open", () => {
+      if (active.tornDown || tunnel.closed) return
+      this.enqueue(active, { type: "remote.ws.opened", id })
+      for (const chunk of tunnel.pending) {
+        if (upstream.readyState !== WebSocket.OPEN) break
+        upstream.send(chunk)
+      }
+      tunnel.pending = []
+      tunnel.pendingBytes = 0
+    })
+
+    upstream.addEventListener("message", (event) => {
+      if (active.tornDown || tunnel.closed) return
+      const payload = event.data
+      if (typeof payload === "string") {
+        const raw = Buffer.from(payload, "utf8")
+        this.sendWsDataChunks(active, id, raw, false)
+      } else if (payload instanceof ArrayBuffer) {
+        this.sendWsDataChunks(active, id, Buffer.from(payload), true)
+      } else if (payload instanceof Uint8Array) {
+        this.sendWsDataChunks(active, id, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength), true)
+      }
+    })
+
+    upstream.addEventListener("close", (event) => {
+      closeTunnelRemote(event.code, event.reason)
+    })
+
+    upstream.addEventListener("error", () => {
+      closeTunnelRemote(1011, "upstream vnc error")
+    })
+  }
+
+  private sendWsDataChunks(active: ActiveConnection, id: string, bytes: Buffer, binary: boolean): void {
+    if (bytes.byteLength === 0) {
+      this.enqueue(active, { type: "remote.ws.data", id, data: "", binary }, id)
+      return
+    }
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const end = Math.min(offset + active.wsChunkBytes, bytes.byteLength)
+      const slice = bytes.subarray(offset, end)
+      this.enqueue(
+        active,
+        {
+          type: "remote.ws.data",
+          id,
+          data: slice.toString("base64"),
+          binary,
+        },
+        id,
+      )
+      offset = end
+    }
+  }
+
+  private handleWsData(active: ActiveConnection, id: string, data: string, binary: boolean): void {
+    const tunnel = active.activeWs.get(id)
+    if (tunnel === undefined || tunnel.closed) return
+    const decoded = Buffer.from(data, "base64")
+    const payload: string | Uint8Array = binary ? new Uint8Array(decoded) : decoded.toString("utf8")
+    if (tunnel.upstream.readyState === WebSocket.OPEN) {
+      tunnel.upstream.send(payload)
+    } else if (tunnel.upstream.readyState === WebSocket.CONNECTING) {
+      const size = decoded.byteLength
+      if (tunnel.pendingBytes + size > MAX_WS_PENDING_BYTES) {
+        this.handleWsClose(active, id, POLICY_VIOLATION, "pending ws buffer exceeded")
+        this.enqueue(active, {
+          type: "remote.ws.close",
+          id,
+          code: POLICY_VIOLATION,
+          reason: "pending ws buffer exceeded",
+        })
+        return
+      }
+      tunnel.pending.push(payload)
+      tunnel.pendingBytes += size
+    } else {
+      this.handleWsClose(active, id, 1000, "upstream closed")
+      this.enqueue(active, { type: "remote.ws.close", id, code: 1000, reason: "upstream closed" })
+    }
+  }
+
+  private handleWsClose(active: ActiveConnection, id: string, code?: number, reason?: string): void {
+    const tunnel = active.activeWs.get(id)
+    if (tunnel === undefined) return
+    tunnel.closed = true
+    tunnel.pending = []
+    tunnel.pendingBytes = 0
+    active.activeWs.delete(id)
+    this.pruneQueuedFrames(active, (entry) => entry.requestId === id)
+    if (tunnel.upstream.readyState === WebSocket.OPEN || tunnel.upstream.readyState === WebSocket.CONNECTING) {
+      try {
+        tunnel.upstream.close(safeTunnelCloseCode(code), reason?.slice(0, 120))
+      } catch {
+        // Ignore close errors on an already closing socket.
+      }
+    }
   }
 
   private pruneQueuedFrames(active: ActiveConnection, predicate: (entry: OutboundEntry) => boolean): void {

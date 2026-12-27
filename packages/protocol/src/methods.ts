@@ -691,6 +691,16 @@ export const methods = {
     }),
     PathCompletionResult,
   ),
+  /** Starts interactive human takeover for the session's bound browserctl session. */
+  "browser.takeover.start": method(
+    Schema.Struct({ sessionId: Id }),
+    Schema.Struct({ browserSession: BrowserSessionInfo }),
+  ),
+  /** Releases interactive human takeover for the session's bound browserctl session. */
+  "browser.takeover.release": method(
+    Schema.Struct({ sessionId: Id }),
+    Schema.Struct({ browserSession: BrowserSessionInfo }),
+  ),
 } as const
 
 export type Methods = typeof methods

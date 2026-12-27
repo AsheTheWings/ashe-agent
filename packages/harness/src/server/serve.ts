@@ -71,6 +71,13 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
           }
           return manager.openLiveStream(sessionId, opts)
         }
+        const browserVncSocket: WebSocketServerOptions["browserVncSocket"] = (sessionId) => {
+          const manager = hub.browserManager
+          if (manager === null) {
+            return { ok: false, status: 404, code: "not_found", message: "browser vnc is not configured" }
+          }
+          return manager.openVncSocket(sessionId)
+        }
 
         const limits = options.relayLimits ?? DEFAULT_REMOTE_LIMITS
 
@@ -86,6 +93,7 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
               retainedOriginal,
               stagedUploadOriginal,
               browserLiveStream,
+              browserVncSocket,
             })
             const connections = new ConnectionManager({
               db,
@@ -95,6 +103,7 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
               retainedOriginal,
               stagedUploadOriginal,
               browserLiveStream,
+              browserVncSocket,
               maxFrameBytes: limits.maxFrameBytes,
               reconnectMaxMs: limits.reconnectMaxMs,
             })
