@@ -31,8 +31,10 @@ export const RemoteRejectionCode = Schema.Literals([
 
 export type RemoteRejectionCode = typeof RemoteRejectionCode.Type
 
-/** An absolute HTTP path starting with `/` without query (`?`) or fragment (`#`). */
-export const RemoteHttpPath = Schema.String.check(Schema.isPattern(/^\/[^?#]*$/u))
+/** An absolute HTTP path starting with `/` without fragment (`#`); only `/v1/browser/:sessionId/live` may include `?stream=focused|grid`. */
+export const RemoteHttpPath = Schema.String.check(
+  Schema.isPattern(/^\/(?:[^?#]*|v1\/browser\/[^/?#]+\/live\?stream=(?:focused|grid))$/u),
+)
 
 /** A full WebSocket endpoint URL (`ws://` or `wss://`). */
 export const RemoteUrl = Schema.String.check(Schema.isPattern(/^wss?:\/\/\S+$/u))

@@ -55,7 +55,7 @@ export const Permission = Schema.Union([
 export type Permission = typeof Permission.Type
 
 /** Tool namespaces the harness's built-in tools own. */
-export const RESERVED_NAMESPACES = ["web", "maps", "youtube", "file", "shell", "session", "context", "db", "image_gen"] as const
+export const RESERVED_NAMESPACES = ["web", "maps", "youtube", "browser", "file", "shell", "session", "context", "db", "image_gen"] as const
 
 /** Optional image generation default model ID. */
 export const NullableImageGenModel = Schema.NullOr(Schema.NonEmptyString)

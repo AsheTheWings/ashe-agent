@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { Redacted, Result } from "effect"
 import {
+  BROWSER_LIVE_PATH_PREFIX,
   computeRemoteHttpChunkBytes,
   decodeRemoteFrame,
   ErrorCode,
@@ -23,6 +24,7 @@ import {
   dispatchAuthenticatedRequest,
   dispatchAuthorizedGet,
   HARNESS_CAPABILITIES,
+  parseBrowserLivePath,
   POLICY_VIOLATION,
   traceProtocolRequest,
   type Connection,
@@ -120,6 +122,7 @@ export interface RemoteClientOptions {
   readonly onInternalError?: (method: string, failure: unknown) => void
   readonly retainedOriginal?: WebSocketServerOptions["retainedOriginal"]
   readonly stagedUploadOriginal?: WebSocketServerOptions["stagedUploadOriginal"]
+  readonly browserLiveStream?: WebSocketServerOptions["browserLiveStream"]
   readonly maxFrameBytes: number
   readonly reconnectMaxMs: number
   readonly maxConcurrentHttp?: number
@@ -151,6 +154,7 @@ interface OutboundEntry {
 interface ActiveHttpTransfer {
   readonly requestId: string
   canceled: boolean
+  readonly abort: AbortController
 }
 
 interface ActiveConnection {
@@ -198,10 +202,11 @@ const upgradeRejectionStatus = (event: RemoteSocketErrorEvent): 401 | 403 | null
   return match[1] === "403" ? 403 : 401
 }
 
-const httpRouteOf = (path: string): "identity" | "content" | "upload" | "other" => {
+const httpRouteOf = (path: string): "identity" | "content" | "upload" | "browser" | "other" => {
   if (path === OWNER_IDENTITY_PATH) return "identity"
   if (path.startsWith(`${RETAINED_CONTENT_PATH}/`)) return "content"
   if (path.startsWith(`${STAGED_UPLOAD_CONTENT_PATH}/`)) return "upload"
+  if (path.startsWith(`${BROWSER_LIVE_PATH_PREFIX}/`)) return "browser"
   return "other"
 }
 
@@ -467,6 +472,7 @@ export class RemoteClient {
 
     for (const transfer of active.activeHttp.values()) {
       transfer.canceled = true
+      transfer.abort.abort()
     }
     active.activeHttp.clear()
 
@@ -706,7 +712,7 @@ export class RemoteClient {
       return
     }
 
-    const transfer: ActiveHttpTransfer = { requestId, canceled: false }
+    const transfer: ActiveHttpTransfer = { requestId, canceled: false, abort: new AbortController() }
     active.activeHttp.set(requestId, transfer)
     void this.streamHttpTransfer(active, transfer, path, route)
   }
@@ -715,7 +721,7 @@ export class RemoteClient {
     active: ActiveConnection,
     transfer: ActiveHttpTransfer,
     path: string,
-    route: "identity" | "content" | "upload" | "other",
+    route: "identity" | "content" | "upload" | "browser" | "other",
   ): Promise<void> {
     const span = startSpan("ashe_agent.relay.http", { "ashe_agent.relay.http.route": route })
     let outcome: "ok" | "not_found" | "conflict" | "overloaded" | "canceled" | "failed" = "failed"
@@ -725,6 +731,124 @@ export class RemoteClient {
       if (principal === null) {
         outcome = "canceled"
         return
+      }
+      const liveTarget = parseBrowserLivePath(path)
+      if (liveTarget !== null) {
+        const upstream =
+          this.options.browserLiveStream === undefined
+            ? new Response(JSON.stringify({ code: "not_found", message: "browser live view is not configured" }), {
+                status: 404,
+                headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+              })
+            : await this.options.browserLiveStream(liveTarget.sessionId, {
+                ...(liveTarget.stream === undefined ? {} : { stream: liveTarget.stream }),
+                signal: transfer.abort.signal,
+              })
+        outcome = httpOutcomeOf(upstream.status)
+        if (active.tornDown || transfer.canceled) {
+          outcome = "canceled"
+          transfer.abort.abort()
+          await upstream.body?.cancel().catch(() => {})
+          return
+        }
+        const headers: Record<string, string> = {}
+        upstream.headers.forEach((value, key) => {
+          if (key.toLowerCase() === "cache-control") return
+          headers[key] = value
+        })
+        headers["Cache-Control"] = "no-store"
+        this.enqueue(
+          active,
+          {
+            type: "remote.http.response",
+            requestId: transfer.requestId,
+            status: upstream.status,
+            headers,
+          },
+          transfer.requestId,
+        )
+        if (upstream.body === null) {
+          this.enqueue(
+            active,
+            {
+              type: "remote.http.chunk",
+              requestId: transfer.requestId,
+              seq: 0,
+              dataBase64: "",
+              eof: true,
+            },
+            transfer.requestId,
+          )
+          return
+        }
+        const reader = upstream.body.getReader()
+        let seq = 0
+        try {
+          while (true) {
+            if (active.tornDown || transfer.canceled) {
+              outcome = "canceled"
+              transfer.abort.abort()
+              await reader.cancel().catch(() => {})
+              return
+            }
+            const { done, value } = await reader.read()
+            if (active.tornDown || transfer.canceled) {
+              outcome = "canceled"
+              transfer.abort.abort()
+              await reader.cancel().catch(() => {})
+              return
+            }
+            if (done) {
+              this.enqueue(
+                active,
+                {
+                  type: "remote.http.chunk",
+                  requestId: transfer.requestId,
+                  seq,
+                  dataBase64: "",
+                  eof: true,
+                },
+                transfer.requestId,
+              )
+              return
+            }
+            let offset = 0
+            while (offset < value.byteLength) {
+              if (active.tornDown || transfer.canceled) {
+                outcome = "canceled"
+                transfer.abort.abort()
+                await reader.cancel().catch(() => {})
+                return
+              }
+              const end = Math.min(offset + active.httpChunkBytes, value.byteLength)
+              const slice = value.subarray(offset, end)
+              this.enqueue(
+                active,
+                {
+                  type: "remote.http.chunk",
+                  requestId: transfer.requestId,
+                  seq,
+                  dataBase64: Buffer.from(slice).toString("base64"),
+                  eof: false,
+                },
+                transfer.requestId,
+              )
+              offset = end
+              seq += 1
+              await this.yieldChunk()
+            }
+          }
+        } catch (readFailure) {
+          if (active.tornDown || transfer.canceled) {
+            outcome = "canceled"
+            transfer.abort.abort()
+            await reader.cancel().catch(() => {})
+            return
+          }
+          throw readFailure
+        } finally {
+          reader.releaseLock()
+        }
       }
       const result = dispatchAuthorizedGet(
         path,
@@ -799,33 +923,35 @@ export class RemoteClient {
         }
       }
     } catch (failure) {
+      if (active.tornDown || transfer.canceled) {
+        outcome = "canceled"
+        return
+      }
       outcome = "failed"
       errorClass = "internal"
       this.options.onInternalError?.("remote.http.request", failure)
-      if (!active.tornDown && !transfer.canceled) {
-        const body = new TextEncoder().encode(JSON.stringify({ code: "internal_error", message: "internal error" }))
-        this.enqueue(
-          active,
-          {
-            type: "remote.http.response",
-            requestId: transfer.requestId,
-            status: 500,
-            headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
-          },
-          transfer.requestId,
-        )
-        this.enqueue(
-          active,
-          {
-            type: "remote.http.chunk",
-            requestId: transfer.requestId,
-            seq: 0,
-            dataBase64: Buffer.from(body).toString("base64"),
-            eof: true,
-          },
-          transfer.requestId,
-        )
-      }
+      const body = new TextEncoder().encode(JSON.stringify({ code: "internal_error", message: "internal error" }))
+      this.enqueue(
+        active,
+        {
+          type: "remote.http.response",
+          requestId: transfer.requestId,
+          status: 500,
+          headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+        },
+        transfer.requestId,
+      )
+      this.enqueue(
+        active,
+        {
+          type: "remote.http.chunk",
+          requestId: transfer.requestId,
+          seq: 0,
+          dataBase64: Buffer.from(body).toString("base64"),
+          eof: true,
+        },
+        transfer.requestId,
+      )
     } finally {
       if (active.activeHttp.get(transfer.requestId) === transfer) {
         active.activeHttp.delete(transfer.requestId)
@@ -842,6 +968,7 @@ export class RemoteClient {
     const transfer = active.activeHttp.get(requestId)
     if (transfer === undefined) return
     transfer.canceled = true
+    transfer.abort.abort()
     active.activeHttp.delete(requestId)
     this.pruneQueuedFrames(active, (entry) => entry.requestId === requestId)
   }

@@ -61,6 +61,16 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
         }
         const stagedUploadOriginal: WebSocketServerOptions["stagedUploadOriginal"] = (principal, uploadId) =>
           hub.attachments.stagedUploadOriginal(senderOwner(principal), uploadId, Date.now())
+        const browserLiveStream: WebSocketServerOptions["browserLiveStream"] = async (sessionId, opts) => {
+          const manager = hub.browserManager
+          if (manager === null) {
+            return new Response(JSON.stringify({ code: "not_found", message: "browser live view is not configured" }), {
+              status: 404,
+              headers: { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" },
+            })
+          }
+          return manager.openLiveStream(sessionId, opts)
+        }
 
         const limits = options.relayLimits ?? DEFAULT_REMOTE_LIMITS
 
@@ -75,6 +85,7 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
               onClose,
               retainedOriginal,
               stagedUploadOriginal,
+              browserLiveStream,
             })
             const connections = new ConnectionManager({
               db,
@@ -83,6 +94,7 @@ export class ProtocolServer extends Context.Service<ProtocolServer, ProtocolServ
               onClose,
               retainedOriginal,
               stagedUploadOriginal,
+              browserLiveStream,
               maxFrameBytes: limits.maxFrameBytes,
               reconnectMaxMs: limits.reconnectMaxMs,
             })

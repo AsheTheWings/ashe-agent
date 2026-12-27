@@ -49,8 +49,20 @@ message and `Origin` header rejection.
 (`credentialExpiresAt` is `null` for API tokens and remote principals). Every
 loopback HTTP and WebSocket request carrying an `Origin` header receives `403`,
 and every path outside `/v1/ws`, `/v1/auth/identity`,
-`/v1/content/<sessionId>/<contentId>/<referenceId>`, and
-`/v1/uploads/<uploadId>/content` receives `404`.
+`/v1/content/<sessionId>/<contentId>/<referenceId>`,
+`/v1/uploads/<uploadId>/content`, and `/v1/browser/<sessionId>/live`
+receives `404`.
+
+`GET /v1/browser/<sessionId>/live` (optional `?stream=focused|grid`,
+forwarded only for `screencast`) proxies the session's bound `browserctl`
+live-view stream with `Cache-Control: no-store` and upstream
+`Content-Type`, returning `404` with `Cache-Control: no-store` when no
+browser session is open or `view === "none"`. Closing the client request
+(or sending `remote.http.cancel` over the remote tunnel) aborts the
+upstream `fetch`. `SessionSummary` and `SessionObservation`
+(`session.observe`) carry optional `browserSession: BrowserSessionInfo | null`,
+and `BROWSER_SESSION_CHANGED` events carry `{ browserSession: BrowserSessionInfo | null }`
+whenever a bound browser session opens, updates, or closes.
 
 ## Outbound remote protocol
 
@@ -80,10 +92,12 @@ with excess properties rejected:
   advertised client actions, and `client.registerTitles`/`client.registerTools`
   registrations.
 - **Bounded virtual HTTP `GET`:** The remote client sends `remote.http.request`
-  (`requestId`, `method: "GET"`, `path` rejecting `?` and `#`), dispatched
+  (`requestId`, `method: "GET"`, `path` rejecting `#` and rejecting `?`
+  except `?stream=focused|grid` on `/v1/browser/<sessionId>/live`), dispatched
   under the same remote principal strictly to `/v1/auth/identity`,
-  `/v1/content/<sessionId>/<contentId>/<referenceId>`, and
-  `/v1/uploads/<uploadId>/content` (returning `404` for every other path and
+  `/v1/content/<sessionId>/<contentId>/<referenceId>`,
+  `/v1/uploads/<uploadId>/content`, and `/v1/browser/<sessionId>/live`
+  (returning `404` for every other path and
   `503` beyond `16` concurrent transfers). Each `remote.http.response`
   (`requestId`, `status`, `headers`) streams `remote.http.chunk` (`requestId`,
   `seq`, `dataBase64`, `eof`) frames bounded to

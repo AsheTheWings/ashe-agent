@@ -4,6 +4,7 @@ import { Count, Id, Seq, Sender, Timestamp } from "./shared.ts"
 export const OWNER_IDENTITY_PATH = "/v1/auth/identity"
 export const RETAINED_CONTENT_PATH = "/v1/content"
 export const STAGED_UPLOAD_CONTENT_PATH = "/v1/uploads"
+export const BROWSER_LIVE_PATH_PREFIX = "/v1/browser"
 
 /** GET /v1/auth/identity: the authenticated owner and the credential's actual expiry. */
 export const OwnerIdentity = Schema.Struct({

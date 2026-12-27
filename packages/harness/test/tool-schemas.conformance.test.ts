@@ -4,6 +4,7 @@ import type { Tool } from "../src/agent/tools.ts"
 import { contextTools, type ContextToolPort } from "../src/context/tools.ts"
 import { skillTool } from "../src/titles/skill-tool.ts"
 import { allBuiltinToolNames } from "../src/tools/builtin.ts"
+import { browserTools, type BrowserManager } from "../src/tools/browser/index.ts"
 import { executeTool } from "../src/tools/codemode/execute.ts"
 import { dbTools } from "../src/tools/db/index.ts"
 import { fileTools } from "../src/tools/file/index.ts"
@@ -26,6 +27,7 @@ const allBuiltinTools = (): ReadonlyArray<Tool> => [
   ...contextTools({} as ContextToolPort),
   ...sessionTools({} as SessionToolHost),
   ...dbTools({} as AgentDbStore),
+  ...browserTools({} as BrowserManager),
 ]
 
 describe("built-in tool JSON schemas", () => {
